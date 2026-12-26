@@ -1,17 +1,14 @@
 """Registry for ``DjangoType`` metadata, choice enums, and subsystem lifecycles.
 
-Maps Django models to their generated ``DjangoType`` and ``(model,
-field_name)`` to generated ``Enum`` classes. Used by:
-
-- ``types/finalizer.py::finalize_django_types`` for relation resolution
-  once target types are registered (``get`` for each relation still
-  annotated with the pending sentinel, read through ``iter_definitions``).
-- ``types/converters.py::convert_choices_to_enum`` for enum reuse across
-  multiple ``DjangoType`` subclasses reading the same choice column.
+Maps each Django model to the ``DjangoType`` classes declared for it, each type to
+its definition, and ``(model, field_name)`` to a generated ``Enum``.
+``types/finalizer.py::finalize_django_types`` resolves relations through it,
+``types/converters.py::convert_choices_to_enum`` reuses one enum for every type
+reading the same choice column, and the optimizer and the Relay, filter and write
+decodes look types up in it per request.
 
 The registry is a process-global singleton (``registry``). Test isolation
-is via the ``clear()`` helper, typically wired into a ``pytest`` autouse
-fixture.
+is via the ``clear()`` helper, typically wired into a ``pytest`` fixture.
 """
 
 from __future__ import annotations
@@ -82,26 +79,27 @@ def iter_subsystem_clears(*, before_bind: bool = False) -> tuple[Callable[[], No
 
 
 class TypeRegistry:
-    """Process-global registry of generated GraphQL types and enums.
+    """Process-global registry of ``DjangoType`` definitions and generated enums.
 
-    Type declaration and schema finalization mutate the registry during startup.
-    Request handlers and resolvers may read it. ``clear`` resets it for test isolation.
+    Type declaration and schema finalization mutate the registry during single-threaded
+    startup; it takes no lock. Request handlers and resolvers may read it. ``clear``
+    resets it for test isolation.
 
-    The model-based iterators copy the model map and retain its per-model type lists.
-    ``iter_definitions`` snapshots the type and definition pairs.
+    ``models_with_multiple_types`` and ``iter_definitions`` walk copies of their maps, so
+    a caller may register while iterating.
     """
 
     def __init__(self) -> None:
-        """Start with no registered types, primaries, models or enums."""
-        # The registration map: each type's definition, in registration order, keyed by any
-        # object (``model_for_type`` / ``get_definition`` take any probe). ``_types`` and
+        """Start with no registered types, primaries or enums."""
+        # The registration map: each type's definition, in registration order. Keys are
+        # typed ``object`` because ``get_definition`` looks up any class. ``_types`` and
         # ``_primaries`` index it by model for the per-request ``get``.
         self._definitions: dict[object, DjangoTypeDefinition] = {}
         self._types: dict[type[models.Model], list[type[DjangoType]]] = {}
         self._primaries: dict[type[models.Model], type[DjangoType]] = {}
         # ``model -> {field_name: enum}``: the model class and the Django field's name.
         self._enums: dict[type[models.Model], dict[str, type[Enum]]] = {}
-        self._type_teardowns: dict[type[DjangoType], list[Callable[[], None]]] = {}
+        self._type_teardowns: list[Callable[[], None]] = []
         self._finalized: bool = False
         # The finalizer retains the first validated ``RELAY_GLOBALID_STRATEGY``
         # value until ``clear()``. Each retry validates the current setting, and
@@ -177,85 +175,18 @@ class TypeRegistry:
         self._definitions[type_cls] = definition
         self._types.setdefault(model, []).append(type_cls)
 
-    def register_type_teardown(
-        self,
-        type_cls: type[DjangoType],
-        teardown: Callable[[], None],
-    ) -> None:
-        """Register one inverse for a framework-owned artifact associated with ``type_cls``.
+    def register_type_teardown(self, teardown: Callable[[], None]) -> None:
+        """Register one inverse for a framework-owned artifact on a consumer's class.
 
-        Generated artifacts that can leak into a later lifecycle, such as a
-        connection cache entry or an owned class annotation, register their
-        exact inverse here. ``clear`` and ``unregister`` run the callbacks
-        before dropping the type registration, in reverse attachment order.
+        A generated artifact that can leak into a later lifecycle, such as an
+        owned class annotation, registers its exact inverse here. ``clear`` runs
+        the callbacks before dropping the registrations, in reverse order.
 
         The callback owns identity checks for the artifact it created: teardown
         must never delete or overwrite a same-named consumer replacement.
         """
         self._check_mutable()
-        if type_cls not in self._definitions:
-            raise ConfigurationError(
-                f"Cannot register class teardown for unregistered type {introspection.name(type_cls)}",
-            )
-        self._type_teardowns.setdefault(type_cls, []).append(teardown)
-
-    def _run_type_teardowns(self, type_cls: type[DjangoType]) -> None:
-        """Run ``type_cls`` teardowns LIFO, retaining a failed callback for retry."""
-        teardowns = self._type_teardowns.get(type_cls)
-        if teardowns is None:
-            return
-        while teardowns:
-            teardown = teardowns.pop()
-            try:
-                teardown()
-            except Exception:
-                teardowns.append(teardown)
-                raise
-        _ = self._type_teardowns.pop(type_cls)
-
-    def unregister(self, type_cls: type[DjangoType]) -> None:
-        """Remove all traces of ``type_cls`` from the registry.
-
-        Public mutator that drops ``type_cls`` from ``_definitions``,
-        ``_types[model]`` and ``_primaries`` (when ``type_cls`` was the
-        primary), so its relations no longer take part in
-        finalization. No-op when ``type_cls`` is not registered AND the
-        registry has not been finalized - the ``_check_mutable()`` guard
-        fires before the registration check, so post-finalize calls raise
-        ``ConfigurationError`` even for unknown types. Test teardown that
-        wants "clean up if present" semantics must run before
-        ``finalize_django_types()``; consumers that need strictness can
-        layer a check on top.
-
-        Honours ``_check_mutable()``: after ``finalize_django_types()`` the
-        finalized registry is the runtime lookup source for optimizer
-        planning, the schema audit, relation-target resolution, and the
-        reverse type/model lookup, so removing entries post-finalize
-        would silently disable planning or produce false missing-target
-        warnings for types that still exist in the built Strawberry
-        schema. Tests that need to simulate a removed registration after
-        finalize must use a test-local helper that bypasses the
-        registry's public mutators.
-
-        When ``type_cls`` is the primary for its model, the model loses
-        its primary even if siblings remain - the caller is responsible
-        for re-declaring a primary via a fresh registration cycle.
-        """
-        self._check_mutable()
-        if type_cls not in self._definitions:
-            return
-        model = self._definitions[type_cls].model
-        self._run_type_teardowns(type_cls)
-        # ``register`` keeps ``_types[model]`` and ``_definitions`` in lock-step;
-        # finding ``type_cls`` above guarantees ``type_cls`` is in ``_types[model]``,
-        # and a model left with no registered type loses its key.
-        types = self._types[model]
-        types.remove(type_cls)
-        if not types:
-            _ = self._types.pop(model, None)
-        _ = self._definitions.pop(type_cls, None)
-        if self._primaries.get(model) is type_cls:
-            _ = self._primaries.pop(model, None)
+        self._type_teardowns.append(teardown)
 
     def get(self, model: type[models.Model]) -> type[DjangoType] | None:
         """Return the relation-resolution target for ``model``, or ``None``.
@@ -283,18 +214,6 @@ class TypeRegistry:
         definition = self.get_definition(type_cls)
         return None if definition is None else definition.model
 
-    def iter_types(self) -> Iterator[tuple[type[models.Model], type[DjangoType]]]:
-        """Yield ``(model, type_cls)`` pairs once per registered type.
-
-        A model with multiple registered types appears multiple times in
-        the iterator; consumers that need a per-model action must dedupe
-        by model. Public iterator so the schema audit does not reach into
-        ``_types`` directly.
-        """
-        for model, type_list in list(self._types.items()):
-            for type_cls in type_list:
-                yield (model, type_cls)
-
     def primary_for(self, model: type[models.Model]) -> type[DjangoType] | None:
         """Return the explicitly declared primary type for ``model``, or ``None``.
 
@@ -314,17 +233,16 @@ class TypeRegistry:
     def models_with_multiple_types(self) -> Iterator[type[models.Model]]:
         """Yield each model that has at least two registered types.
 
-        Drives ``_audit_primary_ambiguity`` without exposing the
-        internal ``_types`` dict to the finalizer.
+        Each finalize call that is not a no-op reads it once, for its
+        primary-ambiguity audit and its two model-label GlobalID checks.
         """
         return (model for model, types in list(self._types.items()) if len(types) > 1)
 
     def get_definition(self, type_cls: object) -> DjangoTypeDefinition | None:
         """Return the collected definition for ``type_cls``, or ``None``."""
-        # The stored keys are ``DjangoType`` classes but the probe is any object (a
-        # Strawberry definition's ``origin``, which is a ``GraphQLScalarType`` instance
-        # for a scalar), so the map is keyed by ``object``; only a class can be a key, and
-        # a non-class probe (which may not hash) answers ``None`` without a lookup.
+        # The probe is any object (a Strawberry definition's ``origin``, which is a
+        # ``GraphQLScalarType`` instance for a scalar). Only a class can be a key, so a
+        # non-class probe (which may not hash) answers ``None`` without a lookup.
         return self._definitions.get(type_cls) if is_class(type_cls) else None
 
     def definition_for_graphql_name(self, name: str) -> DjangoTypeDefinition:
@@ -340,10 +258,6 @@ class TypeRegistry:
         Request-time decode reads the executing schema's published names first
         (``types/relay.py::node_definition_for_published_name``) and falls back to this
         scan only for a name that schema publishes nothing under.
-
-        A second production name-to-definition path, a decode key other than
-        ``graphql_type_name``, or a wider population than Relay-Node types
-        re-opens whether this scan stays the single inverse.
 
         Raises:
             ConfigurationError: no Relay-Node definition matches ``name`` (the
@@ -419,25 +333,27 @@ class TypeRegistry:
         """Drop all registered types and enums and undo registered class artifacts.
 
         Test-only - production code should never need to call this. A ``pytest``
-        autouse fixture gives each registry-using test a clean registry, so
+        fixture gives each registry-using test a clean registry, so
         ``_check_mutable`` is intentionally not called: teardown must reset a
-        finalized one. Per-type callbacks undo the class artifacts they were
-        registered for, and subsystem callbacks reset their own state, a set
-        class's binding included; finalized consumer classes remain otherwise mutated.
+        finalized one. Type teardowns run first and undo the class artifacts they
+        were registered for; subsystem callbacks run last and reset their own state, a
+        set class's binding included. Finalized consumer classes remain otherwise mutated.
         """
-        for type_cls in reversed(list(self._type_teardowns)):
-            self._run_type_teardowns(type_cls)
+        # A callback that raises stays registered, so a second ``clear`` runs it again.
+        while self._type_teardowns:
+            self._type_teardowns[-1]()
+            _ = self._type_teardowns.pop()
         self._types.clear()
         self._primaries.clear()
         self._enums.clear()
         self._definitions.clear()
-        self._type_teardowns.clear()
         self._finalized = False
         self._globalid_setting_snapshot = GLOBALID_SETTING_UNSET
 
-        # Every loaded subsystem announces its own teardown callback. This
+        # A loaded subsystem with state to reset registered its own callback. This
         # preserves soft-dependency laziness and makes renames fail at the owner
-        # import instead of silently leaving stale state behind here.
+        # import instead of silently leaving stale state behind here. A converter a
+        # project registered is not reset.
         for clear in iter_subsystem_clears():
             clear()
 

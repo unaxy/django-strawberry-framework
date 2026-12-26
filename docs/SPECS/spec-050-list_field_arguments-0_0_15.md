@@ -1845,8 +1845,8 @@ Where each part of the surface lives, keyed to the slice checklist:
   out of this root-only surface; nested pages remain connections.
 - A target the registry does not hold is rejected at the constructing line, not at schema
   build. The registry lookup is a `dict` read keyed by the target class.
-- The generated-connection cache holds one class per target; `registry.unregister` and
-  `registry.clear` evict the entry, so a fresh registration regenerates rather than collides.
+- The generated-connection cache holds one class per target; `registry.clear` empties it,
+  so a fresh registration regenerates rather than collides.
 - The registry holds no type without a definition:
   `django_strawberry_framework/registry.py::TypeRegistry.register` takes the definition and
   stores it under its `origin`. A relation target that resolves to no definition is `None` to

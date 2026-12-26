@@ -367,11 +367,6 @@ def test_two_djangotypes_reading_same_choice_field_share_one_enum(
             model = choice_fixture_model
             fields = ("status",)
 
-    # Drop FixtureTypeA from the registry's type/model maps but leave
-    # the enum cache intact so we can verify cross-type enum reuse via
-    # FixtureTypeB. ``unregister`` skips ``_enums``.
-    registry.unregister(FixtureTypeA)
-
     class FixtureTypeB(DjangoType):
         class Meta:
             model = choice_fixture_model

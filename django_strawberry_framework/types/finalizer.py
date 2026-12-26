@@ -133,21 +133,22 @@ def _format_unresolved_targets_error(
 def _audit_primary_ambiguity(multi_type_models: tuple[type[models.Model], ...]) -> None:
     """Reject models with multiple registered DjangoTypes and no declared primary.
 
-    Walks the pre-materialized multi-type-model list (computed once per build in
+    Walks the pre-materialized multi-type-model list (computed once a call in
     ``finalize_django_types`` from
     ``registry.py::TypeRegistry.models_with_multiple_types`` and shared with the
-    Phase-2.5 ``_audit_model_label_routing`` audit); for each model whose
+    two Phase-2.5 model-label checks); for each model whose
     ``registry.primary_for(...)`` is ``None``, collects the offending registered
     types via ``registry.types_for(model)``. Offenders are sorted by
-    ``model.__name__`` so the error body is deterministic regardless of consumer
-    import order. If the offender list is non-empty, raises ``ConfigurationError``
+    ``model.__name__``, and each model's types are listed in registration order.
+    If the offender list is non-empty, raises ``ConfigurationError``
     with the canonical message, whose fix sentence (``Declare Meta.primary =
     True...``) is the actionable guidance the audit's tests pin
     (spec-018-meta_primary-0_0_6.md #"with the fix sentence").
 
-    Runs once per build at the top of Phase 1 (the pre-resolution placement
-    that makes Phase 1 failure-atomic); the multi-type-model tuple is
-    materialized once in ``finalize_django_types`` and passed to both audits.
+    Runs at the top of Phase 1, at most once a call and never after the first
+    that succeeds (the pre-resolution placement keeps Phase 1 failure-atomic);
+    the multi-type-model tuple is materialized once a call in
+    ``finalize_django_types`` and passed to all three checks.
     """
     offenders: list[tuple[type[models.Model], tuple[type[DjangoType], ...]]] = [
         (model, registry.types_for(model))
@@ -326,13 +327,14 @@ def _audit_model_label_routing(multi_type_models: tuple[type[models.Model], ...]
     Iterates the pre-materialized multi-type-model list shared with the
     Phase-1 audit: single-type models trivially satisfy the invariant, and
     multi-type models already have a primary (Phase 1), so ``primary_for`` is
-    safe. Offenders sorted by ``model.__name__``; sharing the tuple keeps
-    ``models_with_multiple_types()`` invoked once per build across both audits.
+    safe. Offenders sorted by ``model.__name__``, each named with its first
+    emitting type in registration order; sharing the tuple keeps
+    ``models_with_multiple_types()`` invoked only once a call.
 
     Runs in Phase 2.5 AFTER every Relay type's ``effective_globalid_strategy`` is
-    recorded and BEFORE Phase 3, so a raise leaves every type ``finalized = False``
-    and the re-entrancy guard in ``install_globalid_typename_resolver`` keeps a
-    re-run from misclassifying installed types.
+    recorded and BEFORE Phase 3, so a raise sets no type's ``finalized`` flag.
+    A re-run skips each type whose strategy is recorded (the re-entrancy guard
+    in ``install_globalid_typename_resolver``) and audits again.
     """
     offenders: list[tuple[type[models.Model], type[DjangoType], str | None]] = []
     for model in multi_type_models:
@@ -527,7 +529,7 @@ def _register_relation_connection_teardown(
         ):
             setattr(type_cls, relation_name, list_resolver)
 
-    registry.register_type_teardown(type_cls, teardown)
+    registry.register_type_teardown(teardown)
 
 
 def _unfinalized_definitions() -> Iterator[tuple[type[DjangoType], DjangoTypeDefinition]]:
@@ -761,32 +763,33 @@ def finalize_django_types() -> None:
     decorated types are skipped, but their sidecar sets are re-bound, expanded
     and published (the pre-bind reset cleared every binding first). The
     registry is marked finalized only after every type completes decoration;
-    use ``registry.clear()`` when the declaration cannot be repaired in place.
-    A call on a finalized registry is a no-op.
+    use ``registry.clear()`` and fresh classes when the declaration cannot be
+    repaired in place. A call on a finalized registry is a no-op.
     """
     if registry.is_finalized():
         return
 
-    # Materialize the multi-type-model walk ONCE per finalize. Both audits
-    # (Phase-1 ambiguity, Phase-2.5 model-label routing) consume this same
+    # Materialize the multi-type-model walk ONCE per finalize. The Phase-1
+    # ambiguity audit and the two Phase-2.5 model-label checks consume this same
     # tuple, so ``registry.models_with_multiple_types()`` - a one-shot lazy
-    # generator (registry.py) - is invoked exactly once per build rather than
-    # once per audit. This is a pure read; computing it before
+    # generator (registry.py) - is invoked once a call rather than
+    # once per check. This is a pure read; computing it before
     # ``_audit_primary_ambiguity`` does not disturb Phase 1's failure-atomic
     # contract.
     multi_type_models = tuple(registry.models_with_multiple_types())
 
-    # Snapshot the validated ``RELAY_GLOBALID_STRATEGY`` setting ONCE per
-    # finalization, before the Relay loop, so the value is read + validated once
-    # per build rather than once per defaulted type (spec-031 GlobalID setting
-    # snapshot). Computed UNCONDITIONALLY: an explicitly configured invalid value
+    # Read and validate ``RELAY_GLOBALID_STRATEGY`` ONCE a call, before the Relay
+    # loop, rather than once per defaulted type; the first valid value is the
+    # snapshot a retry keeps (spec-031 GlobalID setting snapshot). Computed
+    # UNCONDITIONALLY: an explicitly configured invalid value
     # must raise even with zero Relay types, or with every Relay type overriding
     # via Meta.globalid_strategy / a resolve_typename override - cases where the
-    # resolver would otherwise never read the setting. This is a pure read (may
-    # raise before any class is mutated), so it does not disturb Phase 1's
-    # failure-atomic contract. The cache boundary is the registry lifecycle:
+    # resolver would otherwise never read the setting. It may raise before any
+    # class is mutated, and recording it writes the registry alone, so it does not
+    # disturb Phase 1's failure-atomic contract. The cache boundary is the registry
+    # lifecycle:
     # ``registry.clear()`` resets the snapshot, so ``override_settings`` +
-    # ``registry.clear()`` + rebuild flips the strategy with no process-global.
+    # ``registry.clear()`` + rebuild flips the strategy.
     current_globalid_setting = _validated_globalid_setting()
     if registry._globalid_setting_snapshot is GLOBALID_SETTING_UNSET:
         registry._globalid_setting_snapshot = current_globalid_setting
@@ -824,10 +827,8 @@ def finalize_django_types() -> None:
     # live bug. If a future Strawberry interface introduces such a default,
     # swap the loop ordering and pin the consumer-interface-wins behavior in
     # tests.
-    # File/image columns get their generated parent resolver in the SAME call
-    # (the only place resolvers attach before Phase 3 ``strawberry.type(...)``
-    # freezes the class); they are scalar object wrappers and do not interact
-    # with relay.Node defaults.
+    # File/image columns get their generated parent resolver in the SAME call;
+    # they are scalar object wrappers and do not interact with relay.Node defaults.
     for type_cls, definition in _unfinalized_definitions():
         _attach_generated_resolvers(type_cls, definition)
 
@@ -877,8 +878,8 @@ def finalize_django_types() -> None:
 
     # Runs after the Relay loop has recorded EVERY type's
     # ``effective_globalid_strategy`` (so it reads complete data) and before
-    # Phase 3 flips ``finalized`` - a Phase-2.5 raise here is recoverable via the
-    # install step's re-entrancy guard (spec-031 Decision 8/10).
+    # Phase 3 flips ``finalized`` - after a raise here a rerun visits every type
+    # this call did and audits again (spec-031 Decision 8/10).
     # Reuses the multi-type-model tuple materialized at the top of this finalize.
     _audit_model_label_routing(multi_type_models)
     # Legal-but-silent sibling of the audit above: a non-primary type that also

@@ -274,7 +274,7 @@ A nullable choice field widens to `EnumType | None`, matching the general scalar
 
 ### Test surface
 
-`tests/types/test_converters.py` builds a fresh in-test `ChoiceFixture` Django model for every test through the function-scoped `choice_fixture_model` fixture, with `TextField(choices=[...])` columns (one non-null, one nullable) under the synthetic `app_label` `test_choice_enums`. Declaring the `app_label` on the fixture model's own `Meta` is what registers it; `tests/_app_registry.py::_restore_app_registry` retires the label after each test, and the module's autouse registry isolation clears the type and enum caches. Function scope keeps the shared-enum assertions order-independent: no enum cached against one test's class can satisfy another's. Over the wire, the library app's `Book.circulation_status` choice column is pinned by `examples/fakeshop/test_query/test_library_api.py::test_library_choice_enum_and_nullable_subtitle_are_deliberate_http_contracts`.
+`tests/types/test_converters.py` builds a fresh in-test `ChoiceFixture` Django model for every test through the function-scoped `choice_fixture_model` fixture, with `TextField(choices=[...])` columns (one non-null, one nullable) under the synthetic `app_label` `test_choice_enums`. Declaring the `app_label` on the fixture model's own `Meta` is what registers it; `tests/_app_registry.py::_restore_app_registry` retires the label after each test, and the registry isolation the module opts into clears the type and enum caches. Function scope keeps the shared-enum assertions order-independent: no enum cached against one test's class can satisfy another's. Over the wire, the library app's `Book.circulation_status` choice column is pinned by `examples/fakeshop/test_query/test_library_api.py::test_library_choice_enum_and_nullable_subtitle_are_deliberate_http_contracts`.
 
 Required tests, all in `tests/types/test_converters.py`:
 
@@ -319,7 +319,7 @@ Registration is many-to-one, not one-to-one: several `DjangoType`s may register 
 
 Three registration collisions raise [`ConfigurationError`][glossary-configurationerror]: registering a second, different definition for one `DjangoType` class (so a class keeps its one model); declaring a second primary for a model that already has one; and flipping the `primary` flag on an otherwise idempotent re-register, because primary status is a declaration rather than a mutable property.
 
-The registry uses Python class keys and list membership semantics. Before finalization, re-registering the same definition object is idempotent when the declared primary flag matches its registration.
+The registry's maps are keyed by Python classes: a type's definition by the type, everything else by the model. Before finalization, re-registering the same definition object is idempotent when the declared primary flag matches its registration.
 
 The registry carries no `lazy_ref`. Definition-order independence is delivered by the placeholder annotation named under "Relation field conversion" plus the `finalize_django_types()` pass that reads it back from every unfinalized type — rather than by a lazy forward-reference factory. The candidate resolution approaches, and why deferred resolution won, are in the [rationale file][spec-001-rationale].
 
@@ -429,7 +429,7 @@ the `get_queryset` + optimizer downgrade rule using a hidden related row scenari
 
 The example tests already exercise admin, services, commands, schema, urls, and models through real Django flows. Those stay as-is; this spec adds focused package tests around the core types and the optimizer.
 
-Two placement rules this surface has to honour. First, a package test that declares its own `DjangoType` classes needs an autouse `registry.clear()` fixture. The registry is process-global: it accumulates every declared type for the life of the process, and it refuses a new concrete `DjangoType` once `finalize_django_types()` has run. Without the reset one module's types leak into a later test's schema build, and one test that finalizes breaks every test after it. Second, per AGENTS.md, any behavior reachable through a real GraphQL query against the example project belongs in the live `examples/fakeshop/test_query/` tier rather than in a package test — the optimizer's query counts and the `get_queryset` downgrade are exactly that shape, so the package tier keeps only what a live query cannot reach.
+Two placement rules this surface has to honour. First, a package test that declares its own `DjangoType` classes needs a fixture that runs `registry.clear()` before and after it (`tests/conftest.py::isolate_global_registry`, which a module opts into). The registry is process-global: it accumulates every declared type for the life of the process, and it refuses a new concrete `DjangoType` once `finalize_django_types()` has run. Without the reset one module's types leak into a later test's schema build, and one test that finalizes breaks every test after it. Second, per AGENTS.md, any behavior reachable through a real GraphQL query against the example project belongs in the live `examples/fakeshop/test_query/` tier rather than in a package test — the optimizer's query counts and the `get_queryset` downgrade are exactly that shape, so the package tier keeps only what a live query cannot reach.
 
 ## Suggested implementation slices
 

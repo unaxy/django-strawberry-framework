@@ -10,7 +10,7 @@ Companion to [`spec-018-meta_primary-0_0_6.md`][spec-018]. The spec states the c
 ## Decision 2 — Registry data model
 
 - **Marking the primary inside `_types[model]`** (a flag on the list entries, or a sentinel position) rejected: `_primaries.get(model)` is an O(1) lookup on `registry.get`'s hot path; "no primary declared" is the absence of a key rather than a sentinel value; and the audit reads `_primaries.get(model) is None` against a multi-type model directly, with no scan.
-- **`unregister` alone removes a type from `_definitions` / `_types`**, keeping the "no empty list for a model with zero types" invariant: `register` refuses before it stores anything, so no second removal path exists to drift from it.
+- **No method removes one type.** `register` refuses before it stores anything, so it never has an entry to take back, and `clear()` empties every map at once: no model is left with an empty type list.
 
 ## Decision 3 — `register` signature and collision rules
 
@@ -25,9 +25,9 @@ Companion to [`spec-018-meta_primary-0_0_6.md`][spec-018]. The spec states the c
 
 ## Decision 5 — Ambiguity rules
 
-- **Below the `is_finalized()` guard, above pending-relation resolution.** Above the guard the audit would re-run on every call; a side-effect-free audit against a locked registry raises nothing, so the regression would be silent — `test_audit_runs_once_per_build` pins the placement. Above resolution keeps Phase 1 failure-atomic: an ambiguity raise leaves every collected class intact. Only pure reads (the `multi_type_models` materialization and the `RELAY_GLOBALID_STRATEGY` snapshot) may precede it, because a read cannot mutate a collected class.
-- **The walk is a parameter.** `models_with_multiple_types()` is a one-shot generator and two audits consume the same candidate set, so the caller materializes it once per build.
-- **Offenders sorted by model name** so the error body does not depend on consumer import order.
+- **Below the `is_finalized()` guard, above pending-relation resolution.** Above the guard the audit would re-run on every call; a side-effect-free audit against a locked registry raises nothing, so the regression would be silent — `test_audit_runs_once_per_build` pins the placement. Above resolution keeps Phase 1 failure-atomic: an ambiguity raise leaves every collected class intact. Only work that mutates no class (the `multi_type_models` materialization, and the `RELAY_GLOBALID_STRATEGY` validation and its snapshot on the registry) may precede it.
+- **The walk is a parameter.** `models_with_multiple_types()` is a one-shot generator and three finalizer checks consume the same candidate set, so the caller materializes it once a call.
+- **Offenders sorted by model name**, so consumer import order moves a line only among models that share a name. Within a line the types stand in registration order, which depends on it.
 
 ## Decision 6 — Consumer-site routing semantics
 

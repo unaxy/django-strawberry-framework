@@ -290,8 +290,8 @@ Validation rules:
 
 Composition with [`Meta.optimizer_hints`][glossary-metaoptimizer-hints]: the two keys are independent. `optimizer_hints` continues to apply unchanged. Suppressing the synthesized primary-key annotation on a Relay-shaped type has no effect on the optimizer field map (`FieldMeta` is keyed off Django's field selection, not Strawberry's annotations) — the pk is still selected as the connector column.
 ### Decision 5: lifecycle and idempotency
-- Calling `finalize_django_types()` twice is still a no-op via the existing short-circuit at `django_strawberry_framework/types/finalizer.py::finalize_django_types #"if registry.is_finalized():"`.
-- `registry.clear()` (`django_strawberry_framework/registry.py::TypeRegistry.clear`) drops every registry map, `_definitions` and `_finalized` included. Test isolation continues to require **fresh class objects** after `clear()`, exactly as documented in `docs/GLOSSARY.md #"Declaring a new concrete"`. No new tracking state is added on `DjangoTypeDefinition` for the Relay slice — the source of truth is `cls.__bases__` itself for interface injection and the `relay.Node` MRO check for resolver injection.
+- Calling `finalize_django_types()` again after a call that succeeded is still a no-op via the existing short-circuit at `django_strawberry_framework/types/finalizer.py::finalize_django_types #"if registry.is_finalized():"`.
+- `registry.clear()` (`django_strawberry_framework/registry.py::TypeRegistry.clear`) empties every registry map, `_definitions` included, and resets `_finalized`. Test isolation continues to require **fresh class objects** after `clear()`, exactly as documented in `docs/GLOSSARY.md #"Declaring a new concrete"`. No new tracking state is added on `DjangoTypeDefinition` for the Relay slice — the source of truth is `cls.__mro__` itself for interface injection and the `relay.Node` MRO check for resolver injection.
 - Finalizer step ordering at `django_strawberry_framework/types/finalizer.py::finalize_django_types`:
   - Phase 1 (`django_strawberry_framework/types/finalizer.py::finalize_django_types #"is not PendingRelationAnnotation"`): resolve pending relations.
   - Phase 2 (`django_strawberry_framework/types/finalizer.py::finalize_django_types #"_attach_generated_resolvers"`): `_attach_generated_resolvers` for every non-finalized definition.
@@ -328,7 +328,7 @@ This slice resolves a node lookup's model through the type's own `DjangoTypeDefi
 
 Which of several types per model a GlobalID decodes to is not this slice's contract: [`Meta.primary`][glossary-metaprimary] (`spec-018-meta_primary-0_0_6.md`) selects the primary type `registry.get(model)` returns, and `spec-031-globalid_encoding-0_0_9.md` owns the payload strategies that decide whether a GlobalID names the model (decoding to the primary) or the GraphQL type. The [rationale companion][spec-015-rationale] records why this slice left the question to them.
 
-`registry.clear()` resets the registry only; tests that need a clean lifecycle still create fresh class objects after clearing.
+`registry.clear()` empties the registry, runs the reset each loaded subsystem registered, and undoes the class artifacts that registered a teardown, never the rest of a finalized class; tests that need a clean lifecycle still create fresh class objects after clearing.
 ### Decision 9: async resolver support
 The installed `resolve_*` resolvers must work in both sync and async resolver contexts because Strawberry permits either at every field, and a consumer's `DjangoType.get_queryset` may itself be sync or async. Without explicit async coverage, the Relay borrow ports only half of strawberry-django's resolver shape and forces every async consumer to re-implement the defaults.
 

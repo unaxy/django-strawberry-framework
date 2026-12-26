@@ -20,7 +20,8 @@ Bears on [Single source of truth][spec-016-ssot] and [No class-attribute mirror]
 `FieldMeta` on `DjangoTypeDefinition.field_map` is built once per type, so a new relation flag or a
 change to a Django descriptor attribute is a one-site change. A second store on the class would
 outlive `registry.clear()`, and a cleared registry with a live class attribute is two answers for
-one type with nothing to reconcile them, so the registry is the only lifetime field metadata has.
+one type with nothing to reconcile them. The definition stays on the class too, but the reader sites
+do not take it from there.
 
 - **Every reader site is named by `path::QualifiedName`.** An audit that finds a re-derivation inside
   a cited function can then tell drift from design: a cited reader takes the stored

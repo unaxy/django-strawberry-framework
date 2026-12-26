@@ -115,7 +115,7 @@ from .optimizer.selections import (
     connection_page_requested,
     connection_total_count_requested,
 )
-from .registry import register_subsystem_clear, registry
+from .registry import register_subsystem_clear
 from .resource_policy import check_deadline
 from .types.relay import published_node_type_name
 from .types.resolvers import RelationRead, relation_is_planned
@@ -1386,14 +1386,6 @@ def _connection_type_for(
             definition,
             description=get_object_definition(DjangoConnection, strict=True).description,
         )
-    # Standalone and finalized targets rely on the full cache clear.
-    if not registry.is_finalized() and registry.get_definition(target_type) is not None:
-
-        def evict() -> None:
-            if _connection_type_cache.get(target_type) is connection_type:
-                _ = _connection_type_cache.pop(target_type)
-
-        registry.register_type_teardown(target_type, evict)
     _connection_type_cache[target_type] = connection_type
     return connection_type
 

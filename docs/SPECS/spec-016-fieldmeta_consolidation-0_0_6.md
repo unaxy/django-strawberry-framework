@@ -31,13 +31,13 @@ The reader sites listed below hold that rule. `django_strawberry_framework/types
 
 ### Bounded exceptions to the single-source rule
 
-None exists: every reader above takes its `FieldMeta` from the owning definition's `field_map`, with no fallback that re-derives it.
+None exists: every reader above takes its `FieldMeta` from the one `field_map` its type's definition is built with, with no fallback that re-derives it.
 
 Unregistered-model planning is not an exception: `optimizer/walker.py::_resolve_field_map` stamps the fallback map through `FieldMeta.from_django_field` over every `get_fields()` entry, a multi-column forward `ForeignObject` included (`tests/optimizer/test_walker.py::test_unregistered_field_map_stamps_a_multi_column_forward_foreign_object`), so walker callers read the same shape as the registered path. The nested-connection window partition re-fetches the live descriptor through `model._meta.get_field` in `optimizer/nested_planner.py::plan_connection_relation` because the forward-M2M reverse query name lives only on the descriptor's `remote_field`, which `FieldMeta` does not carry.
 
 ### No class-attribute mirror
 
-`DjangoType.__init_subclass__` writes no class-attribute mirror of the field map or the optimizer hints; the optimizer resolves metadata through `registry.get_definition(...)` at every site listed above. A class-attribute mirror survives `registry.clear()`, so its absence is what makes the registry the only lifetime that field metadata has.
+`DjangoType.__init_subclass__` writes no class-attribute mirror of the field map or the optimizer hints. The sites listed above read the registered definition, except `django_strawberry_framework/types/base.py::_validate_relation_shape_targets`, which reads the field map before the definition is registered. The definition stays on the class after `registry.clear()`, but no site above reads it from there, so a cleared registry answers for no type. A mirror read off the class would go on answering.
 
 ### Out of scope
 
@@ -51,7 +51,7 @@ Calling the shared classifiers `relation_kind(field)` / `is_many_side_relation_k
 
 ## Compatibility
 
-Internal metadata architecture. No `Meta` key and no public export is involved, and there is no consumer-visible behavior: the field map and optimizer hints are read only through `registry.get_definition(...)`.
+Internal metadata architecture. No `Meta` key and no public export is involved, and there is no consumer-visible behavior: the field map and optimizer hints have no store but the type's `DjangoTypeDefinition`.
 
 <!-- LINK DEFINITIONS -->
 

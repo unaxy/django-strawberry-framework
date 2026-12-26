@@ -996,7 +996,7 @@ def test_apply_connection_optimization_short_circuits_when_target_has_no_model()
             model = Category
             fields = ("id", "name")
 
-    registry.unregister(_UnregisteredNode)  # the registry no longer maps it to a model
+    registry.clear()  # the registry no longer maps it to a model
     assert registry.model_for_type(_UnregisteredNode) is None
 
     qs = Category.objects.all()

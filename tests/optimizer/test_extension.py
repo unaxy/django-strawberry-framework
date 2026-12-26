@@ -246,12 +246,8 @@ def _force_unregister_after_finalize(type_cls: type[DjangoType]) -> None:
 
     The schema-audit tests in this module build a Strawberry schema, then
     want to simulate a missing registration so ``check_schema`` reports a
-    gap. The public ``registry.unregister`` honours ``_check_mutable``
-    and raises post-finalize because removing entries from a
-    runtime-active registry would silently disable optimizer planning
-    and produce false missing-target warnings; this helper exists only
-    so the test fixtures can poke that exact state without smuggling
-    the surgery into production code.
+    gap. The registry has no method that drops one type, so this helper
+    edits its private maps.
     """
     definition = registry._definitions.pop(type_cls, None)
     if definition is None:
@@ -4265,8 +4261,8 @@ def test_schema_audit_warns_on_relation_field_exposed_only_on_secondary_type() -
     audited and the missing-target warning is produced. Switching to a
     primary-only iterator would silently drop this warning.
     """
-    # Register CategoryType first so AdminItemType.category can resolve
-    # during __init_subclass__, then clear it before check_schema runs.
+    # Register CategoryType so finalization can resolve AdminItemType.category,
+    # then drop it before check_schema runs.
     CategoryType = _category_type()
 
     class ItemType(DjangoType):
@@ -4297,13 +4293,11 @@ def test_schema_audit_warns_on_relation_field_exposed_only_on_secondary_type() -
 
 
 def test_schema_audit_warning_names_the_source_type_for_multi_type_models() -> None:
-    """The warning text includes ``type_cls.__name__`` for multi-type models.
+    """The one warning for a relation two reachable types expose names the one registered first.
 
-    Per-source-model dedupe collapses warnings to one per ``(model, field_name)``
-    even when two registered types for the same model expose the same relation.
-    The warning string must still identify *which* type's audit produced the
-    entry so a consumer can disambiguate; the source type's name is rendered
-    alongside ``model.field`` so the dedupe artifact never loses provenance.
+    ``check_schema`` keeps one warning per ``(model, field_name)``. ``ItemType``
+    is registered before ``AdminItemType`` and both expose ``category``, so the
+    warning opens with ``ItemType (Item.category)``.
     """
     CategoryType = _category_type()
 
@@ -4339,7 +4333,7 @@ def test_schema_audit_warning_names_the_source_type_for_multi_type_models() -> N
     # The surviving warning must name the source type (the first one iterated)
     # so the consumer can identify which type's audit produced the entry.
     [warning] = item_category_warnings
-    assert "ItemType" in warning or "AdminItemType" in warning
+    assert warning.startswith("ItemType (Item.category)")
 
 
 def test_model_for_type_reverse_lookup_works_for_secondary_type() -> None:

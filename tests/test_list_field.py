@@ -1369,7 +1369,7 @@ def test_djangolistfield_rejects_a_target_the_registry_has_never_seen() -> None:
 
     The error text promises a REGISTERED target, and registration is a fact
     about the registry rather than about a class attribute that survives
-    ``unregister``. Construction is the point at which the consumer can still
+    ``registry.clear()``. Construction is the point at which the consumer can still
     do something about it, so that is where the rejection lands. Package-side
     because a target with no registration reaches no schema and therefore no
     request.
@@ -1380,7 +1380,7 @@ def test_djangolistfield_rejects_a_target_the_registry_has_never_seen() -> None:
             model = Category
             fields = ("id", "name")
 
-    registry.unregister(DroppedTargetType)
+    registry.clear()
     assert registry.get_definition(DroppedTargetType) is None
     with pytest.raises(
         ConfigurationError,

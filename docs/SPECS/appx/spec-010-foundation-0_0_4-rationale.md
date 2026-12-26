@@ -51,8 +51,8 @@ succeeds or leaves the registry untouched" true in both the fresh and the idempo
 `registry.py::TypeRegistry._check_mutable` refuses every mutator once the registry is finalized, with
 `clear()` the single exception. It is not redundant with `__init_subclass__`'s guard, which sees only
 consumers arriving by class creation; any other route into the registry would otherwise corrupt a
-finalized snapshot with no error. `clear()` runs the teardowns that registered types and loaded
-subsystems announce, so each subsystem undoes its own class artifacts rather than the registry
+finalized snapshot with no error. `clear()` runs the teardowns that finalization and loaded
+subsystems register, so each owner undoes its own class artifacts rather than the registry
 guessing.
 
 *Rejected: `clear()` also stripping `__strawberry_definition__` and attached resolvers.* Those
@@ -67,7 +67,7 @@ resolves them per planning entry (`django_strawberry_framework/optimizer/walker.
 which is what lets a nested branch plan against the type it descends into; a class attribute is a
 per-class read and would answer the wrong question at depth.
 
-## `## Where the contract lives` — the sentinel that outlives the definition
+## `## Where the contract lives` — the sentinel that needs no definition
 
 `_is_default_get_queryset` is stamped before the `meta is None` early return, because an abstract base
 that overrides `get_queryset` without declaring `Meta` returns before any definition exists, and it
@@ -142,12 +142,13 @@ override must suppress the generated file resolver.
 
 ## `### Finalization phase` and `## Idempotency and lifecycle contract` — the scope of failure-atomicity
 
-Phase 1 mutates no class object. One registry write precedes it: the per-build
-`RELAY_GLOBALID_STRATEGY` snapshot, read and validated once before the loop that consumes it, so an
-invalid value raises even with zero Relay types and a retry after a partial finalize cannot produce a
-mixed-strategy schema (`django_strawberry_framework/types/finalizer.py::finalize_django_types`). The
-spec states that write rather than an unqualified "nothing has happened yet", because `registry.clear()`
-resets it precisely because it is state.
+A phase 1 failure mutates no class object. One registry write precedes the phase: the per-build
+`RELAY_GLOBALID_STRATEGY` snapshot. Each call that is not a no-op reads and validates the setting before
+the loop that consumes it, so an invalid value raises even with zero Relay types; the first valid value
+is kept, so a retry after a partial finalize cannot produce a mixed-strategy schema
+(`django_strawberry_framework/types/finalizer.py::finalize_django_types`). The
+spec states that write rather than an unqualified "nothing has happened yet": it is registry state,
+and only `registry.clear()` resets it.
 
 ## `## What we take from strawberry-graphql-django` — third-party line citations
 

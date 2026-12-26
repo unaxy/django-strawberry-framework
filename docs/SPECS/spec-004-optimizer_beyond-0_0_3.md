@@ -130,7 +130,7 @@ What this slice buys, and the API shape it rejected, are in the [rationale file]
 
 The walker consults `optimizer_hints` before its default cardinality dispatch. The ordinary fetch hints take precedence where they apply. The nested connection planner selects the fetch backend independently of these prefetch hints, as described in [spec-033 Decision 6][spec-033-hints].
 
-**Walker needs registry lookup.** The walker uses the supplied concrete return type at the entry level and on recursive levels uses the type the parent publishes the relation as (the registered primary, or the secondary an annotation override names). It reads `optimizer_hints` from that definition — `optimizer/walker.py::_resolve_field_map` performs the lookup, `optimizer/walker.py::_walk_selections` reads the hints. When no `DjangoType` is registered for the model (e.g., an unregistered intermediate model), the walker skips the hints check and falls through to default cardinality dispatch. The same lookup serves B7's field map.
+**Walker needs registry lookup.** The walker uses the supplied concrete return type at the entry level and on recursive levels uses the type the parent publishes the relation as (the primary or the lone registered type, or the secondary an annotation override names). It reads `optimizer_hints` from that definition — `optimizer/walker.py::_resolve_field_map` performs the lookup, `optimizer/walker.py::_walk_selections` reads the hints. When no `DjangoType` is registered for the model (e.g., an unregistered intermediate model), the walker skips the hints check and falls through to default cardinality dispatch. The same lookup serves B7's field map.
 
 **Validation.** `Meta.optimizer_hints` is shape-checked while the rest of `Meta` is validated (`types/base.py::_validate_meta`), and its contents by the sibling `types/base.py::_validate_optimizer_hints`, called from the same `__init_subclass__`. A key naming no field on the model is rejected the way an unknown `fields`/`exclude` entry is. A key naming a field the type does not expose as a relation — excluded by `Meta.fields`/`Meta.exclude`, or selected but scalar — is rejected too: the walker only reads hints after entering the relation branch, so such a hint would silently drop the consumer's intent. Hint values must be `OptimizerHint` instances, and the queryset of a hinted `Prefetch` with no `to_attr` must be over the relation's target model or a proxy of it. Every rejection raises [`ConfigurationError`][glossary-configurationerror] when the type is created, so typos and shape errors surface early, and `OptimizerHint` itself rejects contradictory directives at construction (a strategy may ride with the redundant `force_prefetch=True`).
 
@@ -164,7 +164,7 @@ Warnings are deduped by `(model, field name)`. One model can carry several regis
 
 `check_schema` accepts a built Strawberry schema. It audits exposed relations among reachable registered types and reports missing target registrations once per source model and field, naming the source type, model and field. The caller decides how to use the warnings.
 
-**`registry.iter_types()` public method.** B6 and B7's walker do not reach into `registry._types` directly: `registry.iter_types() -> Iterator[tuple[type[Model], type]]` yields `(model, type_cls)` pairs, once per registered type, so a model with several registered types appears once per type and a per-model action dedupes by model. This keeps the registry's internal dict shape private and gives a clean extension point for future filtering (e.g., schema-scoped registries).
+**`registry.iter_definitions()` public method.** The audit does not reach into the registry's maps directly: `registry.iter_definitions() -> Iterator[tuple[type, DjangoTypeDefinition]]` yields each registered type with its definition, once per type, so a model with several registered types appears once per type and a per-model action dedupes by `definition.model`. This keeps the registry's internal dict shape private and gives a clean extension point for future filtering (e.g., schema-scoped registries).
 
 What this slice buys is in the [rationale file][spec-004-rationale].
 
@@ -230,7 +230,7 @@ graphql-core AST node types: `graphql/language/ast.py` — `FieldNode`, `InlineF
 
 ## Implementation checklist
 
-- [x] `registry.iter_types()` public method (prerequisite for B6/B7)
+- [x] `registry.iter_definitions()` public method (prerequisite for B6)
 - [x] B1 cache-lifetime spike
 - [x] `OptimizerHint` class skeleton in `optimizer/` (prerequisite for B4)
 - [x] B5 — Plan introspection via context

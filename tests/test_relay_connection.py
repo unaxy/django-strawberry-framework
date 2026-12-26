@@ -436,7 +436,7 @@ def test_relation_connection_teardown_restores_owned_annotations_in_place() -> N
         list_resolver=object(),
     )
 
-    registry.unregister(CategoryType)
+    registry.clear()
 
     assert CategoryType.__annotations__ is annotations
     assert CategoryType.__annotations__ == {"items": list[Item]}
@@ -475,7 +475,7 @@ def test_relation_connection_teardown_inverts_a_replaced_annotations_dict() -> N
         list_resolver=object(),
     )
 
-    registry.unregister(CategoryType)
+    registry.clear()
 
     # Raw ``__dict__`` on purpose: this asserts IDENTITY of the stored dict, and
     # ``inspect.get_annotations`` returns a copy.
@@ -512,7 +512,7 @@ def test_relation_connection_teardown_keeps_a_present_relation_annotation() -> N
         list_resolver=object(),
     )
 
-    registry.unregister(CategoryType)
+    registry.clear()
 
     assert replaced == {"items": consumer_items}
 
@@ -547,10 +547,10 @@ def test_relation_connection_teardown_refuses_a_non_dict_annotations_entry() -> 
     )
 
     with pytest.raises(TypeError, match="expected the type the source guarantees, got str"):
-        registry.unregister(category_type)
+        registry.clear()
 
     category_type.__annotations__ = {}
-    registry.unregister(category_type)
+    registry.clear()
     assert registry.get(Category) is None
 
 

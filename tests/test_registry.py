@@ -1,10 +1,10 @@
 """TypeRegistry and finalization tests for lookups, primaries, lifecycle callbacks, retries, and reset.
 
 Package-side TypeRegistry / finalize lifecycle. A live ``/graphql/`` request
-cannot observe map identity, ``clear`` / ``unregister`` teardown order, pending
-sentinels, phase-1 / phase-3 atomicity, or a ``ConfigurationError`` raised
-before any schema exists. Rungs 1-3 would only wrap those internals in a
-GraphQL type, which is not a consumer contract.
+cannot observe map identity, ``clear`` teardown order, pending sentinels,
+what a phase-1 or phase-3 failure leaves, or a ``ConfigurationError`` raised before any
+schema exists. Rungs 1-3 would only wrap those internals in a GraphQL type,
+which is not a consumer contract.
 
 Wire-reachable consequences live elsewhere:
 
@@ -13,10 +13,10 @@ Wire-reachable consequences live elsewhere:
 - Relay ``node(id:)`` / ``nodes(ids:)`` refetch:
   ``examples/fakeshop/test_query/test_library_api.py``
   (``test_node_refetch_genre``, ``test_nodes_batch_mixed_types_order_and_null``,
-  ``test_node_malformed_id_live``). Successful type-name decode and
-  ``GLOBALID_INVALID`` collapse to one envelope; the registry method's
-  definition-object identity, Relay-only scan, ``Meta.name`` key, miss, and
-  ambiguity stay here;
+  ``test_node_malformed_id_live``). None of those ids reaches
+  ``definition_for_graphql_name``, which a request asks only for a type name
+  its schema publishes nothing under; its definition-object identity,
+  Relay-only scan, ``Meta.name`` key, miss, and ambiguity stay here;
 - ``Meta.name`` on a published type (SDL, not the registry lookup):
   ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
 
@@ -59,9 +59,9 @@ if TYPE_CHECKING:
 
 
 def _as_definition(stand_in: object) -> "DjangoTypeDefinition":
-    """Hand a sentinel definition to a registry method that takes a ``DjangoTypeDefinition``."""
-    # basedpyright: an ``object()`` sentinel the registry stores and returns by identity, never
-    # reading a slot; the registry definition mutators type the parameter as DjangoTypeDefinition
+    """Hand a stand-in definition to ``register``, which takes a ``DjangoTypeDefinition``."""
+    # basedpyright: a namespace holding ``origin`` and ``model``, the two attributes ``register``
+    # and the lookups read; ``register`` types the parameter as DjangoTypeDefinition
     return stand_in  # pyright: ignore[reportReturnType]
 
 
@@ -120,20 +120,19 @@ def category_type() -> type[DjangoType]:
     return _stub_type("CategoryType")
 
 
-# spec-031 - ``definition_for_graphql_name`` (the GlobalID type-name
-# decode entry point: a unique ``graphql_type_name`` lookup over Relay-Node
-# definitions only, raising ``ConfigurationError`` on miss / ambiguity).
+# ---------------------------------------------------------------------------
+# ``definition_for_graphql_name`` (spec-031 Decision 8): a unique
+# ``graphql_type_name`` lookup over Relay-Node definitions only, raising
+# ``ConfigurationError`` on miss / ambiguity.
 # ---------------------------------------------------------------------------
 
 
 def test_definition_for_graphql_name_returns_match() -> None:
     """A registered Relay-Node type's ``graphql_type_name`` resolves to its definition.
 
-    Registry lifecycle: definition-object identity or ``ConfigurationError``, which the wire
-    collapses to ``GLOBALID_INVALID``. No live request can show the registry object. Live sibling:
-    ``examples/fakeshop/test_query/test_library_api.py::test_node_refetch_genre`` (acceptance) and
-    ``examples/fakeshop/test_query/test_library_api.py::test_node_malformed_id_live`` (coded
-    refusal).
+    Registry lifecycle: definition-object identity, which no live request can show. Live sibling, an
+    id decoded through this lookup because its schema does not publish the type:
+    ``examples/fakeshop/test_query/test_globalid_naming_api.py::test_typed_mismatch_names_an_unpublished_type_by_its_own_spelling``
     """
 
     class ItemNode(DjangoType):
@@ -175,8 +174,8 @@ def test_definition_for_graphql_name_ignores_non_relay_definitions() -> None:
     """A non-Relay-Node DjangoType with a matching name is ignored (Relay-only scan).
 
     Registry lifecycle: Relay-only scan. A non-Node type is invisible to this lookup even when the
-    GraphQL name matches. Live ``BranchType`` is non-Relay and never enters ``node(id:)`` decode;
-    ``GLOBALID_INVALID`` would not distinguish this miss from an unknown name.
+    GraphQL name matches. Live, an id naming the non-Relay ``BranchType`` is refused in the words an
+    unknown name gets, so ``GLOBALID_INVALID`` would not distinguish the two.
     """
 
     class ItemPlain(DjangoType):
@@ -195,11 +194,8 @@ def test_definition_for_graphql_name_ignores_non_relay_definitions() -> None:
 def test_definition_for_graphql_name_unknown_raises() -> None:
     """An unregistered GraphQL type name raises ``ConfigurationError`` naming it.
 
-    Registry lifecycle: definition-object identity or ``ConfigurationError``, which the wire
-    collapses to ``GLOBALID_INVALID``. No live request can show the registry object. Live sibling:
-    ``examples/fakeshop/test_query/test_library_api.py::test_node_refetch_genre`` (acceptance) and
-    ``examples/fakeshop/test_query/test_library_api.py::test_node_malformed_id_live`` (coded
-    refusal).
+    Registry lifecycle: over the wire this miss is ``GLOBALID_INVALID``, the code a malformed
+    ``node(id:)`` id gets too.
     """
 
     class ItemNode(DjangoType):
@@ -299,8 +295,8 @@ def test_register_enum_caches_by_model_field(fresh_registry: TypeRegistry) -> No
 def test_register_enum_same_class_is_idempotent(fresh_registry: TypeRegistry) -> None:
     """Re-registering the *same* enum class for the same key is a no-op.
 
-    Pins the convert_choices_to_enum cache pattern: the call site reads ``get_enum`` first, so a
-    redundant ``register_enum`` with the same class must not raise.
+    A contract of direct registry calls: ``convert_choices_to_enum`` reads ``get_enum`` first and
+    never registers one enum twice.
 
     Registry lifecycle: enum cache keyed on ``(model, field_name)``. Converter acceptance is live
     via choice fields; this cache contract has no wire shape. No live sibling.
@@ -341,10 +337,10 @@ def test_clear_drops_all_state(
     fresh_registry: TypeRegistry,
     category_type: type[DjangoType],
 ) -> None:
-    """``clear()`` empties type, model, enum, and definition stores in one call.
+    """``clear()`` empties the type, enum, and definition stores in one call.
 
-    Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
-    LIFO order, retry, or ImportError guards. No live sibling.
+    Registry lifecycle: ``clear`` and its teardown callbacks. A live request cannot show LIFO order,
+    retry, or a blocked import. No live sibling.
     """
 
     class Status(Enum):
@@ -367,8 +363,8 @@ def test_clear_drops_all_state(
 def test_clear_runs_owner_registered_subsystem_callback(fresh_registry: TypeRegistry) -> None:
     """Subsystem teardown is resolved at registration, not by a drifting string lookup.
 
-    Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
-    LIFO order, retry, or ImportError guards. No live sibling.
+    Registry lifecycle: ``clear`` and its teardown callbacks. A live request cannot show LIFO order,
+    retry, or a blocked import. No live sibling.
     """
     callbacks = dict(_subsystem_clears)
     _subsystem_clears.clear()
@@ -386,96 +382,81 @@ def test_clear_runs_owner_registered_subsystem_callback(fresh_registry: TypeRegi
         _subsystem_clears.update(callbacks)
 
 
-@pytest.mark.parametrize("action", ["clear", "unregister"])
 def test_type_teardowns_run_in_reverse_order_once_before_registration_drops(
     fresh_registry: TypeRegistry,
-    action: str,
     category_type: type[DjangoType],
+    item_type: type[DjangoType],
 ) -> None:
-    """Type teardown sees its registration, runs LIFO, and is discarded exactly once.
+    """Type teardowns see every registration, run LIFO across types, and run exactly once.
 
-    Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
-    LIFO order, retry, or ImportError guards. No live sibling.
+    Registry lifecycle: ``clear`` and its teardown callbacks. A live request cannot show LIFO order,
+    retry, or a blocked import. No live sibling.
     """
     calls: list[str] = []
     _register(fresh_registry, Category, category_type)
+    _register(fresh_registry, Item, item_type)
 
     def record(label: str) -> Callable[[], None]:
         def teardown() -> None:
             assert fresh_registry.model_for_type(category_type) is Category
+            assert fresh_registry.model_for_type(item_type) is Item
             calls.append(label)
 
         return teardown
 
-    fresh_registry.register_type_teardown(category_type, record("first"))
-    fresh_registry.register_type_teardown(category_type, record("second"))
+    fresh_registry.register_type_teardown(record("category first"))
+    fresh_registry.register_type_teardown(record("category second"))
+    fresh_registry.register_type_teardown(record("item"))
 
-    if action == "unregister":
-        fresh_registry.unregister(category_type)
-    else:
-        fresh_registry.clear()
-    assert calls == ["second", "first"]
+    fresh_registry.clear()
+    assert calls == ["item", "category second", "category first"]
     assert fresh_registry.model_for_type(category_type) is None
 
     fresh_registry.clear()
-    assert calls == ["second", "first"]
+    assert calls == ["item", "category second", "category first"]
 
 
-@pytest.mark.parametrize("action", ["clear", "unregister"])
 def test_failed_type_teardown_remains_registered_for_retry(
     fresh_registry: TypeRegistry,
-    action: str,
     category_type: type[DjangoType],
 ) -> None:
-    """A teardown failure preserves the callback and the type registration.
+    """A failing teardown stops ``clear()`` with every type registered; the next call resumes there.
 
-    Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
-    LIFO order, retry, or ImportError guards. No live sibling.
+    Registry lifecycle: ``clear`` and its teardown callbacks. A live request cannot show LIFO order,
+    retry, or a blocked import. No live sibling.
     """
-    attempts = 0
+    calls: list[str] = []
     _register(fresh_registry, Category, category_type)
 
-    def teardown() -> None:
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
+    def failing_once() -> None:
+        calls.append("failing")
+        if calls.count("failing") == 1:
             raise RuntimeError("retry teardown")
 
-    def invoke() -> None:
-        if action == "clear":
-            fresh_registry.clear()
-        else:
-            fresh_registry.unregister(category_type)
-
-    fresh_registry.register_type_teardown(category_type, teardown)
+    fresh_registry.register_type_teardown(lambda: calls.append("earlier"))
+    fresh_registry.register_type_teardown(failing_once)
+    fresh_registry.register_type_teardown(lambda: calls.append("later"))
 
     with pytest.raises(RuntimeError, match="retry teardown"):
-        invoke()
+        fresh_registry.clear()
 
+    assert calls == ["later", "failing"]
     assert fresh_registry.model_for_type(category_type) is Category
-    invoke()
-    assert attempts == 2
+    fresh_registry.clear()
+    assert calls == [
+        "later",
+        "failing",
+        "failing",
+        "earlier",
+    ]
     assert fresh_registry.model_for_type(category_type) is None
-
-
-def test_register_type_teardown_rejects_invalid_registration(
-    fresh_registry: TypeRegistry,
-    category_type: type[DjangoType],
-) -> None:
-    """A teardown must belong to an already-registered type.
-
-    Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
-    LIFO order, retry, or ImportError guards. No live sibling.
-    """
-    with pytest.raises(ConfigurationError, match="unregistered type CategoryType"):
-        fresh_registry.register_type_teardown(category_type, lambda: None)
 
 
 def test_before_bind_iteration_excludes_full_clear_only_callbacks() -> None:
     """The finalizer cannot erase declaration registries before binding them.
 
-    Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
-    LIFO order, retry, or ImportError guards. No live sibling.
+    Registry lifecycle: ``clear`` and its teardown callbacks. A live request cannot show LIFO order,
+    retry, or a blocked import. No live sibling.
     """
     callbacks = dict(_subsystem_clears)
     _subsystem_clears.clear()
@@ -498,31 +479,6 @@ def test_before_bind_iteration_excludes_full_clear_only_callbacks() -> None:
     finally:
         _subsystem_clears.clear()
         _subsystem_clears.update(callbacks)
-
-
-def test_iter_types_yields_registered_pairs(
-    fresh_registry: TypeRegistry,
-    category_type: type[DjangoType],
-    item_type: type[DjangoType],
-) -> None:
-    """``iter_types()`` yields ``(model, type_cls)`` for each registration.
-
-    Registry lifecycle: isolated ``TypeRegistry`` maps. A live request cannot show map identity. No
-    live sibling.
-    """
-    _register(fresh_registry, Category, category_type)
-    _register(fresh_registry, Item, item_type)
-    result = dict(fresh_registry.iter_types())
-    assert result == {Category: category_type, Item: item_type}
-
-
-def test_iter_types_empty_on_fresh_registry(fresh_registry: TypeRegistry) -> None:
-    """``iter_types()`` yields nothing when no types are registered.
-
-    Registry lifecycle: isolated ``TypeRegistry`` maps. A live request cannot show map identity. No
-    live sibling.
-    """
-    assert list(fresh_registry.iter_types()) == []
 
 
 def test_register_rejects_different_definition_for_same_type(
@@ -558,10 +514,6 @@ def test_global_registry_is_a_type_registry_instance() -> None:
     live sibling.
     """
     assert isinstance(registry, TypeRegistry)
-    # Sanity: still bound to the Django models module (smoke check that
-    # the type signature didn't drift to a different shape).
-    assert isinstance(Category, type)
-    assert issubclass(Category, models.Model)
 
 
 _P = ParamSpec("_P")
@@ -851,10 +803,12 @@ def test_unresolved_relations_of_one_type_are_reported_in_model_field_order() ->
     assert CategoryType.__annotations__["items"] is PendingRelationAnnotation
 
 
-def test_phase_3_failure_leaves_registry_unfinalized_and_requires_fresh_classes(
+def test_phase_3_failure_leaves_registry_unfinalized_and_fresh_classes_recover(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A Strawberry-side failure is recovered by clear() plus fresh class recreation.
+    """A Strawberry-side failure is recoverable by clear() plus fresh class recreation.
+
+    The other recovery, repairing the cause and finalizing the same classes again, is not run here.
 
     Registry lifecycle: finalize-time class mutation, pending sentinels, and phase failure atomicity.
     A live request never sees a half-finalized registry. Live sibling for a successful compose:
@@ -921,13 +875,11 @@ def test_mutators_reject_calls_after_mark_finalized(
     with pytest.raises(ConfigurationError, match="finalized"):
         fresh_registry.register_enum(Category, "status", Status)
     with pytest.raises(ConfigurationError, match="finalized"):
-        fresh_registry.register_type_teardown(category_type, lambda: None)
-    with pytest.raises(ConfigurationError, match="finalized"):
-        fresh_registry.unregister(category_type)
+        fresh_registry.register_type_teardown(lambda: None)
 
 
 def test_clear_does_not_remove_mutation_from_already_finalized_classes() -> None:
-    """clear() resets the registry, not already-mutated class objects.
+    """clear() leaves an already finalized class its Strawberry and Django definitions.
 
     Registry lifecycle: finalize-time class mutation, pending sentinels, and phase failure atomicity.
     A live request never sees a half-finalized registry. Live sibling for a successful compose:
@@ -945,7 +897,7 @@ def test_clear_does_not_remove_mutation_from_already_finalized_classes() -> None
 
 
 # ---------------------------------------------------------------------------
-# Multi-type storage + primary tracking (spec-018-meta_primary-0_0_6.md).
+# Multi-type storage + primary tracking (spec-018 Decision 3).
 # Tests below exercise the contract through ``register`` directly with
 # plain test classes and stand-in definitions (no ``DjangoType`` subclasses).
 # ---------------------------------------------------------------------------
@@ -1193,10 +1145,10 @@ def test_types_for_preserves_registration_order(fresh_registry: TypeRegistry) ->
     assert fresh_registry.types_for(Item) == (A, B, C)
 
 
-def test_iter_types_yields_each_type_once_when_multiple_registered_for_same_model(
+def test_iter_definitions_yields_each_type_once_when_multiple_registered_for_same_model(
     fresh_registry: TypeRegistry,
 ) -> None:
-    """``iter_types`` yields one pair per registered type; multi-type models appear repeatedly.
+    """``iter_definitions`` yields one pair per registered type, a model's secondary types too.
 
     Registry lifecycle: primary / multi-type maps. A live request cannot show ``types_for`` order
     or atomicity. Live sibling for shipped multi-type with a primary:
@@ -1206,17 +1158,17 @@ def test_iter_types_yields_each_type_once_when_multiple_registered_for_same_mode
     A = _stub_type("A")
     B = _stub_type("B")
 
-    _register(fresh_registry, Item, A, primary=True)
-    _register(fresh_registry, Item, B)
-    pairs = list(fresh_registry.iter_types())
-    assert pairs == [(Item, A), (Item, B)]
+    definition_a = _register(fresh_registry, Item, A, primary=True)
+    definition_b = _register(fresh_registry, Item, B)
+    pairs = list(fresh_registry.iter_definitions())
+    assert pairs == [(A, definition_a), (B, definition_b)]
 
 
 def test_clear_resets_primaries(fresh_registry: TypeRegistry, item_type: type[DjangoType]) -> None:
     """``clear()`` wipes ``_primaries`` alongside the other registry maps.
 
-    Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
-    LIFO order, retry, or ImportError guards. No live sibling.
+    Registry lifecycle: ``clear`` and its teardown callbacks. A live request cannot show LIFO order,
+    retry, or a blocked import. No live sibling.
     """
     _register(fresh_registry, Item, item_type, primary=True)
     fresh_registry.clear()
@@ -1252,7 +1204,7 @@ def test_models_with_multiple_types_yields_only_models_with_two_or_more(
 
 
 # ---------------------------------------------------------------------------
-# Finalize-time ambiguity audit (spec-018-meta_primary-0_0_6.md).
+# Finalize-time ambiguity audit (spec-018 Decision 5).
 # Tests below cover ``_audit_primary_ambiguity()`` running inside
 # ``finalize_django_types()``. The audit-success and audit-vs-unresolved
 # tests live in ``tests/types/test_definition_order.py``; this file hosts
@@ -1325,11 +1277,11 @@ def test_finalize_ambiguity_error_message_contains_actionable_fix() -> None:
 
 
 def test_audit_runs_once_per_build(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The ambiguity audit runs exactly once per finalize-cycle build.
+    """After a finalize that succeeds, a second call does not run the ambiguity audit again.
 
-    Pins that ``_audit_primary_ambiguity`` sits *below* the ``registry.is_finalized()``
-    short-circuit in ``finalize_django_types``; a second ``finalize_django_types()`` call must
-    short-circuit without re-auditing.
+    Counts the walk the audit reads, ``models_with_multiple_types``. Pins that the walk and
+    ``_audit_primary_ambiguity`` sit *below* the ``registry.is_finalized()`` short-circuit in
+    ``finalize_django_types``.
 
     Registry lifecycle: ``_audit_primary_ambiguity`` inside ``finalize_django_types``. A live
     schema with two types and no primary never builds. No live sibling for the raise; composition
@@ -1355,220 +1307,30 @@ def test_audit_runs_once_per_build(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 # ---------------------------------------------------------------------------
-# The ``unregister`` public helper. Tests below exercise removal of one
-# type's traces (types list, model index, primary slot, definition map,
-# its relations' part in finalization, connection-cache entry), sibling preservation,
-# the primary-loss-then-audit contract, the unknown-type no-op, and the
-# post-finalize refusal. The extension module's ``check_schema`` fixtures
-# keep their own private-map surgery (``_force_unregister_after_finalize``)
-# for the post-finalize simulation ``unregister`` deliberately refuses.
+# What ``registry.clear()`` does beyond the type maps: it empties the
+# generated-connection cache, and a blocked import cannot stop it.
 # ---------------------------------------------------------------------------
 
 
-def test_unregister_removes_from_types_primaries_definitions(
-    fresh_registry: TypeRegistry,
-    item_type: type[DjangoType],
-) -> None:
-    """``unregister`` drops the type from every registry map.
-
-    Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
-    LIFO order, retry, or ImportError guards. No live sibling.
-    """
-    _register(fresh_registry, Item, item_type, primary=True)
-
-    fresh_registry.unregister(item_type)
-
-    assert fresh_registry.types_for(Item) == ()
-    assert fresh_registry.model_for_type(item_type) is None
-    assert fresh_registry.primary_for(Item) is None
-    assert fresh_registry.get_definition(item_type) is None
-
-
-def test_unregister_evicts_connection_type_cache_entry() -> None:
-    """Unregistering one type releases its generated connection and preserves its sibling's.
-
-    Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
-    LIFO order, retry, or ImportError guards. No live sibling.
-    """
-    removed = _make_node_type("RemovedNode", total_count=None)
-    sibling = _make_node_type("SiblingNode", total_count=None)
-    removed_definition = removed.__django_strawberry_definition__
-    sibling_definition = sibling.__django_strawberry_definition__
-    removed_connection = _connection_type_for(removed, removed_definition)
-    sibling_connection = _connection_type_for(sibling, sibling_definition)
-
-    registry.unregister(removed)
-    registry.register(removed_definition)
-
-    assert _connection_type_for(removed, removed_definition) is not removed_connection
-    assert _connection_type_for(sibling, sibling_definition) is sibling_connection
-
-
 @pytest.mark.parametrize("finalized", [False, True], ids=["unregistered", "finalized"])
-def test_registry_clear_evicts_connection_without_per_type_teardown(*, finalized: bool) -> None:
-    """Connections built outside a mutable registration still reuse and clear their cache.
+def test_registry_clear_evicts_a_generated_connection(*, finalized: bool) -> None:
+    """A connection is built once until ``clear()``, in a finalized registry and for a dropped type.
 
-    Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
-    LIFO order, retry, or ImportError guards. No live sibling.
+    Registry lifecycle: ``clear`` and its teardown callbacks. A live request cannot show LIFO order,
+    retry, or a blocked import. No live sibling.
     """
     node_type = _make_node_type("FullClearNode", total_count=None)
     definition = node_type.__django_strawberry_definition__
     if finalized:
         registry.mark_finalized()
     else:
-        registry.unregister(node_type)
+        registry.clear()
 
     connection = _connection_type_for(node_type, definition)
     assert _connection_type_for(node_type, definition) is connection
 
     registry.clear()
     assert _connection_type_for(node_type, definition) is not connection
-
-
-def test_unregister_drops_the_types_pending_relations_from_finalization() -> None:
-    """An unregistered type's pending relations no longer take part in finalization.
-
-    ``ItemType.category`` targets ``Category``, which no type covers; once ``ItemType`` is
-    unregistered, finalization raises no unresolved-target error for it, while
-    ``CategoryType.properties`` still resolves.
-
-    Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
-    LIFO order, retry, or ImportError guards. No live sibling.
-    """
-
-    class ItemType(DjangoType):
-        class Meta:
-            model = Item
-            fields = ("id", "name", "category")
-
-    registry.unregister(ItemType)
-
-    class PropertyType(DjangoType):
-        class Meta:
-            model = Property
-            fields = ("id", "name", "category")
-
-    class CategoryType(DjangoType):
-        class Meta:
-            model = Category
-            fields = ("id", "name", "properties")
-
-    finalize_django_types()
-
-    assert ItemType.__annotations__["category"] is PendingRelationAnnotation
-    assert CategoryType.__annotations__["properties"] == list[PropertyType]
-
-
-def test_unregister_keeps_siblings_intact_in_multi_type_case(fresh_registry: TypeRegistry) -> None:
-    """``unregister`` of one type for a model leaves siblings registered.
-
-    When the unregistered type was the primary, the model loses its primary slot - the caller is
-    responsible for re-declaring a primary via a fresh registration cycle. Siblings stay in
-    ``types_for`` in their original registration order.
-
-    Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
-    LIFO order, retry, or ImportError guards. No live sibling.
-    """
-    ItemTypeA = _stub_type("ItemTypeA")
-    ItemTypeB = _stub_type("ItemTypeB")
-    ItemTypeC = _stub_type("ItemTypeC")
-
-    _register(fresh_registry, Item, ItemTypeA, primary=True)
-    _register(fresh_registry, Item, ItemTypeB)
-    _register(fresh_registry, Item, ItemTypeC)
-
-    fresh_registry.unregister(ItemTypeA)
-
-    assert fresh_registry.types_for(Item) == (ItemTypeB, ItemTypeC)
-    assert fresh_registry.primary_for(Item) is None
-    assert fresh_registry.model_for_type(ItemTypeB) is Item
-    assert fresh_registry.model_for_type(ItemTypeC) is Item
-
-
-def test_unregister_of_primary_leaves_state_that_audit_rejects() -> None:
-    """``unregister(primary_for_multi)`` leaves a state the finalize audit refuses.
-
-    Pins the contract narrated by ``unregister``'s docstring
-    (``django_strawberry_framework/registry.py::TypeRegistry.unregister #"even if siblings remain"``):
-    when ``type_cls`` is the primary for its model, the model loses its
-    primary even if siblings remain - the caller must re-declare a primary via a fresh registration
-    cycle. Concretely: register three types against the same model with the first as primary,
-    unregister the primary, then call ``finalize_django_types()`` and confirm it raises the
-    canonical ambiguity error. Prevents a later change from "helpfully" auto-promoting the next
-    sibling to primary on unregister, which would silently change the relation-resolution target.
-
-    Registry lifecycle: ``_audit_primary_ambiguity`` inside ``finalize_django_types``. A live
-    schema with two types and no primary never builds. No live sibling for the raise; composition
-    success is ``examples/fakeshop/test_query/test_schema_composition_api.py``.
-    """
-
-    class ItemTypeA(DjangoType):
-        class Meta:
-            model = Item
-            fields = ("id", "name")
-            primary = True
-
-    class ItemTypeB(DjangoType):
-        class Meta:
-            model = Item
-            fields = ("id", "name")
-
-    class ItemTypeC(DjangoType):
-        class Meta:
-            model = Item
-            fields = ("id", "name")
-
-    assert registry.primary_for(Item) is ItemTypeA
-    assert registry.types_for(Item) == (ItemTypeA, ItemTypeB, ItemTypeC)
-
-    registry.unregister(ItemTypeA)
-
-    assert registry.primary_for(Item) is None
-    assert registry.types_for(Item) == (ItemTypeB, ItemTypeC)
-
-    with pytest.raises(ConfigurationError) as exc_info:
-        finalize_django_types()
-
-    msg = str(exc_info.value)
-    assert "Models with multiple registered DjangoType subclasses and no primary" in msg
-    assert "Item" in msg
-    assert "ItemTypeB" in msg
-    assert "ItemTypeC" in msg
-    assert (
-        "Declare Meta.primary = True on exactly one of the registered DjangoType subclasses."
-        in msg
-    )
-
-
-def test_unregister_is_noop_on_unknown_type(fresh_registry: TypeRegistry) -> None:
-    """``unregister`` returns silently when ``type_cls`` was never registered.
-
-    Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
-    LIFO order, retry, or ImportError guards. No live sibling.
-    """
-    NotRegistered = _stub_type("NotRegistered")
-
-    fresh_registry.unregister(NotRegistered)  # no raise
-
-    assert fresh_registry.types_for(Item) == ()
-
-
-def test_unregister_raises_after_finalize() -> None:
-    """``unregister`` honours ``_check_mutable``: post-finalize calls raise.
-
-    The finalized registry is the runtime lookup source for optimizer planning, the schema audit,
-    and relation-target resolution. Removing entries after ``finalize_django_types()`` would
-    silently disable planning for types still present in the built Strawberry schema, so the public
-    mutator refuses to corrupt the snapshot.
-
-    Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
-    LIFO order, retry, or ImportError guards. No live sibling.
-    """
-    CategoryType = _category_type()
-
-    finalize_django_types()
-    with pytest.raises(ConfigurationError, match="finalized"):
-        registry.unregister(CategoryType)
 
 
 @pytest.mark.parametrize(
@@ -1588,25 +1350,20 @@ def test_clear_tolerates_unimportable_submodules(
 ) -> None:
     """``clear()`` itself imports nothing, so a broken ``sys.modules`` cannot break it.
 
-    Every subsystem binds its own teardown callback at ITS import time via
-    ``register_subsystem_clear``, and ``clear()`` replays the already-resolved callables. That
-    replay is the only place a poisoned ``sys.modules`` can be reached at all, and it imports
-    neither poisoned name directly; the two submodule lookups it does make are best-effort
+    A subsystem with state to reset binds its own callback at ITS import time via
+    ``register_subsystem_clear``, and ``clear()`` replays the already-resolved callables. A set
+    family that is loaded looks up its own ``factories`` and ``sets`` modules there, best-effort
     (``utils/imports.py::import_attr_if_importable``). So neither the poisoned package nor the
     poisoned ``inputs`` module can make ``clear()`` raise: the registry's own state is dropped
     either way.
 
-    Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
-    LIFO order, retry, or ImportError guards. No live sibling.
+    Registry lifecycle: ``clear`` and its teardown callbacks. A live request cannot show LIFO order,
+    retry, or a blocked import. No live sibling.
     """
     package_name = f"django_strawberry_framework.{package}"
     inputs_name = f"{package_name}.inputs"
 
-    # ``None`` in ``sys.modules`` is the shape that makes an import of
-    # either module raise ImportError. ``clear()`` itself runs no import,
-    # and the replayed callbacks look up neither poisoned name directly.
-    # The two submodule lookups they do make are best-effort, so nothing
-    # on the teardown path can raise OUT of ``clear()``.
+    # ``None`` in ``sys.modules`` makes an import of either module raise ImportError.
     with blocked_modules(inputs_name, package_name):
         _register(fresh_registry, Category, category_type)
         # Must not raise even though neither submodule can be imported.

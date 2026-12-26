@@ -62,7 +62,6 @@ from django_strawberry_framework.extensions.operation_state import (
     operation_is_nested,
 )
 from django_strawberry_framework.registry import register_subsystem_clear, registry
-from django_strawberry_framework.types.definition import DjangoTypeDefinition
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
     is_awaitable,
@@ -157,6 +156,7 @@ if TYPE_CHECKING:
     from strawberry.types.nodes import Selection
 
     from django_strawberry_framework.types.base import DjangoType
+    from django_strawberry_framework.types.definition import DjangoTypeDefinition
     from django_strawberry_framework.utils.typing import EitherInfo
 
     from ._context import FrozenVariableValue, PlanCacheKey
@@ -1373,10 +1373,10 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         # A secondary registered type can expose a relation its primary hides.
         # Audit every reachable type and deduplicate by source model and field.
         warnings: dict[tuple[type[models.Model], str], str] = {}
-        for model, type_cls in registry.iter_types():
+        for type_cls, definition in registry.iter_definitions():
             if type_cls not in reachable:
                 continue
-            definition = require_instance(registry.get_definition(type_cls), DjangoTypeDefinition)
+            model = definition.model
             field_map = definition.field_map
             hints = definition.optimizer_hints or {}
             for field_name, meta in field_map.items():
