@@ -1201,6 +1201,10 @@ staff, and Slice 4 activates `search_fields = ("name", "description")` on
 the same type, so a gate-blind search would let an anonymous caller probe
 category names.
 
+A `FieldSet` override is not such a gate: search can still match the
+stored value of a column `resolve_<field>` redacts
+([spec-061 Decision 9][fieldset-redaction]).
+
 Mechanism:
 
 - When the declaring type has a `filterset_class`, every **active** search
@@ -1967,6 +1971,7 @@ compiler shape.
 [glossary-single-upstream-parity]: ../GLOSSARY.md#single-upstream-parity
 
 <!-- docs/SPECS/ -->
+[fieldset-redaction]: spec-061-fieldset-0_1_1.md#decision-9--cascade-first-composition--field-gates-never-see-hidden-rows
 [search-terms]: appx/spec-062-search_fields-0_1_2-terms.csv
 [spec-070]: spec-070-structural_templates-0_1_6.md
 

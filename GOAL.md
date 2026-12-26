@@ -162,6 +162,8 @@ schema = DjangoSchema(
 )
 ```
 
+As declared, only staff can search either node: `GalaxyFilter.check_name_permission` gates `name`, which `GalaxyNode` searches and `CelestialBodyNode` reaches as `galaxy__name`, and one denied path refuses the whole search.
+
 ### `mutations.py` — declarative writes
 
 One `DjangoMutation` per operation; the `Input` / `PartialInput` types, the `FieldError` envelope, and the deny-by-default `DjangoModelPermission` check are generated. The form and DRF-serializer flavors share this exact shape via `Meta.form_class` / `Meta.serializer_class`.

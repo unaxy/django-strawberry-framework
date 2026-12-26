@@ -628,7 +628,8 @@ unshipped aggregate layer): a field with a FieldSet read gate remains
 filterable via `FilterSet` and orderable via `OrderSet` for users those
 layers authorize — the layers compose by intersection of independent
 checks, never by implication. Slice 4's composability tests pin all three
-pairings.
+pairings. Search and filtering can still match the stored value of a column
+that `resolve_<field>` redacts, and ordering can still sort by it.
 
 ### Decision 10 — Joint cut at `0.1.1` — this slice owns the version cut
 
