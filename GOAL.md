@@ -391,6 +391,7 @@ class GalaxyFieldSet(FieldSet):
 
     class Meta:
         model = models.Galaxy
+        depends_on = {"resolve_display_name": ("id", "name")}
 
     def resolve_description(self, root, info):
         """Staff sees description; everyone else gets an empty string."""
@@ -420,6 +421,7 @@ class CelestialBodyFieldSet(FieldSet):
 
     class Meta:
         model = models.CelestialBody
+        depends_on = {"resolve_display_name": ("body_type", "name")}
 
     def resolve_is_private(self, root, info):
         """Staff sees is_private; non-staff always gets False (redaction, not error)."""
@@ -441,6 +443,8 @@ class CelestialBodyFieldSet(FieldSet):
     def resolve_updated_date(self, root, info):
         return _resolve_date(root.updated_date, info, "astronomy.view_celestialbody")
 ```
+
+These methods are plain `def`, so the app is served by `DjangoGraphQLView`; on the async view, an override that reads the database, as `user.has_perm` does here, is `async def`.
 
 That is the entire `astronomy` app: **seven files, about 370 lines of consumer code**, shipping a Relay-node GraphQL API with filtering and ordering across every field and the FK relation; per-field aggregates with a custom stat; per-field redaction, denial, and tiered visibility; cascade row-level permissions; search across two fields plus the relation; create / update / delete with generated inputs and a shared error envelope; choice-enum generation for `body_type`; FK-id elision for `{ celestialBody { galaxy { id } } }`; and N+1-safe planning across every nested selection, with `strictness="raise"` turning any miss into a test failure. Which of these run today is [`TODAY.md`][today]'s question; which card brings each remaining one is [`KANBAN.md`][kanban]'s.
 

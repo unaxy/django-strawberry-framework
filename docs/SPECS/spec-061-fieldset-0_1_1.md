@@ -226,12 +226,13 @@ example and `django-graphene-filters`'
 4. Preserve the optimizer contract: a `resolve_<field>` that reads ORM
    columns declares them via `Meta.depends_on`; the optimizer widens the
    `only()` projection so no managed resolver triggers a deferred-field
-   fetch.
+   fetch on rows the optimizer plans.
 5. Compose correctly with the shipped row-level machinery: cascade narrows
    first, field gates run on survivors; FieldSet-gated fields remain
    filterable / orderable for authorized users.
 6. Cookbook parity: the `GOAL.md` `fields.py` example runs verbatim against
-   the shipped surface.
+   the shipped surface. It is served by `DjangoGraphQLView`, the view for plain
+   `def` resolvers.
 
 ## Non-goals
 
@@ -573,8 +574,8 @@ the merge below reads `plan.columns`. The optimizer merges
 only the dependencies for managed fields present in the current selection
 into the type's plan `only_fields`
 (`optimizer/plans.py #"only_fields: Sequence[str] = field("`), so an override reading
-`root.name` never triggers a deferred-field fetch and selecting an unrelated
-managed field does not over-project columns. This mirrors the shipped
+`root.name` triggers no deferred-field fetch on rows the optimizer plans, and
+selecting an unrelated managed field does not over-project columns. This mirrors the shipped
 [`Meta.optimizer_hints`][glossary-metaoptimizer-hints] /
 [`OptimizerHint`][glossary-optimizerhint] posture: the consumer states the
 dependency; the planner honors it.
@@ -734,6 +735,11 @@ type is joined.
   (upstream parity — it needs `info`); gates must stay cheap and I/O-free.
   Worst case (1000 rows × 3 managed fields = 3000 method calls) is
   documented as negligible-but-real, upstream's own benchmark note.
+- **Database reads in an override.** An override is a resolver: on the async
+  view, one that reads the database (`user.has_perm` included) is `async def`
+  and uses Django's async API. The wrapper moves nothing to a worker thread, so
+  a field whose parts are all synchronous stays on the event loop
+  ([Decision 11](#decision-11--wrapper-preserves-the-generated-resolver-and-composes-syncasync-components)).
 - **Optimizer interplay with `only()`.** Without `depends_on`, an override
   reading an unprojected column costs one deferred-fetch query per row on
   the synchronous executor (N+1 reintroduced) and answers an error on the
