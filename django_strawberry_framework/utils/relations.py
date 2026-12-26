@@ -36,6 +36,8 @@ from django_strawberry_framework.utils._narrowing import (
     require_instance,
 )
 
+from . import introspection
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
@@ -203,7 +205,8 @@ class ClassifiedPath:
     """The strict, immutable classification of one model-field path.
 
     ``hops`` are the ordered relation segments (empty for a local scalar).
-    ``terminal`` is NEVER ``None``: for a path ending on a column it is that
+    ``terminal`` is NEVER ``None`` except for a ``pk`` segment on a pk-less
+    abstract model, where it is ``None``: for a path ending on a column it is that
     concrete Django field; for a relation-terminal path (e.g. ``genres`` used
     by an ``isnull`` relation filter) it is the terminal relation descriptor
     itself, which ALSO appears as the last hop. ``first_many_index`` is the
@@ -225,8 +228,11 @@ def _resolve_segment_field(model: type[models.Model], segment: str) -> ModelFiel
     anywhere in a path behaves like that pk field. Any other unresolvable
     segment surfaces as ``FieldDoesNotExist`` for the caller to convert into a
     typed ``PathResolutionError`` (this includes a hidden reverse relation
-    declared ``related_name="+"``, whose reverse name ``get_field`` rejects).
+    declared ``related_name="+"``, whose reverse name ``get_field`` rejects,
+    and a model carrying no ``_meta`` at all, as the bare ``Model`` root does).
     """
+    if introspection.mro_attr(model, "_meta", None) is None:
+        raise FieldDoesNotExist(f"{model.__name__} has no field named {segment!r}")
     if segment == "pk":
         return model._meta.pk
     return model._meta.get_field(segment)
@@ -239,7 +245,7 @@ def choice_key_field(model: type[models.Model], key: str | None) -> ConcreteFiel
     looks up ``to_field_name or "pk"``); any other name resolves by name or attname.
     ``None`` when ``model`` has no column of that name.
     """
-    return written_model_field(model, key) if key else model._meta.pk
+    return written_model_field(model, key or "pk")
 
 
 def _is_traversable_relation(field: object) -> TypeGuard[_TraversableRelationLike]:
@@ -579,6 +585,8 @@ def descendant_relation_path(
     if joined is None:
         return relation_path
     reached = require(joined._meta.concrete_model, is_model_class)
+    if introspection.mro_attr(target_model, "_meta", None) is None:
+        return relation_path
     target = require(target_model._meta.concrete_model, is_model_class)
     if target is reached or not issubclass(target, reached):
         return relation_path
@@ -955,6 +963,8 @@ def reverse_relation_by_accessor(model: type[models.Model], part: str) -> Foreig
     ``ForeignObjectRel`` in ``_meta.get_fields()`` for ``get_accessor_name()``.
     A miss returns ``None``.
     """
+    if introspection.mro_attr(model, "_meta", None) is None:
+        return None
     for candidate in model._meta.get_fields():
         if not isinstance(candidate, ForeignObjectRel):
             # Forward relations carry no accessor: their field-map name is it.
@@ -993,6 +1003,8 @@ def _relation_spelled(
         reverse = reverse_relation_by_accessor(model, part)
         if reverse is not None:
             return reverse
+    if introspection.mro_attr(model, "_meta", None) is None:
+        return None
     try:
         field: object = model._meta.get_field(part)
     except FieldDoesNotExist:
@@ -1158,7 +1170,10 @@ def generated_column_source(column: ConcreteField) -> models.GeneratedField | No
     name = getattr(column, "name", None)
     if not is_model_class(model) or not isinstance(name, str):
         return None
-    field = model._meta.get_field(name)
+    try:
+        field = model._meta.get_field(name)
+    except (AttributeError, FieldDoesNotExist):
+        return None
     if isinstance(field, models.GeneratedField) and generated_column(field) is column:
         return field
     return None
@@ -1209,6 +1224,10 @@ def row_key_names(model: type[models.Model]) -> tuple[str, ...]:
 
     ``("id", "venue_ptr", "lendingdesk_ptr")`` for the multi-table child ``SelfServeDesk``.
     """
+    if introspection.mro_attr(model, "_meta", None) is None:
+        return ()
+    if introspection.mro_attr(model._meta, "pk", None) is None:
+        return ()
     held = [field.name for field in model._meta.fields if holds_row_primary_key(field, model)]
     return tuple(dict.fromkeys((*held, model._meta.pk.name)))
 
@@ -1229,7 +1248,10 @@ def field_named_path(model: type[models.Model], path: str) -> str:
             field = _resolve_segment_field(reached, segment)
         except FieldDoesNotExist:
             break
-        segments[index] = field.name
+        name = read_attr(field, "name", None)
+        if not is_str(name):
+            break
+        segments[index] = name
         reached = field.related_model
     return LOOKUP_SEP.join(segments)
 
@@ -1255,10 +1277,8 @@ def written_model_field(model: type[models.Model], source: str) -> ConcreteField
     field (a serializer-only key a custom ``create()`` reads, a reverse accessor) writes
     nothing on the model and yields ``None``.
     """
-    if source == "pk":
-        return model._meta.pk
     try:
-        field = model._meta.get_field(source)
+        field = _resolve_segment_field(model, source)
     except FieldDoesNotExist:
         return None
     # A reverse relation (``ForeignObjectRel``) is no attribute DRF writes.

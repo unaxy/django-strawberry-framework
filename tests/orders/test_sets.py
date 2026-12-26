@@ -338,6 +338,24 @@ def test_orderset_meta_fields_rejects_unknown_order_path() -> None:
         InvalidPathOrder.get_fields()
 
 
+def test_orderset_meta_fields_over_the_model_root_refuses_typed() -> None:
+    """Explicit paths over the bare ``Model`` root refuse as invalid order paths.
+
+    The root carries no ``_meta`` to resolve a segment on, so the declaration
+    answers the same typed refusal as a path no model carries, instead of a raw
+    ``AttributeError`` reading the missing ``_meta`` (the ``"__all__"`` sweep over
+    the root already refuses typed in ``tests/orders/test_inputs.py``).
+    """
+
+    class RootOrder(OrderSet):
+        class Meta:
+            model = Model
+            fields = ["id"]
+
+    with pytest.raises(ConfigurationError, match="invalid order path"):
+        RootOrder.get_fields()
+
+
 def test_orderset_resolve_order_expressions_rejects_unknown_order_path() -> None:
     """The expression builder re-validates rather than trusting its caller.
 

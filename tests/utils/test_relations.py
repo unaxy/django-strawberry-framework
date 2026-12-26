@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
+from apps.glossary.models import TimeStampedModel
 from apps.kanban.models import Decision
 from apps.library.models import (
     Book,
@@ -29,6 +30,7 @@ from apps.library.models import (
     ProxyBranch,
     RepairTicket,
     SelfServeDesk,
+    Shelf,
     TaggedItem,
     Venue,
 )
@@ -70,9 +72,11 @@ from django_strawberry_framework.utils.relations import (
     _is_traversable_relation,
     _walk_lookup_expr,
     carrier_backed_link,
+    choice_key_field,
     classify_path,
     descendant_relation_path,
     field_name_paths,
+    field_named_path,
     generated_column,
     generated_column_source,
     holds_row_primary_key,
@@ -84,6 +88,7 @@ from django_strawberry_framework.utils.relations import (
     is_single_column_foreign_key,
     is_source_carried_relation_kind,
     is_stored_column,
+    leading_relation_hops,
     m2m_through_link_fields,
     non_pk_forward_link,
     non_pk_relation_key_attname,
@@ -92,10 +97,14 @@ from django_strawberry_framework.utils.relations import (
     relation_bool,
     relation_kind,
     relation_link,
+    relation_path_fields,
+    relation_path_target,
+    require_relation_path,
     respell_relation_path,
     reverse_relation_by_accessor,
     row_key_names,
     stored_value_link,
+    written_model_field,
 )
 from tests._relation_fixtures import (
     RpCompositeChild,
@@ -118,7 +127,7 @@ from tests.optimizer._spelling_models import SpBadge, SpCard, SpParent
 
 if TYPE_CHECKING:
     from django_strawberry_framework.utils.relations import RelationSpelling
-    from django_strawberry_framework.utils.typing import ModelField
+    from django_strawberry_framework.utils.typing import ConcreteField, ModelField
 
 
 @pytest.mark.parametrize(
@@ -1235,6 +1244,69 @@ def test_field_name_paths_spells_each_segment_by_its_field_name(
 ) -> None:
     """``pk`` and a relation's column read as the field they name; any other segment is kept."""
     assert field_name_paths(model, path) == expected
+
+
+def test_the_model_root_answers_typed_or_lenient_at_every_helper() -> None:
+    """The bare ``Model`` root carries no ``_meta``: strict helpers refuse typed, lenient ones answer empty.
+
+    ``classify_path`` raises ``PathResolutionError`` and ``require_relation_path`` the
+    ``ConfigurationError`` naming the offending segment, as they do for a segment no
+    model carries; the lenient readers (``leading_relation_hops``,
+    ``path_traverses_to_many``, ``relation_path_target``, ``respell_relation_path``,
+    ``relation_path_fields``, ``reverse_relation_by_accessor``) answer their empty
+    verdict, ``descendant_relation_path`` leaves the path as written (the root is an
+    ancestor of every reached model), and the key readers answer no key at all.
+    """
+    with pytest.raises(PathResolutionError):
+        _ = classify_path(Model, "id")
+    with pytest.raises(PathResolutionError):
+        _ = classify_path(Model, "pk")
+    assert leading_relation_hops(Model, "id") == ()
+    assert path_traverses_to_many(Model, "id") is False
+    assert relation_path_target(Model, "id") is None
+    with pytest.raises(ConfigurationError, match="not a relation"):
+        _ = require_relation_path(("FilterSet", "RelatedFilter"), object, "hop", "id", Model)
+    assert descendant_relation_path(Book, "shelf", Model) == "shelf"
+    assert descendant_relation_path(Model, "shelf", Shelf) == "shelf"
+    assert reverse_relation_by_accessor(Model, "book_set") is None
+    assert respell_relation_path(Model, "id", source="query") is None
+    assert relation_path_fields(Model, "id", source="query") == ()
+    assert field_named_path(Model, "shelf__pk") == "shelf__pk"
+    assert row_key_names(Model) == ()
+    assert written_model_field(Model, "id") is None
+    assert written_model_field(Model, "pk") is None
+    assert choice_key_field(Model, None) is None
+    assert choice_key_field(Model, "id") is None
+
+
+def test_a_pk_less_abstract_model_keeps_its_pk_segment_and_names_no_key() -> None:
+    """A pk-less abstract model names no key: ``pk`` segments stay as written, no key names answer.
+
+    ``classify_path`` still answers a plan for ``pk`` (its terminal is ``None``, the
+    one case the strict classifier admits, so an abstract base set can publish the
+    ``pk`` path its concrete subclasses resolve), while the key readers that must
+    name the key's field answer their empty verdict instead of reading a missing
+    field's name.
+    """
+    assert classify_path(TimeStampedModel, "pk").terminal is None
+    assert field_named_path(TimeStampedModel, "pk") == "pk"
+    assert field_name_paths(TimeStampedModel, "pk") == ()
+    assert row_key_names(TimeStampedModel) == ()
+    assert written_model_field(TimeStampedModel, "pk") is None
+    assert choice_key_field(TimeStampedModel, None) is None
+
+
+def test_generated_column_source_answers_none_for_a_column_naming_no_field() -> None:
+    """A bound column whose name its model carries no field for is no generated column."""
+    title = Book._meta.get_field("title")
+    assert isinstance(title, models.Field)
+    ghost: ConcreteField = title.clone()
+    ghost.model = Book
+    ghost.name = "nope"
+    assert generated_column_source(ghost) is None
+    rooted: ConcreteField = title.clone()
+    rooted.model = Model
+    assert generated_column_source(rooted) is None
 
 
 def test_relation_bool_none_value_falls_back_to_default() -> None:
