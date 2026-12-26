@@ -722,7 +722,7 @@ In the extension's `on_operation` teardown, each error on the result is classifi
 | Condition | Verdict |
 |---|---|
 | `error.original_error is None` | Nothing is wrapped: a parse or validation error, a request error graphql-core builds itself, or a `GraphQLError` a hook raised. **Untouched.** |
-| `isinstance(error.original_error, GraphQLError)` | A deliberate client-facing error. **Untouched.** |
+| `isinstance(error.original_error, GraphQLError)` | A deliberate client-facing error. **Untouched**, unless graphql-core raised it over a resolved value: **Masked** (below). |
 | anything else | Unexpected. **Masked.** |
 
 **The rule reads through graphql-core's `located_error` wrapping, which is what makes it
@@ -732,10 +732,22 @@ whether it escaped the resolver, escaped an awaited value, or was raised while *
 the resolved value: non-nullable `null` propagation, list-item completion, a custom scalar's
 `serialize`. So a resolver failure that reaches the client through completion is still an
 unexpected plain exception here and is still masked, and graphql-core's own completion
-`TypeError` is masked for the same structural reason — the fail-closed direction, and a
-message a client can always re-derive from the schema it already has. A masked surface with
+`TypeError` is masked for the same structural reason. A masked surface with
 a hole shaped like the completion phase would look identical to a correct one on every
-resolve-phase test, so the two completion shapes carry live rows of their own.
+resolve-phase test, so the completion shapes carry live rows of their own.
+
+**graphql-core's own refusal of a resolved value is masked.** graphql-core quotes a value its
+output type refuses (a stored choice the enum does not declare, an integer past 32 bits, text or
+`NaN` for a number, a row of another type, a subscription's return value that is no stream) in a
+`GraphQLError` of its own, and nobody wrote that message for the client. The frame that raised the error tells it from a deliberate one
+(`extensions/error_policy.py::_is_engine_refusal`): graphql-core's enum, built-in scalars and
+execution modules raise refusals, also when a consumer's scalar or resolver called them. The client keeps
+`path` and `locations`, and the value is in the log record alone. Untouched are a `GraphQLError`
+consumer code raised while the value completed (a custom scalar's `serialize`, the resolved
+iterable, an object's `__str__`, a `resolve_type`), one the resolver returned, and an argument or
+directive graphql-core refuses, which describes the client's own document. The rule reads the
+error alone, so it costs a request nothing until a field fails, and it holds on a plain
+`strawberry.Schema` with the extension as on `DjangoSchema`, under any execution context.
 
 Because of that wrapping, a plain exception escaping a field never reaches the
 `original_error is None` row. That row holds parse and validation errors, the request-level
@@ -970,7 +982,8 @@ rather than a gap in it, and a later pass must not read one as an omission.
 **An upstream rejection raised as a plain exception is masked; connection pagination is the
 package's own.** The rule is structural rather than an allowlist: an error with no
 `original_error`, or whose `original_error` is a `GraphQLError`, is left untouched, and anything else is masked
-(a refused variable is read through graphql-core's wrapper first, Decision 8). A library
+(a refused variable is read through graphql-core's wrapper first, and graphql-core's own refusal of a
+resolved value is masked, Decision 8). A library
 below the package that rejects an input by raising a plain `ValueError` / `TypeError` therefore
 reaches the client as `policy.message` plus a correlation id. Connection pagination arguments
 do not take that path. The package validates every offset `after` / `before` / `first` /
@@ -1174,6 +1187,15 @@ surface has one live home, so the rows live there:
   `examples/fakeshop/test_query/test_connection_pagination_api.py::test_pagination_rejection_carries_the_pagination_invalid_code`.
 - A consumer resolver raising its own `GraphQLError` is untouched, one wrapping a plain
   exception included.
+- A stored choice the schema no longer declares is masked over the shipped schema and the probe
+  mounts, sync and async, with the value in the log record alone; graphql-core's refusal of a
+  resolved value is masked at every output type (`int`, `float`, `bool`, `String`, `ID`, list,
+  object, interface, nested positions, a custom scalar that calls graphql-core's `Int`), after an
+  awaited value or type check, inside a generated mutation's payload (the write rolled back), on
+  a streamed subscription event, for a subscription that returns no stream and on a plain
+  `strawberry.Schema`. A `GraphQLError` the resolver returned, or an item, an iterable, a value's
+  `__str__` or a custom scalar's `serialize` gave, and a refused field or directive argument, keep
+  their messages.
 - A scalar whose `parse_value` raises a plain exception is masked, with the exception logged,
   as a literal, a variable, a list item in a variable and an input field in a variable. A
   scalar raising `GraphQLError` keeps its message as a literal and as a variable.

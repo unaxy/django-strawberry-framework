@@ -3,9 +3,11 @@
 The error classifier reads ``GraphQLError.original_error`` (spec-048 Decision 8).
 Errors without an original exception, including parse and validation errors,
 travel unchanged. An original exception that is a ``GraphQLError`` also travels
-unchanged. An original exception of any other type is masked when masking is
-active. A refused variable is classified by the error inside graphql-core's
-variable wrapper, not by the wrapper (``extensions/error_policy.py::_raised_error``).
+unchanged, unless graphql-core raised it over a resolved value
+(``extensions/error_policy.py::_is_engine_refusal``). That one, and an original
+exception of any other type, is masked when masking is active. A refused variable
+is classified by the error inside graphql-core's variable wrapper, not by the
+wrapper (``extensions/error_policy.py::_raised_error``).
 
 Each masked error carries a fresh ``uuid4().hex`` in its ``extensions``. The
 server logs the same identifier with the original exception and traceback so an

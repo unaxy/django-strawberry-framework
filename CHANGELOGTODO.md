@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 290 to do.
+Progress: 0 done, 291 to do.
 
 ## From dry-0_0_15_3
 
@@ -1530,6 +1530,9 @@ Progress: 0 done, 290 to do.
   longer drops the errors of the fields before it. A `GraphQLError` such a callback raises keeps its message even when
   it carries an `original_error`, as one raised by a resolver does. The read-only-phase refusal recommends
   `transaction.on_commit(..., using=<alias>, robust=True)`
+- [ ] 1209. CHANGELOG entry: the production error policy masks graphql-core's own refusal of a resolved value. A stored
+  choice the schema no longer declares, an integer past 32 bits or text for a number was quoted to the client with
+  `DEBUG` off
 
 <!-- LINK DEFINITIONS -->
 

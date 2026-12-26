@@ -15,69 +15,47 @@ from typing_extensions import override
 from .utils import introspection
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Iterable
-    from typing import Protocol, TypeAlias
+    from collections.abc import Awaitable, Callable, Generator
+    from typing import TypeAlias
 
-    from graphql import (
-        GraphQLEnumType,
-        GraphQLInterfaceType,
-        GraphQLList,
-        GraphQLNonNull,
-        GraphQLObjectType,
-        GraphQLResolveInfo,
-        GraphQLScalarType,
-        GraphQLType,
-        GraphQLUnionType,
-    )
-    from graphql.execution.collect_fields import FieldDetailsList, GroupedFieldSet
+    from graphql import GraphQLObjectType
+    from graphql.execution.collect_fields import GroupedFieldSet
     from graphql.execution.incremental.incremental_executor import DeliveryGroupMap
     from graphql.pyutils import AwaitableOrValue, Path
 
-    _GraphQLNullableOutputType: TypeAlias = (
-        GraphQLScalarType
-        | GraphQLObjectType
-        | GraphQLInterfaceType
-        | GraphQLUnionType
-        | GraphQLEnumType
-        | GraphQLList[GraphQLType]
-    )
-    #: graphql-core's ``GraphQLOutputType``, with the list member it leaves bare
-    #: parametrized by ``GraphQLList``'s own bound.
-    _GraphQLOutputType: TypeAlias = (
-        _GraphQLNullableOutputType | GraphQLNonNull[_GraphQLNullableOutputType]
-    )
     #: What graphql-core settles in the background during the open window, which waits for it
     #: before closing: the pending fields or list items of a failed completion, and work a
     #: resolver hands to ``info.async_helpers.track``.
     _Settling: TypeAlias = list[asyncio.Future[object]]
 
-    class _ListCompletion(Protocol):
-        """The two list-completion methods of Strawberry's execution context.
+    class _StrawberryContext(StrawberryGraphQLCoreExecutionContext):
+        """Strawberry's execution context, its two list-completion methods only forwarded to.
 
         graphql-core declares their ``item_type`` as ``GraphQLOutputType``, whose list
-        member is the bare generic ``GraphQLList``; read through this view the methods
-        carry ``_GraphQLOutputType`` instead and nothing Unknown.
+        member is the bare generic ``GraphQLList``; read through this class the methods
+        carry nothing Unknown.
         """
 
+        @override
         async def complete_async_iterator_value(
             self,
-            item_type: _GraphQLOutputType,
-            field_details_list: FieldDetailsList,
-            info: GraphQLResolveInfo[object],
-            path: Path,
-            async_iterator: AsyncIterator[object],
-            position_context: DeliveryGroupMap | None,
-        ) -> list[object]: ...
+            *args: object,
+            **kwargs: object,
+        ) -> list[object]:
+            """Complete an async iterator's items."""
+            ...
 
+        @override
         def complete_iterable_value(
             self,
-            item_type: _GraphQLOutputType,
-            field_details_list: FieldDetailsList,
-            info: GraphQLResolveInfo[object],
-            path: Path,
-            items: Iterable[object],
-            position_context: DeliveryGroupMap | None,
-        ) -> AwaitableOrValue[list[object]]: ...
+            *args: object,
+            **kwargs: object,
+        ) -> AwaitableOrValue[list[object]]:
+            """Complete an iterable's items."""
+            ...
+
+else:
+    _StrawberryContext = StrawberryGraphQLCoreExecutionContext
 
 
 #: The execution context whose generated-mutation window is open; read by identity only.
@@ -85,20 +63,6 @@ _owner: ContextVar[object | None] = ContextVar("completion_owner", default=None)
 
 #: The open window's settle list.
 _settling: "ContextVar[_Settling | None]" = ContextVar("completion_settling", default=None)
-
-#: Strawberry's execution context, read as ``_ListCompletion``: where the two audited
-#: list-completion methods are read from.
-_LIST_COMPLETION: "type[_ListCompletion]" = StrawberryGraphQLCoreExecutionContext
-
-
-def _as_list_completion(view: "_ListCompletion") -> "_ListCompletion":
-    """Return ``view`` - a ``super()`` proxy - read as ``_ListCompletion``.
-
-    A declared parameter is the one read the checker keeps at the declared type; an
-    annotated assignment narrows back to the proxy's own class, whose two methods
-    carry graphql-core's bare list.
-    """
-    return view
 
 
 @contextmanager
@@ -109,9 +73,9 @@ def owned_completion(context: object) -> "Generator[_Settling]":
     completion work starts. Yields the window's settle list, which ``complete_owned``
     waits for before the window closes.
     """
-    _ = _completion_method(StrawberryGraphQLCoreExecutionContext.execute_fields)
-    _ = _completion_method(_LIST_COMPLETION.complete_async_iterator_value)
-    _ = _completion_method(_LIST_COMPLETION.complete_iterable_value)
+    _ = _completion_method(_StrawberryContext.execute_fields)
+    _ = _completion_method(_StrawberryContext.complete_async_iterator_value)
+    _ = _completion_method(_StrawberryContext.complete_iterable_value)
     settling: _Settling = []
     token = _owner.set(context)
     settling_token = _settling.set(settling)
@@ -259,7 +223,7 @@ def _completion_method(method: "Callable[_P, _R]") -> "Callable[_P, _R]":
     return adapted
 
 
-class CompletionExecutionContext(StrawberryGraphQLCoreExecutionContext):
+class CompletionExecutionContext(_StrawberryContext):
     """Strawberry's execution context, with sibling joins owned by an open mutation window.
 
     Outside its own window every method is ``super()``'s. Inside it the three completion
@@ -283,7 +247,7 @@ class CompletionExecutionContext(StrawberryGraphQLCoreExecutionContext):
         execute_fields = super().execute_fields
         if self._owns_completion():
             execute_fields = functools.partial(
-                _completion_method(StrawberryGraphQLCoreExecutionContext.execute_fields),
+                _completion_method(_StrawberryContext.execute_fields),
                 self,
             )
         return execute_fields(
@@ -295,56 +259,30 @@ class CompletionExecutionContext(StrawberryGraphQLCoreExecutionContext):
         )
 
     @override
-    async def complete_async_iterator_value(
-        self,
-        item_type: "_GraphQLOutputType",
-        field_details_list: "FieldDetailsList",
-        info: "GraphQLResolveInfo[object]",
-        path: "Path",
-        async_iterator: "AsyncIterator[object]",
-        position_context: "DeliveryGroupMap | None",
-    ) -> list[object]:
+    async def complete_async_iterator_value(self, *args: object, **kwargs: object) -> list[object]:
         """Complete the iterator's items, joined as in ``execute_fields``."""
-        complete_async_iterator = _as_list_completion(super()).complete_async_iterator_value
+        complete_async_iterator = super().complete_async_iterator_value
         if self._owns_completion():
             complete_async_iterator = functools.partial(
-                _completion_method(_LIST_COMPLETION.complete_async_iterator_value),
+                _completion_method(_StrawberryContext.complete_async_iterator_value),
                 self,
             )
-        return await complete_async_iterator(
-            item_type,
-            field_details_list,
-            info,
-            path,
-            async_iterator,
-            position_context,
-        )
+        return await complete_async_iterator(*args, **kwargs)
 
     @override
     def complete_iterable_value(
         self,
-        item_type: "_GraphQLOutputType",
-        field_details_list: "FieldDetailsList",
-        info: "GraphQLResolveInfo[object]",
-        path: "Path",
-        items: "Iterable[object]",
-        position_context: "DeliveryGroupMap | None",
+        *args: object,
+        **kwargs: object,
     ) -> "AwaitableOrValue[list[object]]":
         """Complete the items, joined as in ``execute_fields``."""
-        complete_iterable = _as_list_completion(super()).complete_iterable_value
+        complete_iterable = super().complete_iterable_value
         if self._owns_completion():
             complete_iterable = functools.partial(
-                _completion_method(_LIST_COMPLETION.complete_iterable_value),
+                _completion_method(_StrawberryContext.complete_iterable_value),
                 self,
             )
-        return complete_iterable(
-            item_type,
-            field_details_list,
-            info,
-            path,
-            items,
-            position_context,
-        )
+        return complete_iterable(*args, **kwargs)
 
     @override
     def settle_in_background(self, awaitables: "list[Awaitable[object]]") -> None:

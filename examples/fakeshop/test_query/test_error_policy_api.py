@@ -9,7 +9,8 @@ subscription's event frame is read the same way over ``graphql-sse`` and
 The cases cover three error classifications (spec-048 Decision 8):
 
 - **Masked failures.** Resolver, value completion and extension hook failures
-  exercise separate masking seams, and a scalar's plain refusal is masked as a
+  exercise separate masking seams, graphql-core's own refusal of a resolved value
+  is masked at every output type, and a scalar's plain refusal is masked as a
   literal and as a variable. The response carries the policy message and a
   correlation ID.
 - **Errors without an original exception.** Parse and validation errors travel
@@ -66,6 +67,7 @@ from typing import TYPE_CHECKING, NewType, TypeAlias
 
 import pytest
 import strawberry
+from apps.library import models as library_models
 from apps.products import models as product_models
 from apps.products import schema as products_schema
 from apps.products.services import create_users, seed_data
@@ -76,7 +78,7 @@ from django.http.response import HttpResponseBase, StreamingHttpResponse
 from django.test import AsyncClient, Client
 from django.test import override_settings as _override_settings
 from django.urls import include, path
-from graphql import GraphQLError
+from graphql import FieldNode, GraphQLError, GraphQLInt
 from graphql_client import (
     JSONObject,
     async_schema_view,
@@ -94,6 +96,7 @@ from graphql_client import (
     sse_next_payloads,
 )
 from strawberry import relay
+from strawberry.extensions import DisableValidation
 from strawberry.extensions.base_extension import SchemaExtension
 from strawberry.subscriptions import GRAPHQL_SSE_PROTOCOL, MULTIPART_SUBSCRIPTION_PROTOCOL
 from strawberry.types.scalar import ScalarDefinition
@@ -109,6 +112,7 @@ from django_strawberry_framework.error_policy import DEFAULT_ERROR_POLICY
 from django_strawberry_framework.extensions import DjangoDebugExtension
 from django_strawberry_framework.testing import AsyncTestClient, Response
 from django_strawberry_framework.testing.relay import global_id_for
+from django_strawberry_framework.utils._narrowing import call_method, list_of
 from django_strawberry_framework.views import DjangoGraphQLView
 
 if TYPE_CHECKING:
@@ -174,8 +178,15 @@ def _refuse_deliberately(_value: object) -> str:
     raise GraphQLError(_SCALAR_REFUSAL)
 
 
+def _coerce_by_engine(value: object) -> object:
+    """Serialize through graphql-core's own ``Int``, whose refusal quotes the value."""
+    return call_method(GraphQLInt, "coerce_output_value", value)
+
+
 _PlainlyRefused = NewType("_PlainlyRefused", str)
 _DeliberatelyRefused = NewType("_DeliberatelyRefused", str)
+_RefusedOnOutput = NewType("_RefusedOnOutput", str)
+_CoercedByEngine = NewType("_CoercedByEngine", int)
 
 _PROBE_SCALARS: dict[object, ScalarDefinition] = {
     _PlainlyRefused: strawberry.scalar(
@@ -188,6 +199,16 @@ _PROBE_SCALARS: dict[object, ScalarDefinition] = {
         serialize=str,
         parse_value=_refuse_deliberately,
     ),
+    _RefusedOnOutput: strawberry.scalar(
+        name="RefusedOnOutput",
+        serialize=_refuse_deliberately,
+        parse_value=str,
+    ),
+    _CoercedByEngine: strawberry.scalar(
+        name="CoercedByEngine",
+        serialize=_coerce_by_engine,
+        parse_value=int,
+    ),
 }
 
 
@@ -196,6 +217,120 @@ class _PlainlyRefusedInput:
     """An input object whose one field takes the plainly refusing scalar."""
 
     value: _PlainlyRefused
+
+
+class _RefusingList(list[str]):
+    """A resolved list whose iteration refuses with a message written for the client."""
+
+    @override
+    def __iter__(self) -> Iterator[str]:
+        yield "first"
+        raise GraphQLError(_SCALAR_REFUSAL)
+
+
+class _RefusingText:
+    """A resolved object whose text refuses with a message written for the client."""
+
+    @override
+    def __str__(self) -> str:
+        raise GraphQLError(_SCALAR_REFUSAL)
+
+
+def _resolved(value: object, graphql_type: object) -> object:
+    """A field of ``graphql_type`` whose resolver returns ``value``, whatever its type."""
+
+    def resolve() -> object:
+        return value
+
+    return strawberry.field(resolver=resolve, graphql_type=graphql_type)
+
+
+def _resolved_later(value: object, graphql_type: object) -> object:
+    """The ``async def`` twin of ``_resolved``."""
+
+    async def resolve() -> object:
+        await asyncio.sleep(0)
+        return value
+
+    return strawberry.field(resolver=resolve, graphql_type=graphql_type)
+
+
+@strawberry.interface
+class _Shape:
+    """An interface no returned value resolves to an implementing type."""
+
+    name: str
+
+
+@strawberry.type
+class _Square(_Shape):
+    """The one implementing type, so the interface has a possible type."""
+
+
+@strawberry.type
+class _AsyncChecked:
+    """A type whose awaited ``is_type_of`` turns every value away."""
+
+    name: str
+
+    @classmethod
+    def is_type_of(cls, _value: object, _info: object) -> Awaitable[bool]:
+        """Answer from a coroutine, as a check that awaits does."""
+
+        async def refuse() -> bool:
+            await asyncio.sleep(0)
+            return False
+
+        return refuse()
+
+
+@strawberry.type
+class _Holder:
+    """An object whose sub-selection reaches the nested positions."""
+
+    fine: str = "fine"
+    count: object = _resolved(_SENSITIVE, int)
+    deliberate: object = _resolved(GraphQLError(_SCALAR_REFUSAL), int)
+
+
+@strawberry.type
+class _CompletionQuery:
+    """Fields whose resolved value graphql-core, or the consumer's own code, refuses."""
+
+    text_as_int: object = _resolved(_SENSITIVE, int)
+    big_int: object = _resolved(9_999_999_999, int)
+    text_as_float: object = _resolved(_SENSITIVE, float)
+    not_a_number: object = _resolved(float("nan"), float | None)
+    text_as_boolean: object = _resolved(_SENSITIVE, bool | None)
+    mapping_as_string: object = _resolved({"secret": _SENSITIVE}, str | None)
+    mapping_as_id: object = _resolved({"secret": _SENSITIVE}, strawberry.ID | None)
+    text_as_list: object = _resolved(_SENSITIVE, list[int] | None)
+    matrix: object = _resolved([[1], [2, _SENSITIVE]], list[list[int]])
+    text_as_square: object = _resolved(_SENSITIVE, _Square | None)
+    text_as_shape: object = _resolved(_SENSITIVE, _Shape | None)
+    holder: object = _resolved(_Holder(), _Holder)
+    coerced_by_engine: object = _resolved(_SENSITIVE, _CoercedByEngine)
+    later_int: object = _resolved_later(_SENSITIVE, int)
+    async_checked: object = _resolved(_SENSITIVE, _AsyncChecked)
+
+    returned_refusal: object = _resolved(GraphQLError(_SCALAR_REFUSAL), int)
+    refused_item: object = _resolved([1, GraphQLError(_SCALAR_REFUSAL)], list[int])
+    refusing_items: object = _resolved(_RefusingList(), list[str])
+    refusing_scalar: object = _resolved("x", _RefusedOnOutput)
+    refusing_text: object = _resolved(_RefusingText(), str)
+
+    @strawberry.field
+    def refused_object(self, info: strawberry.Info) -> _Holder:
+        """Refuse an object field with an error pointing at the field, as graphql-core's does."""
+        field_nodes = list_of(read_attr(read_attr(info, "_raw_info"), "field_nodes"))
+        nodes = [node for node in field_nodes if isinstance(node, FieldNode)]
+        assert nodes, field_nodes
+        raise GraphQLError(_SCALAR_REFUSAL, nodes=nodes)
+
+    @strawberry.field
+    def takes_count(self, count: int = 1) -> int:
+        """Take a non-null argument with a default, which a null variable reaches."""
+        return count
 
 
 def _null_completion_value() -> object:
@@ -478,6 +613,8 @@ class _PlainSchemaQuery:
         """Raise a plain exception carrying the sensitive string."""
         raise ValueError(_SENSITIVE)
 
+    text_as_int: object = _resolved(_SENSITIVE, int | None)
+
     @strawberry.field
     def fine(self) -> str:
         """Succeed, so the only failure on the hook mount is the hook's own."""
@@ -495,6 +632,20 @@ _PLAIN_HOOK_SCHEMA = strawberry.Schema(
 )
 
 
+#: Where the completion-refusal mounts live, per view color.
+COMPLETION_MOUNTS = {"sync": "/ep-completion/", "async": "/ep-completion-async/"}
+
+
+def _completion_schema(**schema_kwargs: Unpack[_ProbeSchemaOptions]) -> DjangoSchema:
+    """Build the schema over ``_CompletionQuery``."""
+    return DjangoSchema(
+        query=_CompletionQuery,
+        types=[_Square],
+        config=strawberry_config(extra_scalar_map=_PROBE_SCALARS),
+        **schema_kwargs,
+    )
+
+
 #: Where the hook-failure mounts live, per view color, and the opt-out twin.
 HOOK_MOUNTS = {"sync": "/ep-hook/", "async": "/ep-hook-async/"}
 HOOK_OFF_MOUNTS = {"sync": "/ep-hook-off/", "async": "/ep-hook-off-async/"}
@@ -510,7 +661,9 @@ RESOLUTION_STREAM_MOUNT = "/ep-resolution-sse/"
 
 @strawberry.type
 class _StreamedEvent:
-    """One subscription event whose only field raises a plain exception."""
+    """One subscription event whose fields each fail."""
+
+    text_as_int: object = _resolved(_SENSITIVE, int | None)
 
     @strawberry.field
     def boom(self) -> str | None:
@@ -518,14 +671,27 @@ class _StreamedEvent:
         raise ValueError(_SENSITIVE)
 
 
+def _returned_stream(value: object) -> object:
+    """A subscription field of ``int`` whose resolver returns ``value`` as its stream."""
+
+    async def subscribe() -> object:
+        await asyncio.sleep(0)
+        return value
+
+    return strawberry.subscription(resolver=subscribe, graphql_type=int)
+
+
 @strawberry.type
 class _StreamedSubscription:
-    """A subscription root emitting one failing event."""
+    """A subscription root emitting one event whose every field fails."""
 
     @strawberry.subscription
     async def leaky(self) -> AsyncIterator[_StreamedEvent]:
         """Emit one failing event."""
         yield _StreamedEvent()
+
+    not_a_stream: object = _returned_stream([_SENSITIVE])
+    refused_stream: object = _returned_stream(GraphQLError(_SCALAR_REFUSAL))
 
 
 #: Each HTTP stream transport: its protocol and the ``Accept`` header selecting it.
@@ -746,6 +912,16 @@ urlpatterns = [
     path("ep-plain/", DjangoGraphQLView.as_view(schema=_PLAIN_SCHEMA)),
     path("ep-plain-hook/", DjangoGraphQLView.as_view(schema=_PLAIN_HOOK_SCHEMA)),
     path("ep-off/", _probe_view(error_policy={"enabled": False})),
+    path(COMPLETION_MOUNTS["sync"].lstrip("/"), schema_view(_completion_schema)),
+    path(COMPLETION_MOUNTS["async"].lstrip("/"), async_schema_view(_completion_schema)),
+    path(
+        "ep-completion-off/",
+        schema_view(lambda: _completion_schema(error_policy={"enabled": False})),
+    ),
+    path(
+        "ep-completion-unvalidated/",
+        schema_view(lambda: _completion_schema(extensions=[DisableValidation])),
+    ),
     path(
         "ep-custom/",
         _probe_view(
@@ -939,6 +1115,335 @@ def test_an_exception_surfaced_through_value_completion_is_masked_too(
     assert str(original[1]) == raised_text, original
 
 
+def _completion_payload(
+    color: str,
+    query: str,
+    variables: dict[str, object] | None = None,
+) -> JSONObject:
+    """Answer ``query`` over the completion-refusal mount of one view color."""
+    if color == "sync":
+        return _post(COMPLETION_MOUNTS["sync"], query, variables)[1]
+    response = _await_response(
+        AsyncTestClient().query(
+            query,
+            variables=variables,
+            assert_no_errors=False,
+            url=COMPLETION_MOUNTS["async"],
+        ),
+    )
+    return response_json(response.response)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("rows", [1, 3])
+@pytest.mark.parametrize("mount", ["/graphql/", "/ep/", "/ep-async/"])
+def test_a_stored_choice_the_schema_no_longer_declares_is_masked(
+    mount: str,
+    rows: int,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An old row's undeclared choice reaches the log, and the client only its position.
+
+    ``/graphql/`` plans the list with the optimizer and the probe mounts run without
+    it, so the row is read both ways. The client's ``path`` names the row and the
+    field; the stored value is in the log record alone, on the ``GraphQLError``
+    graphql-core raised.
+    """
+    shelf = library_models.Shelf.objects.create(
+        branch=library_models.Branch.objects.create(name="Stale"),
+        code="S-1",
+    )
+    for index in range(rows):
+        _ = library_models.Book.objects.create(title=f"Book {index}", shelf=shelf)
+    stale = library_models.Book.objects.get(title=f"Book {rows - 1}")
+    library_models.Book.objects.filter(pk=stale.pk).update(circulation_status="legacy-internal")
+    caplog.set_level(logging.ERROR, logger=_PACKAGE_LOGGER)
+
+    query = "{ allLibraryBooks(orderBy: [{ title: ASC }]) { title circulationStatus } }"
+    if mount == "/ep-async/":
+        response = _await_response(
+            AsyncTestClient().query(query, assert_no_errors=False, url=mount),
+        )
+        payload = response_json(response.response)
+    else:
+        payload = _post(mount, query)[1]
+
+    error = _masked_error(payload)
+    assert error["path"] == ["allLibraryBooks", rows - 1, "circulationStatus"], payload
+    assert "legacy-internal" not in json.dumps(payload), payload
+    [record] = _package_error_records(caplog)
+    assert json_str(error, "extensions", "correlationId") in record.getMessage()
+    assert record.exc_info is not None
+    logged = record.exc_info[1]
+    assert isinstance(logged, GraphQLError)
+    assert logged.message.endswith("cannot represent value: 'legacy-internal'"), logged
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mount", ["/ep/", "/ep-async/"])
+def test_a_stale_choice_in_a_mutation_payload_is_masked_and_the_write_rolled_back(
+    mount: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A payload completed inside a generated mutation's window is classified alike."""
+    shelf = library_models.Shelf.objects.create(
+        branch=library_models.Branch.objects.create(name="Stale"),
+        code="S-1",
+    )
+    _ = library_models.Book.objects.create(title="Old", shelf=shelf)
+    library_models.Book.objects.update(circulation_status="legacy-internal")
+    caplog.set_level(logging.ERROR, logger=_PACKAGE_LOGGER)
+
+    query = (
+        "mutation($id: ID!, $d: ShelfConditionPartialInput!) { updateShelfCondition(id: $id, "
+        "data: $d) { result { books { circulationStatus } } errors { field } } }"
+    )
+    variables: dict[str, object] = {"id": str(shelf.pk), "d": {"condition": "worn"}}
+    if mount == "/ep-async/":
+        response = _await_response(
+            AsyncTestClient().query(
+                query,
+                variables=variables,
+                assert_no_errors=False,
+                url=mount,
+            ),
+        )
+        payload = response_json(response.response)
+    else:
+        payload = _post(mount, query, variables)[1]
+
+    error = _masked_error(payload)
+    assert error["path"] == [
+        "updateShelfCondition",
+        "result",
+        "books",
+        0,
+        "circulationStatus",
+    ], payload
+    assert "legacy-internal" not in json.dumps(payload), payload
+    assert len(_package_error_records(caplog)) == 1
+    shelf.refresh_from_db()
+    assert shelf.condition == "", shelf.condition
+
+
+#: Each completion refusal graphql-core raises itself: the document, the path the client
+#: keeps, and the text the log holds.
+ENGINE_REFUSALS = [
+    pytest.param(
+        "{ textAsInt }",
+        ["textAsInt"],
+        f"Int cannot represent non-integer value: '{_SENSITIVE}'",
+        id="int-text",
+    ),
+    pytest.param(
+        "{ bigInt }",
+        ["bigInt"],
+        "Int cannot represent non 32-bit signed integer value: 9999999999",
+        id="int-too-large",
+    ),
+    pytest.param(
+        "{ textAsFloat }",
+        ["textAsFloat"],
+        f"Float cannot represent non numeric value: '{_SENSITIVE}'",
+        id="float-text",
+    ),
+    pytest.param(
+        "{ notANumber }",
+        ["notANumber"],
+        "Float cannot represent non numeric value: nan",
+        id="float-nan",
+    ),
+    pytest.param(
+        "{ textAsBoolean }",
+        ["textAsBoolean"],
+        f"Boolean cannot represent a non boolean value: '{_SENSITIVE}'",
+        id="boolean-text",
+    ),
+    pytest.param(
+        "{ mappingAsString }",
+        ["mappingAsString"],
+        f"String cannot represent value: {{'secret': '{_SENSITIVE}'}}",
+        id="string-mapping",
+    ),
+    pytest.param(
+        "{ mappingAsId }",
+        ["mappingAsId"],
+        f"ID cannot represent value: {{'secret': '{_SENSITIVE}'}}",
+        id="id-mapping",
+    ),
+    pytest.param(
+        "{ textAsList }",
+        ["textAsList"],
+        "Expected Iterable, but did not find one for field 'Completionquery.textAsList'.",
+        id="list",
+    ),
+    pytest.param(
+        "{ matrix }",
+        ["matrix", 1, 1],
+        f"Int cannot represent non-integer value: '{_SENSITIVE}'",
+        id="nested-list-item",
+    ),
+    pytest.param(
+        "{ holder { fine count } }",
+        ["holder", "count"],
+        f"Int cannot represent non-integer value: '{_SENSITIVE}'",
+        id="nested-field",
+    ),
+    pytest.param(
+        "{ textAsSquare { name } }",
+        ["textAsSquare"],
+        f"Expected value of type 'Square' but got: '{_SENSITIVE}'.",
+        id="object",
+    ),
+    pytest.param(
+        "{ textAsShape { name } }",
+        ["textAsShape"],
+        "Abstract type 'Shape' must resolve to an Object type at runtime",
+        id="interface",
+    ),
+    pytest.param(
+        "{ coercedByEngine }",
+        ["coercedByEngine"],
+        f"Int cannot represent non-integer value: '{_SENSITIVE}'",
+        id="scalar-calling-graphql-core",
+    ),
+]
+
+
+@pytest.mark.parametrize("color", list(COMPLETION_MOUNTS))
+@pytest.mark.parametrize(("query", "path", "logged_text"), ENGINE_REFUSALS)
+def test_graphql_cores_refusal_of_a_resolved_value_is_masked(
+    color: str,
+    query: str,
+    path: list[str | int],
+    logged_text: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """graphql-core's own completion ``GraphQLError`` was written for nobody, so it is masked.
+
+    It quotes the resolved value, and only the log may hold that
+    (``django_strawberry_framework/extensions/error_policy.py::_is_engine_refusal``).
+    """
+    caplog.set_level(logging.ERROR, logger=_PACKAGE_LOGGER)
+    payload = _completion_payload(color, query)
+    assert _masked_error(payload)["path"] == path, payload
+    assert _SENSITIVE not in json.dumps(payload), payload
+    [record] = _package_error_records(caplog)
+    assert record.exc_info is not None
+    assert isinstance(record.exc_info[1], GraphQLError)
+    assert record.exc_info[1].message.startswith(logged_text), record.exc_info
+
+
+@pytest.mark.parametrize(
+    ("query", "field"),
+    [("{ laterInt }", "laterInt"), ("{ asyncChecked { name } }", "asyncChecked")],
+)
+def test_a_value_refused_after_an_await_is_masked_too(
+    query: str,
+    field: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An async resolver's value, and one an awaited type check turns away, are masked alike."""
+    caplog.set_level(logging.ERROR, logger=_PACKAGE_LOGGER)
+    payload = _completion_payload("async", query)
+    assert _masked_error(payload)["path"] == [field]
+    assert _SENSITIVE not in json.dumps(payload), payload
+    assert len(_package_error_records(caplog)) == 1
+
+
+@pytest.mark.parametrize("color", list(COMPLETION_MOUNTS))
+@pytest.mark.parametrize(
+    (
+        "query",
+        "variables",
+        "message",
+        "path",
+    ),
+    [
+        pytest.param("{ returnedRefusal }", None, None, ["returnedRefusal"], id="returned"),
+        pytest.param("{ refusedItem }", None, None, ["refusedItem", 1], id="list-item"),
+        pytest.param("{ refusingItems }", None, None, ["refusingItems"], id="iteration"),
+        pytest.param("{ refusingScalar }", None, None, ["refusingScalar"], id="scalar-serialize"),
+        pytest.param("{ refusingText }", None, None, ["refusingText"], id="text"),
+        pytest.param(
+            "{ refusedObject { fine } }",
+            None,
+            None,
+            ["refusedObject"],
+            id="object-field",
+        ),
+        pytest.param(
+            "{ holder { deliberate } }",
+            None,
+            None,
+            ["holder", "deliberate"],
+            id="nested-field",
+        ),
+        pytest.param(
+            "query ($n: Int = 1) { takesCount(count: $n) }",
+            {"n": None},
+            "Argument 'count' ",
+            ["takesCount"],
+            id="argument",
+        ),
+        pytest.param(
+            "query ($b: Boolean = true) { holder { fine @include(if: $b) } }",
+            {"b": None},
+            "Argument 'if' ",
+            ["holder"],
+            id="directive-argument",
+        ),
+    ],
+)
+def test_a_deliberate_error_met_while_completing_keeps_its_message(
+    color: str,
+    query: str,
+    variables: dict[str, object] | None,
+    message: str | None,
+    path: list[str | int],
+) -> None:
+    """Completion meets other ``GraphQLError``s, and each stays readable.
+
+    The resolver, its values and its scalar speak for the consumer, and a refused
+    argument describes the client's own document.
+    """
+    payload = _completion_payload(color, query, variables)
+    [error] = json_list(payload, "errors")
+    assert json_str(error, "message").startswith(message or _SCALAR_REFUSAL), payload
+    assert json_at(error, "path") == path, payload
+    assert "correlationId" not in json.dumps(payload), payload
+
+
+def test_an_argument_refused_while_executing_keeps_its_message() -> None:
+    """With validation disabled, a scalar refuses the client's own literal during execution."""
+    _, payload = _post("/ep-completion-unvalidated/", '{ takesCount(count: "three") }')
+    [error] = json_list(payload, "errors")
+    assert json_at(error, "path") == ["takesCount"], payload
+    assert json_str(error, "message").endswith(
+        'Int cannot represent non-integer value: "three"',
+    ), payload
+
+
+@pytest.mark.parametrize("pass_through", ["debug", "opt-out"])
+def test_a_pass_through_policy_keeps_graphql_cores_refusal_as_worded(pass_through: str) -> None:
+    """Under ``DEBUG`` or the opt-out the client reads graphql-core's own message."""
+    if pass_through == "debug":
+        with _override_settings(**_DEBUG_PASS_THROUGH):
+            _, payload = _post(COMPLETION_MOUNTS["sync"], "{ textAsInt }")
+    else:
+        _, payload = _post("/ep-completion-off/", "{ textAsInt }")
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": f"Int cannot represent non-integer value: '{_SENSITIVE}'",
+                "locations": [{"line": 1, "column": 3}],
+                "path": ["textAsInt"],
+            },
+        ],
+    }, payload
+
+
 @pytest.mark.django_db
 def test_the_masked_error_retains_the_path_of_the_field_that_failed() -> None:
     """Masking removes the message, never the attribution (spec-048 Decision 9).
@@ -1020,6 +1525,13 @@ def test_a_plain_schema_with_the_extension_installed_by_hand_falls_back_to_the_d
     error = _masked_error(payload)
     assert error["path"] == ["boom"]
     assert _SENSITIVE not in response.content.decode()
+
+
+def test_a_plain_schema_masks_graphql_cores_refusal_of_a_value() -> None:
+    """The classifier is the extension's own, so a hand-wired plain schema has it too."""
+    _, payload = _post("/ep-plain/", "{ textAsInt }")
+    assert _masked_error(payload)["path"] == ["textAsInt"], payload
+    assert _SENSITIVE not in json.dumps(payload), payload
 
 
 @pytest.mark.django_db
@@ -1820,11 +2332,16 @@ def test_a_pass_through_policy_leaves_a_streamed_hook_failure_unconverted(
     assert sse_next_payloads(body) == [], body
 
 
-async def _drain_subscription(transport: str, mount: str, received: bytearray) -> None:
+async def _drain_subscription(
+    transport: str,
+    mount: str,
+    received: bytearray,
+    selection: str = "leaky { boom }",
+) -> None:
     """Keep every chunk the subscription stream sends over ``transport``."""
     response = await AsyncClient().get(
         mount,
-        {"query": "subscription { leaky { boom } }"},
+        {"query": f"subscription {{ {selection} }}"},
         headers={"Accept": SUBSCRIPTION_TRANSPORTS[transport][1]},
     )
     assert response.status_code == 200, response
@@ -1880,6 +2397,41 @@ def test_a_streamed_subscription_event_carries_the_policy_message(transport: str
             ],
         },
     ], payloads
+
+
+@pytest.mark.parametrize("transport", list(SUBSCRIPTION_TRANSPORTS))
+def test_a_streamed_subscription_event_masks_graphql_cores_refusal(transport: str) -> None:
+    """An event's value graphql-core refuses is masked on its frame like a query's."""
+    received = bytearray()
+    mount = _subscription_mount(transport, policy=True)
+    asyncio.run(_drain_subscription(transport, mount, received, "leaky { textAsInt }"))
+    body = received.decode()
+
+    assert _SENSITIVE not in body, body
+    [payload] = _subscription_payloads(transport, body)
+    assert payload["data"] == {"leaky": {"textAsInt": None}}, payload
+    assert _masked_error(payload)["path"] == ["leaky", "textAsInt"], payload
+
+
+@pytest.mark.parametrize(
+    ("field", "message"),
+    [("notAStream", DEFAULT_ERROR_POLICY.message), ("refusedStream", _SCALAR_REFUSAL)],
+)
+def test_a_subscription_that_returns_no_stream_is_classified_alike(
+    field: str,
+    message: str,
+) -> None:
+    """graphql-core quotes what is not a stream; an error returned in its place is deliberate."""
+    received = bytearray()
+    transport = next(iter(SUBSCRIPTION_TRANSPORTS))
+    mount = _subscription_mount(transport, policy=True)
+    asyncio.run(_drain_subscription(transport, mount, received, field))
+    body = received.decode()
+
+    assert _SENSITIVE not in body, body
+    [payload] = _subscription_payloads(transport, body)
+    assert json_at(payload, "errors", 0, "message") == message, payload
+    assert json_at(payload, "errors", 0, "path") == [field], payload
 
 
 @pytest.mark.parametrize("transport", list(SUBSCRIPTION_TRANSPORTS))

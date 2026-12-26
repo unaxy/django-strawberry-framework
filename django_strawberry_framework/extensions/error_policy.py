@@ -77,10 +77,13 @@ branch to keep in parity.
 from __future__ import annotations
 
 import copy
+from traceback import walk_tb
 from typing import TYPE_CHECKING, TypeVar
 
 from graphql import GraphQLError, VariableDefinitionNode
 from graphql.execution import ExecutionResult as GraphQLExecutionResult
+from graphql.execution import executor, values
+from graphql.type import definition, scalars
 from strawberry.types.execution import ExecutionResult as StrawberryExecutionResult
 from typing_extensions import override
 
@@ -104,6 +107,15 @@ if TYPE_CHECKING:
 _MaskableResultT = TypeVar(
     "_MaskableResultT",
     bound="GraphQLExecutionResult | StrawberryExecutionResult",
+)
+
+#: The graphql-core modules that refuse a value: an enum, a built-in scalar, a list or an
+#: object the executor completes, and a subscription's event stream.
+_REFUSING_MODULES = (
+    definition.__name__,
+    scalars.__name__,
+    executor.__name__,
+    "graphql.execution.execute",
 )
 
 __all__ = [
@@ -134,6 +146,27 @@ def _raised_error(error: GraphQLError) -> GraphQLError:
     return error
 
 
+def _is_engine_refusal(error: GraphQLError, original: GraphQLError) -> bool:
+    """Whether ``original`` is graphql-core's own refusal of a value a field resolved.
+
+    graphql-core quotes a value its output type refuses in a ``GraphQLError``, the class a
+    consumer types a client message with, so the frame that raised it tells the two apart.
+    A refused variable has no ``path`` and a refused argument passed through graphql-core's
+    argument coercion (``values``): both describe the client's own document.
+    """
+    if error.path is None:
+        return False
+    refused = False
+    for frame, _ in walk_tb(original.__traceback__):
+        module = frame.f_globals.get("__name__")
+        if module == values.__name__:
+            return False
+        # An error the raising frame was handed is one the resolver returned.
+        handed = id(original) in map(id, frame.f_locals.values())
+        refused = module in _REFUSING_MODULES and not handed
+    return refused
+
+
 def _is_unexpected(error: GraphQLError) -> bool:
     """Whether ``error`` reached the wire by accident (spec-048 Decision 8).
 
@@ -148,7 +181,8 @@ def _is_unexpected(error: GraphQLError) -> bool:
       boundary, the resource bounds, the connection / keyset / filter argument
       rejections, and the mutation pipeline's authorization denial), and a
       consumer raising ``GraphQLError`` is making the same statement about their
-      own message. Not masked.
+      own message. Not masked, unless graphql-core raised it over a resolved value
+      (``_is_engine_refusal``): nobody wrote that message for the client.
     - anything else - a plain Python exception that escaped a resolver, a hook or
       a scalar's ``parse_value``. Masked.
 
@@ -177,7 +211,7 @@ def _is_unexpected(error: GraphQLError) -> bool:
     original = _raised_error(error).original_error
     if original is None:
         return False
-    return not isinstance(original, GraphQLError)
+    return not isinstance(original, GraphQLError) or _is_engine_refusal(error, original)
 
 
 def _masked(error: GraphQLError, policy: ErrorPolicy) -> GraphQLError:

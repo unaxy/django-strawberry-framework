@@ -2,10 +2,10 @@
 
 import asyncio
 import inspect
-from collections.abc import AsyncIterator, Awaitable, Iterable
+from collections.abc import AsyncIterator, Awaitable
 from dataclasses import dataclass, field
 from functools import wraps
-from typing import TYPE_CHECKING, NoReturn
+from typing import NoReturn
 
 import graphql
 import pytest
@@ -19,7 +19,7 @@ from django.test import override_settings
 from django.urls import path
 from graphql import ExecutionResult as CoreResult
 from graphql import GraphQLError, GraphQLObjectType
-from graphql.execution.collect_fields import FieldDetailsList, GroupedFieldSet
+from graphql.execution.collect_fields import GroupedFieldSet
 from graphql.execution.incremental.incremental_executor import DeliveryGroupMap
 from graphql.pyutils import AwaitableOrValue, Path
 from graphql_client import (
@@ -51,9 +51,6 @@ from django_strawberry_framework.schema import DjangoMutationExecutionContext
 from django_strawberry_framework.testing import AsyncTestClient, TestClient
 from django_strawberry_framework.utils._narrowing import read_attr
 from django_strawberry_framework.views import AsyncDjangoGraphQLView
-
-if TYPE_CHECKING:
-    from django_strawberry_framework._completion import _GraphQLOutputType
 
 
 @dataclass
@@ -459,26 +456,15 @@ def make_schema(shape: str) -> tuple[strawberry.Schema, str]:
         context = CustomContext
     elif CURRENT.state.context == "cooperative":
 
-        class Tracing(CoreExecutionContext):
+        class Tracing(completion._StrawberryContext):
             @override
             def complete_iterable_value(
                 self,
-                item_type: "_GraphQLOutputType",
-                field_details_list: FieldDetailsList,
-                info: graphql.GraphQLResolveInfo[object],
-                path: Path,
-                items: Iterable[object],
-                position_context: DeliveryGroupMap | None,
+                *args: object,
+                **kwargs: object,
             ) -> AwaitableOrValue[list[object]]:
                 CURRENT.state.custom_used = True
-                return completion._as_list_completion(super()).complete_iterable_value(
-                    item_type,
-                    field_details_list,
-                    info,
-                    path,
-                    items,
-                    position_context,
-                )
+                return super().complete_iterable_value(*args, **kwargs)
 
         class CooperativeContext(DjangoMutationExecutionContext, Tracing):
             """An ordinary cooperative mixin following the mutation context."""

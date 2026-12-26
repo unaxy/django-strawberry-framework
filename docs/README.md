@@ -144,6 +144,7 @@ schema = DjangoSchema(
 | a `GraphQLError` you raise yourself | unchanged; `extensions.code` is present only if you supplied it |
 | a custom scalar whose `parse_value` raises `GraphQLError` | unchanged, whether the value came as a literal or a variable |
 | any other exception from a resolver, a hook or a scalar's `parse_value` reported in a result | the policy message + a fresh `correlationId` |
+| graphql-core's own refusal of a resolved value: a stored choice the enum does not declare, an integer past 32 bits, text for a number, a row of another type, also where your scalar or resolver called graphql-core for it | the policy message + a fresh `correlationId`; the value is in the server log alone |
 
 A validation envelope (`FieldError` rows on a mutation payload) is `data`, not an error, and is untouched. Under `settings.DEBUG` the policy is a pass-through. Configure it with `DjangoSchema(error_policy=...)` or the `DJANGO_STRAWBERRY_FRAMEWORK["ERROR_POLICY"]` setting (the constructor argument wins), and opt out explicitly:
 
@@ -803,7 +804,7 @@ Verify these on the deployed endpoint rather than configuring them; the two SDL 
 
 | Guarantee | Since | Mechanical check |
 |---|---|---|
-| Unexpected resolver and hook errors in results are masked under `DEBUG=False` — see [Production error policy](#production-error-policy) | `0.0.14` | force one; the response carries the policy message + `correlationId`, never the exception's text |
+| Unexpected resolver, hook and value-completion errors in results are masked under `DEBUG=False` — see [Production error policy](#production-error-policy) | `0.0.14` | force one; the response carries the policy message + `correlationId`, never the exception's text |
 | `DjangoDebugExtension` fails closed under `DEBUG=False` | `0.0.14` | a schema listing it answers with no `extensions.debug` unless `allow_unsafe_production=True` is in the code |
 | One execution resource budget (document tokens, depth, selections, aliases, variable cardinality, list rows, uploads, deadline) | `0.0.14` | an over-budget document or variable payload is refused with `extensions.code = "RESOURCE_LIMIT_EXCEEDED"` |
 | Cumulative request-body cap applied before parsing | `0.0.14` | POST `MAX_REQUEST_BODY_BYTES` + 1 junk bytes → `413` |
