@@ -29,7 +29,7 @@ from unittest.mock import Mock
 
 import pytest
 import strawberry
-from apps.library.models import Book, Branch, Patron, Shelf
+from apps.library.models import Book, Branch, MembershipCard, Patron, Shelf
 from apps.products import services
 from apps.products.models import Category, Item
 from apps.scalars.models import ScalarSpecimen
@@ -552,42 +552,28 @@ def test_check_n1_probes_prefetch_cache_under_cache_name() -> None:
 def test_make_relation_resolver_reverse_one_to_one_returns_none_on_doesnotexist() -> None:
     """Direct unit: reverse OneToOne resolver swallows DoesNotExist into None.
 
-    Direct ``_make_relation_resolver`` call with a fabricated ``DoesNotExist``.
+    Direct ``_make_relation_resolver`` call over roots whose ``card`` raises or answers.
     Live reverse-O2O payloads live in
     ``examples/fakeshop/test_query/test_products_visibility_api.py``; this row
     keeps the swallow-to-None branch a request cannot name without a missing
     reverse accessor.
     """
-
-    class FakeDoesNotExist(Exception):  # noqa: N818  (mirrors Django's Model.DoesNotExist naming)
-        pass
-
-    class FakeProfile:
-        DoesNotExist = FakeDoesNotExist
-        _meta = SimpleNamespace(pk=SimpleNamespace(name="id"))
-
-    fake_field = SimpleNamespace(
-        name="profile",
-        is_relation=True,
-        many_to_many=False,
-        one_to_many=False,
-        one_to_one=True,
-        auto_created=True,
-        related_model=FakeProfile,
+    resolver = _make_relation_resolver(
+        Patron._meta.get_field("card"),
+        parent_type=_parent_type(Patron),
     )
-    resolver = _stand_in_resolver(fake_field)
 
-    class RootMissingProfile:
+    class RootMissingCard:
         @property
-        def profile(self) -> NoReturn:
-            raise FakeDoesNotExist
+        def card(self) -> NoReturn:
+            raise MembershipCard.DoesNotExist
 
-    class RootWithProfile:
-        profile = "the-profile"
+    class RootWithCard:
+        card = "the-card"
 
     fake_info = make_info()
-    assert resolver(RootMissingProfile(), fake_info) is None
-    assert resolver(RootWithProfile(), fake_info) == "the-profile"
+    assert resolver(RootMissingCard(), fake_info) is None
+    assert resolver(RootWithCard(), fake_info) == "the-card"
     assert resolver.__name__ == "reverse_one_to_one_resolver"
 
 
@@ -725,33 +711,19 @@ def test_reverse_one_to_one_propagates_plain_attribute_error() -> None:
     and swallowing it would turn a programming error into a silent ``null``.
     It propagates instead.
     """
-
-    class FakeDoesNotExist(Exception):  # noqa: N818  (mirrors Django's Model.DoesNotExist naming)
-        pass
-
-    class FakeProfile:
-        DoesNotExist = FakeDoesNotExist
-        _meta = SimpleNamespace(pk=SimpleNamespace(name="id"))
-
-    fake_field = SimpleNamespace(
-        name="profile",
-        is_relation=True,
-        many_to_many=False,
-        one_to_many=False,
-        one_to_one=True,
-        auto_created=True,
-        related_model=FakeProfile,
+    resolver = _make_relation_resolver(
+        Patron._meta.get_field("card"),
+        parent_type=_parent_type(Patron),
     )
-    resolver = _stand_in_resolver(fake_field)
 
-    class RootHostileProfile:
+    class RootHostileCard:
         @property
-        def profile(self) -> NoReturn:
+        def card(self) -> NoReturn:
             raise AttributeError("hostile reverse descriptor")
 
     fake_info = make_info()
     with pytest.raises(AttributeError, match="hostile reverse descriptor"):
-        resolver(RootHostileProfile(), fake_info)
+        resolver(RootHostileCard(), fake_info)
 
 
 def test_reverse_one_to_one_real_model_missing_row_contained() -> None:

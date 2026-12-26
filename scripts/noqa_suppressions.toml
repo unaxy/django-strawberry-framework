@@ -234,8 +234,6 @@
 "tests/types/test_definition_order.py::test_generated_set_input_pair_is_refused_only_where_the_schema_names_it_alike.CamelCollideSetModel" = { N815 = 1 }
 "tests/types/test_definition_order.py::test_relay_suppressed_pk_does_not_collide_with_real_consumer_field.RenamedPrimaryKeyType.legacyId" = { N802 = 1 }
 "tests/types/test_resolvers.py" = { ERA001 = 1 }
-"tests/types/test_resolvers.py::test_make_relation_resolver_reverse_one_to_one_returns_none_on_doesnotexist.FakeDoesNotExist" = { N818 = 1 }
-"tests/types/test_resolvers.py::test_reverse_one_to_one_propagates_plain_attribute_error.FakeDoesNotExist" = { N818 = 1 }
 "tests/utils/test_errors.py::_NAIVE_YEAR_ONE" = { DTZ001 = 1 }
 "tests/utils/test_errors.py::test_field_error_handles_scalar_integers_booleans_and_floats" = { FBT003 = 1 }
 "tests/utils/test_errors.py::test_unstorable_decimal_read_back_trial_runs_no_query_on_a_django_connection._record" = { FBT001 = 1 }
