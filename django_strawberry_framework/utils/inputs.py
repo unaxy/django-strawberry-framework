@@ -585,6 +585,8 @@ def _specs_named_by(
 def make_input_namespace(
     module_path: str,
     family_label: str,
+    *,
+    owner: str | None = None,
 ) -> tuple[dict[str, type[object]], MaterializeFn, Callable[[], None]]:
     """Return the ``(ledger, materialize_fn, clear_fn)`` trio for a generated-input namespace.
 
@@ -606,6 +608,12 @@ def make_input_namespace(
       whose collision message names ``owner`` (the declaration that generated
       ``cls``).
     - ``clear_fn()`` - resets the ledger via ``ledger.clear()`` ONLY.
+
+    ``owner`` registers ``clear_fn`` under that key as a canonical PRE-BIND clear
+    (``registry.py::register_subsystem_clear``): the ``finalize_django_types`` pre-bind
+    reset AND ``TypeRegistry.clear()`` both iterate ``registry.iter_subsystem_clears()``.
+    The stable key makes a reload replace the callback without a central attribute lookup
+    that can drift. A caller whose clear resets more registers its own.
 
     This is deliberately the LIGHT clear shape, NOT
     ``make_set_input_namespace``'s (which also resets an arguments-factory
@@ -636,6 +644,8 @@ def make_input_namespace(
             owner=owner,
         )
 
+    if owner is not None:
+        register_subsystem_clear(ledger.clear, owner=owner, before_bind=True)
     return ledger, materialize_fn, ledger.clear
 
 

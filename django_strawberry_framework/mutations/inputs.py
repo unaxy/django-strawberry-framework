@@ -22,7 +22,7 @@ from strawberry.types import get_object_definition
 from strawberry.types.base import has_object_definition
 
 from django_strawberry_framework.exceptions import ConfigurationError
-from django_strawberry_framework.registry import register_subsystem_clear, registry
+from django_strawberry_framework.registry import registry
 from django_strawberry_framework.scalars import Upload
 from django_strawberry_framework.types.converters import convert_scalar, scalar_for_field
 from django_strawberry_framework.types.relay import implements_relay_node
@@ -112,21 +112,10 @@ def _operation_kind_display_word(operation_kind: str) -> str:
 _materialized_names, _materialize_input, _clear_input_namespace = make_input_namespace(
     INPUTS_MODULE_PATH,
     "DjangoMutation",
+    owner="mutations.input_namespace",
 )
 materialize_mutation_input_class = _materialize_input
 clear_mutation_input_namespace = _clear_input_namespace
-
-
-# Register the mutation input-namespace clear as a canonical PRE-BIND clear:
-# the ``finalize_django_types`` pre-bind reset AND
-# ``TypeRegistry.clear()`` both iterate ``registry.iter_subsystem_clears()``.
-# This owner registers the executable callback once; the stable owner key makes
-# reload replace it without a central attribute lookup that can drift.
-register_subsystem_clear(
-    clear_mutation_input_namespace,
-    owner="mutations.input_namespace",
-    before_bind=True,
-)
 
 
 def editable_input_fields(

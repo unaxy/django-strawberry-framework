@@ -27,7 +27,6 @@ from asgiref.sync import sync_to_async
 
 from django_strawberry_framework.mutations import resolvers
 from django_strawberry_framework.mutations.fields import _lazy_ref
-from django_strawberry_framework.registry import register_subsystem_clear
 from django_strawberry_framework.utils._narrowing import optional_annotation
 from django_strawberry_framework.utils.inputs import make_input_namespace
 from django_strawberry_framework.utils.permissions import request_from_info
@@ -70,18 +69,17 @@ clear_current_user_alias_namespace: Callable[[], None]
     _current_user_alias_names,
     materialize_current_user_alias,
     clear_current_user_alias_namespace,
-) = make_input_namespace(AUTH_QUERIES_MODULE_PATH, _AUTH_FAMILY_LABEL)
+) = make_input_namespace(
+    AUTH_QUERIES_MODULE_PATH,
+    _AUTH_FAMILY_LABEL,
+    owner="auth.current_user_alias",
+)
 
 # The alias namespace is a genuine EMIT ledger, so its clear is a canonical
 # PRE-BIND row (spec-040 Decision 9): the finalizer's pre-bind reset (and
 # ``TypeRegistry.clear()``) drain it before ``bind_auth_mutations()`` re-pins the
 # alias. The auth declaration ledger, by contrast, registers a full-clear-only
 # callback. This optional owner registers only when the auth subsystem is loaded.
-register_subsystem_clear(
-    clear_current_user_alias_namespace,
-    owner="auth.current_user_alias",
-    before_bind=True,
-)
 
 
 def _current_user_resolve_body(

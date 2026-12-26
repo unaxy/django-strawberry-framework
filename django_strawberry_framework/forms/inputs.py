@@ -70,7 +70,7 @@ from django_strawberry_framework.mutations.inputs import (
     model_column_write_kind,
     related_model_of_queryset,
 )
-from django_strawberry_framework.registry import register_subsystem_clear, registry
+from django_strawberry_framework.registry import registry
 from django_strawberry_framework.scalars import Upload
 from django_strawberry_framework.types.converters import (
     build_enum_from_choices,
@@ -163,21 +163,10 @@ FORM: str = "form"
 _materialized_names, _materialize_input, _clear_input_namespace = make_input_namespace(
     INPUTS_MODULE_PATH,
     "DjangoFormMutation",
+    owner="forms.input_namespace",
 )
 materialize_form_input_class = _materialize_input
 clear_form_input_namespace = _clear_input_namespace
-
-
-# Register the form input-namespace clear as a canonical PRE-BIND clear:
-# the ``finalize_django_types`` pre-bind reset AND ``TypeRegistry.clear()``
-# both iterate ``registry.iter_subsystem_clears()``. This owner registers the
-# executable callback once; the stable owner key makes reload replace it without
-# a central attribute lookup that can drift.
-register_subsystem_clear(
-    clear_form_input_namespace,
-    owner="forms.input_namespace",
-    before_bind=True,
-)
 
 
 def get_form_fields(form_class: FormClass) -> dict[str, forms.Field]:

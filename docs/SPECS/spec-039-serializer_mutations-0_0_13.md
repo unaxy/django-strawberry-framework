@@ -2720,7 +2720,7 @@ held by the identity ratchet where a symbol is shared:
 - **The input-namespace clear is a one-ledger lifecycle.** The per-flavor lifecycle
   (module-path const + `_materialized_names` ledger + `materialize_*_input_class` wrapper
   + `clear_*_input_namespace`) comes from
-  `utils/inputs.py::make_input_namespace(module_path, family_label) -> (ledger, materialize_fn, clear_fn)`.
+  `utils/inputs.py::make_input_namespace(module_path, family_label, *, owner=None) -> (ledger, materialize_fn, clear_fn)`.
   **The serializer clear is the one-ledger `_materialized_names.clear()` (the form /
   mutation shape), NOT the heavier `utils/inputs.py::make_set_input_namespace` clear**
   (which also resets factory caches + per-subclass binding state the filter / order

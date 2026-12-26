@@ -30,16 +30,19 @@ from django_strawberry_framework import (
     DjangoType,
     finalize_django_types,
 )
+from django_strawberry_framework.auth import queries as auth_queries
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet, filter_input_type
 from django_strawberry_framework.filters import inputs as filter_inputs
 from django_strawberry_framework.filters import sets as filter_sets
+from django_strawberry_framework.forms import inputs as form_inputs
 from django_strawberry_framework.forms import sets as form_sets
+from django_strawberry_framework.mutations import inputs as mutation_inputs
 from django_strawberry_framework.mutations import sets as mutation_sets
 from django_strawberry_framework.orders import OrderSet
 from django_strawberry_framework.orders import inputs as order_inputs
 from django_strawberry_framework.orders import sets as order_sets
-from django_strawberry_framework.registry import registry
+from django_strawberry_framework.registry import iter_subsystem_clears, registry
 from django_strawberry_framework.rest_framework import inputs as ser_inputs
 from django_strawberry_framework.sets_mixins import ClassBasedTypeNameMixin
 from django_strawberry_framework.utils._narrowing import (
@@ -364,6 +367,17 @@ def test_make_input_namespace_returns_ledger_materialize_clear_trio() -> None:
     # The materialized global stays PARKED (not delattr'd) per the lifecycle.
     assert module_binding(module, "ProbeNamespaceInputType") is _ProbeInput
     delattr(module, "ProbeNamespaceInputType")
+
+
+def test_make_input_namespace_registers_its_clear_as_a_pre_bind_row_under_its_owner() -> None:
+    """Each write flavor's ledger clear is the callback both reset passes replay."""
+    before_bind = iter_subsystem_clears(before_bind=True)
+    clears = (
+        mutation_inputs.clear_mutation_input_namespace,
+        form_inputs.clear_form_input_namespace,
+        auth_queries.clear_current_user_alias_namespace,
+    )
+    assert [before_bind.count(clear) for clear in clears] == [1, 1, 1]
 
 
 def test_make_set_input_namespace_returns_heavy_ledger_field_specs_materialize_clear() -> None:
