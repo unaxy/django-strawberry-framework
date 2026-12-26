@@ -29,6 +29,7 @@ from django_strawberry_framework.utils.introspection import (
     name,
     overrides,
     plain_str,
+    safe_repr,
     text,
 )
 
@@ -435,3 +436,23 @@ def test_describe_never_evaluates_a_lazy_proxy() -> None:
         raise AssertionError("evaluated")
 
     assert describe(SimpleLazyObject(factory)).startswith("SimpleLazyObject <SimpleLazyObject:")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("name", "'name'"),
+        (5, "5"),
+        (10**5000, "an unprintable int"),
+        ({10**5000}, "an unprintable set"),
+    ],
+    ids=[
+        "str",
+        "int",
+        "unprintable-int",
+        "unprintable-member-set",
+    ],
+)
+def test_safe_repr_is_repr_until_builtin_rendering_raises(value: object, expected: str) -> None:
+    """A bare ``repr`` spells the value; an unprintable builtin falls back to ``describe``."""
+    assert safe_repr(value) == expected

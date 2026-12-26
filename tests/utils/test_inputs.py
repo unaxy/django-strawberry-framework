@@ -535,6 +535,45 @@ def test_normalize_field_name_sequence_sorts_an_unordered_name_key(
     assert list(normalized or ()) != list(declared)
 
 
+@pytest.mark.parametrize(
+    ("value", "ordered"),
+    [
+        pytest.param({10**5000}, False, id="set-unprintable-int"),
+        pytest.param({10**5000}, True, id="ordered-set-unprintable-int"),
+        pytest.param(["name", 10**5000], True, id="list-unprintable-int"),
+    ],
+)
+def test_normalize_field_name_sequence_refuses_an_unprintable_int_entry_typed(
+    value: object,
+    *,
+    ordered: bool,
+) -> None:
+    """An entry CPython cannot print is refused by this gate, never by ``repr`` raising."""
+    with pytest.raises(ConfigurationError, match="an unprintable"):
+        normalize_field_name_sequence(value, flavor="Probe", ordered=ordered)
+
+
+class _ConstantReprStr(str):
+    @override
+    def __repr__(self) -> str:
+        return "CONSTANT"
+
+
+def test_normalize_field_name_sequence_stores_a_constant_repr_str_set_by_text() -> None:
+    """A set of ``str`` subclasses whose ``__repr__`` is constant stores in text order.
+
+    The stored tuple must be the same in every process; ordering the members by a
+    spelling their ``__repr__`` collapses would leave it to identity instead.
+    """
+    normalized = normalize_field_name_sequence(
+        {_ConstantReprStr("name"), _ConstantReprStr("label")},
+        flavor="Probe",
+        ordered=False,
+    )
+
+    assert normalized == ("label", "name")
+
+
 @pytest.mark.parametrize("label", ["optional_fields", "injected_fields"])
 def test_normalize_field_name_sequence_refuses_a_duplicate_in_an_unordered_name_key(
     label: str,

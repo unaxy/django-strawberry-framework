@@ -1156,14 +1156,14 @@ def normalize_field_name_sequence(
     if is_text_atom(value):
         raise ConfigurationError(
             f"{flavor} Meta.{label} must be a sequence of field "
-            f"names, not a bare string: {value!r}.",
+            f"names, not a bare string: {introspection.safe_repr(value)}.",
         )
     unordered = is_set_or_frozenset(value)
     if unordered and ordered:
         raise ConfigurationError(
             f"{flavor} Meta.{label} must be an ordered sequence of field name "
             f"strings (a list or tuple), not an unordered {introspection.kind(value)}: "
-            f"{value!r}. The order of Meta.{label} is the generated "
+            f"{introspection.safe_repr(value)}. The order of Meta.{label} is the generated "
             "input's field order, and a set's iteration order varies between "
             "processes.",
         )
@@ -1190,7 +1190,7 @@ def normalize_field_name_sequence(
         raise ConfigurationError(
             f"{flavor} Meta.{label} must be a sequence of field name strings; "
             "got non-string entry(ies): "
-            f"[{', '.join(repr(name) for name in non_strings)}].",
+            f"[{', '.join(introspection.safe_repr(name) for name in non_strings)}].",
         )
     duplicates = sorted(name for name, count in Counter(names).items() if count > 1)
     if duplicates:

@@ -1524,3 +1524,67 @@ def test_reject_unknown_exclude_names_root_model_has_no_legal_fields() -> None:
             declared_kind="RelatedOrder branches",
         )
     assert "Available: ['title']" in str(excinfo.value)
+
+
+def test_require_field_names_refuses_an_unprintable_int_entry_typed() -> None:
+    """An entry CPython cannot print is refused by the gate, never by ``repr`` raising."""
+    with pytest.raises(ConfigurationError, match="an unprintable int"):
+        require_field_names(
+            BookFilter,
+            {10**5000},
+            subject="FilterSet",
+            accepted="a re-readable collection of field names",
+        )
+    with pytest.raises(ConfigurationError, match="an unprintable int"):
+        require_field_names(
+            BookFilter,
+            10**5000,
+            subject="FilterSet",
+            accepted="a re-readable collection of field names",
+        )
+    with pytest.raises(ConfigurationError, match="an unprintable int"):
+        sm.require_lookup_names(BookFilter, "title", {10**5000})
+
+
+def test_order_set_refuses_an_unprintable_int_meta_field_typed() -> None:
+    """Expansion canonicalizes a set ``Meta.fields`` before the entry gate reads it.
+
+    The canonical sort must not detonate on the member first: the typed entry
+    refusal is the answer a misdeclared ``fields`` is promised.
+    """
+
+    class _ProbeOrder(OrderSet):
+        class Meta:
+            model = library_models.Book
+            fields = {10**5000}
+
+    with pytest.raises(ConfigurationError, match="an unprintable int"):
+        _ProbeOrder.get_fields()
+
+
+def test_filter_set_refuses_an_unprintable_int_meta_field_and_lookup_typed() -> None:
+    """Both the fields gate and the lookup gate spell an unprintable member safely."""
+    with pytest.raises(ConfigurationError, match="an unprintable int"):
+        type(
+            "_ProbeFilter",
+            (FilterSet,),
+            {
+                "Meta": type(
+                    "Meta",
+                    (),
+                    {"model": library_models.Book, "fields": {10**5000}},
+                ),
+            },
+        )
+    with pytest.raises(ConfigurationError, match="an unprintable int"):
+        type(
+            "_ProbeLookupFilter",
+            (FilterSet,),
+            {
+                "Meta": type(
+                    "Meta",
+                    (),
+                    {"model": library_models.Book, "fields": {"title": {10**5000}}},
+                ),
+            },
+        )
