@@ -222,8 +222,8 @@ def _resolver_identities_for(
     response key of the selection.
     """
     carried_prefixes = _selection_runtime_prefixes(sel)
-    selection_runtime_prefixes: tuple[tuple[str, ...], ...] = (
-        tuple(carried_prefixes) if carried_prefixes is not None else runtime_prefixes
+    selection_runtime_prefixes = (
+        runtime_prefixes if carried_prefixes is None else tuple(carried_prefixes)
     )
     runtime_paths = tuple(
         (*runtime_prefix, response_key)
@@ -254,11 +254,8 @@ def _aliased_arguments_diverge(selection: FieldSelection) -> bool:
         RESPONSE_KEY_ARGUMENTS_ATTR,
         None,
     )
-    if not per_key:
-        return False
-    payloads = list(per_key.values())
-    first = payloads[0]
-    return any(payload != first for payload in payloads[1:])
+    payloads = list((per_key or {}).values())
+    return any(payload != payloads[0] for payload in payloads[1:])
 
 
 def _selection_runtime_prefixes(selection: FieldSelection) -> list[tuple[str, ...]] | None:
@@ -266,9 +263,7 @@ def _selection_runtime_prefixes(selection: FieldSelection) -> list[tuple[str, ..
     # Every writer (``with_runtime_prefix`` and the merge below) stores a list of
     # runtime-path tuples.
     prefixes: Iterable[tuple[str, ...]] | None = getattr(selection, RUNTIME_PREFIXES_ATTR, None)
-    if prefixes is None:
-        return None
-    return list(prefixes)
+    return None if prefixes is None else list(prefixes)
 
 
 def _concrete_order_terms(
@@ -316,10 +311,8 @@ def _concrete_order_terms(
     """
     terms: dict[str, bool] = {}
     for entry in order_by:
-        if order_entry_has_explicit_nulls(entry):
-            return None
         parsed = order_entry_name_and_direction(entry)
-        if parsed is None:
+        if parsed is None or order_entry_has_explicit_nulls(entry):
             return None
         name, descending = parsed
         field = _window_column(model, name)
@@ -393,9 +386,7 @@ def _index_leading_terms(meta: _OptionsAny, index: object) -> list[tuple[str, bo
     """
     if type(index) not in (models.Index, BTreeIndex):
         return None
-    if getattr(index, "condition", None) is not None:
-        return None
-    if getattr(index, "opclasses", None):
+    if getattr(index, "condition", None) is not None or getattr(index, "opclasses", None):
         return None
     # The exact-type gate above admits only ``models.Index`` / ``BTreeIndex``, whose
     # ``__init__`` stores ``fields`` as a list of field-name strings.
@@ -441,9 +432,7 @@ def _index_serves_window(
     """
     prefix_len = len(equality)
     lead = list(index_terms[:prefix_len])
-    if len(lead) < prefix_len:
-        return False
-    if {attname for attname, _ in lead} != set(equality):
+    if len(lead) < prefix_len or {attname for attname, _ in lead} != set(equality):
         return False
     wanted = list(order_terms)
     head = list(index_terms[prefix_len:][: len(wanted)])
@@ -816,40 +805,35 @@ def _keyset_window_slice_from_arguments(
       ``last: 0`` as the forward ``first: 0`` bound. A supplied ``before:`` cursor
       still requires per-parent resolution.
     """
-    first = _int_argument(arguments, "first")
-    last = _int_argument(arguments, "last")
     after = _cursor_argument(arguments, "after")
     before = _cursor_argument(arguments, "before")
-    seek: KeysetSeek | None = None
     try:
         # Validate both cursors before classifying a valid backward shape as
         # unwindowable. Otherwise strictness can mask malformed ``before:``
         # (or ``after:`` + ``last``) input as an unplanned N+1.
-        if after is not None:
-            cursor = decode_keyset_cursor(
-                after,
-                columns,
-                fingerprint=fingerprint,
-                argument="after",
+        seeks = {
+            argument: KeysetSeek(
+                columns=columns,
+                cursor=decode_keyset_cursor(
+                    value,
+                    columns,
+                    fingerprint=fingerprint,
+                    argument=argument,
+                ),
             )
-            seek = KeysetSeek(columns=columns, cursor=cursor)
-        if before is not None:
-            _ = decode_keyset_cursor(
-                before,
-                columns,
-                fingerprint=fingerprint,
-                argument="before",
-            )
+            for argument, value in (("after", after), ("before", before))
+            if value is not None
+        }
         bounds = derive_keyset_window_bounds(
             info,
             before=before,
             after=after,
-            first=first,
-            last=last,
+            first=_int_argument(arguments, "first"),
+            last=_int_argument(arguments, "last"),
         )
     except (GraphQLError, ValueError, TypeError):
         return None
-    return bounds, seek
+    return bounds, seeks.get("after")
 
 
 def _divergent_key_windows(
@@ -910,8 +894,7 @@ def _divergent_key_windows(
                     columns=keyset_context.columns,
                     fingerprint=keyset_context.fingerprint,
                 )
-                window = keyed[0] if keyed is not None else None
-                seek = keyed[1] if keyed is not None else None
+                window, seek = keyed if keyed is not None else (None, None)
             else:
                 window = _connection_window_slice_from_arguments(key_arguments, info)
         except UnwindowableConnection:

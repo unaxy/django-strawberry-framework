@@ -139,9 +139,9 @@ def test_spec_direct_fk_reverse_foreign_key() -> None:
     assert spec.parent_link_field.column == "shelf_id"
     assert spec.prefetch_value_aliases == ()
     assert (
-        spec.offset,
-        spec.limit,
-        spec.reverse,
+        spec.range_plan.offset,
+        spec.range_plan.limit,
+        spec.range_plan.reverse,
         spec.with_total_count,
     ) == (
         0,

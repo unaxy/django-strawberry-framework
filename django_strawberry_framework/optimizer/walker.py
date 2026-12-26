@@ -338,7 +338,7 @@ def _build_child_queryset(
             _hook_info(info, target_definition.origin),
             async_recourse=_WALKER_ASYNC_RECOURSE,
             model=target_definition.model,
-            policy=policy,
+            policy=replace(policy, link_table=field.link_table),
         )
         # A field publishing the relation as another type starts from the same source.
         mark_scoped(queryset, target_definition.origin, source)
@@ -720,21 +720,18 @@ def _record_prefetch_seal(
     reconciliation hands it the request's resolve info
     (``plans.py::diff_plan_for_queryset``).
     """
-
-    def seal(
-        seed: QuerySet[models.Model] | None,
-        info: GraphQLResolveInfo[object] | None,
-    ) -> QuerySet[models.Model]:
-        return _build_child_queryset(
-            django_field,
-            info,
-            target_definition=target_definition,
-            seed=seed,
-        )
-
     _ = plan.prefetch_path_seals.setdefault(
         lookup_path,
-        PrefetchSeal(own_keys=resolver_identities, model=django_field.related_model, seal=seal),
+        PrefetchSeal(
+            own_keys=resolver_identities,
+            model=django_field.related_model,
+            seal=lambda seed, info: _build_child_queryset(
+                django_field,
+                info,
+                target_definition=target_definition,
+                seed=seed,
+            ),
+        ),
     )
 
 

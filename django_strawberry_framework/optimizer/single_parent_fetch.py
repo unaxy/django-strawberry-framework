@@ -37,7 +37,6 @@ from typing_extensions import override
 
 from django_strawberry_framework.conf import SINGLE_PARENT_FAST_PATH_KEY, settings
 from django_strawberry_framework.utils._narrowing import is_str, read_attr, require
-from django_strawberry_framework.utils.connections import window_range_plan
 
 from . import logger
 from .join_taxonomy import LateralJoinShape
@@ -93,19 +92,13 @@ def single_parent_spec(request: NestedConnectionRequest) -> SingleParentWindowSp
     and iteration behavior. The join classifier must resolve a direct,
     single-column child ``ForeignKey`` for the plain filter.
     """
-    if request.keyset_seek is not None or request.with_total_count:
-        return None
-    if type(request.child_queryset) is not QuerySet:
+    counted_or_seeking = request.keyset_seek is not None or request.with_total_count
+    if counted_or_seeking or type(request.child_queryset) is not QuerySet:
         return None
     join = request.join
     if join.lateral_shape is not LateralJoinShape.DIRECT_FK or join.parent_link_field is None:
         return None
-    range_plan = window_range_plan(
-        offset=request.offset,
-        limit=request.limit,
-        reverse=request.reverse,
-        next_page_probe=request.next_page_probe,
-    )
+    range_plan = request.range_plan
     # ``plain_first_page`` implies a bounded ``limit``, so the fetch limit is set.
     fetch_limit = range_plan.fetch_limit
     if not range_plan.plain_first_page or fetch_limit is None:

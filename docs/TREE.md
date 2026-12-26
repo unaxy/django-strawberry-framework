@@ -811,6 +811,7 @@ examples/fakeshop/test_query/    # Live GraphQL HTTP tests for fakeshop's consum
 ├── test_globalid_filter_strategies_api.py  # GlobalID filters accept only the target's configured emitted identifier spellings.
 ├── test_globalid_naming_api.py   # Live GraphQL HTTP tests for type-strategy GlobalIDs under a type-renaming name converter.
 ├── test_glossary_api.py          # Live GraphQL HTTP tests for the glossary docs-as-data API.
+├── test_hook_link_joins_api.py   # A ``get_queryset`` hook may join the many-to-many link its own relation is read through.
 ├── test_input_shapes_api.py      # Live GraphQL HTTP tests for generated mutation input shapes and payload slots.
 ├── test_joined_relation_visibility_api.py  # Live GraphQL proof that a consumer JOIN never outranks a planned visibility ``Prefetch``.
 ├── test_json_filter_typing_api.py  # Consumer filters over a JSON column publish and compare the kind their own form cleans.

@@ -564,10 +564,7 @@ def _root_child_selections(
     list, so the order in which we flatten does not matter for plan
     correctness.
     """
-    children: list[Selection] = []
-    for selection in selections:
-        children.extend(selection.selections)
-    return children
+    return [child for selection in selections for child in selection.selections]
 
 
 def _connection_node_child_selections(
@@ -584,13 +581,12 @@ def _connection_node_child_selections(
     lives in ``selections.connection_node_children`` (shared with nested planning);
     this extractor only supplies the root response path from ``info``.
     """
-    node_children: list[SimpleNamespace] = []
     root_path = runtime_path_from_info(info)
-    for connection_selection in selections:
-        node_children.extend(
-            connection_node_children(connection_selection, runtime_prefixes=(root_path,)),
-        )
-    return node_children
+    return [
+        child
+        for connection_selection in selections
+        for child in connection_node_children(connection_selection, runtime_prefixes=(root_path,))
+    ]
 
 
 def mutation_payload_child_selections(slot: str) -> SelectionExtractor:
@@ -610,18 +606,16 @@ def mutation_payload_child_selections(slot: str) -> SelectionExtractor:
         selections: "list[Selection]",
         info: "GraphQLResolveInfo[object]",
     ) -> "list[SimpleNamespace]":
-        node_children: list[SimpleNamespace] = []
         root_path = runtime_path_from_info(info)
-        for field_selection in selections:
-            for slot_selection in named_children(field_selection, slot):
-                slot_path = (*root_path, response_key(slot_selection))
-                node_children.extend(
-                    node_children_with_runtime_prefix(
-                        slot_selection,
-                        runtime_prefixes=(slot_path,),
-                    ),
-                )
-        return node_children
+        return [
+            child
+            for field_selection in selections
+            for selected in named_children(field_selection, slot)
+            for child in node_children_with_runtime_prefix(
+                selected,
+                runtime_prefixes=((*root_path, response_key(selected)),),
+            )
+        ]
 
     return _extract
 
@@ -1095,14 +1089,10 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
             return False
         cache_key = self._build_cache_key(info, target_model, origin)
         reused = self._plan_cache.get(cache_key)
-        if reused is None:
-            exec_memo = execution_plan_memo()
-            if exec_memo is None:
-                return True
+        exec_memo = execution_plan_memo()
+        if reused is None and exec_memo is not None:
             reused = exec_memo.get(cache_key)
-            if reused is None:
-                return True
-        return seals_consumer_prefetch(reused, queryset)
+        return reused is None or seals_consumer_prefetch(reused, queryset)
 
     def apply_to(
         self,
@@ -1266,10 +1256,9 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         # (the nested-fallback per-parent-row case). ``None`` outside an
         # ``on_execute`` lifecycle, so direct/test callers skip this entirely.
         exec_memo = execution_plan_memo()
-        if exec_memo is not None:
-            memoized_plan = exec_memo.get(cache_key)
-            if memoized_plan is not None:
-                return memoized_plan
+        memoized_plan = None if exec_memo is None else exec_memo.get(cache_key)
+        if memoized_plan is not None:
+            return memoized_plan
         # Both caches missed: resolve the selections now (calling the thunk if the
         # caller deferred conversion) and run the walker.
         resolved_selections = selections() if callable(selections) else selections

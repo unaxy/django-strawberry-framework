@@ -99,6 +99,7 @@ from django_strawberry_framework.utils._narrowing import (
     require_instance,
 )
 from django_strawberry_framework.utils._queryset_private import super_clone_queryset
+from django_strawberry_framework.utils.connections import WindowRangePlan, window_range_plan
 from django_strawberry_framework.utils.lazy import unwrap_lazy_object
 
 from ._context import active_nested_strategy
@@ -488,6 +489,16 @@ class NestedConnectionRequest:
     # keyset first pages alike). Forward-only by the walker's fallback
     # discipline; ``apply_window_pagination`` enforces that loudly.
     keyset_seek: KeysetSeek | None = None
+
+    @property
+    def range_plan(self) -> WindowRangePlan:
+        """The slice arguments as the bounds and shapes a recognized fetch renders."""
+        return window_range_plan(
+            offset=self.offset,
+            limit=self.limit,
+            reverse=self.reverse,
+            next_page_probe=self.next_page_probe,
+        )
 
 
 class NestedConnectionStrategy(Protocol):

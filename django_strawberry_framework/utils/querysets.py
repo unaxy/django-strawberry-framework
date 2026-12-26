@@ -86,10 +86,12 @@ from django.db.models.expressions import (
     F,
     OrderBy,
 )
+from django.db.models.fields.reverse_related import ForeignObjectRel
 from django.db.models.manager import BaseManager
 from django.db.models.query import (
     ModelIterable,
 )
+from django.db.models.sql.datastructures import Join
 
 from django_strawberry_framework.conf import django_setting
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -146,7 +148,7 @@ from .write_transaction import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Collection, Sequence
     from typing import Protocol, TypeAlias
 
     from django.db.backends.base.base import BaseDatabaseWrapper
@@ -211,6 +213,7 @@ _T = TypeVar("_T")
 _QuerySetT = TypeVar("_QuerySetT", bound=models.QuerySet[models.Model, object])
 _ModelT = TypeVar("_ModelT", bound=models.Model)
 _RowT = TypeVar("_RowT")
+_OrderT = TypeVar("_OrderT", bound="str | Combinable")
 _RowT_co = TypeVar("_RowT_co", covariant=True)
 
 
@@ -365,8 +368,8 @@ def manager_overrides_get_queryset(model: type[models.Model]) -> bool:
 
 
 def _yields_model_rows(
-    value: models.QuerySet[models.Model, object],
-) -> TypeGuard[models.QuerySet[models.Model]]:
+    value: object,
+) -> TypeIs[models.QuerySet[models.Model]]:
     """Whether ``value``'s own ``_iterable_class`` is a ``ModelIterable``.
 
     ``QuerySet.__init__`` stores the row iterable on the instance, and a subclass
@@ -743,9 +746,9 @@ def _expanded_order_name(
 
 
 def expand_relation_order(
-    order_by: Iterable[str | F | Expression],
+    order_by: Iterable[_OrderT],
     query: sql.Query,
-) -> list[str | F | Expression]:
+) -> list[_OrderT | str | F | Expression]:
     """Return ``order_by`` with every relation-name term replaced by what the compiler orders by.
 
     ``django/db/models/sql/compiler.py::SQLCompiler.find_ordering_name`` does not
@@ -773,9 +776,9 @@ def expand_relation_order(
 
 
 def _expanded_order_term(
-    term: str | F | Expression,
+    term: _OrderT,
     query: sql.Query,
-) -> Sequence[str | F | Expression]:
+) -> Sequence[_OrderT | str | F | Expression]:
     """Expand one ``expand_relation_order`` term, or return it as written."""
     if not isinstance(term, str):
         return (term,)
@@ -1318,7 +1321,7 @@ class _SealPolicy(Generic[_RowT_co]):
 
     Every surface that seals a queryset differs from the default on one or two
     axes. One frozen policy object carries them down the whole boundary chain
-    (source preparation, result normalization, both colored runners), so a new
+    (the synchronous runner, source preparation, result normalization), so a new
     axis is a field here plus its check in the seal -- never a keyword threaded
     through five signatures, where a runner that misses the keyword silently
     reaches none of them.
@@ -1358,12 +1361,15 @@ class _SealPolicy(Generic[_RowT_co]):
       field called it and on whether a client happened to send window arguments.
       A consumer that evaluates inside the hook pays for the discarded
       ``_result_cache`` in one extra query, which is a cost, not a broken seal.
+    - ``link_table`` -- the many-to-many link a ``Prefetch`` child will be read
+      through, which its hook's joins are kept apart from (``_hold_hook_joins``).
     """
 
     require_model_rows: bool = True
     reject_sliced: bool = True
     require_shared_alias: bool = False
     require_unevaluated: bool = False
+    link_table: str | None = None
 
 
 # Every read surface (Relay node defaults, connection root, list field with or
@@ -1417,9 +1423,8 @@ def _routing_hints_equal(cand_hints: object, orig_hints: object) -> bool:
         return True
     if not is_exact_dict(cand_hints) or not is_exact_dict(orig_hints):
         return False
-    if cand_hints.keys() != orig_hints.keys():
-        return False
-    return all(cand_hints[k] is v for k, v in orig_hints.items())
+    same_keys = cand_hints.keys() == orig_hints.keys()
+    return same_keys and all(cand_hints[k] is v for k, v in orig_hints.items())
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -1481,9 +1486,8 @@ def _snapshot_routing_intent(queryset: models.QuerySet[models.Model]) -> _Routin
     hints: dict[str, object] | None = queryset_hints(queryset)
     if type(hints) is dict:
         hints = dict(hints)
-    if db is not None:
-        return _RoutingIntent(db=db, hints=hints, effective_alias=db)
-    return _RoutingIntent(db=None, hints=hints, effective_alias=introspection.text(queryset.db))
+    effective_alias = introspection.text(queryset.db) if db is None else db
+    return _RoutingIntent(db=db, hints=hints, effective_alias=effective_alias)
 
 
 def _validate_post_orderset_result(
@@ -1666,13 +1670,6 @@ async def apply_sidecar_async(
     )
 
 
-def _is_model_column(name: str, model: type[models.Model]) -> bool:
-    """Return whether ``name`` (its leading ``-`` already stripped) names a column of ``model``."""
-    if name == "pk":
-        return True
-    return any(name in (field.name, field.attname) for field in model._meta.concrete_fields)
-
-
 def _order_term_name(entry: object) -> str | None:
     """Return the name a string, an exact ``F`` or an exact ``OrderBy`` over one orders by."""
     if isinstance(entry, str):
@@ -1723,7 +1720,8 @@ def _is_carried_order_term(entry: object, model: type[models.Model]) -> bool:
     multiply rows to reach.
     """
     name = _order_term_name(entry)
-    return name is not None and _is_model_column(name, model)
+    fields = model._meta.concrete_fields
+    return name == "pk" or any(name in (field.name, field.attname) for field in fields)
 
 
 def _rewrite_order_term(entry: str | Combinable, model: type[models.Model]) -> str | Combinable:
@@ -2155,6 +2153,95 @@ def _seal_or_defect(
     return queryset, None
 
 
+class _HeldJoin(Join):
+    """A to-many join no later path shares.
+
+    ``Query.join`` reuses a join it holds when it equals the one asked for, and a join's
+    equality (``Join.identity``) reads its class.
+    """
+
+
+def _reclass_joins(query: sql.Query, aliases: Iterable[str], join_class: type[Join]) -> None:
+    """Make the to-many joins ``query``, the caller's own clone, holds in ``aliases`` ``join_class``."""
+    for alias in aliases:
+        join = query.alias_map[alias]
+        if (
+            isinstance(join, Join)
+            and isinstance(join.join_field, ForeignObjectRel)
+            and not join.join_field.one_to_one
+        ):
+            join = copy.copy(join)
+            join.__class__ = join_class
+            query.alias_map[alias] = join
+
+
+def _hold_hook_joins(
+    rows: models.QuerySet[models.Model, object],
+    source: sql.Query,
+    link_table: str | None,
+) -> None:
+    """Keep the to-many joins a hook added to its source apart from the ones its relation is read by.
+
+    ``rows``, the caller's own clone, is the hook's result, and ``source`` the query the hook was
+    given, its to-many joins ``_HeldJoin`` while the hook ran: a related manager's rows arrive joined
+    to their parent. ``link_table`` names the many-to-many link a ``Prefetch`` will read ``rows``
+    through instead. Django narrows it to the parents through any equal join it holds
+    (``_filter_prefetch_queryset``), so ``filter(genres__name="public")`` would leave only that
+    genre its rows, and reads each row's parent under the table's bare name, which the hook's join
+    may hold for another path. The joins of a hook on either link therefore take aliases of their
+    own and are shared with nothing. An order reading through them is bound to them first, since
+    Django resolves an order only when it compiles the statement; any other, one the surface
+    writes out included, reads through the relation's join, planned or per parent.
+    """
+    query = rows.query
+    _reclass_joins(query, query.alias_map.keys() & source.alias_map, Join)
+    links = {join.table_name for join in source.alias_map.values() if isinstance(join, _HeldJoin)}
+    added = [
+        alias
+        for alias, join in query.alias_map.items()
+        if isinstance(join, Join) and alias not in source.alias_map
+    ]
+    if all(query.alias_map[alias].table_name not in (link_table, *links) for alias in added):
+        return
+    names: dict[str | None, str] = {alias: f"dst_hook_{n}" for n, alias in enumerate(added)}
+    # A clone shares its lists of aliases with the query it was cloned from.
+    query.table_map = {table: [*aliases] for table, aliases in query.table_map.items()}
+    query.change_aliases(names)
+    if rows.ordered and not query.extra_order_by and not orders_by_own_columns(rows):
+        query.order_by = tuple(
+            _bound_order_term(term, query, names.values())
+            for term in expand_relation_order(selected_order(query, rows.model)[1], query)
+        )
+    # Last, the joins the order added among them: a table with no alias listed gives the next
+    # join on it, the relation's own, the bare name.
+    if link_table in query.table_map.keys() - query.alias_map:
+        del query.table_map[link_table]
+    _reclass_joins(query, query.alias_map.keys() - source.alias_map, _HeldJoin)
+
+
+def _bound_order_term(
+    term: str | Combinable,
+    query: sql.Query,
+    held: Collection[str],
+) -> str | Combinable:
+    """Resolve order ``term`` on ``query`` if it reads through a join in ``held``, else leave it.
+
+    Left as written, it is resolved after the relation's own join and reads through that one,
+    as an order Django compiles for a related manager's rows does.
+    """
+    ordering = term
+    if isinstance(term, str) and (name := term.removeprefix("-")) not in ("?", *query.extra):
+        ordering = OrderBy(F(name), descending=term.startswith("-"))
+    if not isinstance(ordering, (F, BaseExpression)):
+        # ``"?"`` or an ``extra`` name: neither reads through a join.
+        return term
+    probe = query.clone()
+    _ = ordering.resolve_expression(probe)
+    if all(probe.alias_refcount[alias] == query.alias_refcount[alias] for alias in held):
+        return term
+    return ordering.resolve_expression(query)
+
+
 def related_manager_rows(
     instance: object,
     accessor_name: str,
@@ -2498,7 +2585,7 @@ def _normalized_visibility_result(
     *,
     model: type[models.Model] | None = None,
     policy: _SealPolicy[object] = _DEFAULT_SEAL_POLICY,
-    source_distinct: tuple[str, ...] = (),
+    source: sql.Query,
 ) -> models.QuerySet[models.Model, object]:
     """Normalize a ``get_queryset`` hook result into a composable, correctly-routed queryset.
 
@@ -2521,8 +2608,9 @@ def _normalized_visibility_result(
     alias the hook's own ``_db`` is preserved. Normalization composes lazy query
     state only and executes zero SQL.
 
-    ``source_distinct`` is the ``distinct_fields`` of the source the hook was given,
-    read before it ran. A sealed result with other ``distinct_fields`` is the
+    ``source`` is the query the hook was given, copied before it ran: the result shares
+    none of its to-many joins (``_hold_hook_joins``). A sealed result with other
+    ``distinct_fields`` is the
     ``distinct_on`` defect: ``DISTINCT ON`` picks its rows after every ``WHERE``, so a
     filter the surface adds would pick rows the hook hides. The rows it picks also
     depend on the source rows, which differ by surface, so it is refused, not served as
@@ -2544,8 +2632,9 @@ def _normalized_visibility_result(
     sealed = _seal_or_defect(result, model, required_alias, policy)
     if sealed[1] is not None:
         raise _visibility_result_error(type_cls, model, required_alias, sealed[1], render_error)
+    _hold_hook_joins(sealed[0], source, policy.link_table)
     distinct = sealed[0].query.distinct_fields
-    if distinct and distinct != source_distinct:
+    if distinct and distinct != source.distinct_fields:
         defect = ("distinct_on", ", ".join(map(repr, distinct)))
         raise _visibility_result_error(type_cls, model, required_alias, defect, render_error)
     if introspection.mro_attr(type_cls, "_is_default_get_queryset", default=False) is not True:
@@ -2632,7 +2721,8 @@ def apply_type_visibility_sync(
         model=model,
         policy=policy,
     )
-    source_distinct = queryset.query.distinct_fields
+    _reclass_joins(queryset.query, queryset.query.alias_map, _HeldJoin)
+    source = queryset.query.clone()
     result = type_cls.get_queryset(queryset, info)
     result = reject_async_in_sync_context(
         result,
@@ -2652,7 +2742,7 @@ def apply_type_visibility_sync(
         render_error,
         model=model,
         policy=policy,
-        source_distinct=source_distinct,
+        source=source,
     )
 
 
@@ -2936,34 +3026,13 @@ def names_visible_row(
     return bool(pks) if still_visible is None else any(pk in still_visible for pk in pks)
 
 
-@overload
-async def apply_type_visibility_async(
-    type_cls: type[DjangoType],
-    queryset: models.QuerySet[models.Model, object],
-    info: object,
-    *,
-    model: type[models.Model] | None = ...,
-    render_error: Callable[[str, str], str] | None = ...,
-) -> models.QuerySet[models.Model]: ...
-@overload
-async def apply_type_visibility_async(
-    type_cls: type[DjangoType],
-    queryset: models.QuerySet[models.Model, object],
-    info: object,
-    *,
-    model: type[models.Model] | None = ...,
-    render_error: Callable[[str, str], str] | None = ...,
-    policy: _SealPolicy[_RowT],
-) -> models.QuerySet[models.Model, _RowT]: ...
 async def apply_type_visibility_async(
     type_cls: type[DjangoType],
     queryset: models.QuerySet[models.Model, object],
     info: object,
     *,
     model: type[models.Model] | None = None,
-    render_error: Callable[[str, str], str] | None = None,
-    policy: _SealPolicy[object] = _DEFAULT_SEAL_POLICY,
-) -> models.QuerySet[models.Model, object]:
+) -> models.QuerySet[models.Model]:
     """Run ``type_cls.get_queryset`` in an async context, awaiting awaitables.
 
     A custom synchronous ``get_queryset`` runs in ONE thread-sensitive worker
@@ -2983,26 +3052,19 @@ async def apply_type_visibility_async(
     recursive await over an unbounded chain. The source and result then run
     the same shared boundary as the sync runner
     (``_prepared_visibility_source`` / ``_normalized_visibility_result``),
-    so the two colored paths cannot drift. ``render_error`` and ``policy`` are
-    the sync runner's own seams, declared here for that reason: a surface whose
-    seal differs from the default (the cascade's ``_CASCADE_SEAL_POLICY``, the
-    walker's ``_PREFETCH_CHILD_POLICY`` / ``_LIST_RELATION_CHILD_POLICY``) must be
-    able to state the same
-    contract on either colored path, and an option only one twin can reach IS
-    the drift the shared boundary exists to prevent. ``SyncMisuseError`` stays
+    so the two colored paths cannot drift. Every asynchronous surface seals under
+    ``_DEFAULT_SEAL_POLICY`` and takes the default wording: the cascade and the
+    walker, whose seals differ, walk synchronously on either executor.
+    ``SyncMisuseError`` stays
     reserved for sync boundaries: every defect here is a plain
     ``ConfigurationError``. ``model`` is the sync runner's captured-model seam,
     declared here for the same reason: a field whose async pipeline could not
     hand down its captured model would re-read the target attribute on exactly
     one of the two colorings.
     """
-    queryset, required_alias = _prepared_visibility_source(
-        type_cls,
-        queryset,
-        model=model,
-        policy=policy,
-    )
-    source_distinct = queryset.query.distinct_fields
+    queryset, required_alias = _prepared_visibility_source(type_cls, queryset, model=model)
+    _reclass_joins(queryset.query, queryset.query.alias_map, _HeldJoin)
+    source = queryset.query.clone()
     hook = type_cls.get_queryset
     # ``_is_default_get_queryset`` is stamped at class creation
     # (``DjangoType.has_custom_get_queryset`` reads it): the identity default does no I/O.
@@ -3024,15 +3086,14 @@ async def apply_type_visibility_async(
     # is not immutability, so a hook can mutate the sealed source's
     # state (evaluate it, re-route it) and return it. The result is ALWAYS re-sealed
     # so the second seal's clone drops any fetched rows (spec-045 Decision 3).
-    return _normalized_visibility_result(
+    rows = _normalized_visibility_result(
         type_cls,
         await manager_queryset_async(result),
         required_alias,
-        render_error,
         model=model,
-        policy=policy,
-        source_distinct=source_distinct,
+        source=source,
     )
+    return require(rows, _yields_model_rows)
 
 
 def reject_awaitable_sync_source(source: object, type_cls: type[DjangoType]) -> None:

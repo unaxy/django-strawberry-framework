@@ -131,6 +131,7 @@ def test_from_django_field_reverse_fk() -> None:
     # Many-side metadata forces false even though Django's reverse
     # descriptor has ``null=True``.
     assert fm.nullable is False
+    assert fm.link_table is None
     # ``related_name="items"`` makes the accessor coincide with the name;
     # the no-``related_name`` divergence is pinned in the test below.
     assert fm.accessor_name == "items"
@@ -169,6 +170,7 @@ def test_from_django_field_reverse_many_to_many() -> None:
     assert fm.related_model is Book
     assert fm.target_pk_name == "id"
     assert fm.fk_id_elision_eligible is False
+    assert fm.link_table == "library_book_genres"
     assert fm.nullable is False
 
 
@@ -184,6 +186,7 @@ def test_from_django_field_many_to_many() -> None:
     assert fm.one_to_one is False
     assert fm.target_pk_name == "id"
     assert fm.fk_id_elision_eligible is False
+    assert fm.link_table == "library_book_genres"
     # Forward M2M also gets the forced many-side nullability value.
     assert fm.nullable is False
 

@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 291 to do.
+Progress: 0 done, 292 to do.
 
 ## From dry-0_0_15_3
 
@@ -1533,6 +1533,11 @@ Progress: 0 done, 291 to do.
 - [ ] 1209. CHANGELOG entry: the production error policy masks graphql-core's own refusal of a resolved value. A stored
   choice the schema no longer declares, an integer past 32 bits or text for a number was quoted to the client with
   `DEBUG` off
+- [ ] 1210. CHANGELOG entry: a relation keeps its rows when its type's `get_queryset` joins the same many-to-many:
+  `filter(genres__name="public")` on a book type no longer empties every genre but `public` under the optimizer or
+  shows a book under a genre it is not linked to, and a `Count("genres")` in the hook counts every genre, planned or
+  per parent, where it counted one. A hook that shows a column of that relation (`annotate(x=F("genres__name"))`)
+  repeats a row once per link under a parent, as it does at the root
 
 <!-- LINK DEFINITIONS -->
 

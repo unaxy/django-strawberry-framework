@@ -17,6 +17,7 @@ Visibility-boundary decision references below resolve to
 
 import asyncio
 import copy
+import dataclasses
 import datetime
 import functools
 import threading
@@ -2873,6 +2874,7 @@ def test_normalized_visibility_result_with_custom_render_error() -> None:
             [1, 2, 3],
             required_alias=None,
             render_error=custom_render,
+            source=Category.objects.all().query,
         )
 
 
@@ -5107,3 +5109,145 @@ def test_only_a_manager_with_its_own_get_queryset_seeds_per_request_rows(
     monkeypatch.setitem(vars(Genre._meta), "default_manager", manager)
 
     assert manager_overrides_get_queryset(Genre) is overrides
+
+
+_LINK_TABLE = "library_book_genres"
+
+
+def _held_books(
+    hook: Callable[[models.QuerySet[Book]], models.QuerySet[Book]],
+    source: models.QuerySet[Book] | None = None,
+) -> models.QuerySet[models.Model]:
+    """``hook``'s books as the optimizer plans them for a genre, over ``source`` or every book."""
+    return apply_type_visibility_sync(
+        _stub_type(Book, lambda _cls, books, _info: hook(books)),
+        Book.objects.all() if source is None else source,
+        info=None,
+        async_recourse=TEST_ASYNC_RECOURSE,
+        policy=dataclasses.replace(_LIST_RELATION_CHILD_POLICY, link_table=_LINK_TABLE),
+    )
+
+
+def _shelved_books(books: models.QuerySet[Book]) -> models.QuerySet[Book]:
+    return books.filter(shelf__code="S")
+
+
+def _books_by_loans(books: models.QuerySet[Book]) -> models.QuerySet[Book]:
+    return books.annotate(told=models.Count("loans")).order_by("-told")
+
+
+def _books_by_genre(books: models.QuerySet[Book]) -> models.QuerySet[Book]:
+    return books.order_by("genres__name")
+
+
+@pytest.mark.parametrize("hook", [_shelved_books, _books_by_loans, _books_by_genre])
+def test_a_hook_that_joins_no_link_keeps_its_statement(
+    hook: Callable[[models.QuerySet[Book]], models.QuerySet[Book]],
+) -> None:
+    """Only a hook whose rows hold a join on the link table is rewritten."""
+    assert str(_held_books(hook).query) == str(hook(Book.objects.all()).query)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "order",
+    [
+        ("-genres__name", "title"),
+        (F("genres__name").desc(), "title"),
+        ("-told", "title"),
+        ("-picked", "told"),
+        ("-shelf", "-genres", "title"),
+        ("title", "genres__name"),
+        ("shelf__books__genres__name", "title", "genres__name"),
+    ],
+    ids=[
+        "path",
+        "expression",
+        "annotation",
+        "extra",
+        "relation",
+        "path-last",
+        "link-of-another-row",
+    ],
+)
+def test_held_joins_keep_the_rows_and_order_of_a_hook(
+    order: tuple[str | models.OrderBy, ...],
+) -> None:
+    """A prefetch across the link shows the hook's rows, repeats and order, under every genre."""
+    shelf = Shelf.objects.create(code="S", branch=Branch.objects.create(name="B"))
+    genres = [Genre.objects.create(name=name) for name in ("k", "public", "c")]
+    for title, held in (("b", genres), ("a", genres[:2]), ("c", genres[2:])):
+        Book.objects.create(title=title, shelf=shelf).genres.set(held)
+
+    def hook(books: models.QuerySet[Book]) -> models.QuerySet[Book]:
+        kept = books.filter(genres__name__in=["k", "public"]).annotate(told=F("genres__name"))
+        return kept.extra(select={"picked": "library_book.title"}).order_by(*order)
+
+    rows = [(row.title, vars(row)["told"]) for row in hook(Book.objects.all())]
+    shown = {
+        genre.name: [(row.title, vars(row)["told"]) for row in genre.books.all()]
+        for genre in Genre.objects.prefetch_related(Prefetch("books", _held_books(hook)))
+    }
+
+    assert {row[0] for row in rows} == {"a", "b"}
+    assert shown == {"k": rows, "public": rows, "c": [row for row in rows if row[0] == "b"]}
+
+
+@pytest.mark.django_db
+def test_an_order_reading_no_held_join_reads_through_the_relation() -> None:
+    """Planned or per parent, such an order meets the link row the relation is read by, once."""
+    shelf = Shelf.objects.create(code="S", branch=Branch.objects.create(name="B"))
+    genres = [Genre.objects.create(name=name) for name in ("k", "public", "c")]
+    for title, held in (("b", genres), ("a", genres[:2])):
+        Book.objects.create(title=title, shelf=shelf).genres.set(held)
+
+    def hook(books: models.QuerySet[Book]) -> models.QuerySet[Book]:
+        return books.filter(shelf__books__genres__name="c").order_by("genres__name", "title")
+
+    planned = {
+        genre.name: [row.title for row in genre.books.all()]
+        for genre in Genre.objects.prefetch_related(Prefetch("books", _held_books(hook)))
+    }
+
+    assert planned == {"k": ["a", "b"], "public": ["a", "b"], "c": ["b"]}
+    assert planned == {
+        genre.name: [row.title for row in hook(genre.books.all())] for genre in genres
+    }
+
+
+def test_a_random_order_stays_random_beside_held_joins() -> None:
+    """``"?"`` names no path to bind."""
+    rows = _held_books(lambda books: books.filter(genres__name="public").order_by("?"))
+
+    assert rows.query.order_by == ("?",)
+
+
+def test_the_joins_of_a_source_are_left_to_the_relation() -> None:
+    """A consumer's ``Prefetch`` queryset keeps its own joins; the hook's take other aliases."""
+    source = Book.objects.filter(genres__name="k")
+
+    rows = _held_books(lambda books: books.filter(genres__name="public"), source)
+
+    seeded = list(source.query.alias_map)
+    assert list(rows.query.alias_map) == [*seeded, "dst_hook_0", "dst_hook_1"]
+
+
+@pytest.mark.django_db
+def test_a_visibility_hook_never_shares_the_joins_of_its_source() -> None:
+    """A hook's ``Count`` over the relation a manager reads through counts every linked row."""
+    shelf = Shelf.objects.create(code="S", branch=Branch.objects.create(name="B"))
+    genres = [Genre.objects.create(name=name) for name in ("k", "public")]
+    Book.objects.create(title="b", shelf=shelf).genres.set(genres)
+
+    def count(_cls: object, books: models.QuerySet[Book], _info: object) -> object:
+        return books.annotate(told=models.Count("genres"))
+
+    rows = apply_type_visibility_sync(
+        _stub_type(Book, count),
+        genres[0].books.all(),
+        info=None,
+        async_recourse=TEST_ASYNC_RECOURSE,
+    )
+
+    assert [vars(row)["told"] for row in rows] == [2]
+    assert type(rows.query.alias_map[_LINK_TABLE]) is Join

@@ -207,6 +207,7 @@ TRACKED_FILE_PATHS: tuple[str, ...] = (
     "examples/fakeshop/test_query/test_globalid_filter_strategies_api.py",
     "examples/fakeshop/test_query/test_globalid_naming_api.py",
     "examples/fakeshop/test_query/test_glossary_api.py",
+    "examples/fakeshop/test_query/test_hook_link_joins_api.py",
     "examples/fakeshop/test_query/test_input_shapes_api.py",
     "examples/fakeshop/test_query/test_joined_relation_visibility_api.py",
     "examples/fakeshop/test_query/test_json_filter_typing_api.py",

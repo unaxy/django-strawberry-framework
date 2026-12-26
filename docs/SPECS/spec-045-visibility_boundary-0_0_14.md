@@ -147,18 +147,38 @@ taken for the plain-iterable bypass. The cascade
 through the same source seal and narrows the clone with its own class's `filter`.
 This is the [sealed execution queryset][glossary-sealed-execution-queryset].
 
-**Enforcing symbols.**
-[`utils/querysets.py::_seal_or_defect`][querysets];
-[`utils/querysets.py::_prepared_visibility_source`][querysets];
-[`utils/querysets.py::_normalized_visibility_result`][querysets];
-[`utils/querysets.py::_coerced_manager_queryset`][querysets];
+What a surface adds to a hook's rows never shares a to-many join with the hook. Django
+reuses a join a query already holds, so the genre a `BookType` hook joins and the genre
+the books are read under would otherwise be the same one:
+`filter(genres__name="public")` would empty every genre but one, `Count("genres")` would
+count one, and a row could answer for a parent it is not linked to. The two reads differ
+in which side joins first. A related manager's rows arrive joined to their one parent,
+so the runners hold the source's to-many joins apart while the hook runs. A planned
+`Prefetch` is narrowed to its parents after the hook, so the walker names the relation's
+link table in the seal policy. On either read, a hook that joined the link table has its
+joins given aliases of their own, an order reading through them bound to them, and all
+of them held apart from whatever is joined next. An order that reads through no join of
+the hook's, a default order a connection writes out beside an aggregate included, reads
+through the relation's join, planned or per parent, so it never splits the rows the hook
+grouped. Nothing is left unplanned and no statement is added; a hook that joins no link
+table keeps its statement. A reverse foreign key, a reverse one-to-one and a
+`GenericRelation` narrow by a column of the row itself and make no join. The joins a
+consumer's `Prefetch` queryset brings are its own, narrowed as Django narrows them.
+[`utils/querysets.py::_HeldJoin`][querysets];
+[`utils/querysets.py::_hold_hook_joins`][querysets];
 [`utils/querysets.py::apply_type_visibility_sync`][querysets] and
 [`utils/querysets.py::apply_type_visibility_async`][querysets];
 [`django_strawberry_framework/permissions.py::apply_cascade_permissions`][permissions].
 
 **Tests that pin it.** [`tests/utils/test_querysets.py`][queryset-tests]
 `test_hook_receives_the_sources_own_queryset_class` (and its async twin),
-`test_related_manager_queryset_seals_and_scopes_to_its_parent`;
+`test_related_manager_queryset_seals_and_scopes_to_its_parent`,
+`test_held_joins_keep_the_rows_and_order_of_a_hook`,
+`test_a_hook_that_joins_no_link_keeps_its_statement`,
+`test_a_visibility_hook_never_shares_the_joins_of_its_source`;
+[`examples/fakeshop/test_query/test_hook_link_joins_api.py`][hook-link-joins-tests]
+`test_a_relation_shows_the_rows_of_a_hook_joining_its_link` (and its async twin),
+`test_a_default_order_over_the_link_keeps_a_counting_hooks_rows`;
 [`tests/test_permissions.py`][permissions-tests]
 `test_cascade_returns_the_sources_queryset_class`.
 
@@ -588,6 +608,7 @@ These are deliberate constraints of the contract above, not defects:
 <!-- examples/ -->
 
 [combined-visibility-tests]: ../../examples/fakeshop/test_query/test_combined_visibility_api.py
+[hook-link-joins-tests]: ../../examples/fakeshop/test_query/test_hook_link_joins_api.py
 [window-visibility-tests]: ../../examples/fakeshop/test_query/test_window_visibility_api.py
 
 <!-- scripts/ -->

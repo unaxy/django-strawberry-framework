@@ -119,6 +119,8 @@ class FieldMeta:
             model's object-id column (``getattr(field, "object_id_field_name",
             None)``); ``None`` otherwise. The optimizer partitions the
             windowed prefetch by this column's attname.
+        link_table: The table Django's prefetch reads a many-to-many row's
+            parent from, by its bare name; ``None`` for every other relation.
         relation_kind: The kind the slots above classify as
             (``django_strawberry_framework/utils/relations.py::relation_kind``),
             computed at construction because the walker reads it several times
@@ -144,6 +146,7 @@ class FieldMeta:
     concrete: bool = False
     content_type_field_name: str | None = None
     object_id_field_name: str | None = None
+    link_table: str | None = None
     relation_kind: RelationKind = dataclass_field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -237,6 +240,7 @@ class FieldMeta:
             related_model=related_model,
             attname=attname,
             target_pk_name=related_model._meta.pk.name if related_model is not None else None,
+            link_table=link.carriers[0].model._meta.db_table if is_m2m and link.carriers else None,
             fk_id_elision_eligible=(
                 attname is not None
                 and related_model is not None

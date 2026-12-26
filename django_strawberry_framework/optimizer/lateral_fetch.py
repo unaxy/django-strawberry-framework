@@ -98,9 +98,6 @@ from django_strawberry_framework.utils._queryset_private import (
     queryset_uses_default_fetch_mode,
     scoped_rows,
 )
-from django_strawberry_framework.utils.connections import (
-    window_range_plan,
-)
 from django_strawberry_framework.utils.typing import object_result
 
 from .join_taxonomy import LateralJoinShape
@@ -131,6 +128,7 @@ if TYPE_CHECKING:
     from django.db.models.sql import Query
     from django.db.models.sql.compiler import SQLCompiler
 
+    from django_strawberry_framework.utils.connections import WindowRangePlan
     from django_strawberry_framework.utils.typing import ConcreteField, ForeignKeyField
 
     from .plans import OrderEntry
@@ -202,11 +200,12 @@ class LateralWindowSpec:
     converter for each parent-link value. The
     ``_prefetch_related_val_<attname>`` attributes in ``prefetch_value_aliases``
     carry the same value for Django's M2M attachment. ``query_order_by`` freezes
-    the planned ordering. ``select_fields`` holds the field of each
-    ``select_columns`` entry; its ``get_col`` builds the column expression
-    Django's converter chain reads. ``planned_where`` is the windowed body's
-    WHERE beyond its window-range quals (a count-free keyset seek or a
-    single-table visibility scope), which the fetch-time residue must equal.
+    the planned ordering, ``range_plan`` the bounds and probe of the page.
+    ``select_fields`` holds the field of each ``select_columns`` entry; its
+    ``get_col`` builds the column expression Django's converter chain reads.
+    ``planned_where`` is the windowed body's WHERE beyond its window-range quals
+    (a count-free keyset seek or a single-table visibility scope), which the
+    fetch-time residue must equal.
     """
 
     model: type[models.Model]
@@ -217,11 +216,8 @@ class LateralWindowSpec:
     parent_link_field: ForeignKeyField
     parent_link_table: str
     prefetch_value_aliases: tuple[str, ...]
-    offset: int
-    limit: int | None
-    reverse: bool
+    range_plan: WindowRangePlan
     with_total_count: bool
-    next_page_probe: bool = False
     planned_where: tuple[object, ...] = ()
 
 
@@ -282,12 +278,7 @@ def build_lateral_sql(
         and stored_field.get_internal_type() in _ARRAY_BINDABLE_PARENT_FIELD_TYPES
     )
     params: list[object] = [prepared_parent_ids] if use_parent_array else list(prepared_parent_ids)
-    range_plan = window_range_plan(
-        offset=spec.offset,
-        limit=spec.limit,
-        reverse=spec.reverse,
-        next_page_probe=spec.next_page_probe,
-    )
+    range_plan = spec.range_plan
     if range_plan.plain_first_page:
         # ``first: N``: in-branch ORDER BY + LIMIT (see the docstring). The row
         # numbers are computed BEFORE the limit applies, so the returned rows
@@ -456,9 +447,8 @@ def _recognize_lateral_fetch(
         return None
     if _select_columns(queryset) != spec.select_columns:
         return None
-    if set(query.annotations) - _WINDOW_ANNOTATIONS:
-        return None
-    if set(query.extra or ()) != set(spec.prefetch_value_aliases):
+    foreign = set(query.annotations) - _WINDOW_ANNOTATIONS
+    if foreign or set(query.extra or ()) != set(spec.prefetch_value_aliases):
         return None
     column, table = spec.parent_link_field.column, spec.parent_link_table
     planned = queryset._planned_parent_in(spec.query_order_by, column=column, table=table)
@@ -675,11 +665,8 @@ def _build_lateral_spec(request: NestedConnectionRequest) -> LateralWindowSpec |
         parent_link_field=parent_link_field,
         parent_link_table=parent_link_table,
         prefetch_value_aliases=prefetch_value_aliases,
-        offset=request.offset,
-        limit=request.limit,
-        reverse=request.reverse,
+        range_plan=request.range_plan,
         with_total_count=request.with_total_count,
-        next_page_probe=request.next_page_probe,
     )
 
 

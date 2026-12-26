@@ -806,9 +806,7 @@ def _consumer_projection(
     # ``Query.deferred_loading`` is ``(names, defer_flag)``: ``defer_flag`` False
     # means ``.only()`` applied, True the default ``.defer()``-or-nothing mode.
     names, defer_flag = queryset.query.deferred_loading
-    if not names:
-        return None
-    return frozenset(names), defer_flag
+    return (frozenset(names), defer_flag) if names else None
 
 
 def _select_path_missing_connectors(
@@ -927,12 +925,9 @@ def _prefetch_carrier_attnames(queryset: QuerySet[_M, _RowT]) -> list[str]:
         lookup = entry if isinstance(entry, str) else entry.prefetch_through
         first = lookup.split("__", 1)[0]
         for field_obj in model._meta.get_fields():
-            if instance_accessor(field_obj) != first:
-                continue
-            append_unique_many(
-                attnames,
-                FieldMeta.from_django_field(field_obj, model).source_link_attnames,
-            )
+            if instance_accessor(field_obj) == first:
+                meta = FieldMeta.from_django_field(field_obj, model)
+                append_unique_many(attnames, meta.source_link_attnames)
     return attnames
 
 
@@ -960,12 +955,11 @@ def _optimizer_can_absorb(
     """
     if getattr(opt_entry, "queryset", None) is None:
         return False
-    if not all(
-        isinstance(entry, str) for path in consumer_paths for entry in consumer_by_path[path]
-    ):
-        return False
     opt_covered = _prefetch_lookup_paths([opt_entry])
-    return all(path in opt_covered for path in consumer_paths)
+    return all(
+        path in opt_covered and all(isinstance(entry, str) for entry in consumer_by_path[path])
+        for path in consumer_paths
+    )
 
 
 # Package-reserved annotation names for the windowed-prefetch mechanism. The
@@ -1663,13 +1657,12 @@ def apply_window_pagination(
                 **{f"{WINDOW_ROW_NUMBER_REVERSED}__lte": range_plan.upper_bound},
             )
         return queryset
-    range_q: Q | None = None
+    range_q = Q()
     if range_plan.lower_bound is not None:
-        range_q = Q(**{f"{WINDOW_ROW_NUMBER}__gt": range_plan.lower_bound})
+        range_q &= Q(**{f"{WINDOW_ROW_NUMBER}__gt": range_plan.lower_bound})
     if range_plan.upper_bound is not None:
-        upper = Q(**{f"{WINDOW_ROW_NUMBER}__lte": range_plan.fetch_upper_bound})
-        range_q = upper if range_q is None else (range_q & upper)
-    if range_q is not None:
+        range_q &= Q(**{f"{WINDOW_ROW_NUMBER}__lte": range_plan.fetch_upper_bound})
+    if range_q:
         if range_plan.add_marker_rows:
             # Marker rows (spec-033 Decision 5): a forward offset window keeps
             # partition row 1 at a positive offset or zero limit. In that offset
@@ -2007,8 +2000,6 @@ def _withdraw_owned_select_paths(
     if not (plan.select_related or plan.fk_id_elisions):
         return frozenset(), [], set(), ()
     owned = _consumer_owned_paths(queryset)
-    if not owned:
-        return frozenset(), [], set(), ()
     joined = frozenset(plan.select_related)
     released = frozenset(
         path
@@ -2022,9 +2013,7 @@ def _withdraw_owned_select_paths(
             key=lambda path: (path.count(LOOKUP_SEP), path),
         )
     ]
-    keys: set[str] = set()
-    for owned_path in owned:
-        keys.update(plan.select_path_resolver_keys.get(owned_path, ()))
+    keys = {key for path in owned for key in plan.select_path_resolver_keys.get(path, ())}
     prefixes = tuple(sorted(f"{path}{LOOKUP_SEP}" for path in owned if path in joined))
     return released, rerooted, keys, prefixes
 
@@ -2299,14 +2288,8 @@ def _prefetch_lookup_paths(entries: Iterable[PrefetchLookup], prefix: str = "") 
     """
     paths: set[str] = set()
     for entry in entries:
-        if isinstance(entry, str):
-            path = f"{prefix}__{entry}" if prefix else entry
-            paths.add(path)
-            continue
-        path = f"{prefix}__{entry.prefetch_to}" if prefix else entry.prefetch_to
+        path = f"{prefix}__{_lookup_path(entry)}" if prefix else _lookup_path(entry)
         paths.add(path)
-        inner = entry.queryset
-        inner_lookups = queryset_prefetch_lookups(inner) if inner is not None else ()
-        if inner_lookups:
-            paths.update(_prefetch_lookup_paths(inner_lookups, path))
+        if not isinstance(entry, str) and entry.queryset is not None:
+            paths.update(_prefetch_lookup_paths(queryset_prefetch_lookups(entry.queryset), path))
     return paths

@@ -419,17 +419,8 @@ def should_include(directives: Mapping[str, Mapping[str, object]] | None) -> boo
     # probes when there is nothing to evaluate.
     if not directives:
         return True
-    skip = directives.get("skip")
-    if skip is not None:
-        value = skip.get("if")
-        if value is True:
-            return False
-    include = directives.get("include")
-    if include is not None:
-        value = include.get("if")
-        if value is False:
-            return False
-    return True
+    skipped = directives.get("skip", {}).get("if") is True
+    return not skipped and directives.get("include", {}).get("if") is not False
 
 
 def response_key(selection: FieldSelection) -> str:
