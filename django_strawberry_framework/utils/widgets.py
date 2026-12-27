@@ -169,7 +169,8 @@ def reads_json_text(field: object) -> bool:
     """
     if not isinstance(field, forms.JSONField):
         return False
-    return widget_keys(read_attr(field, "widget"), "name") == ["name"]
+    widget = read_attr(field, "widget")
+    return _sub_widgets(widget, "name") is None and widget_keys(widget, "name") == ["name"]
 
 
 def widget_entries(widget: object, key: str, value: object) -> dict[str, object]:

@@ -686,6 +686,40 @@ def _split_json_field(*, disabled: bool = False) -> forms.JSONField:
     )
 
 
+class _BareKeyMultiWidget(forms.MultiWidget):
+    """A one-widget ``MultiWidget`` in dict form: its part reads the bare key."""
+
+    def __init__(self) -> None:
+        super().__init__({"": forms.TextInput})
+
+    @override
+    def decompress(self, value: object) -> list[object]:
+        """Answer the value itself as its one part."""
+        return [value]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_json_field_on_a_bare_key_multi_widget_reads_the_value_as_given() -> None:
+    """A ``JSONField`` on a bare-key ``MultiWidget`` reads the value, never JSON text.
+
+    The widget reads the one bare key but hands the field the list it
+    assembles, so presenting a sent object as JSON text would store a list
+    holding that text; the value as given is stored instead, one element a
+    list holding the object sent.
+    """
+    model_class = row_model(tags=models.JSONField())
+    with model_tables(model_class):
+        payload = _MOUNT.create_row(
+            model_class,
+            row_form(model_class, tags=forms.JSONField(widget=_BareKeyMultiWidget())),
+            "sync",
+            {"title": "New", "tags": {"a": 1}},
+            {},
+        )
+        assert payload == WRITTEN
+        assert stored_rows(model_class, "title", "tags") == [("New", [{"a": 1}])]
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.usefixtures("split_array_double")
 @pytest.mark.parametrize(

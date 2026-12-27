@@ -23,12 +23,13 @@ from django import forms
 from django.core.exceptions import ValidationError
 from django.test import override_settings
 from django.utils import timezone
-from django_filters.widgets import RangeWidget
+from django_filters.widgets import RangeWidget, SuffixedMultiWidget
 from typing_extensions import override
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils import widgets
 from django_strawberry_framework.utils.widgets import (
+    reads_json_text,
     split_array_reading,
     widget_entries,
     widget_keys,
@@ -74,6 +75,48 @@ class _RefusingSplitWidget(forms.MultiWidget):
     def decompress(self, value: object) -> list[object]:
         """Refuse the value."""
         raise ValidationError("refused", code="refused")
+
+
+class _BareKeyMultiWidget(forms.MultiWidget):
+    """A one-widget ``MultiWidget`` in dict form: its part reads the bare key."""
+
+    def __init__(self) -> None:
+        super().__init__({"": forms.TextInput})
+
+    @override
+    def decompress(self, value: object) -> list[object]:
+        """Answer the value itself as its one part."""
+        return [value]
+
+
+class _BareSuffixWidget(SuffixedMultiWidget):
+    """A one-widget ``SuffixedMultiWidget`` whose only suffix reads the bare key."""
+
+    suffixes = [""]
+
+
+def test_a_json_field_reads_text_only_under_a_single_key_widget() -> None:
+    """A ``JSONField`` parses text only where its widget hands it that text.
+
+    A widget reading one key hands the field the string there, so the text is
+    parsed; a ``MultiWidget`` hands the field the list it assembles, never
+    text, even a one-widget one reading the bare key under an empty dict-form
+    or suffix name, and so does a ``SplitArrayWidget`` of ``size`` 1.
+    """
+    assert reads_json_text(forms.JSONField())
+    assert not reads_json_text(forms.JSONField(widget=forms.SplitDateTimeWidget()))
+    assert not reads_json_text(forms.JSONField(widget=_BareKeyMultiWidget()))
+    assert not reads_json_text(forms.JSONField(widget=_BareSuffixWidget((forms.TextInput,))))
+
+
+def test_a_json_field_over_a_split_widget_of_one_reads_no_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``SplitArrayWidget`` of ``size`` 1 assembles a one-element list, never text."""
+    monkeypatch.setattr(widgets, "_SPLIT_ARRAY_WIDGET", FakeSplitArrayWidget)
+    field = forms.JSONField(widget=FakeSplitArrayWidget(forms.TextInput(), size=1))
+
+    assert not reads_json_text(field)
 
 
 def test_a_single_key_widget_reads_its_key_and_binds_the_value_there() -> None:
