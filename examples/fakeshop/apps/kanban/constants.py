@@ -29,6 +29,7 @@ TRACKED_FILE_PATHS: tuple[str, ...] = (
     "django_strawberry_framework/filters/finalizer.py",
     "django_strawberry_framework/filters/form_binding.py",
     "django_strawberry_framework/filters/inputs.py",
+    "django_strawberry_framework/filters/provenance.py",
     "django_strawberry_framework/filters/sets.py",
     "django_strawberry_framework/forms/__init__.py",
     "django_strawberry_framework/forms/converter.py",

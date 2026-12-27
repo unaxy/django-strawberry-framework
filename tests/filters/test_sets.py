@@ -141,6 +141,7 @@ from django_strawberry_framework.filters.base import (
     EnumMemberValue,
     IntegerInFilter,
     MembershipInFilter,
+    ProjectedChildFilter,
     RelationPkFilter,
     RelationPkMultipleFilter,
     _filterset_walked_lookup,
@@ -153,24 +154,25 @@ from django_strawberry_framework.filters.inputs import (
     convert_filter_to_input_annotation,
     filter_lookup_table,
 )
+from django_strawberry_framework.filters.provenance import (
+    _GENERATION_PROVENANCE_ATTR,
+    ChildProjection,
+    FilterOrigin,
+    _expansion_record,
+    filter_generation_provenance,
+)
 from django_strawberry_framework.filters.sets import (
     _AUDITED_DJANGO_FILTER_RANGE,
     _DJANGO_FILTER_OPTIMIZER_AUDITED,
     _FILTER_FAMILY_REGISTRY,
-    _GENERATION_PROVENANCE_ATTR,
     _MODEL_CHOICE_ONLY_EXTRAS,
-    ChildProjection,
     ExpansionSnapshot,
-    FilterOrigin,
-    ProjectedChildFilter,
     _constrains_nothing,
-    _expansion_record,
     _is_audited_family,
     _leaf_eligibility,
     _lookups_for_field,
     _normalize_policy_entry,
     _release_is_audited,
-    filter_generation_provenance,
 )
 from django_strawberry_framework.optimizer.predicates import correlated_inner_root
 from django_strawberry_framework.registry import registry

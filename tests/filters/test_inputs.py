@@ -159,10 +159,12 @@ from django_strawberry_framework.filters.inputs import (
     publishes_json_value,
     range_form_keys,
 )
+from django_strawberry_framework.filters.provenance import (
+    filter_generation_provenance,
+)
 from django_strawberry_framework.filters.sets import (
     _leaf_eligibility,
     _widget_keys,
-    filter_generation_provenance,
 )
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.sets_mixins import ClassBasedTypeNameMixin

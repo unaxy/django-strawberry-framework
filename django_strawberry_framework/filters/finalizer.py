@@ -23,18 +23,17 @@ from .base import (
     ENCODE_ONLY_GLOBALID_STRATEGIES,
     GlobalIDFilter,
     GlobalIDMultipleChoiceFilter,
+    ProjectedChildFilter,
     RelatedFilter,
     _globalid_target,
     copied_declared_filter,
 )
 from .factories import FilterArgumentsFactory
 from .inputs import _served_reach, materialize_input_class
+from .provenance import _expansion_record, _leaf_declaration
 from .sets import (
-    ProjectedChildFilter,
     _decodes_before_binding,
-    _expansion_record,
     _filter_declaration,
-    _leaf_declaration,
 )
 
 if TYPE_CHECKING:
@@ -164,7 +163,7 @@ def _audit_globalid_filter_strategies(wired: list[type[FilterSet]]) -> None:
     (``GLOBALID_UNVALIDATABLE``); refusing the schema at build also removes the
     ``null`` and ``[]`` values such a leaf answers without decoding. A rebound flat copy
     is asked where it is published, since its walk starts on that set, and is named by
-    the declaration it stands for (``filters/sets.py::_leaf_declaration``). Every reached
+    the declaration it stands for (``filters/provenance.py::_leaf_declaration``). Every reached
     set's own leaves are asked before any expansion copy, so a leaf a wired set declares
     is refused as that set's own, ahead of a flat copy another wired set publishes of it.
     A leaf whose path starts at a ``FilteredRelation`` alias is not judged here: the alias

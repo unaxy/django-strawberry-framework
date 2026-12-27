@@ -37,7 +37,7 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from functools import cache
 from itertools import takewhile
-from typing import TYPE_CHECKING, NamedTuple, TypeVar, final
+from typing import TYPE_CHECKING, ClassVar, NamedTuple, SupportsIndex, TypeVar, final
 
 from django.core.exceptions import FieldError, ValidationError
 from django.db import connections, models
@@ -160,6 +160,15 @@ from django_strawberry_framework.utils.relations import (
 )
 from django_strawberry_framework.utils.typing import object_result, strawberry_schema_from_info
 
+from .provenance import (
+    _FRAMEWORK_GENERATED_ORIGINS,
+    ChildProjection,
+    _expansion_record,
+    _leaf_declaration,
+    _projection_child_filter,
+    filter_generation_provenance,
+)
+
 #: django-filter's ``EMPTY_VALUES``: the values a filter treats as "not supplied". The stub
 #: types the constant ``Any``; it is a tuple of values.
 EMPTY_VALUES = require(read_attr(_filter_constants, "EMPTY_VALUES"), is_list_or_tuple)
@@ -189,6 +198,16 @@ FRAMEWORK_GLOBALID_STRATEGIES = MODEL_LABEL_STRATEGIES | TYPE_NAME_STRATEGIES
 # for the reject message so the literal lives here rather than being derived by
 # exclusion.
 ENCODE_ONLY_GLOBALID_STRATEGIES = frozenset({"callable", "custom"})
+
+#: What Django's preparation of a value for a lookup raises when the lookup cannot bind it
+#: (``Lookup.get_prep_lookup``, building the predicate): read per request by
+#: ``filters/sets.py::_unbindable_predicate`` and at schema build by ``filters/inputs.py::_answers_sample``.
+_PREPARATION_REFUSALS: tuple[type[Exception], ...] = (
+    OverflowError,
+    ValueError,
+    TypeError,
+    ValidationError,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -960,11 +979,9 @@ def _filterset_lookup_operand(
     that walk (a ``method=`` filter's too, whose method applies no lookup of the filter's:
     ``filters/inputs.py`` lets its own form type a value it cleans).
     """
-    from .sets import FilterSet, ProjectedChildFilter, _leaf_declaration  # noqa: PLC0415 - import cycle
-
     if isinstance(filter_instance, ProjectedChildFilter):
         owner = filterset if isinstance(filterset, type) else type(filterset)
-        if issubclass(owner, FilterSet):
+        if issubclass(owner, _filter_set_class()):
             declaration = _leaf_declaration(filter_instance, owner)
             if declaration.declared is not filter_instance:
                 return _filterset_lookup_operand(declaration.filterset, declaration.declared)
@@ -3436,6 +3453,27 @@ def _runs_shipped_filter(filter_instance: Filter) -> bool:
     ) and not _builds_consumer_predicate(filter_instance, method)
 
 
+def _generated_null_test(filter_instance: Filter) -> bool:
+    """Whether ``filter_instance`` is a generated ``isnull`` leaf: on a relation, its null test.
+
+    A ``Meta.filter_overrides`` class running the shipped ``filter`` counts. Walked as declared
+    (``_filterset_walked_lookup``), flat as its link column's
+    (``filters/sets.py::_link_null_test``), so a related column named ``isnull`` reads in neither.
+    """
+    origin = filter_generation_provenance(filter_instance)
+    return filter_instance.lookup_expr == "isnull" and (
+        origin in _FRAMEWORK_GENERATED_ORIGINS
+        or (origin == "override_generated" and _runs_shipped_filter(filter_instance))
+    )
+
+
+def _relay_target_type_for_relation(field: ModelField) -> type[_RelayDjangoType] | None:
+    """Return the registered Relay target selected by generated relation filters, if any."""
+    related_model = read_attr(field, "related_model", None)
+    target_type = registry.get(related_model) if is_model_class(related_model) else None
+    return target_type if target_type is not None and implements_relay_node(target_type) else None
+
+
 def relation_identity_column(relation: object) -> ConcreteField | None:
     """Return the concrete column that types and coerces a relation leaf's raw identity.
 
@@ -4134,7 +4172,7 @@ def _filterset_walked_lookup(
     filter holding a ``filter`` of its own (``_own_filter``: the
     ``FilterMethod`` a ``method=`` installs, or a callable stored on the instance, which
     receives the pair as declared), a relation's null test (``_RelationNullTest``, and a
-    generated ``isnull`` leaf, ``filters/sets.py::_generated_null_test``) and a related row's
+    generated ``isnull`` leaf, ``_generated_null_test``) and a related row's
     filter (relation identity or model choice) whose ``lookup_expr`` the walk reads as a
     related column so named (``shelf`` + ``exact``). A class-level ``filter`` override walks, as
     ``filters/sets.py::FilterSet._flat_leaf_walk`` walks it: it reads its pair off the
@@ -4151,9 +4189,6 @@ def _filterset_walked_lookup(
         query = _model_unresolved_query(filter_instance, operand)
         if query is not None:
             walked = _query_walked_lookup(query, field_name, lookup_expr)
-    # ``filters/sets.py`` imports this module, so the projected-child class is read here.
-    from .sets import ProjectedChildFilter, _generated_null_test  # noqa: PLC0415 - import cycle
-
     row_valued = (*_RELATION_IDENTITY_FILTER_CLASSES, QuerySetRequestMixin)
     if (
         isinstance(filter_instance, (ProjectedChildFilter, _RelationNullTest))
@@ -4289,6 +4324,140 @@ def _filter_set_class() -> type[FilterSet]:
     from .sets import FilterSet  # noqa: PLC0415 - import cycle
 
     return FilterSet
+
+
+class ProjectedChildFilter(Filter):
+    """A ``RelatedFilter`` expansion of a child filter whose behavior the child filter set owns.
+
+    Rebinding ``field_name`` reproduces a filter only while its behavior is a
+    function of the filter object alone (``field_name``, ``lookup_expr``,
+    ``exclude``, ``distinct``, the form field its class builds, a class-level
+    ``filter`` override) and of the set it is bound to, which a walked copy
+    reads as its nested twin does: ``FilterSet._bound_terminal`` binds the
+    copy's ``model`` and ``parent`` to the last hop's target set
+    (``_bind_filter``), so a filter reading ``self.model`` with its rebound
+    ``field_name`` (``AllValuesMultipleFilter``) resolves it on that model.
+    Three behaviors belong to the OWNING filter set instead: a ``method=``
+    resolves on ``filter.parent`` (a string by attribute lookup; a callable by
+    the model its body was written for), any other ``filter`` a filter holds of
+    its own (``_own_filter``: a callable its ``__init__`` stores on the
+    instance) was written for the owner's model and may read the object it was
+    bound to rather than a rebound copy, and a filter set ``__init__`` override
+    may replace or mutate any of ``self.filters`` after the per-request
+    deepcopy. A plain copy of such a filter on the parent has no owner: the
+    method resolves on the parent class, the instance ``filter`` runs its child
+    path over the parent's rows, and the child's ``__init__`` never runs for the
+    copy.
+
+    ``_expand_related_filter`` therefore builds this copy for every owner-bound
+    child leaf (``_owner_bound_child``): an instance of the child filter's own
+    class (``_projected_class_for``), so input typing, value normalization and
+    family recognition see the class they always saw, carrying a
+    ``ChildProjection``. Bound to a parent filter set instance, its form field is
+    the one a CHILD filter set instance builds for the child filter (one child
+    instance per parent instance and declared hop, ``FilterSet._projection_child``;
+    a child ``__init__`` customization and a request-aware callable ``queryset``
+    both apply), and ``filter`` runs the child filter inside that instance over
+    the branch's visible child rows (the target type's ``get_queryset`` on the
+    parent's database, as the nested branch's visibility scoping derives them;
+    spec-027 Decision 8), then answers at the parent through the rows the declaration's
+    explicit ``queryset=`` admits (``FilterSet._apply_relation_leaf``, the
+    application every flat leaf walking a declared hop shares): a positive child
+    filter keeps the parents reaching a matching child row (a ``conjoined`` one,
+    a matching child row for each value, the rows two values match possibly
+    different), an ``isnull=True``
+    one also the parents reaching no visible child row, and an ``exclude=True``
+    one the parents its positive twin does not keep (a child filter holding a
+    ``filter`` of its own, ``method=`` included, stays positive: its ``filter``
+    owns ``exclude``). A child filter that is
+    itself a relation leaf of the child set walks its own hops the same way.
+    Each flat leaf stays its own predicate, as every flat leaf does: two
+    owner-bound leaves may be satisfied by different child rows.
+
+    Unbound (the class-level template the input builder types at schema build,
+    before any parent instance exists), the form field is the child's own
+    class-level filter's, exactly what the plain copy answered.
+    """
+
+    # django-filter's ``BaseFilterSet.__init__`` stamps ``filter_.parent = self`` on every
+    # per-request copy (never on the class-level template), so the attribute is absent until
+    # bound; only a package ``FilterSet`` expands a ``RelatedFilter``, so the parent is one.
+    # A bare annotation: the stubs do not declare it and no class attribute is created.
+    parent: FilterSet
+    # The child filter's own class this projected class was built from
+    # (``_projected_class_for``); set on each built class, never on this base.
+    _projected_from: ClassVar[type[Filter]]
+
+    @override
+    def __reduce_ex__(self, protocol: SupportsIndex) -> tuple[object, ...]:
+        """Reduce through the child filter's own class, which pickle can name.
+
+        The projected class is built at runtime, so pickle cannot import it by
+        name; the copy rebuilds it from ``_projected_from`` (one class per
+        filter class, so the round trip lands on the same class). ``deepcopy``
+        reduces the same way.
+        """
+        return (_new_projected, (self._projected_from,), instance_state(self))
+
+    @property
+    def _projection(self) -> ChildProjection:
+        """The child filter this copy runs (``_expansion_record``), stamped when it was expanded."""
+        return require_instance(_expansion_record(self), ChildProjection)
+
+    def _child(self) -> FilterSet:
+        """Return the child filter set instance this leaf runs in, shared per parent instance."""
+        projection = self._projection
+        return self.parent._projection_child(
+            projection.filterset,
+            type(self.parent)._projection_hop(projection),
+        )
+
+    @property
+    @override
+    def field(self) -> Field:
+        """The child filter's form field: the child instance's once bound, the child class's before.
+
+        Before binding, the child class's filter is a class-level declaration every
+        request shares, so its field is read on a copy (``copied_filter``).
+        """
+        projection = self._projection
+        if getattr(self, "parent", None) is None:
+            return copied_filter(_projection_child_filter(projection)).field
+        return self._child()._filter_named(projection.name).field
+
+    @override
+    def filter(self, qs: models.QuerySet[_M], value: object) -> models.QuerySet[_M]:
+        """Run the child filter over the branch's visible child rows; answer at the parent.
+
+        Called outside the parent's flat-leaf loop, which tells a supplied leaf
+        from an absent one, the value is read as absent: the child filter first
+        runs over the child model's unscoped rows to learn whether it constrains
+        anything, then once more over the visible child rows when it does; one
+        that returns its input BY IDENTITY leaves the parent unchanged, and one
+        returning a queryset that keeps every row it was given
+        (``_constrains_nothing``: ``qs.distinct()``, ``qs.all()``) keeps every
+        parent (``FilterSet._apply_relation_leaf``). A null sentinel the child filter's
+        shipped comparison reads is read as the flat-leaf loop reads it
+        (``FilterSet._apply_walked_leaf``).
+        """
+        return self.parent._apply_walked_leaf(qs, self, value, supplied=False)
+
+
+@cache
+def _projected_class_for(filter_cls: type[Filter]) -> type[ProjectedChildFilter]:
+    """Return the projected subclass of ``filter_cls``, one per class; a projected class is its own."""
+    if issubclass(filter_cls, ProjectedChildFilter):
+        return filter_cls
+    return type(
+        f"Projected{filter_cls.__name__}",
+        (ProjectedChildFilter, filter_cls),
+        {"_projected_from": filter_cls},
+    )
+
+
+def _new_projected(filter_cls: type[Filter]) -> ProjectedChildFilter:
+    """Return an empty instance of ``filter_cls``'s projected class (``__reduce_ex__``'s rebuild)."""
+    return object.__new__(_projected_class_for(filter_cls))
 
 
 class RelatedFilter(RelatedSetTargetMixin["FilterSet"], ModelChoiceFilter):

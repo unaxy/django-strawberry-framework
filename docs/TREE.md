@@ -233,6 +233,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 │   ├── finalizer.py              # Filter family's phase-2.5 binding: its expansion, its audits and its binder.
 │   ├── form_binding.py           # Bind normalized filter values through the actual consumer form and widget readers.
 │   ├── inputs.py                 # Filter input namespace, lookup-name scaffolding, and shape converters.
+│   ├── provenance.py             # Where a filter instance came from, and which declaration it stands for.
 │   └── sets.py                   # ``FilterSet`` + ``FilterSetMetaclass`` - declaration, validation, and the apply pipeline.
 ├── forms/    # Form-mutations subsystem - the Django-``Form`` / ``ModelForm`` write side.
 │   ├── converter.py              # Form-field -> Strawberry annotation conversion + the decode kinds the form resolver reads.
@@ -376,6 +377,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 │   ├── finalizer.py              # Filter family's phase-2.5 binding: its expansion, its audits and its binder.
 │   ├── form_binding.py           # Bind normalized filter values through the actual consumer form and widget readers.
 │   ├── inputs.py                 # Filter input namespace, lookup-name scaffolding, and shape converters.
+│   ├── provenance.py             # Where a filter instance came from, and which declaration it stands for.
 │   └── sets.py                   # ``FilterSet`` + ``FilterSetMetaclass`` - declaration, validation, and the apply pipeline.
 ├── forms/    # Form-mutations subsystem - the Django-``Form`` / ``ModelForm`` write side.
 │   ├── converter.py              # Form-field -> Strawberry annotation conversion + the decode kinds the form resolver reads.

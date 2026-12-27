@@ -37,9 +37,11 @@ from typing_extensions import Never
 from django_strawberry_framework.filters import ArrayFilter, FilterSet, ListFilter
 from django_strawberry_framework.filters.base import EnumChoiceFilter, TextPatternFilter
 from django_strawberry_framework.filters.inputs import convert_filter_to_input_annotation
+from django_strawberry_framework.filters.provenance import (
+    filter_generation_provenance,
+)
 from django_strawberry_framework.filters.sets import (
     _lookups_for_field,
-    filter_generation_provenance,
 )
 from django_strawberry_framework.utils._narrowing import is_list
 from tests._postgres_fields import FakeArrayField, patch_array_field

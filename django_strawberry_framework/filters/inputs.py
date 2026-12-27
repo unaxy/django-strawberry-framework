@@ -121,6 +121,7 @@ from django_strawberry_framework.utils.widgets import (
 )
 
 from .base import (
+    _PREPARATION_REFUSALS,
     _RANGE_BOUNDS,
     EMPTY_VALUES,
     ArrayFilter,
@@ -144,12 +145,23 @@ from .base import (
     _filterset_walked_lookup,
     _model_identity_column,
     _related_column_path,
+    _relay_target_type_for_relation,
     _runs_shipped_filter,
     comparison_form_field,
     copied_filter,
     defers_choices,
     model_choice_model,
     relation_identity_column,
+)
+from .provenance import (
+    _FRAMEWORK_GENERATED_ORIGINS,
+    ChildProjection,
+    _expansion_record,
+    _is_flat_copy,
+    _leaf_declaration,
+    _LeafDeclaration,
+    _projection_child_filter,
+    filter_generation_provenance,
 )
 
 # Domain-local aliases for the shared generated-input substrate (the mechanics
@@ -165,7 +177,7 @@ if TYPE_CHECKING:
     from django_strawberry_framework.utils.inputs import MaterializeFn
     from django_strawberry_framework.utils.typing import ConcreteField, ModelField
 
-    from .sets import ChildProjection, FilterSet, _LeafDeclaration
+    from .sets import FilterSet
 
 # Module path the ``strawberry.lazy(...)`` marker references; pinned as a
 # single constant so the factory, ``_build_logic_fields``, and
@@ -523,8 +535,6 @@ def _unscalared_field_refusal(
     key = relation_identity_column(model_field)
     if isinstance(key, models.CompositePrimaryKey):
         key = None
-    from .sets import _relay_target_type_for_relation  # noqa: PLC0415 - import cycle
-
     target_type = _relay_target_type_for_relation(model_field)
     owner = declaration.filterset or filterset_cls
     generated_available = False
@@ -608,15 +618,13 @@ def _declaration_of(
 ) -> _LeafDeclaration:
     """Return the declaration a leaf of ``filterset_cls`` stands for in an error message.
 
-    ``filters/sets.py::_leaf_declaration`` owns the answer: a ``RelatedFilter``
+    ``filters/provenance.py::_leaf_declaration`` owns the answer: a ``RelatedFilter``
     expansion's copy, projected or rebound, names the child set's declared filter,
     its attribute and the ``RelatedFilter`` path, never the runtime-built
     ``Projected<Class>`` or the parent's flat ``field_name``; a leaf declared on the
     set that holds it names itself, so its messages read as they do for any root
     filter.
     """
-    from .sets import _leaf_declaration  # noqa: PLC0415 - import cycle
-
     return _leaf_declaration(filter_instance, filterset_cls)
 
 
@@ -1151,7 +1159,7 @@ def _answers_sample(
     raises stripping a kind it reads only as text; the ``TypeError`` a ``JSONField`` form
     raises decoding one; the ``decimal.InvalidOperation`` a ``coerce=Decimal`` raises for a
     key it cannot parse, which Django's ``TypedChoiceField._coerce`` leaves uncaught), a
-    column refusing what the form cleaned (``filters/sets.py::_PREPARATION_REFUSALS``, what
+    column refusing what the form cleaned (``filters/base.py::_PREPARATION_REFUSALS``, what
     ``_unbindable_predicate`` reads as a value the query cannot bind), and a cleaned value
     applied as no constraint (a ``BooleanFilter``'s ``None``) answer no. A validator or a
     ``validate`` bounds which values of the kind pass (``min_value``, a slug's or an email's
@@ -1161,8 +1169,6 @@ def _answers_sample(
     here: the set refused it when it published
     (``filters/base.py::refuse_unresolvable_lookup``).
     """
-    from .sets import _PREPARATION_REFUSALS  # noqa: PLC0415 - import cycle
-
     probe = copied_filter(filter_instance)
     form_field = probe.field
     axes = form_field.fields if isinstance(form_field, forms.MultiValueField) else ()
@@ -1220,7 +1226,7 @@ def _refuse_form_serving_no_value(
     The leaf asked is the filter the consumer wrote, on the set declaring it
     (``_declaration_of``: a ``RelatedFilter`` expansion's copy is its child filter on the
     child set). Only a consumer's declaration is asked: a declared filter and a
-    ``Meta.filter_overrides`` selection (``filters/sets.py::filter_generation_provenance``),
+    ``Meta.filter_overrides`` selection (``filters/provenance.py::filter_generation_provenance``),
     never a generated leaf, whose class django-filter selects for the column. A ``method=``
     filter, a consumer ``filter`` override or a consumer ``get_filter_predicate``
     (``filters/base.py::_runs_shipped_filter``) owns what its value means, a form field any
@@ -1235,11 +1241,6 @@ def _refuse_form_serving_no_value(
     holding values as given, a package column-cleaned filter and a null test type their
     leaf on other arms.
     """
-    from .sets import (  # noqa: PLC0415 - import cycle
-        _FRAMEWORK_GENERATED_ORIGINS,
-        filter_generation_provenance,
-    )
-
     if filter_generation_provenance(filter_instance) in _FRAMEWORK_GENERATED_ORIGINS:
         return
     declaration = _declaration_of(filter_instance, filterset_cls)
@@ -1324,8 +1325,6 @@ def _served_reach(
     is the served set it was first reached from and ``through`` the ``RelatedFilter``
     attributes crossed, ``<Set>.<attribute>`` outermost first (empty for a served set).
     """
-    from .sets import _expansion_record, _is_flat_copy  # noqa: PLC0415 - import cycle
-
     hide_flat = bool(hide_flat_filters_setting())
     # The list grows while it is walked.
     pending: list[tuple[type[FilterSet], type[FilterSet], tuple[str, ...]]] = [
@@ -2697,14 +2696,12 @@ def _is_declared_head(filterset_cls: type[FilterSet], name: str, filter_instance
 
     A filter ``filterset_cls`` declares is one, and so is a ``RelatedFilter``
     expansion's copy of a child filter that is one on its own set, followed
-    through the record the copy carries (``filters/sets.py::_expansion_record``)
+    through the record the copy carries (``filters/provenance.py::_expansion_record``)
     to the set declaring it. The child set's declarations answer, never the
     copy's provenance stamp: ``"declared"`` says a consumer owns the
     object, not which set declares it, and a child set's own filter that a
     ``get_filters()`` override returns into another set carries it there too.
     """
-    from .sets import _expansion_record, _projection_child_filter  # noqa: PLC0415 - import cycle
-
     if name in filterset_cls.declared_filters:
         return True
     record = _expansion_record(filter_instance)
@@ -2915,10 +2912,8 @@ def filter_member_lever(filterset_cls: type[FilterSet], head: str) -> MemberLeve
 def _flat_copy_record(filterset_cls: type[FilterSet], leaf: Filter) -> ChildProjection | None:
     """Return ``leaf``'s expansion record when it is a flat copy of ``filterset_cls``, else ``None``.
 
-    ``filters/sets.py::_is_flat_copy`` decides, under whatever key the set's table holds it.
+    ``filters/provenance.py::_is_flat_copy`` decides, under whatever key the set's table holds it.
     """
-    from .sets import _expansion_record, _is_flat_copy  # noqa: PLC0415 - import cycle
-
     return _expansion_record(leaf) if _is_flat_copy(filterset_cls, leaf) else None
 
 

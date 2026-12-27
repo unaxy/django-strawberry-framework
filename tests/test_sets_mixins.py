@@ -41,6 +41,7 @@ import django_strawberry_framework.sets_mixins as sm
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet, RelatedFilter
 from django_strawberry_framework.filters.inputs import _field_specs as _filter_specs
+from django_strawberry_framework.filters.provenance import _expansion_record
 from django_strawberry_framework.orders import OrderSet, RelatedOrder
 from django_strawberry_framework.orders.inputs import _field_specs as _order_specs
 from django_strawberry_framework.sets_mixins import (
@@ -1444,11 +1445,7 @@ def test_a_flat_copy_whose_field_name_is_a_lazy_proxy_publishes_it_unread() -> N
             model = library_models.Branch
             fields = {"name": ["exact"]}
 
-    copies = [
-        leaf
-        for leaf in _Flat.get_filters().values()
-        if filter_sets._expansion_record(leaf) is not None
-    ]
+    copies = [leaf for leaf in _Flat.get_filters().values() if _expansion_record(leaf) is not None]
     assert copies
     lazy = _unevaluated("shelves__code")
     vars(copies[0])["field_name"] = lazy
