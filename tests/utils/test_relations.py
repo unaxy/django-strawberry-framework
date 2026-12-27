@@ -75,6 +75,7 @@ from django_strawberry_framework.utils.relations import (
     choice_key_field,
     classify_path,
     descendant_relation_path,
+    field_by_attribute,
     field_name_paths,
     field_named_path,
     generated_column,
@@ -509,6 +510,26 @@ def test_respell_relation_path_reads_a_shared_name_in_the_spelling_it_is_given()
     assert sleeve_rel is not None
     assert sleeve_rel.related_model is _RsSleeve
     assert reverse_relation_by_accessor(_RsParent, "sleeves") is None
+
+
+def test_field_by_attribute_reads_a_reverse_relation_by_its_accessor_only() -> None:
+    """An instance attribute name: a reverse accessor, a field name or ``attname``, nothing else.
+
+    ``cards`` is ``_RsCard``'s query name and ``_RsSleeve``'s accessor, so it names the sleeves;
+    ``sleeves`` (a query name only) names nothing, as does ``pk``.
+    """
+    sleeve_rel = field_by_attribute(_RsParent, "cards")
+    assert sleeve_rel is not None
+    assert sleeve_rel.related_model is _RsSleeve
+    card_rel = field_by_attribute(_RsParent, "card")
+    assert card_rel is not None
+    assert card_rel.related_model is _RsCard
+    assert field_by_attribute(_RsParent, "sleeves") is None
+    assert field_by_attribute(_RsParent, "name") is _RsParent._meta.get_field("name")
+    venue = RepairTicket._meta.get_field("venue")
+    assert field_by_attribute(RepairTicket, "venue_id") is venue
+    assert field_by_attribute(RepairTicket, "pk") is None
+    assert field_by_attribute(RepairTicket, "nope") is None
 
 
 def test_respell_relation_path_answers_none_for_a_relation_without_an_accessor() -> None:

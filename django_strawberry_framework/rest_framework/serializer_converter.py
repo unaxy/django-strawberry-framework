@@ -48,11 +48,12 @@ rule (``category`` / ``category_id`` -> ``category_id``, ``category_pk`` ->
 ``category_pk`` - no doubled ``..._id_id`` / ``..._pk_id``), NOT from ``source``;
 the schema's ``NameConverter`` names the field from it. The
 backing ``models.Field`` is resolved through the field's ``source`` (one-segment
-or equal to the declared name). A dotted ``source`` / ``source="*"`` on an input or
-injected field of a serializer with a model raises ``ConfigurationError``, and so does a relation
-bound to its forward relation's column: its ``attname`` (``source="category_id"``, or a
-declared ``category_id`` with no ``source``), or the ``pk`` alias of a relation primary
-key (``source="pk"`` over ``PatronProfile.patron``). The relation is bound by its name
+or equal to the declared name; a reverse relation by its accessor). A dotted ``source`` /
+``source="*"`` on an input or injected field of a serializer with a model raises
+``ConfigurationError``, and so does a relation bound to its forward relation's column:
+its ``attname`` (``source="category_id"``, or a declared ``category_id`` with no
+``source``), or the ``pk`` alias of a relation primary key (``source="pk"`` over
+``PatronProfile.patron``). The relation is bound by its name
 (``category_id = PrimaryKeyRelatedField(source="category")``). The unified
 ``utils/inputs.py::InputFieldSpec`` records the reverse map - ``target_name`` is
 the DECLARED serializer field name, with the extra ``source`` axis carrying the resolved
@@ -71,7 +72,7 @@ from types import GenericAlias
 from typing import TYPE_CHECKING, Any, NoReturn, TypeGuard, cast
 
 import strawberry
-from django.core.exceptions import FieldDoesNotExist, ValidationError
+from django.core.exceptions import ValidationError
 from rest_framework import serializers
 
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -124,6 +125,7 @@ from django_strawberry_framework.utils.inputs import (
 )
 from django_strawberry_framework.utils.lazy import unwrap_lazy_object
 from django_strawberry_framework.utils.relations import (
+    field_by_attribute,
     non_pk_relation_key_attname,
     written_model_field,
 )
@@ -433,16 +435,18 @@ def _reject_unsupported_relation_field(field: DRFField) -> None:
                 f"Serializer field {field_name!r} is a ManyRelatedField wrapping a "
                 f"{type(child).__name__}; only PrimaryKeyRelatedField(many=True) is supported "
                 "(the relation input decodes to a primary key). A slug / URL / custom related "
-                "field has no pk-based input shape - drop it via Meta.fields / Meta.exclude, or "
-                "model the relation with PrimaryKeyRelatedField(many=True).",
+                "field has no pk-based input shape - model the relation with "
+                "PrimaryKeyRelatedField(many=True), or, if the field is optional, drop it via "
+                "Meta.fields / Meta.exclude.",
             )
         return
     if not isinstance(field, serializers.PrimaryKeyRelatedField):
         raise ConfigurationError(
             f"Serializer relation field {field_name!r} is a {type(field).__name__}; only "
             "PrimaryKeyRelatedField is supported (the relation input decodes to a primary key). "
-            "A slug / URL / custom related field has no pk-based input shape - drop it via "
-            "Meta.fields / Meta.exclude, or use a PrimaryKeyRelatedField.",
+            "A slug / URL / custom related field has no pk-based input shape - use a "
+            "PrimaryKeyRelatedField, or, if the field is optional, drop it via Meta.fields / "
+            "Meta.exclude.",
         )
 
 
@@ -645,7 +649,7 @@ def _unsupported_serializer_field(field: DRFField) -> ConfigurationError:
         f"field {getattr(field, 'field_name', None)!r}. convert_serializer_field has "
         "no mapping for it "
         "and no supported ancestor; register a converter for it with "
-        "register_serializer_field_converter, or drop it via "
+        "register_serializer_field_converter, or, if the field is optional, drop it via "
         "Meta.fields / Meta.exclude.",
     )
 
@@ -709,6 +713,46 @@ def _reject_relation_column_source(field: DRFField, column: ModelField) -> None:
         "fails) and an update leaves the instance in that attribute. Bind the relation "
         f"instead: source={column.name!r} (the declared name, and so the GraphQL input name, "
         "stays).",
+    )
+
+
+def _reject_relation_query_name(field: DRFField, model: type[models.Model]) -> None:
+    """Reject a relation whose ``source`` is a reverse relation's query name, not its accessor.
+
+    DRF hands the validated instances on under the source, and ``Model(**kwargs)`` accepts a
+    reverse relation's query name without setting anything, so the write would answer success
+    with the relation dropped.
+    """
+    source = field.source or _bound_field_name(field)
+    for relation in model._meta.related_objects:
+        accessor = relation.get_accessor_name()
+        if relation.name == source and accessor is not None:
+            raise ConfigurationError(
+                f"Serializer relation field {field.field_name!r} binds source {source!r}, the "
+                f"query name of a reverse relation of {model.__name__}, which a write drops "
+                f"without an error. Bind the relation by its accessor: source={accessor!r}.",
+            )
+
+
+def _reject_relation_queryset_model(field: DRFField, related_model: type[models.Model]) -> None:
+    """Reject a relation whose queryset is over another model than the relation's target.
+
+    The input decodes the ids against ``related_model``, and the write refuses a field over any
+    other model, a proxy or a subclass included (``resolvers.py::_scope_specs_over_serializer``).
+    A field with no queryset yet is left to that check.
+    """
+    relation = (
+        child_relation_of(field) if isinstance(field, serializers.ManyRelatedField) else field
+    )
+    model: object = getattr(getattr(relation, "queryset", None), "model", None)
+    if model is None or model is related_model:
+        return
+    target = introspection.name(related_model)
+    raise ConfigurationError(
+        f"Serializer relation field {field.field_name!r} looks its rows up among "
+        f"{introspection.name(model)}, but the input decodes its ids against {target}, the model "
+        "its relation targets, so every write would be refused. Declare the field's queryset "
+        f"over {target}, filtered as you need; a proxy or a subclass of it is not accepted.",
     )
 
 
@@ -871,14 +915,16 @@ def backing_model_field(model: type[models.Model] | None, field: DRFField) -> Mo
     equal to the declared name), NOT its declared name - so a ``full_name =
     CharField(source="name")`` resolves the ``name`` column. The resolved column
     is what the build site hands to the read-side ``models.Field``-keyed
-    converters (the symmetric wire contract).
+    converters (the symmetric wire contract). The source is the instance attribute DRF
+    writes (``utils/relations.py::field_by_attribute``), so a reverse relation answers to its
+    accessor (``repairticket_set``), never to a differing query name (``repairticket``).
 
     A serializer with no model (a plain ``Serializer``), or a field whose
-    one-segment source names no concrete column (a serializer-only extra field),
-    yields ``None`` - the caller routes it through the model-less path. So does the
-    ``pk`` alias, which is no ``Options.get_field`` name: a scalar over it keeps the
-    model-less scalar, a PK relation over the alias of a scalar primary key is refused
-    there as a kind mismatch (``_reject_kind_mismatch``), and one over the alias of a
+    one-segment source names neither a model field nor a reverse accessor (a
+    serializer-only extra field), yields ``None`` - the caller routes it through the
+    model-less path. So does the ``pk`` alias, which is no ``Options.get_field`` name: a
+    scalar over it keeps the model-less scalar, a PK relation over the alias of a scalar
+    primary key is refused there as a kind mismatch (``_reject_kind_mismatch``), and one over the alias of a
     relation primary key as a column binding (``_reject_relation_column_source``), both
     against ``written_model_field``.
 
@@ -895,11 +941,7 @@ def backing_model_field(model: type[models.Model] | None, field: DRFField) -> Mo
         field_label=f"Serializer field {field.field_name!r}",
         must_map_to="a model-column-backed field must map to a single concrete column",
     )
-    source = field.source or _bound_field_name(field)
-    try:
-        return model._meta.get_field(source)
-    except FieldDoesNotExist:
-        return None
+    return field_by_attribute(model, field.source or _bound_field_name(field))
 
 
 def _require_relation_primary(
@@ -923,7 +965,7 @@ def _require_relation_primary(
             f"Serializer relation field {field_name!r} targets model "
             f"{related_model.__name__!r}, which has no registered primary DjangoType. "
             "A serializer relation needs a typed target to decode its id; register a "
-            "primary DjangoType for the target model, or drop the field via "
+            "primary DjangoType for the target model, or, if the field is optional, drop it via "
             "Meta.fields / Meta.exclude.",
         )
     return primary
@@ -1251,7 +1293,7 @@ def _model_backed_scalar_annotation(
             f"column {column.model.__name__}.{column.name}'s scalar {_scalar_name(model_scalar)}. "
             "A consumer-declared serializer field is an explicit contract; the framework will not "
             "silently pick the model column. Align the serializer field's type with the column, "
-            "declare it as a serializer-only field (no backing column), or drop it via "
+            "declare it as a serializer-only field (no backing column), or, if it is optional, drop it via "
             "Meta.fields / Meta.exclude.",
         )
     return model_annotation
@@ -1428,6 +1470,7 @@ def resolve_serializer_field(
                 # the one model it writes, as for a serializer-only relation.
                 _attr, annotation, related_model = serializer_only_relation_annotation(field, kind)
             else:
+                _reject_relation_queryset_model(field, related_model)
                 # spec-039: the serializer flavor requires a registered primary DjangoType
                 # for the target (stricter than the model fallback). Resolve + validate it
                 # via ``primary_of`` so the id type is the SAME Relay-vs-raw-pk decision
@@ -1476,6 +1519,8 @@ def resolve_serializer_field(
             if written is not None:
                 _reject_kind_mismatch(field, written, model_column_write_kind(written))
                 _reject_relation_column_source(field, written)
+            if model is not None:
+                _reject_relation_query_name(field, model)
             python_attr, annotation, related_model = serializer_only_relation_annotation(
                 field,
                 kind,
@@ -1501,7 +1546,7 @@ def resolve_serializer_field(
                     f"Serializer field {field_name!r} converts to a scalar conversion "
                     "with no annotation, but it has no backing model column to defer "
                     "to. Register a converter returning an annotation for "
-                    f"{type(field).__name__!r}, or drop the field via "
+                    f"{type(field).__name__!r}, or, if the field is optional, drop it via "
                     "Meta.fields / Meta.exclude.",
                 )
             python_attr = serializer_field_input_attr(field_name, kind)

@@ -292,7 +292,7 @@ def test_unknown_custom_field_subclass_raises() -> None:
     assert str(excinfo.value) == (
         f"Unsupported form field type 'CustomField' on form field {field!r}. "
         "convert_form_field has no mapping for it and no supported ancestor; subclass a "
-        "supported form field, or drop it via Meta.fields / Meta.exclude."
+        "supported form field, or, if the field is optional, drop it via Meta.fields / Meta.exclude."
     )
 
 

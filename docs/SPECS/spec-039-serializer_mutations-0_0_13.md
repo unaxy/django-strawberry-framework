@@ -1493,6 +1493,16 @@ reverse FK, a `GenericRelation`); once the two agree the classifier's `kind` is 
 emitted one, so a `many=True` field over a reverse FK or a `GenericRelation` emits a
 list-of-ids input, which is what DRF will validate.
 
+**A model-backed relation's queryset is over the relation's own target model.** The input
+decodes the ids against that model, and the write refuses a field over any other one, so a
+class-level or schema-time queryset over a proxy or a subclass of the target, over the concrete
+model of a proxy target or over an unrelated model is a
+[`ConfigurationError`][glossary-configurationerror] at build
+([`rest_framework/serializer_converter.py`][rf-converter]`::_reject_relation_queryset_model`).
+This is a limit of the serializer flavor: a `ModelForm` field may look its choices up in a proxy
+or a multi-table child. A queryset assigned only for a request is checked on the write
+(`rest_framework/resolvers.py::_scope_specs_over_serializer`).
+
 **Renamed fields (`source`) — supported for the simple cases, fail-loud otherwise.** A
 DRF serializer field's GraphQL-facing identity is its **declared field name**, but the
 model attribute it reads / writes is its `source` (default: the field name). A consumer
@@ -1517,7 +1527,13 @@ supported `source` scope:
   regardless would emit `categoryIdId`. (A non-relation scalar field keeps its declared
   name as the attr: `full_name`, published `fullName` by default.) The **backing Django
   model field** (for the enum / relation-target resolution above) is looked up by
-  **`source`**, not the field name. The reverse map **preserves the declared serializer
+  **`source`**, not the field name, and a reverse relation by its accessor, the key DRF
+  writes it under (`repairticket_set` for a foreign key with no `related_name`). A relation
+  bound to a differing query name (`repairticket`) is a
+  [`ConfigurationError`][glossary-configurationerror] naming the accessor
+  (`rest_framework/serializer_converter.py::_reject_relation_query_name`): Django's model
+  constructor takes that name and sets nothing, so the write would drop the relation; a
+  scalar field of that name is a serializer-only field. The reverse map **preserves the declared serializer
   field name** as the `provided_data` key — DRF's `to_internal_value` reads by the
   declared key and maps it to `source` internally, so the resolver must **not**
   pre-apply `source`.

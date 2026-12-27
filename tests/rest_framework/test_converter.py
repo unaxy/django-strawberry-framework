@@ -13,7 +13,8 @@ Covers ``django_strawberry_framework/rest_framework/serializer_converter.py``:
   of lists naming the outermost field and no remedy);
 - the relation / file kind flags the input builder finalizes;
 - the renamed-field reverse map (declared name -> GraphQL name; backing column via
-  ``source``; declared name preserved as ``target_name``), the id-like-suffix rule,
+  ``source``, a reverse relation by its accessor; declared name preserved as
+  ``target_name``), the id-like-suffix rule,
   the dotted-``source`` rejection, the serializer-only relation (``queryset.model``),
   and the missing-primary-DjangoType raise;
 - a field whose kind (scalar / file / relation) disagrees with the column it writes (refused:
@@ -613,8 +614,8 @@ def test_unknown_custom_field_subclass_raises() -> None:
     assert str(exc_info.value) == (
         "Unsupported serializer field type 'CustomField' on serializer field 'x'. "
         "convert_serializer_field has no mapping for it and no supported ancestor; register a "
-        "converter for it with register_serializer_field_converter, or drop it via "
-        "Meta.fields / Meta.exclude."
+        "converter for it with register_serializer_field_converter, or, if the field is "
+        "optional, drop it via Meta.fields / Meta.exclude."
     )
 
 
@@ -1356,8 +1357,8 @@ def test_slug_relation_over_a_scalar_column_keeps_the_pk_relation_refusal() -> N
     message = (
         "Serializer relation field 'ref' is a SlugRelatedField; only PrimaryKeyRelatedField is "
         "supported (the relation input decodes to a primary key). A slug / URL / custom related "
-        "field has no pk-based input shape - drop it via Meta.fields / Meta.exclude, or use a "
-        "PrimaryKeyRelatedField."
+        "field has no pk-based input shape - use a PrimaryKeyRelatedField, or, if the field is "
+        "optional, drop it via Meta.fields / Meta.exclude."
     )
 
     with pytest.raises(ConfigurationError, match=f"^{re.escape(message)}$"):
@@ -1586,6 +1587,12 @@ def test_many_over_reverse_o2o_column_is_rejected() -> None:
     [
         pytest.param(library_models.Branch, "shelves", library_models.Shelf, id="reverse-fk"),
         pytest.param(library_models.Book, "genres", library_models.Genre, id="m2m"),
+        pytest.param(
+            library_models.Venue,
+            "repairticket_set",
+            library_models.RepairTicket,
+            id="reverse-fk-default-accessor",
+        ),
     ],
 )
 def test_single_over_collection_column_is_rejected(
@@ -1609,6 +1616,146 @@ def test_single_over_collection_column_is_rejected(
     assert not isinstance(field, serializers.ManyRelatedField)
     with pytest.raises(ConfigurationError, match="cardinality"):
         resolve_serializer_field(field, model_cls, "ProbeInput")
+
+
+def test_many_over_a_default_reverse_accessor_resolves_the_reverse_relation() -> None:
+    """A reverse FK with no ``related_name`` is resolved by its accessor, DRF's key for it.
+
+    ``RepairTicket.venue`` declares no ``related_name``: ``Venue.repairticket_set`` is the
+    accessor DRF's ``ModelSerializer`` writes, ``repairticket`` only the query name.
+    """
+
+    class RepairTicketProbeType(DjangoType):
+        class Meta:
+            model = library_models.RepairTicket
+            fields = ("id", "code")
+            primary = True
+
+    class VenueSer(ModelSerializerBase[library_models.Venue]):
+        repairticket_set: _PkRelation[library_models.RepairTicket] = (
+            serializers.PrimaryKeyRelatedField(
+                many=True,
+                queryset=library_models.RepairTicket.objects.all(),
+            )
+        )
+
+        class Meta:
+            model = library_models.Venue
+            fields = ("name", "repairticket_set")
+
+    field = bound_fields(VenueSer())["repairticket_set"]
+    assert backing_model_field(library_models.Venue, field) is (
+        library_models.Venue._meta.get_field("repairticket")
+    )
+    _attr, _annotation, spec = resolve_serializer_field(field, library_models.Venue, "ProbeInput")
+    assert spec.kind == RELATION_MULTI
+    assert spec.related_model is library_models.RepairTicket
+    assert registry.get(library_models.RepairTicket) is RepairTicketProbeType
+
+
+def test_serializer_only_field_named_by_a_reverse_query_name_stays_a_scalar() -> None:
+    """A reverse relation's query name is no attribute DRF reads or writes, so no column."""
+
+    class VenueSer(ModelSerializerBase[library_models.Venue]):
+        repairticket = serializers.CharField(write_only=True)
+
+        class Meta:
+            model = library_models.Venue
+            fields = ("name", "repairticket")
+
+    field = bound_fields(VenueSer())["repairticket"]
+    assert backing_model_field(library_models.Venue, field) is None
+    attr, annotation, spec = resolve_serializer_field(field, library_models.Venue, "ProbeInput")
+    assert (
+        attr,
+        annotation,
+        spec.kind,
+        spec.related_model,
+    ) == (
+        "repairticket",
+        str,
+        SCALAR,
+        None,
+    )
+
+
+@pytest.mark.parametrize("many", [False, True], ids=["single", "many"])
+def test_a_relation_spelled_by_a_reverse_query_name_is_refused(*, many: bool) -> None:
+    """``Model(**kwargs)`` takes a reverse query name and sets nothing, so the write loses it."""
+    relation_field: _PkRelation[library_models.RepairTicket] = serializers.PrimaryKeyRelatedField(
+        many=many,
+        queryset=library_models.RepairTicket.objects.all(),
+        source="repairticket",
+    )
+    field = bound_fields(
+        _relation_field_serializer(library_models.Venue, "tickets", relation_field)(),
+    )["tickets"]
+    message = (
+        "Serializer relation field 'tickets' binds source 'repairticket', the query name of a "
+        "reverse relation of Venue, which a write drops without an error. Bind the relation by "
+        "its accessor: source='repairticket_set'."
+    )
+    with pytest.raises(ConfigurationError, match=f"^{re.escape(message)}$"):
+        resolve_serializer_field(field, library_models.Venue, "ProbeInput")
+
+
+@pytest.mark.parametrize(
+    (
+        "model",
+        "name",
+        "queryset_model",
+        "target",
+        "many",
+    ),
+    [
+        pytest.param(
+            library_models.Shelf,
+            "branch",
+            library_models.VisibleBranch,
+            "Branch",
+            False,
+            id="proxy-of-the-target",
+        ),
+        pytest.param(
+            library_models.BranchNote,
+            "branch",
+            library_models.Branch,
+            "ProxyBranch",
+            False,
+            id="concrete-model-of-a-proxy-target",
+        ),
+        pytest.param(
+            library_models.Venue,
+            "repairticket_set",
+            library_models.Genre,
+            "RepairTicket",
+            True,
+            id="another-model-many",
+        ),
+    ],
+)
+def test_a_relation_queryset_over_another_model_than_the_target_is_refused_at_build(
+    model: type[models.Model],
+    name: str,
+    queryset_model: type[models.Model],
+    target: str,
+    *,
+    many: bool,
+) -> None:
+    """The write refuses such a field on every request, so the schema does not build."""
+    relation_field: _PkRelation[models.Model] = serializers.PrimaryKeyRelatedField(
+        many=many,
+        queryset=queryset_model._default_manager.all(),
+    )
+    field = bound_fields(_relation_field_serializer(model, name, relation_field)())[name]
+    message = (
+        f"Serializer relation field {name!r} looks its rows up among {queryset_model.__name__}, "
+        f"but the input decodes its ids against {target}, the model its relation targets, so "
+        "every write would be refused. Declare the field's queryset over "
+        f"{target}, filtered as you need; a proxy or a subclass of it is not accepted."
+    )
+    with pytest.raises(ConfigurationError, match=f"^{re.escape(message)}$"):
+        resolve_serializer_field(field, model, "ProbeInput")
 
 
 def test_model_backed_slug_related_field_raises() -> None:
@@ -3066,8 +3213,8 @@ def test_consumer_declared_list_field_over_json_column_names_both_scalars() -> N
         "disagrees with the backing model column ScalarSpecimen.payload's scalar JSON. A "
         "consumer-declared serializer field is an explicit contract; the framework will not "
         "silently pick the model column. Align the serializer field's type with the column, "
-        "declare it as a serializer-only field (no backing column), or drop it via "
-        "Meta.fields / Meta.exclude."
+        "declare it as a serializer-only field (no backing column), or, if it is optional, drop it "
+        "via Meta.fields / Meta.exclude."
     )
 
 
@@ -3319,8 +3466,8 @@ def test_unsupported_serializer_field_without_field_name_raises_cleanly() -> Non
     assert str(exc_info.value) == (
         "Unsupported serializer field type 'CustomUnsupported' on serializer field None. "
         "convert_serializer_field has no mapping for it and no supported ancestor; register a "
-        "converter for it with register_serializer_field_converter, or drop it via "
-        "Meta.fields / Meta.exclude."
+        "converter for it with register_serializer_field_converter, or, if the field is "
+        "optional, drop it via Meta.fields / Meta.exclude."
     )
 
 

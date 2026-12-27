@@ -975,6 +975,24 @@ def reverse_relation_by_accessor(model: type[models.Model], part: str) -> Foreig
     return None
 
 
+def field_by_attribute(model: type[models.Model], name: str) -> ModelField | None:
+    """Return the field or reverse relation ``model`` holds under the instance attribute ``name``.
+
+    A reverse relation answers by its accessor (``reverse_relation_by_accessor``), any other
+    field by a name ``Options.get_field`` holds for it (its name, a concrete field's
+    ``attname``). ``None`` for anything else, a reverse relation's query name where it differs
+    from the accessor and the ``pk`` alias included.
+    """
+    reverse = reverse_relation_by_accessor(model, name)
+    if reverse is not None:
+        return reverse
+    try:
+        field = model._meta.get_field(name)
+    except FieldDoesNotExist:
+        return None
+    return None if isinstance(field, ForeignObjectRel) else field
+
+
 #: The two vocabularies Django names a relation lookup path in: ``"query"`` for
 #: ``select_related``, ``only()`` and filters (a reverse relation's
 #: ``related_query_name()``), ``"accessor"`` for ``prefetch_related`` and the
@@ -999,18 +1017,18 @@ def _relation_spelled(
     holds names a column, never a relation hop. Under ``"accessor"`` a reverse
     relation answers by ``get_accessor_name()``, a forward field by its name.
     """
-    if spelling == "accessor":
-        reverse = reverse_relation_by_accessor(model, part)
-        if reverse is not None:
-            return reverse
     if introspection.mro_attr(model, "_meta", None) is None:
         return None
-    try:
-        field: object = model._meta.get_field(part)
-    except FieldDoesNotExist:
-        return None
-    if spelling == "accessor" and isinstance(field, ForeignObjectRel):
-        return None
+    field: object
+    if spelling == "accessor":
+        field = field_by_attribute(model, part)
+        if isinstance(field, ForeignObjectRel):
+            return field
+    else:
+        try:
+            field = model._meta.get_field(part)
+        except FieldDoesNotExist:
+            return None
     if getattr(field, "name", None) != part:
         return None
     return field

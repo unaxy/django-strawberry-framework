@@ -263,6 +263,6 @@ def _unsupported_form_field(field: forms.Field) -> ConfigurationError:
     return ConfigurationError(
         f"Unsupported form field type {introspection.kind(field)!r} on form "
         f"field {field!r}. convert_form_field has no mapping "
-        "for it and no supported ancestor; subclass a supported form field, or "
-        "drop it via Meta.fields / Meta.exclude.",
+        "for it and no supported ancestor; subclass a supported form field, or, if the "
+        "field is optional, drop it via Meta.fields / Meta.exclude.",
     )
