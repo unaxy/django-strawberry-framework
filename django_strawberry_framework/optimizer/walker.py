@@ -521,7 +521,8 @@ def _read_row(
         target = _resolve_relation_target(definition, name, django_field)
         origin = None if target is None else target.origin
         hint = hints_map.get(name)
-        fetched = (django_field, target) if _takes_prefetch(hint, target, django_field) else None
+        prefetched = _takes_prefetch(hint, target, django_field, sel.selections)
+        fetched = (django_field, target) if prefetched else None
         paths = tuple((*prefix, response_key(sel)) for prefix in prefixes)
         if hint is None:
             if name in assigned:
@@ -578,13 +579,26 @@ def _takes_prefetch(
     hint: OptimizerHint | None,
     target_definition: DjangoTypeDefinition | None,
     django_field: FieldMeta,
+    selections: Sequence[ConvertedSelection],
+    *,
+    back: bool = False,
 ) -> bool:
-    """Whether a relation is planned as a ``Prefetch`` of its own rather than joined."""
+    """Whether a relation is planned as a ``Prefetch`` of its own rather than joined.
+
+    A multi-table parent link is, unless the row at hand answers it: ``back`` to the row the
+    child was joined from, or a selection of the key alone.
+    """
     return (
         (hint is not None and hint.force_prefetch)
         or _target_has_custom_get_queryset(target_definition)
         or django_field.is_many_side
-        or not django_field.joinable
+        or not (
+            django_field.joinable
+            or (
+                is_source_carried_relation_kind(django_field.relation_kind)
+                and (back or _selects_only_target_key(selections, django_field))
+            )
+        )
     )
 
 
@@ -735,12 +749,13 @@ def _walk_selections(
             continue
 
         beyond = None if row is None else row.beyond.get(django_name)
-        if row and beyond and beyond is row.source and not plan.rows_apart:
+        back = row is not None and beyond is not None and beyond is row.source
+        if back and not plan.rows_apart:
             # The way back: ``row.source`` is planned with what is selected here. Its mark
             # (``utils/_queryset_private.py::mark_scoped``) serves it as a hooked type.
             _record_relation_carriers(plan, django_field, prefix)
             append_unique_many(plan.planned_resolver_keys, resolver_identities)
-        elif _takes_prefetch(hint, target_definition, django_field):
+        elif _takes_prefetch(hint, target_definition, django_field, sel.selections, back=back):
             _plan_prefetch_relation(
                 sel,
                 django_field,
@@ -767,6 +782,7 @@ def _walk_selections(
                 resolver_identities,
                 consumer_assigned=consumer_assigned,
                 lookup_prefix=lookup_prefix,
+                model=model,
                 row=beyond,
             )
     if row is not None:
@@ -798,6 +814,7 @@ def _plan_select_relation(
     *,
     consumer_assigned: bool,
     lookup_prefix: str,
+    model: type[models.Model],
     row: _Row | None = None,
 ) -> None:
     """Plan a same-query single-valued relation traversal.
@@ -851,6 +868,16 @@ def _plan_select_relation(
             source_type=None if target_definition is None else target_definition.origin,
             row=row,
         )
+        if is_source_carried_relation_kind(django_field.relation_kind):
+            return
+        read = [
+            f.removeprefix(child_prefix) for f in plan.only_fields if f.startswith(child_prefix)
+        ]
+        if issubclass(django_field.related_model, model):
+            # A multi-table child joined from its parent row: Django reads the columns both hold
+            # off that row alone (``SQLCompiler.get_default_columns``), so it loads them too.
+            held = {n for f in model._meta.concrete_fields for n in (f.name, f.attname)}
+            append_unique_many(plan.only_fields, [f"{prefix}{n}" for n in read if n in held])
         # A reverse one-to-one JOIN (an MTI parent link included) has no column
         # on this row, so a selection that reads no column of the related row
         # (``__typename`` only, say) leaves nothing projected under the path:
@@ -858,9 +885,7 @@ def _plan_select_relation(
         # (``cannot be both deferred and traversed using select_related``). The
         # target pk is the narrowest column that keeps it valid. A join carried by
         # this row (a forward relation's FK column, recorded above) needs no floor.
-        if not is_source_carried_relation_kind(django_field.relation_kind) and not any(
-            f.startswith(child_prefix) for f in plan.only_fields
-        ):
+        if not read:
             append_unique(
                 plan.only_fields,
                 f"{child_prefix}{django_field.related_model._meta.pk.attname}",

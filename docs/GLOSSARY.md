@@ -1865,7 +1865,7 @@ A forward `ForeignObject` that is not a `ForeignKey`, of one link column or seve
 
 ### Reverse `OneToOneField`
 
-Target type or `None`. Returns `None` when the related row does not exist (no `RelatedObjectDoesNotExist` raised at the GraphQL boundary). The optimizer plans `select_related`, or a `Prefetch` when the target type has a custom [`get_queryset`](#get_queryset-visibility-hook) or when the two models share inherited columns and the relation is not the parent link read off its own model (a multi-table child of `Place` that also declares `twin = OneToOneField(Place, related_name="twin_of")`): Django's JOIN of such a relation fills the shared columns from the wrong row or loads them once per row.
+Target type or `None`. Returns `None` when the related row does not exist (no `RelatedObjectDoesNotExist` raised at the GraphQL boundary). The optimizer plans `select_related`, or a `Prefetch` when the target type has a custom [`get_queryset`](#get_queryset-visibility-hook) or when the two models share inherited columns and the relation is not the parent link read off its own model (a multi-table child of `Place` that also declares `twin = OneToOneField(Place, related_name="twin_of")`): Django's JOIN of such a relation fills the shared columns from the wrong row or loads them once per row. Along the parent link the child is joined, and a shared column the child's selection reads is loaded with the parent's row, where Django copies it from. The link read the other way (`place_ptr`), which `select_related` never follows, takes a `Prefetch`, and no query where only its key is selected.
 
 ### Forward `ManyToManyField`
 

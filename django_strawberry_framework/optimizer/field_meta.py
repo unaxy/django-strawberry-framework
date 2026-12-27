@@ -91,7 +91,8 @@ class FieldMeta:
             Source-carried links and links targeting only the source key store
             ``()`` here.
         joinable: ``False`` for a reverse one-to-one whose JOIN Django does not
-            answer with the related row's own columns (``_joins_own_columns``).
+            answer with the related row's own columns (``_joins_own_columns``), and for
+            the parent link of a multi-table child, which ``select_related`` never follows.
         prefetchable: ``False`` for a relation Django's prefetch matches by another
             key than its link's (``_loads_as_key``). Its rows are read per parent.
         auto_created: Django's auto-created flag. ``True`` for reverse
@@ -265,10 +266,12 @@ class FieldMeta:
                 for target in (() if source_carried else link.targets)
                 if target in misread or not _loads_as_key(target, model or field.model)
             ),
-            joinable=(
-                kind != "reverse_one_to_one"
-                or related_model is None
-                or _joins_own_columns(link, related_model, model or field.model)
+            joinable=related_model is None
+            or (
+                _joins_own_columns(link, related_model, model or field.model)
+                if kind == "reverse_one_to_one"
+                else not relation_bool(field, "one_to_one")
+                or field.name not in _parent_links(field.model)
             ),
             # Django reads a many-to-many link's columns by name, and a generic relation's
             # rows by the row's own key whichever model declares it.
@@ -308,13 +311,19 @@ def _joins_own_columns(
     inherits from (``SQLCompiler.get_default_columns``). It copies those columns off the source row
     when ``related`` is a subclass of ``row`` (``SQLCompiler.get_related_selections``), which is right
     along the parent link, where both rows are one object, and another object's values along any other
-    one-to-one. For any other ``related`` it leaves them deferred, one query per row. The parent
-    link is matched by name: ``parents`` can hold an abstract base's own copy of the field.
+    one-to-one. For any other ``related`` it leaves them deferred, one query per row.
     """
     if not any(issubclass(row, parent) for parent in related._meta.all_parents):
         return True
-    parent_links = {field.name for field in related._meta.parents.values() if field is not None}
-    return issubclass(related, row) and link.carriers[0].name in parent_links
+    return issubclass(related, row) and link.carriers[0].name in _parent_links(related)
+
+
+def _parent_links(model: type[models.Model]) -> set[str]:
+    """Name the links Django reads ``model``'s parents by: a field flagged ``parent_link`` may be none.
+
+    Names, since ``parents`` can hold an abstract base's own copy of a field.
+    """
+    return {field.name for field in model._meta.parents.values() if field is not None}
 
 
 def _loads_as_key(column: ConcreteField, model: type[models.Model]) -> bool:

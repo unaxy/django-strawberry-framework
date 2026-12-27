@@ -888,7 +888,8 @@ def test_joinable_is_what_djangos_own_join_answers(
     [
         pytest.param(OpenVenue, "lendingdesk", False, id="parent-link-off-a-proxy"),
         pytest.param(LnkHall, "twin", True, id="forward"),
-        pytest.param(LnkAnnex, "lnkhall_ptr", True, id="forward-parent-link"),
+        pytest.param(LnkAnnex, "lnkhall_ptr", False, id="forward-parent-link"),
+        pytest.param(LnkBooth, "site", False, id="forward-parent-link-off-an-abstract-base"),
         pytest.param(Patron, "card", True, id="unrelated-models"),
     ],
 )
@@ -898,7 +899,7 @@ def test_joinable_off_the_shared_columns(
     *,
     joinable: bool,
 ) -> None:
-    """A forward relation and unrelated models always join; a proxy's child never does."""
+    """A forward relation and unrelated models join; a parent link and a proxy's child never do."""
     assert FieldMeta.from_django_field(row._meta.get_field(name), row).joinable is joinable
 
 

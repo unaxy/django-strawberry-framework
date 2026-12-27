@@ -24,6 +24,8 @@ children, compares that parent's key too.
 A multi-table child can hold a one-to-one onto a model it shares inherited columns with.
 Django's JOIN reads those columns off the source row, or not at all, for every such link but
 the parent link, so the optimizer prefetches the related row and keeps the parent link's JOIN.
+Down that JOIN a column both rows hold is loaded with the parent row, where Django reads it. Up
+the parent link Django joins nothing, so the parent row is prefetched.
 
 Fakeshop does not publish every link direction and cardinality exercised here, so
 the test-local models of
@@ -89,6 +91,7 @@ from tests.optimizer._link_models import (
     LnkGrand,
     LnkHall,
     LnkKiosk,
+    LnkLeft,
     LnkLeftKin,
     LnkLeftNote,
     LnkOptionalPairChild,
@@ -975,11 +978,13 @@ def _grandchild_schema(
     make_django_type("LnkRightBadgeType", LnkRightBadge, ("name", "right"), node=False)
     make_django_type("LnkLeftKinType", LnkLeftKin, ("name",), node=False)
     make_django_type("LnkLeftNoteType", LnkLeftNote, ("name",), node=False)
+    make_django_type("LnkLeftType", LnkLeft, ("id", "name", "left_notes"), node=False)
     grand_type = make_django_type(
         "LnkGrandType",
         LnkGrand,
         (
             "name",
+            "right_key",
             "notes",
             "tags",
             "badge",
@@ -991,23 +996,38 @@ def _grandchild_schema(
             "optimizer_hints": {"notes": hint} if hint is not None else {},
         },
     )
-    make_django_type("LnkBothType", LnkBoth, ("notes",), node=False)
+    both_type = make_django_type(
+        "LnkBothType",
+        LnkBoth,
+        (
+            "id",
+            "name",
+            "right_key",
+            "notes",
+            "lnkgrand",
+        ),
+        node=False,
+    )
     own_type = make_django_type(
         "LnkOwnKeyChildType",
         LnkOwnKeyChild,
-        ("name", "left_notes"),
+        ("name", "left_notes", "left"),
         node=False,
     )
     finalize_django_types()
 
     @strawberry.type
     class Query:
+        def _doubles(self) -> QuerySet[LnkBoth]:
+            return LnkBoth.objects.order_by("pk")
+
         def _grands(self) -> QuerySet[LnkGrand]:
             return LnkGrand.objects.order_by("pk")
 
         def _owns(self) -> QuerySet[LnkOwnKeyChild]:
             return LnkOwnKeyChild.objects.order_by("pk")
 
+        doubles: object = strawberry.field(resolver=_doubles, graphql_type=list[both_type])
         grands: object = strawberry.field(resolver=_grands, graphql_type=list[grand_type])
         owns: object = strawberry.field(resolver=_owns, graphql_type=list[own_type])
 
@@ -1018,6 +1038,11 @@ def _grandchild_schema(
         extensions=[lambda: extension] if optimizer else [],
         error_policy={"enabled": strictness == "off"},
     )
+
+
+def _right_key(number: int) -> int:
+    """The key the ``number``-th grandchild holds of its second parent."""
+    return LnkGrand.objects.get(name=f"grand {number}").right_key
 
 
 #: One document per relation of a grandchild: the row it answers for one number, the statements
@@ -1074,6 +1099,58 @@ _GRANDCHILD_LINKS: dict[
         {},
         ["products_lnkrighttag"],
     ),
+    "down_a_shared_column": (
+        "{ rows: doubles { lnkgrand { name } } }",
+        lambda n: {"lnkgrand": {"name": f"grand {n}"}},
+        {},
+        [],
+    ),
+    "down_the_second_parents_key": (
+        "{ rows: doubles { name lnkgrand { rightKey } } }",
+        lambda n: {"name": f"grand {n}", "lnkgrand": {"rightKey": _right_key(n)}},
+        {},
+        [],
+    ),
+    "down_and_on_by_that_key": (
+        "{ rows: doubles { lnkgrand { notes { name } } } }",
+        lambda n: {"lnkgrand": {"notes": [{"name": f"note {n}"}]}},
+        {"products_lnkrightnote": 1},
+        [],
+    ),
+    "down_and_back_up": (
+        "{ rows: doubles { lnkgrand { lnkbothPtr { rightKey notes { name } } } } }",
+        lambda n: {
+            "lnkgrand": {
+                "lnkbothPtr": {"rightKey": _right_key(n), "notes": [{"name": f"note {n}"}]},
+            },
+        },
+        {},
+        ["products_lnkrightnote"],
+    ),
+    "up_a_shared_column": (
+        "{ rows: grands { lnkbothPtr { name } } }",
+        lambda n: {"lnkbothPtr": {"name": f"grand {n}"}},
+        {},
+        ["products_lnkboth"],
+    ),
+    "up_an_inherited_key": (
+        "{ rows: grands { lnkbothPtr { id } } }",
+        lambda n: {"lnkbothPtr": {"id": saved_pk(LnkGrand.objects.get(name=f"grand {n}"))}},
+        {},
+        ["products_lnkboth"],
+    ),
+    "up_the_key_alone": (
+        "{ rows: owns { left { id } } }",
+        lambda n: {"left": {"id": saved_pk(LnkOwnKeyChild.objects.get(name=f"own {n}").left)}},
+        {},
+        [],
+    ),
+    "up_past_an_own_key": (
+        "{ rows: owns { left { name leftNotes { name } } } }",
+        lambda n: {"left": {"name": f"own {n}", "leftNotes": [{"name": f"left note {n}"}]}},
+        {},
+        ["products_lnkleft", "products_lnkleftnote"],
+    ),
     "behind_an_own_key": (
         "{ rows: owns { name leftNotes { name } } }",
         lambda n: {"name": f"own {n}", "leftNotes": [{"name": f"left note {n}"}]},
@@ -1087,7 +1164,8 @@ _EACH_GRANDCHILD_LINK = pytest.mark.parametrize("link", list(_GRANDCHILD_LINKS))
 def _statements_over(count: int, link: str) -> dict[str, int]:
     """The statements a relation of ``count`` grandchildren takes, by the table each reads."""
     document, _row, per_row, batched = _GRANDCHILD_LINKS[link]
-    root = "products_lnkownkeychild" if "owns" in document else "products_lnkgrand"
+    roots = {"owns": "lnkownkeychild", "grands": "lnkgrand", "doubles": "lnkboth"}
+    root = f"products_{roots[document.split()[2]]}"
     return {
         root: 1,
         **{table: number * count for table, number in per_row.items()},
@@ -1103,7 +1181,8 @@ def test_a_grandchild_reads_the_key_behind_its_first_parent_link(link: str) -> N
     The key is loaded with the row, so a relation Django cannot batch costs one statement per
     row and nothing for the key, back over a one-to-one that hands the grandchild itself back
     too; a JOIN, a many-to-many and the way over the parent link, whose
-    rows hold the key right, stay as cheap at any size.
+    rows hold the key right, stay as cheap at any size. So does the JOIN down to the grandchild,
+    whose shared columns Django copies from the row it is joined from.
     """
     document, row, _per_row, _batched = _GRANDCHILD_LINKS[link]
     with grandchild_tables(connection):
@@ -1135,9 +1214,10 @@ async def test_async_grandchild_reads_the_key_behind_its_first_parent_link(link:
         with _MOUNT.serving(schema):
             result = await AsyncTestClient().query(document, url="/graphql-link-async/")
         data = response_json(result.response)["data"]
+        expected = await sync_to_async(lambda: [row(0), row(1), row(2)])()
     finally:
         await sync_to_async(family.__exit__)(None, None, None)
-    assert data == {"rows": [row(0), row(1), row(2)]}
+    assert data == {"rows": expected}
 
 
 @pytest.mark.django_db(transaction=True)

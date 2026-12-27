@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 310 to do.
+Progress: 0 done, 311 to do.
 
 ## From dry-0_0_15_3
 
@@ -1606,6 +1606,10 @@ Progress: 0 done, 310 to do.
   raises `ConfigurationError` at `finalize_django_types()`, naming both types and the field; name the field in the
   child's `Meta.fields`, or move what the types share to a `Meta`-less `DjangoType` base. Fields declared by hand on
   the parent, a base or an interface are still inherited
+- [ ] 1221. CHANGELOG entry: a selection along a multi-table parent link reads each row's own columns in a fixed number
+  of queries under the optimizer: from the parent to its child (`place { restaurant { ... } }`), a second parent's key
+  and the relations read by it were another row's, and a column the two share loaded once per row; from the child to
+  its parent (`restaurant { placePtr { ... } }`), the parent loaded once per row
 
 <!-- LINK DEFINITIONS -->
 
