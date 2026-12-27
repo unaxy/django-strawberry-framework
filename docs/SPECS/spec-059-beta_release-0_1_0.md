@@ -44,10 +44,10 @@ sequence:
    lifted or re-worded, the board's `## Progress to 1.0.0` section advances,
    the alpha-status prose in `README.md` and `docs/GLOSSARY.md` flips to
    beta, the PyPI Development-Status trove
-   classifier moves from `3 - Alpha` to `4 - Beta`, and a fresh `## [0.1.0]` entry is
-   written atop `CHANGELOG.md`'s patch entries with the cumulative alpha history
+   classifier moves from `3 - Alpha` to `4 - Beta`, and the `## [0.1.0]` entry is
+   dated atop `CHANGELOG.md`'s patch entries with the cumulative alpha history
    ([Decision 7](#decision-7--the-changelog-010-entry-covers-the-whole-shipped-alpha-line)).
-5. **Cut, tag, publish.** The version triplet moves to `0.1.0`, the
+5. **Cut, tag, publish.** The version triplet is verified at `0.1.0`, the
    maintainer tags the release in git, and the tag's CI run publishes the
    build to PyPI through Trusted Publishing once the maintainer approves it
    ([Decision 8](#decision-8--the-maintainer-tags-ci-publishes-through-trusted-publishing)).
@@ -200,15 +200,15 @@ is a distinct gate.
   - [ ] Move the PyPI trove classifier from
         `Development Status :: 3 - Alpha` to `Development Status :: 4 - Beta`
         ([Decision 4](#decision-4--a-milestone-0-cut-carries-more-than-the-version-triplet)).
-  - [ ] Write a fresh `CHANGELOG.md` `## [0.1.0] - YYYY-MM-DD` entry atop the
-        existing `## [0.0.x]` patch entries (an open
-        `## [0.1.0] - Unreleased` heading is dated instead), with a
+  - [ ] Date the open `CHANGELOG.md` `## [0.1.0] - Unreleased` heading, atop the
+        existing `## [0.0.x]` patch entries, as `## [0.1.0] - YYYY-MM-DD`, with a
         one-paragraph release summary carrying the three parity carve-outs, plus cumulative
         Added / Changed / Fixed / Removed sections covering the shipped alpha line
         ([Decision 7](#decision-7--the-changelog-010-entry-covers-the-whole-shipped-alpha-line);
         permission granted by this slice).
 - [ ] **Slice 5 — The `0.1.0` cut + tag + publish + card wrap**
-  - [ ] The version triplet:
+  - [ ] Verify the version triplet, which moved to `0.1.0` when the line
+        opened ([Decision 3](#decision-3--lone-card-at-010--the-release-slice-owns-the-version-cut)):
         `django_strawberry_framework/__init__.py::__version__` (the single
         version literal — `pyproject.toml` is `dynamic = ["version", "readme"]` and
         `uv.lock` records no version for the editable root package),
@@ -379,7 +379,8 @@ to the last shipped alpha patch (the 058 cut, planned `0.0.17`).
 
 ### Decision 1 — Verification only — the consumer surface is frozen
 
-**Decision**: this card ships no code beyond the version-triplet sites (the
+**Decision**: this card ships no code beyond the version-triplet sites, which
+move when its line opens (the
 card's predicted files are `django_strawberry_framework/__init__.py` and
 `tests/base/test_init.py`, whose `test_version` needs no edit, plus
 `pyproject.toml` for the trove classifier only). Every
@@ -427,12 +428,13 @@ boundary card, docs-debt discharge last, all before beta).
 This card is the **only** non-Done card at `0.1.0`: its
 nearest alpha-queue neighbor is `0.0.17` (cards 058 and 079–081, 058 owning that cut,
 behind the `0.0.16` and `0.0.15` lines), and the next column starts
-the `0.1.x` beta line. So Slice 5 carries the version triplet —
+the `0.1.x` beta line. So Slice 5 verifies the version triplet —
 `django_strawberry_framework/__init__.py::__version__` (the single version
 literal; `pyproject.toml` is `dynamic = ["version", "readme"]`),
 `tests/base/test_init.py::test_version` (which holds no literal and needs no
-edit), and the GLOSSARY package-version row — and no
-earlier slice moves any of the triplet.
+edit), and the GLOSSARY package-version row. The literal, that row and the
+`CHANGELOG.md` `## [0.1.0] - Unreleased` heading move in the commit that opens
+the `0.1.0` line, before Slice 1, as they do on every line; no slice moves them.
 The [joint version cut][glossary-joint-version-cut] rule is satisfied
 trivially: a queue of one is its own last card. Unusually for the shape,
 this triplet is a **minor**-version move, which is why Decision 4 expands
@@ -574,7 +576,7 @@ it; the upload then exchanges a GitHub OIDC token for a PyPI credential
 through Trusted Publishing, so no PyPI API token exists for anyone to handle,
 and the published files carry PEP 740 attestations naming
 `unaxy/django-strawberry-framework`. The executing agent prepares everything
-up to that boundary (the triplet edits, `uv build`, the built-artifact smoke
+up to that boundary (the triplet check, `uv build`, the built-artifact smoke
 check, the commands per [`CONTRIBUTING.md`][contributing]'s publish flow) and
 stops. This follows the repo's standing authorization rules
 ([`AGENTS.md`][agents]: only the maintainer pushes, and agents never
@@ -591,7 +593,7 @@ attestation tying the release to this repository.
 ## Implementation plan
 
 Per-slice delta table (this card's weight is verification breadth; the code
-delta is the triplet):
+delta is the triplet, moved when the line opens):
 
 | Slice | Work | Files touched | Risk profile |
 |---|---|---|---|
@@ -599,15 +601,15 @@ delta is the triplet):
 | 2 | Full-matrix CI dispatch + isolated floor/ceiling venv runs + release-readiness checklist | none (verification only) | MEDIUM — a red row blocks the cut |
 | 3 | Doc status cross-check | `README.md`, `docs/README.md`, `CONTRIBUTING.md`, `docs/GLOSSARY.md` (DB+regen), `docs/TREE.md` (regen) | LOW — doc-only |
 | 4 | Milestone chores + the CHANGELOG `0.1.0` entry | GLOSSARY DB+regen, kanban DB+regen, `README.md`, `GOAL.md`, `TODAY.md`, `pyproject.toml` (classifier), `CHANGELOG.md` | MEDIUM — permission-gated file; generated-file discipline |
-| 5 | Version triplet + build + tag + publish + card wrap | `django_strawberry_framework/__init__.py`, GLOSSARY version row, kanban regen | MEDIUM — the irreversible step is the maintainer's tag push and publish approval |
+| 5 | Version triplet check + build + tag + publish + card wrap | `django_strawberry_framework/__init__.py`, GLOSSARY version row, kanban regen | MEDIUM — the irreversible step is the maintainer's tag push and publish approval |
 
 Sequencing constraints: Slice 1 gates everything (Decision 2). Slice 2 runs
 against the tree after the last alpha patch lands (the 058 cut, planned
 `0.0.17`), not before. Slices 3 and 4 may interleave
 (both are doc passes) but Slice 4's CHANGELOG entry lands last among the
-doc edits so the release date is real. Slice 5 moves the triplet only after
-Slices 1–4 are green — the version string is the last thing to change, so an
-aborted cut leaves no half-released state.
+doc edits so the release date is real. Slice 5 starts only after Slices 1–4
+are green: the tag and the publish approval are the last steps, so an aborted
+cut leaves `main` on an open, unreleased `0.1.0` line.
 
 ## Helper-reuse obligations (DRY)
 
@@ -685,8 +687,8 @@ plus `import_spec_terms` for this spec's own term hygiene at card wrap.
   Versioning milestone references; `KANBAN.md` / `KANBAN.html`
   `## Progress to 1.0.0` (DB + regen); `pyproject.toml` classifiers;
   `CHANGELOG.md` (permission granted by Slice 4).
-- Slice 5: the version triplet's doc member (the GLOSSARY package-version
-  row) plus the card flip and board regen; `import_spec_terms` against this
+- Slice 5: a check of the version triplet's doc member (the GLOSSARY
+  package-version row) plus the card flip and board regen; `import_spec_terms` against this
   spec at wrap.
 
 ## Risks and open questions
@@ -779,7 +781,7 @@ plus `import_spec_terms` for this spec's own term hygiene at card wrap.
       with the release summary, the parity statement's three carve-outs, and
       cumulative Added / Changed / Fixed / Removed sections covering the
       shipped alpha line, wire breaks called out (Decision 7).
-- [ ] Version triplet at `0.1.0`:
+- [ ] Version triplet verified at `0.1.0`:
       `django_strawberry_framework/__init__.py::__version__` and the GLOSSARY
       package-version row, with `tests/base/test_init.py::test_version` passing.
 - [ ] Release tag `v0.1.0` pushed by the maintainer and the `publish.yml`

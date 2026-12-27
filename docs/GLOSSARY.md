@@ -1289,7 +1289,7 @@ The [value-budget walker](#value-budget-walker) charges it from the nesting dept
 
 **Status:** planned for `0.1.3`.
 
-References an [`AggregateSet`](#aggregateset) subclass that defines aggregates for this `DjangoType`. Surfaces as `aggregates` arguments on [`DjangoConnectionField`](#djangoconnectionfield).
+References an [`AggregateSet`](#aggregateset) subclass that defines aggregates for this `DjangoType`. Surfaces as a selectable `aggregates` output on the type's [`DjangoConnectionField`](#djangoconnectionfield) connections, computed over the filtered rows before pagination; it adds no argument.
 
 ```python
 class GalaxyType(DjangoType):

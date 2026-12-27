@@ -75,11 +75,12 @@ the `(name, depth)`-keyed fragment visit in
 (`utils/typing.py::schema_config_from_info`) / the Relay-Node gate
 (`types/base.py::_require_relay_shape`) /
 `types/resolvers.py::_attach_generated_resolvers`, and D1–D3.
+B5's Relay page bound (`utils/connections.py::assert_relay_pagination_bound`) and keyset
+context (`keyset.py::declared_cursor_state_for_definition`), and C4
+(`utils/inputs.py::make_input_namespace` and `make_set_input_namespace`), are built too.
 Outstanding (absent from the tree): all of Slice 1 (no `import-linter`, no
-extras block), `PermissionClassesMixin`, `coerce_pks`,
-`validate_relay_page_bound`,
-`keyset_context_for`, `slot_child_selections`, `iter_relation_path`,
-`install_input_namespace`, `_graphql_surface_names`, and C9's budgeted-walk primitive.
+extras block), `PermissionClassesMixin`, `coerce_pks`, `slot_child_selections`,
+`iter_relation_path`, `_graphql_surface_names`, and C9's budgeted-walk primitive.
 Slice 1 A0's re-baseline covers the checklist itself, not only the line totals.
 Five slices: Slice 1 (**boundary hardening**: optimizer surface promotion,
 `import-linter` contracts wired into CI/pre-commit, packaging extras),
@@ -200,7 +201,8 @@ independently verifiable; the weight is breadth, not depth.
         `open_write_pipeline`, shared pre_save cross-alias guard, kwargs
         resolver entries).
   - [ ] B5 root/optimizer/types small batch (`schema_config_from_info`,
-        `validate_relay_page_bound`, `keyset_context_for`, the `(name, depth)`-keyed fragment visit in
+        `assert_relay_pagination_bound`, `declared_cursor_state_for_definition`, the
+        `(name, depth)`-keyed fragment visit in
         `optimizer/extension.py::_walk_cache_relevant_vars`,
         `_graphql_surface_names`, `_require_relay_shape`, the sidecar gate in `_validate_meta`,
         `_attach_generated_resolvers`, relay node-default routing,
@@ -213,7 +215,8 @@ independently verifiable; the weight is breadth, not depth.
         remaining: verify/add live-tier coverage for the guarded path.
   - [ ] C3 filter converter/normalizer dispatch table (kills the two-ladder
         drift hazard).
-  - [ ] C4 `install_input_namespace()` parked-globals unification.
+  - [ ] C4 parked-globals unification (`make_input_namespace` /
+        `make_set_input_namespace`).
   - [ ] C5 bind-drain merge (`bind_write_declarations`).
   - [ ] C6 connection dispatch tails → `_consume_fallback`.
   - [ ] C7 `slot_child_selections()` in `optimizer/selections.py`.
@@ -301,7 +304,7 @@ duplication that makes every cross-cutting change cost more than it should.
   ([`docs/SPECS/spec-053-debug_extraction-0_0_15.md`][spec-053]) then **extracts
   that extension into the standalone `django-strawberry-debug` package**.
   This card is sequenced behind BOTH: by the time its slices run,
-  `extensions/debug.py` is gone, `extensions.debug` is the directory's
+  `extensions/debug.py` is gone, `DjangoDebugExtension` is the directory's
   soft-dependency member
   (guarded re-export + `[debug]` extra; the two security extensions and
   `extensions/operation_state.py` remain hard dependencies), and
@@ -444,12 +447,13 @@ Contracts (initial set):
 3. **Soft-dep leaves** (`forbidden`): core subpackages may not import
    `rest_framework`, `middleware`, `extensions`, or `testing` (matching the
    existing `require_optional_module` discipline; `testing` is a leaf by
-   design; `extensions.debug` is a soft-dep member by the time this
-   contract is authored — card `053`'s extraction, which lands first, reduces
-   it to the guarded `django-strawberry-debug` re-export, while
-   `extensions.error_policy` / `extensions.resource_policy` stay hard imports of
-   the package root and `schema.py`, so the contract names `extensions.debug`,
-   not the whole subpackage).
+   design). For `extensions` the contract names the external
+   `django_strawberry_debug` package, not the subpackage: card `053`'s
+   extraction, which lands first, deletes `extensions/debug.py` and leaves the
+   guarded re-export in `extensions/__init__.py`, the one module that may
+   import that package, while `extensions.error_policy` /
+   `extensions.resource_policy` stay hard imports of the package root and
+   `schema.py`.
 4. **`utils` independence** (`forbidden`): `django_strawberry_framework.utils`
    imports no feature subpackage (`exceptions`, the root `resource_policy`
    module — `utils/connections.py` imports `effective_bound` /
@@ -656,7 +660,7 @@ relation-info card `TODO-ALPHA-054-0.0.15`, so the line is a
 [joint version cut][glossary-joint-version-cut] and the **last** card to land
 owns the bump. That is this card, and not by accident: it declares
 dependencies on `050`, `052`, `053` and `054` (the `053` edge because it writes its
-`extensions.debug` contract against the post-extraction tree; the `052`
+`django_strawberry_debug` contract against the post-extraction tree; the `052`
 edge because the joint cut ships `052`'s work; the `054` edge because `054`
 rewrites `optimizer/walker.py` and `optimizer/nested_planner.py`, which this
 card's `optimizer/*` axis covers), so its Slice 5 cannot precede them
@@ -740,11 +744,11 @@ symbol before closing each item): `ActiveInputPermissionMixin`
 `name_set_input_type_name` (`utils/inputs.py`), `coerce_pks` +
 `open_write_pipeline` + the substituted-row helper
 (`utils/write_transaction.py` / `mutations/resolvers.py`),
-`schema_config_from_info` (`utils/typing.py`), `validate_relay_page_bound`
-(`utils/connections.py`), `keyset_context_for` (`keyset.py`),
+`schema_config_from_info` (`utils/typing.py`), `assert_relay_pagination_bound`
+(`utils/connections.py`), `declared_cursor_state_for_definition` (`keyset.py`),
 `slot_child_selections` (`optimizer/selections.py`), `iter_relation_path`
 (`utils/relations.py`), the budgeted-walk primitive (`utils/`),
-`install_input_namespace` (`utils/inputs.py`), `bind_write_declarations`
+`make_input_namespace` + `make_set_input_namespace` (`utils/inputs.py`), `bind_write_declarations`
 (`write_mixins.py`), `require_subclass` (`write_mixins.py`).
 
 ## Edge cases and constraints
@@ -822,8 +826,10 @@ symbol before closing each item): `ActiveInputPermissionMixin`
   edges on each, and on the Done card 050; card 053's debug extraction is
   the one this card's Slice 1 contract wording and Slice 5 cut both
   assume). This card must not start Slice 5 until all three have wrapped.
-  Preferred answer: begin Slices 1–2 only after card 053 wraps
-  (they are cheap to hold and the contract wording depends on it); Slice 5
+  Slices 1–2 begin only after card 053 wraps
+  (they are cheap to hold and the contract wording depends on it); an item in
+  any slice that edits `optimizer/walker.py` or `optimizer/nested_planner.py`
+  waits for card 054, which rewrites both; Slice 5
   is then the joint `0.0.15` cut for the line
   ([Decision 11](#decision-11--joint-0015-cut--slice-5-owns-the-version-bump)).
   Fallback: if the queue stalls and the maintainer re-orders the cards,

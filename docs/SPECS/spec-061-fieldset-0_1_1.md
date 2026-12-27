@@ -117,9 +117,9 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   phase 2.5, `DjangoTypeDefinition.fields_class` slot population,
   `Meta.fields_class` promotion from `DEFERRED_META_KEYS` to
   `ALLOWED_META_KEYS`, wrapper cascade (gate → override → original
-  resolver) built from the field-name → callable mappings, a FieldSet-managed-name skip in
-  `types/resolvers.py::_attach_generated_resolvers` beside `consumer_assigned_relation_fields` /
-  `consumer_authored_fields` so FieldSet resolvers win over auto-generated scalar resolvers.
+  resolver) built from the field-name → callable mappings, applied over the resolver
+  `types/resolvers.py::_attach_generated_resolvers` attached in phase 2
+  ([Decision 11](#decision-11--wrapper-preserves-the-generated-resolver-and-composes-syncasync-components)).
 - [ ] **Slice 3 — computed fields + optimizer cooperation.** Class-level
   annotation transplant onto the owning type (fail-closed validation),
   `Meta.depends_on` merged into the optimizer's `only()` projection for the
@@ -194,8 +194,9 @@ example and `django-graphene-filters`'
   expand → orphan-audit → materialize subpasses for the filter and order
   families, with `types/finalizer.py::_bind_set_owner_common` as the shared
   owner-binding skeleton.
-- Resolver attachment already carries the consumer-win mechanism this card
-  extends: `types/resolvers.py::_attach_generated_resolvers` skips
+- Resolver attachment runs in phase 2, before the phase-2.5 binding, so the
+  resolver a FieldSet wraps is already on the class.
+  `types/resolvers.py::_attach_generated_resolvers` skips
   consumer-authored names (`DjangoTypeDefinition.consumer_assigned_relation_fields`
   for a relation, `DjangoTypeDefinition.consumer_authored_fields` for a file
   column) so generated resolvers never clobber them.
@@ -682,7 +683,7 @@ type is joined.
 | Slice | Files touched | Delta |
 |---|---|---|
 | 1 | `django_strawberry_framework/fieldset/__init__.py`, `fieldset/base.py`, `tests/fieldset/test_base.py` | `FieldSet` + `FieldSetMetaclass`: declaration discovery (gates / overrides / computed annotations, inheritance-aware) into field-name → gate and field-name → override mappings, `Meta.model` + `Meta.depends_on` validation, `ConfigurationError` paths; unit tests one-to-one |
-| 2 | `fieldset/factories.py`, `types/finalizer.py` (`_bind_fieldsets`, phase-2.5 call), `types/base.py` (key promotion + `fields_class` value validation), `types/definition.py` (slot populator docs), `tests/fieldset/test_factories.py`, `tests/types/…` | Owner binding via `_bind_set_owner_common`, wrapper cascade construction from the field-name → callable mappings (no method-name lookup at wrap time), FieldSet-managed-name skip in `_attach_generated_resolvers`, promotion out of `DEFERRED_META_KEYS`, idempotent rerun marking |
+| 2 | `fieldset/factories.py`, `types/finalizer.py` (`_bind_fieldsets`, phase-2.5 call), `types/base.py` (key promotion + `fields_class` value validation), `types/definition.py` (slot populator docs), `tests/fieldset/test_factories.py`, `tests/types/…` | Owner binding via `_bind_set_owner_common`, wrapper cascade construction from the field-name → callable mappings (no method-name lookup at wrap time) over the attached generated resolver, promotion out of `DEFERRED_META_KEYS`, idempotent rerun marking |
 | 3 | `fieldset/factories.py`, `types/finalizer.py`, `optimizer/plans.py` (or the plan-construction seam that merges per-type extra columns), `tests/fieldset/test_depends_on.py`, `tests/optimizer/…` | Computed-field transplant + fail-closed audits (Decision 5), selection-sensitive `depends_on` → `FieldDependencyPlan` map, its `columns` merged into `only_fields` (Decision 7) |
 | 4 | `examples/fakeshop/apps/products/fields.py` (activate the already-staged FieldSet classes — repoint the `AdvancedFieldSet` base to `FieldSet`; not a new file), fakeshop schema wiring, `examples/fakeshop/test_query/test_fieldset*.py`, `tests/fieldset/test_composability.py` | Live HTTP: tiered visibility / redaction / denial / computed field across the four user tiers; composability with `FilterSet` / `OrderSet` / cascade |
 | 5 | `docs/GLOSSARY.md` (DB + regen), `docs/README.md`, `docs/TREE.md` (regen), `README.md`, `GOAL.md`, `TODAY.md`, `KANBAN.md`/`KANBAN.html` (DB + regen), `CHANGELOG.md`, `django_strawberry_framework/__init__.py` | Status flips, new `Meta.depends_on` glossary entry, `0.1.1` entry + version triplet, card wrap |
@@ -696,10 +697,10 @@ type is joined.
   `schema.py::_refuse_field_name_collisions` family — computed-field
   collision checks route through the existing surface-audit machinery, not a
   parallel name check (Decision 5).
-- `types/resolvers.py::_attach_generated_resolvers` and its
-  `consumer_assigned_relation_fields` / `consumer_authored_fields` skips — the
-  existing consumer-win mechanism gains a FieldSet-managed-name skip beside
-  them, extended, not duplicated, for FieldSet-managed fields (Decision 5, Decision 11).
+- `types/resolvers.py::_attach_generated_resolvers` — unchanged. It attaches a
+  FieldSet-managed field's generated resolver like any other, and the wrapper
+  captures it: skipping managed names would leave a gate-only field with nothing
+  to delegate to (Decision 11).
 - `utils/typing.py::is_async_callable` — asyncness detection across the
   original resolver, gate, and override (Decision 11).
 - `exceptions.py::ConfigurationError` + the deferred-surface message shape —

@@ -51,7 +51,7 @@ Four trees, one `pytest.ini`. Locally, run targeted selections only; the full su
 | Tree | SUT | Style | Package? |
 |---|---|---|---|
 | `examples/fakeshop/test_query/` | any package line a real query reaches | live `/graphql/` HTTP via [`graphql_client.py`][graphql-client] | no |
-| `examples/fakeshop/apps/<app>/tests/` | one app's models/admin/services/commands | in-process: model methods, admin, services, `call_command`. NOT `execute_sync` on the composed schema; a query that reaches the claim → `test_query/` ([composition introspection](#wrong-tree-over-the-real-schema-composition-introspection)) | yes, `apps.<app>.tests` |
+| `examples/fakeshop/apps/<app>/tests/` | one app's models/admin/services/commands | in-process: model methods, admin, services, `call_command`. `execute_sync` on the composed schema only for a claim no live query reaches (rung 4); a query that reaches it → `test_query/` ([composition introspection](#wrong-tree-over-the-real-schema-composition-introspection)) | yes, `apps.<app>.tests` |
 | `examples/fakeshop/tests/` | project/config only: urls, settings guard, schema export, project commands | in-process `Client`, `call_command` | no, never add `__init__.py` |
 | `tests/` | package + repo tooling | in-process; throwaway `DjangoType`s; fakeshop models OK as fixtures | mirrors package layout |
 

@@ -31,8 +31,8 @@ per-operation binding base in `extensions/operation_state.py`)**, no package mod
 `DjangoType`, no registry, no optimizer required. It is the one part of the
 codebase with a genuine standalone audience, and the maintainer's sequencing
 decision places this card **before** the DRY card so the extraction shrinks
-that card's surface (`extensions/debug` becomes the directory's first
-soft-dependency member before the import-linter contracts are written;
+that card's surface (`DjangoDebugExtension` becomes the directory's first
+soft-dependency member, a guarded lazy name, before the import-linter contracts are written;
 `error_policy` and `resource_policy` stay hard root dependencies).
 
 Status: **PLANNED — no slice built yet.**
@@ -214,7 +214,7 @@ evidence — is exactly right for this module, on the same evidence standard.
 - Card `DONE-044-0.0.14` shipped the extension in the `0.0.14`
   [joint version cut][glossary-joint-version-cut].
 - The boundary+DRY card (`TODO-ALPHA-055-0.0.15`) is sequenced behind THIS
-  card and writes its import-linter contract for `extensions/debug` against
+  card and writes its import-linter contract for `django_strawberry_debug` against
   the post-extraction tree. All six `0.0.15` cards ship as one
   release ([Decision 7](#decision-7--joint-0015-cut--card-055-owns-the-version-bump)).
 
@@ -393,7 +393,7 @@ one-liner and the discoverability of the extra).
 **Note on the DRY card**: this card adds only the `debug` extra. The DRY
 card's WP-A extras (`drf`, `channels`, `keyset-encryption`,
 `debug-toolbar`) land later and inherit the established pattern; its
-import-linter contract treats `extensions/debug` as a soft-dep member —
+import-linter contract forbids core an import of `django_strawberry_debug` —
 the directory itself stays a hard root dependency through the two
 security extensions.
 

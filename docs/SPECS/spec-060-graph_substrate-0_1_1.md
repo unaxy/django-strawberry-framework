@@ -139,9 +139,10 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   `graph/paths.py`: frozen `GraphPathPlan` built over the existing
   `django_strawberry_framework/utils/relations.py` classifier (relation kind
   per hop, first multiplying hop, complete chain, terminal field, a
-  validated-lookup slot), the **new** longest-resolvable-prefix path/lookup
-  splitter (splits a fused `Q` leaf key like `patron__email__icontains` into
-  model path + lookup, validating the remainder through the existing lookup
+  validated-lookup slot), a path/lookup
+  splitter over `utils/querysets.py::split_lookup` (splits a fused `Q` leaf key like
+  `patron__email__icontains` into model path + lookup, validating the remainder
+  through the existing lookup
   validator — derives no relation kinds itself), a `GraphPathPlanSet`
   grouping object keyed on the classifier's complete relation chain **plus a
   terminal-is-relation flag** (a relation-terminal arm like `patron` and a
@@ -425,8 +426,8 @@ of the first foundation card.
   validation is a separate contract, and `classify_path` takes no
   fused path+lookup (`classify_path(Book, "title__icontains")` raises). The
   shipped splitter for one is `utils/querysets.py::split_lookup`, which divides
-  a filter argument over a `Query`, not a model, through Django's own
-  `Query.solve_lookup_type`.
+  a filter argument over a `Query` through Django's own
+  `Query.solve_lookup_type`; a fresh `Query(model)` asks it about a model.
 - **Cascade is forward-only by design.**
   `permissions.py::apply_cascade_permissions` walks concrete `ForeignKey` /
   one-to-one edges (`utils/relations.py::is_single_column_foreign_key` excludes reverse relations, M2M,
@@ -1217,9 +1218,13 @@ Validation follows the shipped
 **type creation**: dict shape and callable check in `_validate_meta`, then
 unknown / excluded field names through the shared `_selected_meta_targets`
 helper (value-agnostic — `set(edge_scopes)` maps in with no signature
-change) and non-relation / single-valued / consumer-authored names in the
-key's own validator, as
-`types/base.py::_validate_relation_shape_targets` checks them, both from
+change) and non-relation / single-valued names in the key's own validator, as
+`types/base.py::_validate_relation_shape_targets` checks them. That validator
+refuses a relation the consumer gave a resolver
+(`DjangoTypeDefinition.consumer_assigned_relation_fields`), since no
+framework path would apply the scope there, and accepts an annotation-only
+override, unlike `relation_shapes`: the generated resolver still serves it,
+and an override naming a secondary type is the edge R9 pins. Both run from
 `__init_subclass__`, raising
 [`ConfigurationError`][glossary-configurationerror] with the standard
 unknown-fields formatting. Stage 1 carries **no** Relay-Node gate (unlike
@@ -1260,12 +1265,12 @@ ownership partition applies.
 ## Helper-reuse obligations (DRY)
 
 - Path classification: only `utils/relations.py` — `GraphPathPlan` wraps it,
-  never re-derives relation kinds. The path/lookup splitter is the one
-  **new** primitive (Slice 2): it probes `classify_path` for successively
-  shorter prefixes and takes the **longest** that resolves — matching
-  Django's own field-before-lookup resolution order, so a model field named
-  `date` or `year` wins over the transform of the same name (test-pinned) —
-  validating the remainder through
+  never re-derives relation kinds. The path/lookup splitter (Slice 2) asks
+  Django: it calls `utils/querysets.py::split_lookup` over a fresh
+  `Query(model)`, as `filters/base.py` does, so Django's own
+  field-before-lookup order decides and a model field named `date` or `year`
+  wins over the transform of the same name (test-pinned). The path goes to
+  `classify_path` and the remainder to
   `utils/relations.py::_walk_lookup_expr`. Results memoize in
   `graph/paths.py` on the hashable `(model, key)` pair; the public
   `classify_path` stays uncached by contract. The splitter derives no

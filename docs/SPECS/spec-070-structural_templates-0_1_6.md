@@ -508,8 +508,11 @@ interleavings a real query cannot produce.
 
 Fixtures are the existing fakeshop surfaces: the five-root dashboard
 operation (categories/items/properties/entries/periodicals) for R1/R10,
+the book-to-loans nested connection card [`060`][spec-060] pins, with its
+`filter:` argument, for R3 (seeded 1 and 100 books, so the same fixture's
+characterized counts become the equalities),
 `PeriodicalType.issuesConnection` + `IssueOrder` (seeded 1 and 100
-periodicals × 5 issues) for R3/R7, and the multiplying
+periodicals × 5 issues) for R7, and the multiplying
 `periodical__issues__embargoed=False` Issue queryset for R8. Query-count
 assertions are exact per-backend equalities pinned from a measured baseline,
 never inequalities. Async arms run with delays that reverse root completion

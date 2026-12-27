@@ -29,7 +29,9 @@ related row: it never makes a root match
 search honors the declaring type's existing FilterSet permission gates
 ([Decision 13](#decision-13--search-honors-filterset-permission-gates)).
 `DONE-027-0.0.8` Filtering and `DONE-030-0.0.9` `DjangoConnectionField`
-have shipped, `TODO-BETA-060-0.1.1` (graph substrate) has not, and the landing seams
+have shipped; `TODO-BETA-060-0.1.1` (graph substrate, [`spec-060`][spec-060])
+has not, and it lands first: this card's path planning is built on its
+`GraphPathPlan` / `GraphPathPlanSet`. The other landing seams
 already exist in the tree: `filters/inputs.py::LOOKUP_PREFIXES`
 (the upstream prefix map of spec-027 Decision 2, which no consumer
 surface reads) and the
@@ -117,8 +119,8 @@ is the audit ledger. Load-bearing entries:
 - [ ] **Slice 1 — `filters/search.py` core.** `apply_search_sync` /
   `apply_search_async` (the runtime queryset compilers), the internal
   `build_direct_search_q` helper, `build_search_path_plan` (the single
-  strict finalize-time plan builder over the `utils/relations.py`
-  classifier + lookup validator; takes the exact owning definition), the
+  strict finalize-time plan builder over the substrate's `GraphPathPlan` /
+  `GraphPathPlanSet`; takes the exact owning definition), the
   named path-driven permission-plan helper in `utils/permissions.py`
   (Decision 13), the lift of the request-scoped hop visible-row
   derivation off the filter-set instance (`FilterSet._hop_visible_rows` /
@@ -235,8 +237,8 @@ viewer cannot see.
   `utils/relations.py::classify_path` is the structured
   path-classification walker (hops + terminal + first-many index), with
   the separate `utils/relations.py::_walk_lookup_expr` lookup
-  validator; this card's frozen search path plan is built from them — the
-  walker is the ONLY path-acceptance oracle
+  validator. Card 060's `GraphPathPlan` wraps both, and this card's frozen
+  search path plan is built from it — the walker is the ONLY path-acceptance oracle
   ([Decision 2](#decision-2--declaration-time-shape-validation-finalize-time-path-validation)).
 - `optimizer/predicates.py` owns the row-preserving predicate compiler:
   correlated `EXISTS` branches rooted at the outer model's `_base_manager`
@@ -561,9 +563,9 @@ waits for [`finalize_django_types`][glossary-finalize_django_types] phase
 2.5, after `apps.populate()` has resolved lazy FK strings
 ([Definition-order independence][glossary-definition-order-independence]).
 **There is exactly one acceptance oracle**:
-`build_search_path_plan(definition, paths)` calls the strict
-structured classifier in `utils/relations.py` exactly once per unique
-path — classifying the model path, rejecting a relation-terminal path
+`build_search_path_plan(definition, paths)` builds one
+`graph/paths.py::GraphPathPlan` per unique path, which asks the strict
+structured classifier in `utils/relations.py` once — classifying the model path, rejecting a relation-terminal path
 (search needs a concrete field to apply `icontains` to), and validating
 `icontains` against the classified terminal via
 `utils/relations.py::_walk_lookup_expr`, and refusing a terminal outside the
@@ -785,7 +787,9 @@ hop resolution and visibility):
   declared paths whose resolved hop chains are identical share one arm,
   their terminals OR'd on the deepest hop's rows (for a same-value OR this
   grouping is a cost choice, never a correctness one: an existence test
-  distributes over OR, so one arm per path is always correct). The plan
+  distributes over OR, so one arm per path is always correct). The grouping
+  is the substrate's `GraphPathPlanSet`, keyed on the complete relation
+  chain. The plan
   carries **no request data, no queryset, no database alias, and no
   router answer** — those bind at resolve time from the live queryset
   ([Decision 12](#decision-12--visibility-aware-relational-search) pins
@@ -1341,8 +1345,14 @@ implement the original per-action policy.
 - `filters/inputs.py::LOOKUP_PREFIXES` is the single prefix vocabulary;
   declaration validation reads it to reject reserved shortcut syntax,
   never redeclares it.
+- Path classification and arm grouping come from `graph/paths.py`'s
+  `GraphPathPlan` / `GraphPathPlanSet` (card 060), never a search-private
+  twin. This card adds only the search policy over them: prefix rejection,
+  the text-family check, hop visibility (Decision 12) and the permission
+  plan (Decision 13).
 - The structured path-classification walker (`classify_path`) +
-  `_walk_lookup_expr` in `utils/relations.py` are the ONLY path/lookup
+  `_walk_lookup_expr` in `utils/relations.py`, which `GraphPathPlan` wraps,
+  are the ONLY path/lookup
   acceptance oracle, beside the text-family check on the terminal they
   classify (Edge cases) — no
   `django_filters.utils.get_model_field` second oracle, no hand-rolled
@@ -1520,8 +1530,8 @@ the latter) — uses the live tier's `project_schema_override` / shared
 
 Unit (`tests/filters/test_search_fields.py`):
 
-- `build_search_path_plan`: flat path, relation path, arm grouping by
-  identical resolved hop chain (same-chain terminals share an arm;
+- `build_search_path_plan`: flat path, relation path, arm grouping through
+  `GraphPathPlanSet` by identical resolved hop chain (same-chain terminals share an arm;
   divergent later chains split, including paths sharing only their first
   hop); hop resolution (Decision 12), each its own case: a declared
   prefix read through `walk_declared_relation_path(undeclared=True)` (a
@@ -1975,6 +1985,7 @@ compiler shape.
 <!-- docs/SPECS/ -->
 [fieldset-redaction]: spec-061-fieldset-0_1_1.md#decision-9--cascade-first-composition--field-gates-never-see-hidden-rows
 [search-terms]: appx/spec-062-search_fields-0_1_2-terms.csv
+[spec-060]: spec-060-graph_substrate-0_1_1.md
 [spec-070]: spec-070-structural_templates-0_1_6.md
 
 <!-- docs/builder/ -->
