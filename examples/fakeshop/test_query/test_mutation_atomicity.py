@@ -14,7 +14,8 @@ stored corruption is vendor-shaped (``_corrupt_created_date``); the hydrated
 value, the failing field and the rollback assertion are identical on both.
 
 The assertions encode the shipped contract (no 500, the completion error is surfaced, the
-write rolled back).
+write rolled back). A failing nullable field leaves the written values in the payload, over
+a write that is rolled back all the same.
 The success-side contract (a serializable payload still commits, and serial
 top-level mutation fields keep independent transactions) is pinned alongside, as is the
 mutation root's ``__typename`` meta-field, which carries no mutation class and resolves
@@ -70,11 +71,18 @@ from graphql_client import (
 )
 from strawberry.schema.schema import StrawberryGraphQLCoreExecutionContext
 
-from django_strawberry_framework import DjangoMutationField, DjangoSchema, strawberry_config
+from django_strawberry_framework import (
+    DjangoMutation,
+    DjangoMutationField,
+    DjangoSchema,
+    DjangoType,
+    finalize_django_types,
+    strawberry_config,
+)
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient, TestClient
 from django_strawberry_framework.testing.relay import global_id_for
-from tests._idioms import hidden_while_waited_on, saved_pk
+from tests._idioms import PingQuery, hidden_while_waited_on, saved_pk
 
 if TYPE_CHECKING:
     from django.db.models import Model
@@ -447,6 +455,58 @@ def test_delete_does_not_commit_when_response_completion_fails() -> None:
         cursor.execute("SELECT COUNT(*) FROM products_item WHERE id = %s", (item_pk,))
         remaining_count = _first_column(cursor)
     assert remaining_count == 1
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize("url", ["/graphql-served/", "/graphql-async/"])
+async def test_a_nullable_payload_field_that_fails_shows_the_row_it_rolled_back(url: str) -> None:
+    """The payload keeps the written values and an empty ``errors``, and no row is stored.
+
+    The failing field is nullable, so its error nulls it alone; the top-level error under
+    the mutation's field is what says the write failed.
+    """
+
+    class CategoryType(DjangoType):
+        class Meta:
+            model = models.Category
+            fields = ("name",)
+
+        @strawberry.field
+        def stock(self) -> int | None:
+            raise GraphQLError(_QUEUE_REFUSES)
+
+    class CreateCategory(DjangoMutation):
+        class Meta:
+            model = models.Category
+            operation = "create"
+            permission_classes = ()
+
+    _ = CategoryType
+
+    @strawberry.type
+    class Mutation:
+        create_category = DjangoMutationField(CreateCategory)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=PingQuery, mutation=Mutation, config=strawberry_config())
+
+    with _MOUNT.serving(schema):
+        result = await AsyncTestClient().query(
+            'mutation { createCategory(data: {name: "rolled-back"}) '
+            "{ result { name stock } errors { field } } }",
+            assert_no_errors=False,
+            url=url,
+        )
+
+    payload = response_json(result.response)
+    assert payload["data"] == {
+        "createCategory": {"result": {"name": "rolled-back", "stock": None}, "errors": []},
+    }
+    (error,) = json_list(payload, "errors")
+    assert json_at(error, "path") == ["createCategory", "result", "stock"], payload
+    stored = models.Category.objects.filter(name="rolled-back")
+    assert not await sync_to_async(stored.exists)()
 
 
 @pytest.mark.django_db(transaction=True)

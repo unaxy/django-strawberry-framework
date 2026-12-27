@@ -708,6 +708,7 @@ if TYPE_CHECKING:
         """
 
         __name__: str
+        __qualname__: str
         _primary_type: _ObjectTypeT
         _input_class: type[object] | None
         _payload_type_name: str
@@ -768,7 +769,11 @@ def bind_write_declarations(
         object_type = resolve_object_type(mutation_cls, meta)
         input_cls = mutation_cls.build_input(meta, object_type)
         payload_cls = build_payload_type(mutation_cls.__name__, object_type=object_type)
-        materialize_mutation_input_class(payload_cls.__name__, payload_cls)
+        materialize_mutation_input_class(
+            payload_cls.__name__,
+            payload_cls,
+            f"the payload of {mutation_cls.__module__}.{mutation_cls.__qualname__}",
+        )
         mutation_cls._primary_type = object_type
         mutation_cls._input_class = input_cls
         mutation_cls._payload_type_name = payload_cls.__name__

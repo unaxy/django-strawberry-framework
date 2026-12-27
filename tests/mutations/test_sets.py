@@ -43,7 +43,7 @@ import strawberry
 from apps.library import models as library_models
 from apps.products import models as product_models
 from apps.scalars import models as scalar_models
-from django.db.models import Model
+from django.db.models import CharField, Model
 from django.utils.translation import gettext_lazy
 from strawberry import relay
 from strawberry.types.base import StrawberryObjectDefinition, get_object_definition
@@ -89,6 +89,7 @@ from django_strawberry_framework.types.base import (
     ALLOWED_META_KEYS,
     DEFERRED_META_KEYS,
 )
+from django_strawberry_framework.utils._narrowing import require_class
 from django_strawberry_framework.utils.input_values import UNSET
 from django_strawberry_framework.utils.inputs import RELATION_SINGLE, SCALAR
 from django_strawberry_framework.write_mixins import DjangoMutationMetaclass
@@ -1398,8 +1399,80 @@ def test_bind_merged_and_generated_same_shape_distinct_representations_raise() -
 
     assert CreateItemPlain in iter_mutations()
 
-    with pytest.raises(ConfigurationError, match="ItemInput"):
+    with pytest.raises(ConfigurationError) as raised:
         finalize_django_types()
+    assert str(raised.value) == _name_clash(
+        "ItemInput",
+        "input",
+        CreateItemCustom,
+        CreateItemPlain,
+    )
+
+
+def _name_clash(
+    name: str,
+    role: str,
+    first: type[DjangoMutation],
+    second: type[DjangoMutation],
+) -> str:
+    """The refusal of two mutations whose generated ``role`` classes take one ``name``."""
+    owners = (f"the {role} of {cls.__module__}.{cls.__qualname__}" for cls in (first, second))
+    return (
+        f"{name!r} is materialized by two distinct DjangoMutation input classes: "
+        f"{' vs '.join(owners)}. An input is named after its set, model, form or serializer "
+        "class and the fields a mutation selects, a payload after its mutation class. Rename "
+        "one of those classes, or select different fields with Meta.fields or Meta.exclude."
+    )
+
+
+def _creates_of_two_item_models(
+    label: str,
+    **selection: tuple[str, ...],
+) -> tuple[type[DjangoMutation], type[DjangoMutation]]:
+    """A create over fakeshop's ``Item`` and one, narrowed by ``selection``, over another app's."""
+    declare_products_primaries()
+    other_item = type(
+        "Item",
+        (Model,),
+        {
+            "title": CharField(max_length=8),
+            "note": CharField(max_length=8, blank=True),
+            "__module__": __name__,
+            "Meta": type("Meta", (), {"app_label": label}),
+        },
+    )
+    _ = type(
+        "OtherItemT",
+        (DjangoType,),
+        {"Meta": type("Meta", (), {"model": other_item, "fields": ("id", "title")})},
+    )
+
+    class CreateItem(DjangoMutation):
+        class Meta:
+            model = product_models.Item
+            operation = "create"
+
+    meta: dict[str, object] = {"model": other_item, "operation": "create", **selection}
+    create_other = type("CreateOtherItem", (DjangoMutation,), {"Meta": type("Meta", (), meta)})
+    return CreateItem, require_class(create_other, DjangoMutation)
+
+
+def test_bind_two_models_of_one_class_name_over_every_field_raise() -> None:
+    """Two apps' models named ``Item`` derive one ``ItemInput``; the refusal names both mutations."""
+    creates = _creates_of_two_item_models("test_mutation_sets_same_selection")
+
+    with pytest.raises(ConfigurationError) as raised:
+        finalize_django_types()
+    assert str(raised.value) == _name_clash("ItemInput", "input", *creates)
+
+
+def test_bind_two_models_of_one_class_name_bind_over_different_fields() -> None:
+    """Selecting different fields on one of the two gives its input a name of its own."""
+    creates = _creates_of_two_item_models("test_mutation_sets_narrowed", fields=("title",))
+
+    finalize_django_types()
+    names = [require_class(cls._input_class, object).__name__ for cls in creates]
+    assert names == ["ItemInput", "ItemTitleInput"]
 
 
 def test_bind_merged_narrowed_input_publishes_the_canonical_shape_name() -> None:
@@ -1462,8 +1535,14 @@ def test_bind_duplicate_payload_name_distinct_shapes_raises() -> None:
     assert CreateThing1 in iter_mutations()
     assert CreateThing2 in iter_mutations()
 
-    with pytest.raises(ConfigurationError, match="CreateThingPayload"):
+    with pytest.raises(ConfigurationError) as raised:
         finalize_django_types()
+    assert str(raised.value) == _name_clash(
+        "CreateThingPayload",
+        "payload",
+        require_class(CreateThing1, DjangoMutation),
+        require_class(CreateThing2, DjangoMutation),
+    )
 
 
 def test_registry_clear_co_clears_mutation_namespace_and_declarations() -> None:

@@ -242,12 +242,13 @@ def test_filter_arguments_factory_collision_raises_on_distinct_class_with_same_n
     factory2 = FilterArgumentsFactory(DupFilter2)
     with pytest.raises(ConfigurationError) as excinfo:
         _ = factory2.arguments
-    message = str(excinfo.value)
-    assert "DupFilterInputType" in message
-    # The shared BFS substrate keeps family-specific wording: the message
-    # still names FilterArgumentsFactory / FilterSet (not the order twin).
-    assert "FilterArgumentsFactory" in message
-    assert "FilterSet" in message
+    # The shared BFS substrate keeps family-specific wording (not the order twin's).
+    assert str(excinfo.value) == (
+        "FilterArgumentsFactory: input type name 'DupFilterInputType' is claimed by two "
+        f"distinct FilterSet classes: {DupFilter.__module__}.{DupFilter.__qualname__} vs "
+        f"{DupFilter2.__module__}.{DupFilter2.__qualname__}. Rename one filterset so its "
+        "class-derived input type name is unique."
+    )
 
 
 def test_filter_arguments_factory_rejects_flattened_field_collision() -> None:

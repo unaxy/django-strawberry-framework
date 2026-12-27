@@ -1275,8 +1275,10 @@ _GENERATED_NAME_CLASHES = [
     pytest.param(
         _model_and_form_input,
         "ShelfCodeTopicInput",
-        "by the input of DjangoMutation 'CreateShelfFromCodeAndTopic' and by the input of "
-        "{}".format(_LOCALS.format("_model_and_form_input", "CreateBranchViaForm")),
+        "by the input of {} and by the input of {}".format(
+            _LOCALS.format("_model_input_mutation", "CreateShelfFromCodeAndTopic"),
+            _LOCALS.format("_model_and_form_input", "CreateBranchViaForm"),
+        ),
         "Both are root inputs, each named from its declaration's name (a set, model, form or "
         "serializer class) plus a suffix, and the two derivations meet.",
         id="model-and-form-input",
@@ -1284,8 +1286,10 @@ _GENERATED_NAME_CLASHES = [
     pytest.param(
         _model_and_serializer_input,
         "ShelfCodeTopicInput",
-        "by the input of DjangoMutation 'CreateShelfFromCodeAndTopic' and by the input of "
-        "{}".format(_LOCALS.format("_model_and_serializer_input", "CreateBranchViaSerializer")),
+        "by the input of {} and by the input of {}".format(
+            _LOCALS.format("_model_input_mutation", "CreateShelfFromCodeAndTopic"),
+            _LOCALS.format("_model_and_serializer_input", "CreateBranchViaSerializer"),
+        ),
         "Both are root inputs, each named from its declaration's name (a set, model, form or "
         "serializer class) plus a suffix, and the two derivations meet.",
         id="model-and-serializer-input",

@@ -1570,6 +1570,11 @@ _SHARED_MEMBER_REMEDIES: dict[str, str] = {
 }
 
 
+# The declaration each materialized class was built for, named when another class
+# claims its name.
+_materialized_owners: WeakKeyDictionary[type[object], str] = WeakKeyDictionary()
+
+
 def materialize_generated_input_class(
     name: str,
     cls: type[object],
@@ -1592,9 +1597,10 @@ def materialize_generated_input_class(
     under the same name is a no-op (the Decision 9 lifecycle clause -- supports
     partial-finalize recovery without a sentinel pass). A collision against a
     different class under the same ``name`` raises ``ConfigurationError`` naming
-    both qualified class names plus the ``family_label`` (``FilterSet`` /
-    ``OrderSet``) so the consumer sees the offending pair and family instead of
-    a cryptic schema-build error. A first materialization claims the GraphQL type
+    both owners (a class's own path where the caller names none) and the
+    ``family_label``, instead of a cryptic schema-build error. Two mutations
+    collide through their models, forms or serializers, so the remedy names what
+    the name is built from. A first materialization claims the GraphQL type
     name across every family (``claim_generated_type_name``) for ``owner``, the
     declaration that generated ``cls`` (the family label when the caller names
     none): a class of another family or another generated input under the same
@@ -1604,16 +1610,14 @@ def materialize_generated_input_class(
     existing = ledger.get(name)
     if existing is cls:
         return
+    label = owner if owner is not None else f"{cls.__module__}.{cls.__qualname__}"
     if existing is not None:
         raise ConfigurationError(
-            duplicate_name_message(
-                "materialized",
-                name,
-                existing,
-                cls,
-                family_label=f"{family_label} input",
-                rename_noun=family_label.lower(),
-            ),
+            f"{name!r} is materialized by two distinct {family_label} input classes: "
+            f"{_materialized_owners[existing]} vs {label}. An input is named after its set, "
+            "model, form or serializer class and the fields a mutation selects, a payload "
+            "after its mutation class. Rename one of those classes, or select different "
+            "fields with Meta.fields or Meta.exclude.",
         )
     claim_generated_type_name(
         cls,
@@ -1622,35 +1626,7 @@ def materialize_generated_input_class(
     module = sys.modules[module_path]
     setattr(module, name, cls)
     ledger[name] = cls
-
-
-def duplicate_name_message(
-    verb: str,
-    name: str,
-    existing: type[object],
-    claimant: type[object],
-    *,
-    family_label: str,
-    rename_noun: str,
-) -> str:
-    """Build the "two distinct X claim one name" collision sentence.
-
-    The one skeleton behind every generated-input name collision: ``{name!r} is
-    {verb} by two distinct {family_label} classes: A vs B. Rename one
-    {rename_noun} so its class-derived input type name is unique.`` - with the
-    two ``module.qualname`` interpolations spelled once. The pinned
-    per-site wording stays byte-stable via the threaded nouns
-    (``materialize_generated_input_class`` passes ``verb="materialized"`` +
-    ``family_label="<family> input"``; ``GeneratedInputArgumentsFactory``
-    ``verb="claimed"`` + its configured family / rename nouns and prepends its
-    factory-label head).
-    """
-    return (
-        f"{name!r} is {verb} by two distinct {family_label} classes: "
-        f"{existing.__module__}.{existing.__qualname__} vs "
-        f"{claimant.__module__}.{claimant.__qualname__}. Rename one {rename_noun} "
-        "so its class-derived input type name is unique."
-    )
+    _materialized_owners[cls] = label
 
 
 @dataclass(frozen=True)
@@ -2076,19 +2052,13 @@ class GeneratedInputArgumentsFactory(Generic[_FactorySetT]):
             target_name = set_cls.type_name_for()
             existing_owner = self._collision_registry.get(target_name)
             if existing_owner is not None and existing_owner is not set_cls:
-                # The shared duplicate-name skeleton, with the factory-label head
-                # prepended.
                 family_label = self._permission.family_label
                 raise ConfigurationError(
-                    f"{type(self).__name__}: input type name "
-                    + duplicate_name_message(
-                        "claimed",
-                        target_name,
-                        existing_owner,
-                        set_cls,
-                        family_label=family_label,
-                        rename_noun=family_label.lower(),
-                    ),
+                    f"{type(self).__name__}: input type name {target_name!r} is claimed by "
+                    f"two distinct {family_label} classes: "
+                    f"{existing_owner.__module__}.{existing_owner.__qualname__} vs "
+                    f"{set_cls.__module__}.{set_cls.__qualname__}. Rename one "
+                    f"{family_label.lower()} so its class-derived input type name is unique.",
                 )
 
             if target_name not in self.input_object_types:

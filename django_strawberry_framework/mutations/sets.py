@@ -462,6 +462,7 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
             fields=meta.fields,
             exclude=meta.exclude,
         )
+        owner = f"the input of {cls.__module__}.{cls.__qualname__}"
         # The operation table names the override slot this operation honors.
         override_attr = _OPERATION_INPUT_OVERRIDE_ATTR[meta.operation]
         declared = read_attr(meta, override_attr)
@@ -473,11 +474,7 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
                 (*shape.cache_key, None),
                 lambda: build_mutation_input(model, shape),
             )
-            materialize_mutation_input_class(
-                input_cls.__name__,
-                input_cls,
-                f"the input of DjangoMutation {cls.__name__!r}",
-            )
+            materialize_mutation_input_class(input_cls.__name__, input_cls, owner)
         else:
             consumer_input = require(declared, _is_input_type)
             consumer_fields = {
@@ -558,7 +555,7 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
                 (*shape.cache_key, consumer_input),
                 build_merged_input,
             )
-            materialize_mutation_input_class(shape.type_name, input_cls)
+            materialize_mutation_input_class(shape.type_name, input_cls, owner)
         # The decode's bind-time hand-off: total-coverage specs (merged dataclass, consumer
         # overrides included) + the Django-field index (``relation_field.null`` and
         # ``_model_decode_step``'s FK-to-field-name reversal).

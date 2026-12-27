@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 315 to do.
+Progress: 0 done, 316 to do.
 
 ## From dry-0_0_15_3
 
@@ -1622,6 +1622,10 @@ Progress: 0 done, 315 to do.
   `SynchronousOnlyOperation` under async
 - [ ] 1226. CHANGELOG entry: the documents say that a delete payload holds what the optimizer plans, and that a form
   update omitting a `SplitDateTimeField` in a clock change's repeated hour is refused
+- [ ] 1234. CHANGELOG entry: the error for two mutations whose generated input or payload classes take one name names
+  both mutations and what the name is built from, where it printed one path twice and advised renaming the mutation;
+  the documents state that limit for two apps' models of one class name, and that a failing nullable payload field
+  leaves the written values in a payload whose write is rolled back
 
 <!-- LINK DEFINITIONS -->
 

@@ -67,7 +67,6 @@ from django_strawberry_framework.utils.inputs import (
     build_strawberry_input_class,
     canonicalize_set_meta_fields,
     claim_generated_type_name,
-    duplicate_name_message,
     emit_set_input_field_triples,
     generated_input_type_name,
     generated_type_name_collision,
@@ -2027,32 +2026,6 @@ def test_any_other_duplicate_is_not_restated(
 # ---------------------------------------------------------------------------
 # Class-labelled messages: read from the interpreter, pinned byte for byte
 # ---------------------------------------------------------------------------
-
-
-def test_duplicate_name_message_labels_both_classes_by_module_and_qualname() -> None:
-    """The collision sentence names each class as ``module.qualname``."""
-
-    class _HonestA:
-        pass
-
-    class _HonestB:
-        pass
-
-    assert duplicate_name_message(
-        "claimed",
-        "XInputType",
-        _HonestA,
-        _HonestB,
-        family_label="OrderSet",
-        rename_noun="orderset",
-    ) == (
-        "'XInputType' is claimed by two distinct OrderSet classes: "
-        "tests.utils.test_inputs.test_duplicate_name_message_labels_both_classes_by_module_"
-        "and_qualname.<locals>._HonestA vs "
-        "tests.utils.test_inputs.test_duplicate_name_message_labels_both_classes_by_module_"
-        "and_qualname.<locals>._HonestB. Rename one orderset "
-        "so its class-derived input type name is unique."
-    )
 
 
 def test_emit_attribute_collision_message_is_pinned() -> None:

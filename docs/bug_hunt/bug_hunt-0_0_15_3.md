@@ -2208,10 +2208,10 @@ Selected campaign complete (hunt 0.0.15 run 3, baseline `ddd17214`, closed at HE
 
 Checked by reading the named code and text, and by plain-script probes on SQLite where a line describes behaviour; no pytest run.
 
-Open, both waiting on the maintainer:
+Settled last, under the AGENTS.md rule that a shape outside the contract gets a clear refusal or a documented limit:
 
-- h96 N1 / h121 M6 N1: two models of one class name in two apps cannot both have a `DjangoMutation` over the full field set: both derive `<Model>Input`, and `finalize_django_types()` refuses the pair. Narrowing one mutation's `Meta.fields` separates them; `Meta.input_class` does not. The message prints one path twice and advises renaming a mutation, which changes nothing.
-- h115 / h121 M11b: a nullable payload field that raises leaves `result` holding the written row's values and an empty `errors` list, beside a top-level error, while the write is rolled back. The rollback is documented; that the payload can still show the row is not.
+- h96 N1 / h121 M6 N1: two models of one class name in two apps cannot both have a `DjangoMutation` over the full field set: both derive `<Model>Input`, and `finalize_django_types()` refuses the pair. Narrowing one mutation's `Meta.fields` separates them; `Meta.input_class` does not. The refusal now names both mutations and what the name is built from, and the README, GLOSSARY and spec-036 state the limit. An option to rename an input would be new behaviour, so none is added.
+- h115 / h121 M11b: a nullable payload field that raises leaves `result` holding the written row's values and an empty `errors` list, beside a top-level error, while the write is rolled back. The README, GLOSSARY and spec-036 state it, with a live test on both views.
 
 Fixed since the note was written:
 
