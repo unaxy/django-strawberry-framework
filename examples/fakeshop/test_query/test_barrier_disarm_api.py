@@ -16,6 +16,10 @@ Two extra in-memory aliases are registered at module import so pytest-django
 creates test databases for them; the router below splits the auth models the
 phase resolves (`utils/permissions.py::resolve_auth_aliases`) across them,
 while every other model keeps Django's default routing.
+
+Only SQLite has a disarm that can fail: PostgreSQL's read-only mode ends with the
+barrier transaction, so its disarm runs no statement. Elsewhere the test is skipped
+and the aliases are not registered.
 """
 
 from __future__ import annotations
@@ -26,7 +30,7 @@ import pytest
 import strawberry
 from apps.products import models as product_models
 from apps.products.services import seed_data
-from django.db import DatabaseError, connections, models
+from django.db import DatabaseError, connection, connections, models
 from django.test import Client
 from graphql_client import SchemaMount, json_at, json_list, json_str, response_json
 from strawberry import relay
@@ -43,10 +47,11 @@ from django_strawberry_framework.testing import TestClient
 from django_strawberry_framework.utils._narrowing import call_method, list_of
 from tests._idioms import AllowAll, PingQuery
 
-for _alias in ("s3_barrier_a", "s3_barrier_b"):
-    _extra = dict(connections.databases["default"])
-    _extra["NAME"] = ":memory:"
-    connections.databases[_alias] = _extra
+if connection.vendor == "sqlite":
+    for _alias in ("s3_barrier_a", "s3_barrier_b"):
+        _extra = dict(connections.databases["default"])
+        _extra["NAME"] = ":memory:"
+        connections.databases[_alias] = _extra
 
 _MOUNT = SchemaMount(__name__, "graphql-s3/")
 urlpatterns = _MOUNT.urlpatterns
@@ -127,6 +132,10 @@ def _fail_first_disarm(execute: Callable[..., object], sql: str, *args: object) 
     return execute(sql, *args)
 
 
+@pytest.mark.skipif(
+    connection.vendor != "sqlite",
+    reason="only SQLite's barrier runs a statement to disarm",
+)
 @pytest.mark.django_db(
     transaction=True,
     databases=["default", "s3_barrier_a", "s3_barrier_b"],
