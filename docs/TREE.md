@@ -761,6 +761,7 @@ examples/fakeshop/test_query/    # Live GraphQL HTTP tests for fakeshop's consum
 ├── conftest.py                   # Shared fixtures for the fakeshop acceptance (live ``/graphql/``) suites.
 ├── test_auth_api.py              # Live ``/graphql/`` auth API acceptance tests.
 ├── test_backend_bindability_api.py  # Real-backend numeric format and timezone-setting filter boundaries over HTTP.
+├── test_barrier_disarm_api.py    # Live HTTP acceptance for the authorization barrier's disarm failure handling.
 ├── test_client_api.py            # Live GraphQL HTTP acceptance tests for the ``testing`` package's test-client family.
 ├── test_combined_visibility_api.py  # Live GraphQL HTTP tests for a combined ``get_queryset`` result served as its primary-key set.
 ├── test_completion_lifecycle.py  # Live HTTP acceptance for owned async mutation completion and stable error delivery.

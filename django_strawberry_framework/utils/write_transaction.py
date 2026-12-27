@@ -75,7 +75,7 @@ from __future__ import annotations
 
 import re
 import threading
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import KW_ONLY, dataclass
 from typing import TYPE_CHECKING, TypeVar
@@ -421,9 +421,23 @@ def authorization_phase(auth_aliases: Iterable[str]) -> Generator[None, None, No
             # The atomics have exited (rolled back) here, so the connections are in a
             # clean state and restoring a connection-level read-only flag cannot hit a
             # poisoned transaction. Still inside the auth phase, so the guard permits
-            # the disarm statement on the auth alias.
-            for disarm in disarms:
-                disarm()
+            # the disarm statement on the auth alias. Every disarm runs even when an
+            # earlier one fails: a failed disarm must not skip the rest, whose
+            # connections would stay in the read-only mode this phase armed (the
+            # SQLite flag outlives the transaction on the thread-local connection),
+            # poisoning later work on that thread. The failure that stopped the
+            # loop is re-raised after the later disarms ran, so the phase still
+            # fails closed.
+            index = 0
+            try:
+                while index < len(disarms):
+                    disarms[index]()
+                    index += 1
+            except BaseException:
+                for later in disarms[index + 1 :]:
+                    with suppress(Exception):
+                        later()
+                raise
     finally:
         context.auth_aliases = prev_aliases
 

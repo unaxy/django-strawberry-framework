@@ -157,6 +157,7 @@ TRACKED_FILE_PATHS: tuple[str, ...] = (
     "examples/fakeshop/test_query/conftest.py",
     "examples/fakeshop/test_query/test_auth_api.py",
     "examples/fakeshop/test_query/test_backend_bindability_api.py",
+    "examples/fakeshop/test_query/test_barrier_disarm_api.py",
     "examples/fakeshop/test_query/test_client_api.py",
     "examples/fakeshop/test_query/test_combined_visibility_api.py",
     "examples/fakeshop/test_query/test_completion_lifecycle.py",
