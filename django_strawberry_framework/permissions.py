@@ -16,9 +16,9 @@ depends on:
   ``finally``. The permitted zero-edge re-entry installs no frame. Request
   isolation holds under WSGI and ASGI. The async variant's ``sync_to_async``
   worker sees a copied context. The walk resets its tokens before asgiref
-  restores the worker's resulting context to the awaiting task; on
-  cancellation the async wrapper restores its pre-call state instead, because
-  asgiref then restores the worker's in-flight context.
+  restores the worker's resulting context to the awaiting task. On a
+  cancellation asgiref before 3.14.0 restores the worker's context while the
+  walk still runs, so the async wrapper puts its pre-call state back.
 - **Cycles fail closed.** Re-entry into a type already on the active tuple
   raises a path-rich ``ConfigurationError`` (``AType.b -> BType.a -> AType``),
   because returning the queryset un-narrowed on re-entry would let a recursive
@@ -30,21 +30,23 @@ depends on:
   composes nothing, so a self-referential type's hook can cascade with
   ``fields=[]`` and the enclosing edge still binds the hook's direct
   narrowing.
-- **Every registered target composes.** Each edge whose target model has a
-  registered type contributes a subquery built from every target row
-  in the default manager's class
+- **Every registered target composes.** Each edge a registered type answers
+  contributes a subquery built from every row of that type's model, in the
+  class its default manager returns
   (``utils/querysets.py::related_queryset``, the rows the edge's forward
   descriptor loads, so a row the cascade keeps resolves its relation), and
   run through its ``get_queryset`` -- *including* identity hooks:
   registration, not a custom hook, puts a target inside the contract, and an
   identity target's subquery still drops a row whose key names no target row.
   A filtered ``_default_manager`` is not a visibility policy; a type that
-  needs one declares it in its hook. Only an edge whose target model has no
+  needs one declares it in its hook. Only an edge that resolves to no
   registered type is outside the visibility contract.
 - **Hook returns are validated, then normalized.** The root source must be a
   ``QuerySet`` over the root type's concrete table, unsliced and without a
   filter on a window function value; a ``union()`` etc. is walked as its
-  primary-key set, or refused when that set would change its rows. A target
+  primary-key set, or refused when that set would change its rows. An
+  ``annotate(...)`` / ``alias(...)`` on the root named like a walked edge is
+  refused, since Django would test that alias in place of the key. A target
   hook may return a ``QuerySet`` or a ``Manager``, which is converted through
   ``.all()`` before validation. The hook queryset must be over the edge
   target's concrete table (proxy / concrete siblings are compatible; unrelated
@@ -91,11 +93,12 @@ depends on:
   selected explicitly; ``object_id`` is a scalar and never an edge. Reverse FK / reverse OneToOne,
   M2M, and ``GenericRelation`` stay outside parent-row cascade semantics and
   are skipped.
-- **Nullable edges only get the null disjunct.** ``| Q(<edge>=None)`` (Django's null
+- **Only nullable edges get the null disjunct.** ``| Q(<edge>=None)`` (Django's null
   test of the link, which a target column named ``isnull`` cannot shadow as it shadows
   ``<edge>__isnull``) is added only when the Django field is nullable. The
   outermost walk tests such an edge by ``optimizer/predicates.py::link_among``, an
-  ``EXISTS`` where the hook's rows hold no query; every other edge is an ``__in``.
+  ``EXISTS`` unless the hook's rows hold a query of their own or are locked by
+  ``select_for_update()``; every other test is an ``__in``.
 
 The per-edge target-hook invocation is delegated to
 ``utils/querysets.py::apply_type_visibility_sync`` so the package has ONE place
@@ -136,8 +139,8 @@ from .utils.lazy import unwrap_lazy_object
 # it owns the hook-result shape / concrete-table / alias contract (Manager
 # coercion, the shape checks, a fresh clone of the hook's return, alias pinned at
 # construction, explicit cross-alias rejection), its defect codes rendered through the
-# cascade's per-edge error seam (``_edge_error_renderer``). Two checks stay cascade-local: the
-# RE-PROJECTION battery (the rejections that exist because the cascade calls
+# cascade's per-edge error seam (``_edge_error_renderer``). Two checks of a return stay
+# cascade-local: the RE-PROJECTION battery (the rejections that exist because the cascade calls
 # ``.values(...)``) and the refusal of an explicitly routed return under an unrouted
 # root, whose routing the boundary keeps.
 from .utils.querysets import (
@@ -201,9 +204,9 @@ class _TraversalState:
 # frame's token is reset in a ``finally``, including if a consumer hook raises.
 # The permitted zero-edge re-entry installs no frame. In the async variant
 # asgiref copies the context to the worker, then restores the resulting
-# context to the awaiting task after the walk's token resets, or while the walk
-# still runs when the task is cancelled: ``aapply_cascade_permissions`` puts the
-# pre-call state back then.
+# context to the awaiting task after the walk's token resets. When the task is
+# cancelled, asgiref before 3.14.0 restores it while the walk still runs:
+# ``aapply_cascade_permissions`` puts the pre-call state back then.
 _cascade_state: ContextVar[_TraversalState | None] = ContextVar("_cascade_state", default=None)
 
 
@@ -277,7 +280,7 @@ def _validate_fields(model: type[models.Model], fields: Iterable[str] | None) ->
     the dedicated no-cascade-semantics error; other unknown or
     known-but-non-cascadable names raise ``ConfigurationError`` naming the
     offending entry, the model, and the cascadable set. A cascadable name whose
-    target lacks a registered type validates clean here and is skipped by the
+    edge resolves to no registered type validates clean here and is skipped by the
     walk's per-edge gate (spec-034 Decision 9).
     """
     unwrapped = unwrap_lazy_object(fields)
@@ -430,8 +433,8 @@ def _edge_error_renderer(
                     f"{name}.get_queryset returned a sliced queryset "
                     f"for the cascade subquery on "
                     f"{edge}; a LIMIT/OFFSET visibility "
-                    f"predicate is row-order-dependent and cannot compose as an __in "
-                    f"subquery."
+                    f"predicate is row-order-dependent and cannot compose as a "
+                    f"visibility subquery."
                 ),
                 "alias": (
                     f"{name}.get_queryset returned a queryset on alias "
@@ -564,8 +567,9 @@ def apply_cascade_permissions(
     relation left out of ``Meta.fields`` too), runs that type's ``get_queryset`` against every
     target model row, the ones the edge's descriptor loads (seeded on the root
     call's explicit DB alias when pinned, otherwise leaving manager routing in
-    effect -- identity hooks included), and intersects ``Q(<edge>__in=<visible>)`` (plus
-    ``| Q(<edge>=None)`` when the edge is nullable, or its ``EXISTS`` form) into ``queryset``.
+    effect -- identity hooks included), and intersects ``Q(<edge>__in=<visible>)`` into
+    ``queryset``. A nullable edge adds ``| Q(<edge>=None)``, and its membership test may be
+    an ``EXISTS`` over the same rows (spec-034 Decision 7).
     Edges that resolve to no registered type are skipped -- there is no
     visibility policy to apply. Returns a fresh instance of ``queryset``'s own
     class, same model and row type (a project ``QuerySet`` subclass in, that
@@ -647,7 +651,7 @@ def apply_cascade_permissions(
     if state is None:
         # The EXPLICIT alias, never ``queryset.db``: an unrouted root's router
         # answer here is not where the composed query runs once a caller (a
-        # ``Prefetch`` onto a sharded parent) binds it, and a subquery pinned
+        # ``Prefetch`` onto a sharded parent) binds it, and an ``__in`` pinned
         # to that answer would be refused there as cross-database.
         state = _TraversalState(alias=root_alias, active=(cls,), path=())
     else:
@@ -690,25 +694,29 @@ def _walk(
     per-edge frame: each target-hook invocation runs under a token-scoped state
     carrying the ``"TypeName.edge"`` path frame, so a nested cascade inside the
     hook renders the full path on a cycle and the frame unwinds on any
-    exception. ``names_to_walk`` is ``None`` for the full walk or a validated
+    exception. A root alias named like a walked edge is refused before the
+    first target hook runs. ``names_to_walk`` is ``None`` for the full walk or a validated
     edge-name set for the ``fields=`` scoped walk.
     """
-    conditions: list[Q] = []
-    for field in _edge_plan(model).cascadable:
-        if names_to_walk is not None and field.name not in names_to_walk:
-            continue
-        # The owner of "which type serves this relation", so the edge and the field agree.
-        target = cls.__django_strawberry_definition__.published_relation_target(field.name)
-        if target is None:
-            continue
-        # Django reads a condition's first name as an annotation before a field, so the
-        # edge's test would compare the alias's value and let a hidden target's row stay.
+    # The owner of "which type serves this relation", so the edge and the field agree.
+    published = cls.__django_strawberry_definition__.published_relation_target
+    walked = [
+        (field, target)
+        for field in _edge_plan(model).cascadable
+        if (names_to_walk is None or field.name in names_to_walk)
+        and (target := published(field.name)) is not None
+    ]
+    # Django reads a condition's first name as an annotation before a field, so the edge's
+    # test would compare the alias's value and let a hidden target's row stay.
+    for field, _target in walked:
         if field.name in queryset.query.annotations:
             raise ConfigurationError(
                 f"The apply_cascade_permissions root for {introspection.name(cls)} has an "
                 f"annotate(...) or alias(...) name {field.name!r}, which shadows the relation "
                 "the cascade narrows by. Rename it, or annotate after the cascade.",
             )
+    conditions: list[Q] = []
+    for field, target in walked:
         render = _edge_error_renderer(target.origin, field, state.alias)
         edge_state = dataclasses.replace(
             state,
@@ -759,11 +767,12 @@ async def aapply_cascade_permissions(
     ``get_queryset``) never runs on the event loop. Asgiref copies the context
     to the worker thread. The sync walk resets the tokens for each installed
     cascade frame before asgiref restores the resulting context to the awaiting
-    task. On cancellation asgiref instead restores the worker's in-flight
+    task. On a cancellation asgiref before 3.14.0 restores the worker's
     context while the walk is still running, which would copy the installed
-    traversal frames into the awaiting task; the pre-call traversal state is
-    therefore restored here before a cancellation propagates, so a later
-    cascade in the same task starts clean. The permitted zero-edge re-entry
+    traversal frames into the awaiting task; from 3.14.0 it restores only a
+    finished worker's context. The pre-call traversal state is restored here
+    before a cancellation propagates, so a later cascade in the same task starts
+    clean on every version. The permitted zero-edge re-entry
     installs no frame. An ``async def``
     target hook still raises ``SyncMisuseError`` (no awaiting
     context inside the thread); narrow with ``fields=`` to skip an
@@ -773,7 +782,8 @@ async def aapply_cascade_permissions(
     try:
         return await sync_to_async(apply_cascade_permissions)(cls, queryset, info, fields)
     except BaseException:
-        # Incl. asyncio.CancelledError: asgiref restores the worker's in-flight
-        # context on cancellation, copying installed frames into this task.
+        # Incl. asyncio.CancelledError: asgiref before 3.14.0 then restores the
+        # running worker's context, copying installed frames into this task. From
+        # 3.14.0 no frame reaches it and this sets the value it already holds.
         _ = _cascade_state.set(state_before)
         raise

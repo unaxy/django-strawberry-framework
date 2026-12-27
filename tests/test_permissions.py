@@ -49,8 +49,9 @@ are shapes fakeshop does carry (``Entry`` reaching ``Category`` through
 ``Item`` and ``Property``; ``Venue`` / ``LendingDesk`` /
 ``RepairTicket.venue``). Tests that only
 inspect the COMPOSED query assert on ``str(qs.query)`` / ``qs.db`` directly.
-The multi-DB pin is ``FAKESHOP_SHARDED``-gated (the ``shard_b`` alias only
-exists under that env var) and does not run under a bare ``uv run pytest``.
+The two multi-DB pins are ``FAKESHOP_SHARDED``-gated (the ``shard_b`` alias only
+exists under that env var) and the lock-wait pin is marked ``pg``, so none of the
+three runs under a bare ``uv run pytest``.
 
 The mutation update/delete lookup-scoping pin (spec-036 Decision 10) is NOT homed here; a
 hidden row must read as not-found with no existence leak, and that is pinned at
@@ -76,10 +77,12 @@ from apps.library.models import (
     Book,
     Branch,
     CirculationDesk,
+    Edition,
     Genre,
     Patron,
     PatronProfile,
     ProxyBranch,
+    Publisher,
     RepairTicket,
     Shelf,
     TaggedItem,
@@ -979,7 +982,7 @@ def test_proxy_hook_return_over_concrete_target_accepted() -> None:
 
 @pytest.mark.django_db
 def test_unregistered_target_model_skipped() -> None:
-    """An edge whose target model has no registered ``DjangoType`` is skipped."""
+    """An edge that resolves to no registered ``DjangoType`` is skipped."""
     # Only EntryType is registered; Item / Property / Category have no DjangoType,
     # so ``registry.get`` returns ``None`` for each edge and the walk skips them.
     entry_type = _make_type("LoneEntryType", Entry)
@@ -1068,7 +1071,7 @@ def test_secondary_root_self_edge_reaches_primary_then_fails_closed() -> None:
 
 
 def _self_edge_types(secondary_fields: list[str] | None) -> type[DjangoType]:
-    """A cascading primary publishing its self-edge as a secondary; the primary.
+    """Return a cascading primary that publishes its self-edge as a secondary.
 
     The secondary's hook hides ``secondary_hidden`` and cascades over ``secondary_fields``.
     """
@@ -1521,7 +1524,7 @@ def test_to_field_edge_compares_target_column() -> None:
 
 
 def _lead_ticket_world(hook: _Hook) -> tuple[type[DjangoType], Venue, RepairTicket]:
-    """Venues led by a ``VOID-`` ticket, a shown one and none, whose ticket type runs ``hook``.
+    """Seed venues led by a ``VOID-`` ticket, a shown one and none; the ticket type runs ``hook``.
 
     Returns the venue type, the venue on the shown ticket and the ``VOID-`` ticket.
     """
@@ -1689,7 +1692,7 @@ def _hook_off_alias(
         pytest.param(_hook_returns_list, "must return a QuerySet", id="list"),
         pytest.param(_hook_unrelated_model, "concrete table", id="wrong-table"),
         pytest.param(_hook_mti_child, "concrete table", id="mti-child-table"),
-        pytest.param(_hook_sliced, "sliced", id="sliced"),
+        pytest.param(_hook_sliced, "sliced queryset .* as a visibility subquery", id="sliced"),
         pytest.param(_hook_distinct, "distinct", id="distinct"),
         pytest.param(_hook_union_all, r"union: union\(all=True\) keeps duplicate", id="union-all"),
         pytest.param(
@@ -2075,6 +2078,34 @@ def test_a_root_alias_shadowing_a_walked_edge_is_refused(method: str) -> None:
         assert [row["name"] for row in result] == ["keeps"]
 
 
+def test_a_shadowed_nullable_edge_is_refused_before_any_target_hook_runs() -> None:
+    """An alias named like the walk's last edge, a nullable one, is refused ahead of every hook.
+
+    ``publisher`` is walked before ``publisher_2``; both ask the one publisher type.
+    """
+    asked: list[object] = []
+
+    def _recording(
+        _cls: type[DjangoType],
+        qs: models.QuerySet[models.Model],
+        _info: object,
+    ) -> models.QuerySet[models.Model]:
+        asked.append(qs)
+        return qs
+
+    _make_type("ShadowPublisherType", Publisher, get_queryset=_recording)
+    edition_type = _make_type("ShadowEditionType", Edition, fields=("isbn_13",))
+    finalize_django_types()
+    root = Edition.objects.values("isbn_13").annotate(publisher_2=models.Value(1))
+
+    with pytest.raises(ConfigurationError, match="name 'publisher_2', which shadows the relation"):
+        apply_cascade_permissions(edition_type, root, _INFO)
+    assert asked == []
+
+    _ = apply_cascade_permissions(edition_type, root, _INFO, fields=["publisher"])
+    assert len(asked) == 1
+
+
 @pytest.mark.django_db
 def test_fields_scopes_walk() -> None:
     """``fields=["item"]`` cascades only ``item`` and leaves ``property`` alone.
@@ -2142,7 +2173,7 @@ def test_fields_non_cascadable_name_raises() -> None:
 
 @pytest.mark.django_db
 def test_fields_valid_but_unregistered_target_accepted() -> None:
-    """A cascadable edge whose target model has no registered type is accepted+skipped.
+    """A cascadable edge that resolves to no registered type is accepted+skipped.
 
     ``item`` is cascadable, but ``Item`` has no registered ``DjangoType`` here ->
     the name validates clean and the walk contributes nothing (no raise, no
@@ -2262,9 +2293,9 @@ def test_fields_unhashable_entry_raises_configuration_error() -> None:
 def test_fields_non_string_entry_raises_configuration_error() -> None:
     """``fields=[1]`` raises a clear "must be field-name strings" error, not a confusing name diff.
 
-    Without the string check, ``set([1]) - cascadable`` would surface "[1] ... are not
-    cascadable" - implying ``1`` is a (misspelled) field name. The dedicated string
-    check names the real contract instead.
+    The validator keeps only strings from the entries, so without the string check
+    ``[1]`` would read as ``[]`` and cascade nothing. The check refuses it, and names the
+    contract instead of calling ``1`` a (misspelled) field name.
     """
     entry_type = _make_type("NonStrFieldsEntryType", Entry, primary=False)
     finalize_django_types()
@@ -2619,23 +2650,31 @@ async def test_aapply_gather_restores_task_contexts() -> None:
 async def test_aapply_cancelled_mid_walk_restores_task_traversal_state() -> None:
     """Cancelling ``aapply_cascade_permissions`` mid-walk leaves the awaiting task clean.
 
-    Asgiref restores the worker's context onto the awaiting task even when the
-    await is cancelled while the worker is still mid-walk (its ``finally`` runs
-    ``_restore_context`` on the in-flight worker copy), copying the installed
-    traversal frames with it; a later same-root cascade in that task then reads
-    as a re-entry and raises a false cycle. The wrapper restores its pre-call
-    traversal state before the cancellation propagates, so the task composes
-    normally afterwards.
+    Asgiref before 3.14.0 restores the worker's context onto the awaiting task
+    even when the await is cancelled while the worker is still mid-walk, copying
+    the installed traversal frames with it; a later same-root cascade in that
+    task then reads as a re-entry and raises a false cycle. The wrapper restores
+    its pre-call traversal state before the cancellation propagates, so the task
+    composes normally afterwards. From 3.14.0 asgiref restores only a finished
+    worker's context, so no frame reaches the task and this test passes there
+    even without the wrapper's restore; on the supported floor it then fails.
+
+    The task that awaits the cascade is the one that catches the cancellation
+    and cascades again: ``asyncio.wait_for`` runs a coroutine in a task of its
+    own before Python 3.12, which would take the frames in its place. The hook
+    holds the walk open until that task has read its state.
     """
-    slow = {"on": True}
+    loop = asyncio.get_running_loop()
+    mid_walk = asyncio.Event()
+    release = threading.Event()
 
     def _hook(
         _cls: type[DjangoType],
         qs: models.QuerySet[models.Model],
         _info: object,
     ) -> models.QuerySet[models.Model]:
-        if slow["on"]:
-            threading.Event().wait(0.5)
+        loop.call_soon_threadsafe(mid_walk.set)
+        release.wait(timeout=10)
         return qs.filter(is_private=False)
 
     @sync_to_async
@@ -2646,17 +2685,23 @@ async def test_aapply_cancelled_mid_walk_restores_task_traversal_state() -> None
         return entry_type
 
     entry_type = await _setup()
-    assert _cascade_state.get() is None
-    with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(
-            aapply_cascade_permissions(entry_type, Entry.objects.all(), _INFO),
-            timeout=0.05,
-        )
-    assert _cascade_state.get() is None
-    slow["on"] = False
-    result = await aapply_cascade_permissions(entry_type, Entry.objects.all(), _INFO)
-    assert "IN (SELECT" in str(result.query)
-    assert _cascade_state.get() is None
+
+    async def _request() -> None:
+        assert _cascade_state.get() is None
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await aapply_cascade_permissions(entry_type, Entry.objects.all(), _INFO)
+            assert _cascade_state.get() is None
+        finally:
+            release.set()
+        result = await aapply_cascade_permissions(entry_type, Entry.objects.all(), _INFO)
+        assert "IN (SELECT" in str(result.query)
+        assert _cascade_state.get() is None
+
+    request = asyncio.create_task(_request())
+    await asyncio.wait_for(mid_walk.wait(), timeout=10)
+    request.cancel()
+    await request
 
 
 # =============================================================================
