@@ -147,8 +147,8 @@ method; this brief is a reminder, not a substitute.
 
 ## Hunt items
 
-- [ ] django_strawberry_framework/_boundary_ordering.py
-    - Status: blocked
+- [x] django_strawberry_framework/_boundary_ordering.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework___boundary_ordering.stripped.py
     - docs/shadow/current/django_strawberry_framework___boundary_ordering.overview.md
     - Prompt:
@@ -310,8 +310,8 @@ method; this brief is a reminder, not a substitute.
     - Iteration: 2026-12-18 stale (pre-gate sweep): concurrent commit(s) after this item's verification changed its target: edb40e4 docs(conf) 2026-12-14, f922c1f revert 2026-12-15; Worker-2 re-verification queued before the gate.
     - Verification: Passed (stale re-verification, 2026-12-18, group 1, record `.work/evidence/build-v0-0-15-3-hunt/stale/g1/h11/record-stale-1.md`). HEAD blob cbf68616 equals the ITEM_BASELINE blob (edb40e48 fully reverted by f922c1fb); probe `hunt-20261218T121401-5fb3d3` 56/56, snapshotting control 18/23 failed; test_conf.py 39/39 (pytest control crashed at start: that claim inconclusive, probe control carries R1/R2).
 
-- [ ] django_strawberry_framework/connection.py
-    - Status: blocked
+- [x] django_strawberry_framework/connection.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__connection.stripped.py
     - docs/shadow/current/django_strawberry_framework__connection.overview.md
     - Prompt:
@@ -343,8 +343,8 @@ method; this brief is a reminder, not a substitute.
     - Cleanup: Removed `docs/bug_hunt/temp-tests/h13/`; workspace `hunt/h13` released; verify copies queued for `work.py rm`; unrelated work preserved.
     - Committed: `b54919eb` (`work.py commit`)
 
-- [ ] django_strawberry_framework/error_policy.py
-    - Status: blocked
+- [x] django_strawberry_framework/error_policy.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__error_policy.stripped.py
     - docs/shadow/current/django_strawberry_framework__error_policy.overview.md
     - Prompt:
@@ -420,8 +420,8 @@ method; this brief is a reminder, not a substitute.
     - Worker-2 pass 3: revision-needed (C3: spec-044 Slice checklist, Implementation-plan file map, Decision 11 closing paragraph, DoD, live-first bullet, 'tests belong to the target example' bullet, and tests/extensions/__init__.py still call the streaming rows request-impossible). Two failed re-passes -> blocked. Result: Low defect, fix verified (production + live test + 19 attacks) but UNLANDED in copy `fix-h18-resume-owner` save-3 (c1bfe358); owed: the seven C3 restatements (record docs/bug_hunt/temp-tests/h18/verify-3/record-verify-3.md). Maintainer: do the package-tier stream rows (test_views, test_schema, test_debug, test_operation_state, test_resource_policy) move to the live tier now that a graphql-sse probe mount reaches Schema.stream? Conflict: fix-h16-debug-close edits the same `rebind_on_resume` line. Leads: operation_state module docstring 'LIVE outer scope' overstates; spec-042 Edge cases 'Django views stream only for multipart-subscription' (graphql-sse too); test_query/README 'why no live request can express it' vs fixture-gap stream rows; spec-048 Test plan lacks the tests/test_views.py HTTP-streamed error-policy row. Cleanup: workspace released; verify copies queued for removal.
     - Resolved after closeout (2026-12-18, maintainer-directed, outside the Worker-2 flow): landed in `81016d48`: nested operation budgets stay separate from stream resumes; checked by the 23 lint-gate checks and direct probes on private SQLite databases; no pytest, Postgres, sharded or CI run; review record `.work/evidence/build-v0-0-15-pending/review-4b8de6a8d.json`.
 
-- [ ] django_strawberry_framework/extensions/resource_policy.py
-    - Status: blocked
+- [x] django_strawberry_framework/extensions/resource_policy.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__extensions__resource_policy.stripped.py
     - docs/shadow/current/django_strawberry_framework__extensions__resource_policy.overview.md
     - Prompt:
@@ -447,8 +447,8 @@ method; this brief is a reminder, not a substitute.
     - Iteration: 2026-12-18 stale (pre-gate sweep): concurrent commit(s) after this item's verification changed its target: e27b62c docs(filters) 2026-12-14, f922c1f revert 2026-12-15, 9562d4f refactor(finalizer) 2026-12-16; Worker-2 re-verification queued before the gate.
     - Verification: Passed (stale re-verification, 2026-12-18, group 2, record `.work/evidence/build-v0-0-15-3-hunt/stale/g2/h20/record-stale-1.md`). AST identical to 6f7d0e7a (e27b62c reverted; 07c1f6e0, 9562d4f2 docstring-only); the permanent live test 29/29 through the moved binder (`hunt-20261218T122242-37847d`), fix-reverted control fails the same 5 rows.
 
-- [ ] django_strawberry_framework/filters/factories.py
-    - Status: blocked
+- [x] django_strawberry_framework/filters/factories.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__filters__factories.stripped.py
     - docs/shadow/current/django_strawberry_framework__filters__factories.overview.md
     - Prompt:
@@ -457,8 +457,8 @@ method; this brief is a reminder, not a substitute.
     - Worker-1 pass 1: Blocked (sensitive; records `docs/bug_hunt/temp-tests/h21/record-1..2.md`, audit ok): the factory itself has no defect; through its namespace reset, a recover-in-place `finalize_django_types()` rerun after a Phase 3 raise leaves the sets of types finalized before the raise unbound from their owner (row-scoping and published-input-shape consequences named in the scratch record). Proposed Medium; feasibility (documented rerun flow vs serving process) and the fix are for Worker-2 and the maintainer. Worker-2 dispatched at `hunt/h21/verify-1`.
     - Worker-2 pass 1: verified as blocked (record `docs/bug_hunt/temp-tests/h21/verify-1/record-verify-1.md`, audit ok). factories.py itself: no defect. The defect lives in `types/finalizer.py::_bind_sidecar_sets` (finalized-owner skip after the before-bind set-namespace reset) and hits the filter AND order families on a recover-in-place rerun; four scoping/wire-shape effects in the scratch record. Feasibility: documented flow (finalizer docstring, spec-010), but a serving process cannot reach the state (fresh process on reload/respawn); Worker-2 grades Low (Worker-1 proposed Medium). Blocked: the maintainer decides disclosure routing (SECURITY.md vs ordinary fix) and the grade; fix sketch = re-bind each set's owner in subpass 1 before the finalized skip (one change, both families), census owed in the finalizer/namespace docstrings, spec-010 recovery bullets, spec-027/028 Decision 9; extend the existing rerun test. Unverified: other phase-2.5 binders. Cleanup: workspace released.
 
-- [ ] django_strawberry_framework/filters/form_binding.py
-    - Status: blocked
+- [x] django_strawberry_framework/filters/form_binding.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__filters__form_binding.stripped.py
     - docs/shadow/current/django_strawberry_framework__filters__form_binding.overview.md
     - Prompt:
@@ -481,8 +481,8 @@ method; this brief is a reminder, not a substitute.
     - Result: Fixed Medium. Landed and committed 051ea139 (`work.py commit`, gates pass).
     - Cleanup: workspace `hunt/h23` released; verify copy queued for removal; evidence kept for closeout.
 
-- [ ] django_strawberry_framework/filters/sets.py
-    - Status: blocked
+- [x] django_strawberry_framework/filters/sets.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__filters__sets.stripped.py
     - docs/shadow/current/django_strawberry_framework__filters__sets.overview.md
     - Prompt:
@@ -504,8 +504,8 @@ method; this brief is a reminder, not a substitute.
     - Leads (maintainer, product semantics, not defects): an exact NullBooleanField over a non-null column with a default, and a consumer `CharField(disabled=True, initial=...)`, are published required although Django's form accepts the omitted key (spec-038 Decision 7 "required-ness from field.required"; its "model validation rejects None" reason overstates for a defaulted column); `form_field_reads_one_value(ModelMultipleChoiceField)` docstring vs code (unreachable); the unsupported-field message names no form or field.
     - Cleanup: Removed `docs/bug_hunt/temp-tests/h25/`; workspace `hunt/h25` released; unrelated work preserved.
 
-- [ ] django_strawberry_framework/forms/inputs.py
-    - Status: blocked
+- [x] django_strawberry_framework/forms/inputs.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__forms__inputs.stripped.py
     - docs/shadow/current/django_strawberry_framework__forms__inputs.overview.md
     - Prompt:
@@ -535,8 +535,8 @@ method; this brief is a reminder, not a substitute.
     - Worker-2 pass 3: revision-needed (record `docs/bug_hunt/temp-tests/h27/verify-3/record-verify-3.md`, audit ok). Both pass-2 challenges resolved; behaviour verified (crash fixed for QueryDict/prefixed/plain files; hook mapping not mutated; data path unaffected; failability ok; applies onto f77fdfb8; Low-Medium). Two failed re-passes -> blocked. Result: Low-Medium defect, fix verified but UNLANDED in copy `fix-h27-file-clear` save-3; owed (two one-line prose fixes): the spec-038 Test plan row "beside a temporary upload" must cite `test_form_update_clearing_an_upload_beside_a_temporary_upload_over_http` too; the `test_uploads_api.py` module-docstring bullet says `attachment: null` but the temporary-upload test clears `optionalAttachment`. Cleanup: workspace released; copies kept for the maintainer.
     - Resolved after closeout (2026-12-18, maintainer-directed, outside the Worker-2 flow): landed in `4b8de6a8`: widget-only file clearing beside temporary uploads; checked by the 23 lint-gate checks and direct probes on private SQLite databases; no pytest, Postgres, sharded or CI run; review record `.work/evidence/build-v0-0-15-pending/review-4b8de6a8d.json`.
 
-- [ ] django_strawberry_framework/forms/sets.py
-    - Status: blocked
+- [x] django_strawberry_framework/forms/sets.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__forms__sets.stripped.py
     - docs/shadow/current/django_strawberry_framework__forms__sets.overview.md
     - Prompt:
@@ -668,8 +668,8 @@ method; this brief is a reminder, not a substitute.
     - Notes for the maintainer (outside the documented contract, not defects): N1 an off-root DjangoMutationField is refused before any write, but `utils/write_transaction.py` `_UNMANAGED_SCHEMA_MESSAGE` blames a plain strawberry.Schema and prescribes DjangoSchema; N2 the factory declared on a payload's DjangoType is not refused and writes inside the enclosing field's window under that field's alias (rollback-safe, permissions run; divergent-router outcome needs the sharded cell, unverified). A construction-time refusal for marked fields off the mutation root would be new behaviour no spec Decision names (a card, or reword + documented limit). Nit: `_validate_mutation_target` docstring "Only DjangoMutationMetaclass registers" is loose (`auth/mutations.py::register_mutation` re-records the metaclass-made rider).
     - Cleanup: Removed `docs/bug_hunt/temp-tests/h36/`; workspace `hunt/h36` released; unrelated work preserved.
 
-- [ ] django_strawberry_framework/mutations/inputs.py
-    - Status: blocked
+- [x] django_strawberry_framework/mutations/inputs.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__mutations__inputs.stripped.py
     - docs/shadow/current/django_strawberry_framework__mutations__inputs.overview.md
     - Prompt:
@@ -694,8 +694,8 @@ method; this brief is a reminder, not a substitute.
     - Notes (not defects): `gettext_lazy` operation refusal renders `got 'create'`; an inherited unknown Meta key is ignored by own-keys-only `reject_unknown_meta_keys` (documented). spec-039 checklist sentence routed to the package integration item.
     - Cleanup: Removed `docs/bug_hunt/temp-tests/h38/`; workspace `hunt/h38` released; unrelated work preserved.
 
-- [ ] django_strawberry_framework/mutations/permissions.py
-    - Status: blocked
+- [x] django_strawberry_framework/mutations/permissions.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__mutations__permissions.stripped.py
     - docs/shadow/current/django_strawberry_framework__mutations__permissions.overview.md
     - Prompt:
@@ -706,8 +706,8 @@ method; this brief is a reminder, not a substitute.
     - Blocked: contract conflict on the default write gate's treatment of an unauthenticated actor under a configured auth backend that grants permissions to anonymous users (documented Django capability). GLOSSARY `DjangoModelPermission`, spec-036 Decision 15 + Edge cases and the module/class docstrings say anonymous is denied outright (DRF parity); the spec-036 rationale Risks and GOAL.md Trust boundary let `has_perm` decide. Maintainer decides: deny-outright → an authorization fix for the SECURITY path at `DjangoModelPermission.has_permission`; has_perm-decides → qualify the five homes. Reproducer in scratch only.
     - Notes: N2 permissions are point-in-time per user object within one request (Django's `_perm_cache`); N3 module docstring "has_permission runs on every /graphql/ write" is loose. N1 routed to the write_mixins.py item.
 
-- [ ] django_strawberry_framework/mutations/resolvers.py
-    - Status: blocked
+- [x] django_strawberry_framework/mutations/resolvers.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__mutations__resolvers.stripped.py
     - docs/shadow/current/django_strawberry_framework__mutations__resolvers.overview.md
     - Prompt:
@@ -737,8 +737,8 @@ method; this brief is a reminder, not a substitute.
     - Iteration: 2026-12-18 stale (pre-gate sweep): concurrent commit(s) after this item's verification changed its target: 68014cd refactor(write) 2026-12-14, f922c1f revert 2026-12-15, 9562d4f refactor(finalizer) 2026-12-16; Worker-2 re-verification queued before the gate.
     - Verification: Passed (stale re-verification, 2026-12-18, group 2, record `.work/evidence/build-v0-0-15-3-hunt/stale/g2/h41/record-stale-1.md`). AST identical to 34042038 (68014cd fully reverted by f922c1fb; 9562d4f2 one docstring line); Maybe rows + retry 5/5 (`hunt-20261218T122324-376f99`), guard-disabled control: 4 rows did not raise.
 
-- [ ] django_strawberry_framework/optimizer/_context.py
-    - Status: blocked
+- [x] django_strawberry_framework/optimizer/_context.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__optimizer___context.stripped.py
     - docs/shadow/current/django_strawberry_framework__optimizer___context.overview.md
     - Prompt:
@@ -748,8 +748,8 @@ method; this brief is a reminder, not a substitute.
     - Worker-1 pass 1: Blocked (SENSITIVE, Medium suggested; records `docs/bug_hunt/temp-tests/h42/record-1..2.md`, audit ok, git-ignored scratch only). Defect named abstractly: under a nested-operation project shape, the optimizer's per-operation scoping lets an inner operation inherit an enclosing operation's relation trust, so a client-chosen outer document can make a relation read skip the target type's visibility re-check (confidentiality, row visibility); the same root cause also applies the outer operation's strictness to the inner one (correctness). Fix options are in Worker-1's diagnosis (scratchpad), not in any tracked file.
     - Blocked: HUNT "Sensitive findings" — the maintainer decides the SECURITY.md path and disclosure, whether the nested-operation shape is in contract for row visibility or a documented limit, and the fix shape. No Worker-2 pass and no fix in this hunt.
 
-- [ ] django_strawberry_framework/optimizer/extension.py
-    - Status: blocked
+- [x] django_strawberry_framework/optimizer/extension.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__optimizer__extension.stripped.py
     - docs/shadow/current/django_strawberry_framework__optimizer__extension.overview.md
     - Prompt:
@@ -785,8 +785,8 @@ method; this brief is a reminder, not a substitute.
     - Verification: Passed (pass 4, re-verification after the DRY cycle committed optimizer/plans.py). Expected-before-diagnosis: a two-concrete-parent child projects the second parent's key, 2 statements per case; per-hunk failability as above. Evidence: 16 of 17 item files byte-identical to save-3; DRY's plans.py differs from the verified one only in cursor/keyset docstrings; `_prefetch_carrier_attnames` passes `queryset.model`; record `docs/bug_hunt/temp-tests/h44/verify-4/record-verify-4.md`.
     - Cleanup: Removed `docs/bug_hunt/temp-tests/h44/`; workspace `hunt/h44` released; copies `fix-h44-parent-key`, `fix-h44-pkey-r2`, verify copies removed after landing; unrelated work preserved.
 
-- [ ] django_strawberry_framework/optimizer/hints.py
-    - Status: blocked
+- [x] django_strawberry_framework/optimizer/hints.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__optimizer__hints.stripped.py
     - docs/shadow/current/django_strawberry_framework__optimizer__hints.overview.md
     - Prompt:
@@ -823,8 +823,8 @@ method; this brief is a reminder, not a substitute.
     - Verification: Passed. Expected-before-diagnosis: relation-typed keys bind `unnest(%s::bigint[])` with one parameter at any page size; cast and prepared ids unchanged (performance only, Low); D2 clauses false since 4b852f614. Evidence: pre-fix a6bf7a (VALUES per parent; Shelf.books control unnest); census of all 136 forward FK/one-to-one columns (908ddb, 0c5bf9) — only KioskFault.kiosk, SelfServeDesk.lendingdesk_ptr, Annotation.profile change, each with equal db_type and prepared values; UUID MTI, BigIntegerField subclass, custom internal type, ForeignObject (never reaches) and JSON shapes checked; claim census clean. Postgres execution unverified (no pg cell).
     - Cleanup: Removed `docs/bug_hunt/temp-tests/h47/`; workspace `hunt/h47` released; copies removed after landing; unrelated work preserved.
 
-- [ ] django_strawberry_framework/optimizer/nested_fetch.py
-    - Status: blocked
+- [x] django_strawberry_framework/optimizer/nested_fetch.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__optimizer__nested_fetch.stripped.py
     - docs/shadow/current/django_strawberry_framework__optimizer__nested_fetch.overview.md
     - Prompt:
@@ -859,8 +859,8 @@ method; this brief is a reminder, not a substitute.
     - Leads (not filed): the `NestedConnectionStrategy` Protocol docstring doesn't say a consumer strategy's refusal is cached across requests (custom-instance seam, docstrings only); `test_products_visibility_api.py::_cold_planned_child_schema` docstring attributes uncacheability to the hook's `.exists()` rather than its presence.
     - Cleanup: Removed `docs/bug_hunt/temp-tests/h49/`; workspace `hunt/h49` released; copies removed after landing; unrelated work preserved.
 
-- [ ] django_strawberry_framework/optimizer/plans.py
-    - Status: blocked
+- [x] django_strawberry_framework/optimizer/plans.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__optimizer__plans.stripped.py
     - docs/shadow/current/django_strawberry_framework__optimizer__plans.overview.md
     - Prompt:
@@ -970,8 +970,8 @@ method; this brief is a reminder, not a substitute.
     - Notes (not filed): `sets_mixins.py::ActiveInputPermissionMixin._iter_active_related_branches` docstring describes the order family's list but returns [] for a `__`-named order branch (only filter code calls it); a direct dict keyed by the declaration name orders nothing (outside documented input).
     - Cleanup: Removed `docs/bug_hunt/temp-tests/h57/`; workspace `hunt/h57` released; copies removed after landing; unrelated work preserved.
 
-- [ ] django_strawberry_framework/orders/sets.py
-    - Status: blocked
+- [x] django_strawberry_framework/orders/sets.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__orders__sets.stripped.py
     - docs/shadow/current/django_strawberry_framework__orders__sets.overview.md
     - Prompt:
@@ -982,8 +982,8 @@ method; this brief is a reminder, not a substitute.
     - Blocked: HUNT "Sensitive findings" — the maintainer decides the SECURITY.md path, disclosure and the remedy (a Decision 12 redesign vs a refusal). No Worker-2 pass and no fix in this hunt.
     - Notes (not defects): a tuple or generator passed to apply from application Python orders nothing; Meta.exclude naming a ForeignObject carrier column leaves the link leaf ordering by it (exclude is by exact name); an MTI child's `pk` term is scoped by the parent type's hook while `id` is not (hides more); pg-only, untested: a to-many term's GROUP BY with a select_for_update hook.
 
-- [ ] django_strawberry_framework/permissions.py
-    - Status: blocked
+- [x] django_strawberry_framework/permissions.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__permissions.stripped.py
     - docs/shadow/current/django_strawberry_framework__permissions.overview.md
     - Prompt:
@@ -994,8 +994,8 @@ method; this brief is a reminder, not a substitute.
     - Blocked: HUNT "Sensitive findings" — the maintainer decides the SECURITY.md path, disclosure and the remedy. No Worker-2 pass and no fix in this hunt.
     - Notes (not defects): an unrouted root whose target's default manager pins an alias fails closed but the message blames the target's get_queryset (wording); an FK to a concrete model whose only type is over a proxy is skipped as unregistered (documented rule).
 
-- [ ] django_strawberry_framework/registry.py
-    - Status: blocked
+- [x] django_strawberry_framework/registry.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__registry.stripped.py
     - docs/shadow/current/django_strawberry_framework__registry.overview.md
     - Prompt:
@@ -1005,8 +1005,8 @@ method; this brief is a reminder, not a substitute.
     - Blocked (Low, not client-reachable; record-2, audit ok): on the finalizer/registry seam, a `primary=True` type declared between a failed finalize pass and its in-place retry (the repair the "no Node types registered" refusal asks for) is not the relation target — phase 1 already rewrote the relation to the formerly lone type, so the relation publishes the old type while `registry.get` answers the new primary (spec-018 Decision 6 / GLOSSARY `Meta.primary` within the finalize retry lifecycle). No row says which in-place repairs are supported; every fix (re-resolve on retry, or refuse a new primary once a pass rewrote annotations) is new behaviour. Maintainer decides, together with h21.
     - Notes (not defects): `definition_for_graphql_name` misses `Meta.interfaces` Node types before phase 2.5 (callers run after finalize); `clear` docstring calls itself the only guard-bypassing mutator but `mark_finalized` also skips it; a refused second primary's cached choice enums keep its name prefix (test lifecycles only).
 
-- [ ] django_strawberry_framework/relay.py
-    - Status: blocked
+- [x] django_strawberry_framework/relay.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__relay.stripped.py
     - docs/shadow/current/django_strawberry_framework__relay.overview.md
     - Prompt:
@@ -1016,8 +1016,8 @@ method; this brief is a reminder, not a substitute.
     - Blocked (Low; possibly SECURITY.md-path, maintainer's call; record-2 git-ignored scratch only): the typed node field's wrong-type message can name a type the executing schema does not publish (a type another schema over the same registry publishes), where the bare field refuses the same id quoting only the client's slot; the four homes that say the mismatch names types "as the executing schema published them" (relay.py module docstring, spec-032 slice checklist and Error shapes, GLOSSARY `DjangoNodeField`) cannot hold for that shape, while spec-032 Edge cases orders the typed check first. Options: qualify the prose, name an unpublished received type by the client's slot, or run the publication refusal first. Maintainer decides.
     - Notes (not filed): a non-unique NodeID column — node(id:) takes the last visible row, the write decode the first default-manager row (outside the identity contract); upstream base64 decoding is lenient about newlines / non-alphabet characters.
 
-- [ ] django_strawberry_framework/resource_policy.py
-    - Status: blocked
+- [x] django_strawberry_framework/resource_policy.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__resource_policy.stripped.py
     - docs/shadow/current/django_strawberry_framework__resource_policy.overview.md
     - Prompt:
@@ -1057,8 +1057,8 @@ method; this brief is a reminder, not a substitute.
     - Note (prose, maintainer's call): "pk snapshot captured … before any consumer code ran" (`hook_context.py::SerializerHookContext`, GLOSSARY, `utils/write_transaction.py::WriteAliasContext`, the snapshot comment in `mutations/resolvers.py`) is literally false — get_queryset, from_db, post_init and an instance-hint router run first; the relied-on guarantee holds; narrow to "before the permission hook".
     - Cleanup: Removed `docs/bug_hunt/temp-tests/h64/`; workspace `hunt/h64` released; unrelated work preserved.
 
-- [ ] django_strawberry_framework/rest_framework/inputs.py
-    - Status: blocked
+- [x] django_strawberry_framework/rest_framework/inputs.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__rest_framework__inputs.stripped.py
     - docs/shadow/current/django_strawberry_framework__rest_framework__inputs.overview.md
     - Prompt:
@@ -1070,8 +1070,8 @@ method; this brief is a reminder, not a substitute.
     - Worker-1 pass 1: Blocked (SENSITIVE, two findings, Medium suggested; records `docs/bug_hunt/temp-tests/h65/record-1..2.md`, audit ok on every run id incl. positive control `hunt-20261215T145330-52f2ba`; reproducers git-ignored scratch only). h63 lead settled: `_writes_primary_key` holds for inherited parent keys (auto parent key read-only; client-assigned parent key create-only). D1 (same class as h37, serializer flavor): on a documented multi-table-inheritance shape the SerializerMutation create input admits a field through which a holder of only the child add permission rewrites an existing visible related row without change permission on it; the update input accepts the field and drops it silently. D2: a SerializerMutation create over a multi-table child keyed by its parent client-assigned key can UPDATE and adopt an existing parent row and report it created (deterministic when the serializer declares its key field; else racing another writer), against README model-backed paragraph and GLOSSARY `DjangoMutation` force_insert contract.
     - Blocked: HUNT "Sensitive findings" — the maintainer decides the SECURITY.md path, disclosure and the remedy (D1: refuse the field at build or drop it from the inputs, mirroring the h37 decision; D2: documented serializer-flavor limit vs a refusal/guard). No Worker-2 pass and no fix in this hunt.
 
-- [ ] django_strawberry_framework/rest_framework/resolvers.py
-    - Status: blocked
+- [x] django_strawberry_framework/rest_framework/resolvers.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__rest_framework__resolvers.stripped.py
     - docs/shadow/current/django_strawberry_framework__rest_framework__resolvers.overview.md
     - Prompt:
@@ -1080,8 +1080,8 @@ method; this brief is a reminder, not a substitute.
     - Worker-1 pass 1: Blocked (contract question, not sensitive: fails closed; Low if ruled a defect; record `docs/bug_hunt/temp-tests/h66/record-1.md`, audit ok, control `hunt-20261215T151032-402eb8`). F1: a serializer relation declared `PrimaryKeyRelatedField(queryset=<filtering proxy of the FK target>.objects.all())` builds, then every write is refused by `_scope_specs_over_serializer` (`author_queryset.model is not spec.related_model`) with a ConfigurationError whose remedy (align with get_serializer_for_schema()) cannot be followed; the form flavour accepts the same proxy (`issubclass`) and refuses a static non-subclass at build. N1 (note, not filed; record-2): DictField member keys containing dots / empty / `__all__` give an ambiguous FieldError `path`; stated rows hold.
     - Blocked: maintainer rules between (a) form parity (`issubclass` at write; scope growth) and (b) identity kept plus a build-time refusal of the static shape with a documented serializer-flavour limit; also whether the sibling "has no queryset at runtime" refusal shares the timing issue (unprobed). No Worker-2 pass, no fix.
 
-- [ ] django_strawberry_framework/rest_framework/serializer_converter.py
-    - Status: blocked
+- [x] django_strawberry_framework/rest_framework/serializer_converter.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__rest_framework__serializer_converter.stripped.py
     - docs/shadow/current/django_strawberry_framework__rest_framework__serializer_converter.overview.md
     - Prompt:
@@ -1152,8 +1152,8 @@ method; this brief is a reminder, not a substitute.
     - Verification: Passed. Expected-before-diagnosis: BigInt takes JSON/literal ints and canonical strings only; float, bool, "-0", "12\n", a 4301-digit string refused, a raw 4301-digit JSON int a 400; literal -0 reads 0; output int.__repr__; no config or StrawberryConfig() fails at construction; fresh map per strawberry_config(). Evidence: `hunt/h71/verify-1` run `hunt-20261215T181724-d28b01` 29/29, control `hunt-20261215T181751-d1c2ff` 10/29 fail as intended; independent output paths (optimizer list root, Relay connection, GeneratedField, nullable, mutation result), 10 filter rows, mutation input field errors, async view; Strawberry 0.328.0-0.345.3 sources read. Pg/sharded inapplicable; Python 3.10 floor unverified. Notes N1-N5 not defects (N3 GLOSSARY "do not leak" wording at most a robustness row).
     - Cleanup: Removed `docs/bug_hunt/temp-tests/h71/`; workspace `hunt/h71` released; unrelated work preserved.
 
-- [ ] django_strawberry_framework/schema.py
-    - Status: blocked
+- [x] django_strawberry_framework/schema.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__schema.stripped.py
     - docs/shadow/current/django_strawberry_framework__schema.overview.md
     - Prompt:
@@ -1220,8 +1220,8 @@ method; this brief is a reminder, not a substitute.
     - Verification: Passed. Expected-before-diagnosis: mint without schema = mint with schema = live id; schema decode returns the type; schema-less decode raises the documented ambiguity, so the "or none" claims are false and a documented limit is the only remedy (no code can choose without a schema). Evidence: pre-fix `hunt-20261215T211610-f5445c` and post-fix identical rows; 23/23; mutations A (first-match instead of raise) and B (schema ignored) each fail the new test; code digests identical; removed clause also false for a non-Node same-name type (V3); record `docs/bug_hunt/temp-tests/h76/verify-1/record-verify-1.md`.
     - Cleanup: Removed `docs/bug_hunt/temp-tests/h76/`; workspace `hunt/h76` released; fix and verify copies removed (any refused by the 10-minute guard queued); unrelated work preserved.
 
-- [ ] django_strawberry_framework/types/base.py
-    - Status: blocked
+- [x] django_strawberry_framework/types/base.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__types__base.stripped.py
     - docs/shadow/current/django_strawberry_framework__types__base.overview.md
     - Prompt:
@@ -1267,8 +1267,8 @@ method; this brief is a reminder, not a substitute.
     - Verification: Passed (pass 3, save-3). Expected-before-diagnosis: a callable (Meta or setting) or custom type-name slot keeps the join for an id-only relation and answers the joined / unoptimized id; framework strategies and plain targets still elide. Evidence: pre-fix `hunt-20261215T233008-391337` 12 of 46 cells answer `cat_:<pk>`; post-fix 46/46 incl. select, alias, nested-connection prefetch, DjangoConnectionField, plan-cache repeats; save-3 prose-only by code digest; gates clean; record `docs/bug_hunt/temp-tests/h79/verify-3/record-verify-3.md`. Per-row lazy load / async error is the separate scenario.
     - Cleanup: Removed `docs/bug_hunt/temp-tests/h79/`; workspace `hunt/h79` released; fix and verify copies removed (any refused by the 10-minute guard queued); unrelated work preserved.
 
-- [ ] django_strawberry_framework/types/finalizer.py
-    - Status: blocked
+- [x] django_strawberry_framework/types/finalizer.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__types__finalizer.stripped.py
     - docs/shadow/current/django_strawberry_framework__types__finalizer.overview.md
     - Prompt:
@@ -1311,8 +1311,8 @@ method; this brief is a reminder, not a substitute.
     - Result: Fixed Low. Files changed: django_strawberry_framework/relay.py, django_strawberry_framework/types/relay.py, django_strawberry_framework/types/finalizer.py, examples/fakeshop/test_query/test_node_refetch_api.py, examples/fakeshop/test_query/README.md, tests/test_relay_node_field.py, docs/SPECS/spec-032-full_relay-0_0_9.md, LIFECYCLE.html; validation: work.py gate PASS, work.py commit check-only gates pass. Committed 03992ec5 (landed from save-3, bytes hash-checked). Notes routed to Package integration: N-a, N-b, N3, N5.
     - Cleanup: workspaces `hunt/h82` released; fix copy fix-h82-cast-walkback removed after commit; verify copy verify-h82-castwalk3 queued (10-minute guard); item scratch docs/bug_hunt/temp-tests/h82/ kept as evidence until closeout; unrelated work preserved.
 
-- [ ] django_strawberry_framework/types/resolvers.py
-    - Status: blocked
+- [x] django_strawberry_framework/types/resolvers.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__types__resolvers.stripped.py
     - docs/shadow/current/django_strawberry_framework__types__resolvers.overview.md
     - Prompt:
@@ -1526,8 +1526,8 @@ method; this brief is a reminder, not a substitute.
     - Result: Fixed Low (prose only). Files changed: utils/lazy.py, types/base.py, optimizer/hints.py, tests/utils/test_lazy.py, tests/optimizer/test_hints.py; validation: code digests equal HEAD, gate PASS (23). landed and committed ab72f79d.
     - Cleanup: workspaces `hunt/h98` released; fix copy removed after commit; verify copy queued (10-minute guard); item scratch docs/bug_hunt/temp-tests/h98/ kept as evidence until closeout; unrelated work preserved.
 
-- [ ] django_strawberry_framework/utils/permissions.py
-    - Status: blocked
+- [x] django_strawberry_framework/utils/permissions.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__utils__permissions.stripped.py
     - docs/shadow/current/django_strawberry_framework__utils__permissions.overview.md
     - Prompt:
@@ -1654,8 +1654,8 @@ method; this brief is a reminder, not a substitute.
     - Result: Fixed Low (prose only + upstream-premise pin). Files changed: django_strawberry_framework/types/base.py, docs/SPECS/spec-020-list_field-0_0_7.md, tests/utils/test_typing.py; validation: gate PASS, stamp = save-1 tree. landed and committed 46f63631.
     - Cleanup: workspaces `hunt/h106` released; verify copy then fix copy removed with `rm --drop-saves --evidence` (empty fix stem trashed); item scratch `.work/evidence/build-v0-0-15-3-hunt/h106/` kept until closeout; unrelated work preserved.
 
-- [ ] django_strawberry_framework/utils/widgets.py
-    - Status: blocked
+- [x] django_strawberry_framework/utils/widgets.py
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - docs/shadow/current/django_strawberry_framework__utils__widgets.stripped.py
     - docs/shadow/current/django_strawberry_framework__utils__widgets.overview.md
     - Prompt:
@@ -1780,8 +1780,8 @@ method; this brief is a reminder, not a substitute.
     - Scenario record: Worker-1 report + diagnosis `.work/evidence/build-v0-0-15-3-hunt/h112/w1-diagnosis.md` (entry points, contract citations, actors, input domain, lifecycle, oracle, dependency edges, cells: SQLite sync + async run; Postgres LATERAL/auto, sharded, floor unverified).
     - Cleanup: workspaces `hunt/h112` released; verify copies `fix-h112-pairwin-verify`, `fix-h112-pairwin-r2` then fix copy removed with `rm --drop-saves --evidence`; item scratch `.work/evidence/build-v0-0-15-3-hunt/h112/` kept until closeout; unrelated work preserved.
 
-- [ ] Scenario: Authorization and visibility across actors
-    - Status: blocked
+- [x] Scenario: Authorization and visibility across actors
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - Prompt:
         - utils/querysets.py seal, mutations/permissions.py, resource_policy.py, optimizer/_context.py: forbidden rows absent across actor switches, prefetch and reverse relations, cache reuse across executions, awaitable truthiness, point-in-time authorization. Hunt the contract across every entry point; implement every confirmed root-cause fix.
     - Item: h113; HEAD b6e2f914 at dispatch; marked HIGH-RISK (client-reachable isolation class): two independent Worker-1 hunters, lens A (contract + state transitions) at `hunt/h113/hunt` then lens B (implementation + failure paths) at `hunt/h113/hunt-b`, one at a time, hunt-only, exchanging results after both report; implementation assigned afterwards; fix copy name `fix-h113-<slug>`; scratch `.work/evidence/build-v0-0-15-3-hunt/h113/lens-{a,b}/`.
@@ -1801,8 +1801,8 @@ method; this brief is a reminder, not a substitute.
     - Verification: Passed. Expected-before-diagnosis: interruption points I1-I15 x six transports x five flavors and session cases S1-S6 per C1-C5 (`.work/evidence/build-v0-0-15-3-hunt/h114/verify-1/expectation.md`). Evidence: Worker-1 battery replayed (claim `hunt-20261218T082141-057924` 73/73, control `-082243-8bc9ce` 53 failed); 19 independent probes (`-082640-e06239`, control `-082653-62a055` 10 failed): callbacks registered by a permission class and by the locate hook discarded on deny / not-found / completion failure, login + windowed mutation in one document on both Channels HTTP consumers, overlapping WebSocket windows, on-loop execute_sync refused before any window. N1 (on_commit raising after COMMIT) and N2 (COMMIT-time deferred constraint -> masked top-level error) judged maintainer questions, no cited row broken; N3-N5 routed prose.
     - Cleanup: workspaces `hunt/h114` released (slots 5 and 6 venvs rebuilt in place during the run); item scratch `.work/evidence/build-v0-0-15-3-hunt/h114/` kept until closeout; unrelated work preserved.
 
-- [ ] Scenario: Response encoding of non-finite values
-    - Status: blocked
+- [x] Scenario: Response encoding of non-finite values
+    - Status: settled 2026-12-27 (blocked at closeout; the ruling or fix is in Outcomes)
     - Prompt:
         - Appended from h03: with Strawberry's `JSON` scalar, an over-limit integer document literal echoes as `NaN` (graphql-core `value_from_ast_untyped` maps the overflow to nan) and a huge float variable as `Infinity`, non-JSON tokens written by upstream's `encode_json` (`allow_nan` on). Find the contract row (README / GLOSSARY / scalars, views encode path, `scalars.py`, `views.py` encode, consumers, testing client) that governs what the package writes to the wire; if one exists and is broken under a feasible shape, fix at the owner; if none exists, report `Blocked` for the maintainer.
     - Item: h115; HEAD b6e2f914 at dispatch; Worker-1 (opus-high) dispatched at `hunt/h115/hunt`; fix copy name `fix-h115-<slug>`; scratch `.work/evidence/build-v0-0-15-3-hunt/h115/`.
@@ -2089,7 +2089,7 @@ Selected campaign complete (hunt 0.0.15 run 3, baseline `ddd17214`, closed at HE
 
 - Items: 120 hunted (113 file items incl. the h118 re-inventory pair, 6 scenarios incl. the appended h116 / h117, 4 integration sub-items h119-h122, 2 integration leads h123 / h124): 54 verified (fixed or documented limit), 23 no-bugs, 43 blocked, 0 inconclusive, 0 stale.
 - Held: none. h100 `utils/policies.py` and the h122 P35 `_charge_leaf` docstring in `extensions/resource_policy.py` landed after closeout once their paths were clean.
-- After closeout (2026-12-18, another session from the pending bundle; review record `.work/evidence/build-v0-0-15-pending/review-4b8de6a8d.json`): landed h16, h27, h29, h33, h34, h56, h93, h117 (`4b8de6a8`), h17 (`77faf82f`) and h18 (`81016d48`); h67 and h77 in part; the saved fixes for h72 and h107 (and FIX-run items i799, i874, i969) reviewed and not integrated. Those landings were checked by the 23 lint-gate checks and direct probes on private SQLite databases; no pytest, Postgres, sharded or CI run. Ten items leave the blocked list below; 33 remained, and the 2026-12-27 regrade settled all but h77. The remaining patches and evidence are in `.work/evidence/build-v0-0-15-pending/pending/`.
+- After closeout (2026-12-18, another session from the pending bundle; review record `.work/evidence/build-v0-0-15-pending/review-4b8de6a8d.json`): landed h16, h27, h29, h33, h34, h56, h93, h117 (`4b8de6a8`), h17 (`77faf82f`) and h18 (`81016d48`); h67 and h77 in part; the saved fixes for h72 and h107 (and FIX-run items i799, i874, i969) reviewed and not integrated. Those landings were checked by the 23 lint-gate checks and direct probes on private SQLite databases; no pytest, Postgres, sharded or CI run. Ten items leave the blocked list below; 33 remained, all settled by 2026-12-27. The remaining patches and evidence are in `.work/evidence/build-v0-0-15-pending/pending/`.
 - Stale re-verifications: h35, h07, h11, h08 (no-bugs) and h75, h20, h41, h68 (fixes) re-verified after concurrent commits changed their targets (records `.work/evidence/build-v0-0-15-3-hunt/stale/`); h120 L5 re-pinned after concurrent b64cf5b8.
 - Scenarios: hunted 1-3 (h112 pagination fixed Medium + Low; h113 authorization blocked, sensitive; h114 transaction lifecycle no-bugs) and appended h115 (blocked), h116 (fixed Low, documented limit), h117 (blocked); integration leads h123 / h124 appended and fixed.
 - Final gate: `workspace.py gate hunt --suites lint` PASS, bound to gate-copy commit `b3bada90`, run `hunt-20261218T171244-b2cde4`, result `.work/evidence/build-v0-0-15-3-hunt/gate/gate-hunt-20261218T171439-2afd5f.json` (ruff, typos, vulture, basedpyright + floor config, suppression gates, public-type completeness, source layout, truthful reads, annotation subscripts, line count 90,153 of 93,000, citations 8191, KANBAN / GLOSSARY / TREE renders). The full suite, the 100% coverage gate, the Django/Strawberry floor cell, `FAKESHOP_SHARDED=1` and Postgres run only in GitHub Actions: no Actions run carried this campaign yet (the maintainer pushes and dispatches), so those cells are `unverified` until `django.yml` (full matrix) and `postgres.yml` run on a head including `2cb00a82`.
@@ -2169,7 +2169,7 @@ Selected campaign complete (hunt 0.0.15 run 3, baseline `ddd17214`, closed at HE
 
 - h03 `django_strawberry_framework/_json_decode.py`, h04 `django_strawberry_framework/_logger.py`, h05 `django_strawberry_framework/_request_body.py`, h07 `django_strawberry_framework/apps.py`, h08 `django_strawberry_framework/auth/mutations.py`, h11 `django_strawberry_framework/conf.py`, h15 `django_strawberry_framework/exceptions.py`, h35 `django_strawberry_framework/middleware/request_body.py`, h36 `django_strawberry_framework/mutations/fields.py`, h38 `django_strawberry_framework/mutations/operations.py`, h46 `django_strawberry_framework/optimizer/join_taxonomy.py`, h52 `django_strawberry_framework/optimizer/selections.py`, h53 `django_strawberry_framework/optimizer/single_parent_fetch.py`, h63 `django_strawberry_framework/rest_framework/accessors.py`, h64 `django_strawberry_framework/rest_framework/hook_context.py`, h71 `django_strawberry_framework/scalars.py`, h74 `django_strawberry_framework/testing/_wrap.py`, h81 `django_strawberry_framework/types/relations.py`, h84 `django_strawberry_framework/utils/_array_field.py`, h85 `django_strawberry_framework/utils/_narrowing.py`, h86 `django_strawberry_framework/utils/_queryset_private.py`, h87 `django_strawberry_framework/utils/canonical.py`, h114 `Scenario: Transaction and session lifecycle under interruption`
 
-### Blocked at closeout (regraded against main 2026-12-27; only h77 is open)
+### Blocked at closeout (all settled on main by 2026-12-27)
 
 - h01 `django_strawberry_framework/_boundary_ordering.py`: two failed re-passes (HUNT.md). The behaviour fix (Low: per-mount body cap skipped for a fresh view behind a foreign boundary stamp, owner `views.py::_RequestBodyBoundaryMixin._enforce_request_boundary_once`) is verified three times and held unlanded in copy `fix-h01-mount-cap` save-4 `18e6acd1`; owed: the routed-wrapper exception clause on the four spec-046 sentences above. Decision for the maintainer: land save-4 w Settled 2026-12-27: fixed in 658c39b43.
 - h12 `django_strawberry_framework/connection.py`: an offset connection page with `last` and no `before` hydrates every source row (Strawberry `SliceMetadata` `end = sys.maxsize`, `LIMIT 9223372036854775807`) to serve `last` edges: root `books(last: 1)` over 3000 rows reads 3000; `last: 1, after: c0` reads 2999 at root and per-parent nested, sync and async; nested `last` without the optimizer reads all; no `RESOURCE_POLICY` setting caps it (`max_page_size` checks the Settled 2026-12-27: fixed in e0ee3b5ee.
@@ -2197,17 +2197,47 @@ Selected campaign complete (hunt 0.0.15 run 3, baseline `ddd17214`, closed at HE
 - h66 `django_strawberry_framework/rest_framework/resolvers.py`: maintainer rules between (a) form parity (`issubclass` at write; scope growth) and (b) identity kept plus a build-time refusal of the static shape with a documented serializer-flavour limit; also whether the sibling "has no queryset at runtime" refusal shares the timing issue (unprobed). No Worker-2 pass, no fix. Settled 2026-12-27: option (b), refused at build with the limit documented (76d35519e). The missing-queryset refusal stays at request time.
 - h67 `django_strawberry_framework/rest_framework/serializer_converter.py`: two failed re-passes (HUNT). Verified-in-part fix pinned at `refs/work/fix-h67-reverse-accessor/save-4` (R1/R2 accessor fix + `field_by_attribute`, refusal-naming fixes); owed: the create()/update() clause on the ListField nested-child remedy from one owner + spec-039 sentence, and the maintainer rulings on the query-name PrimaryKeyRelatedField drop and the other "drop it via Meta.fields / Meta.exclude" refusals. Mai After closeout: nested-list diagnostics landed in 4b8de6a8; the reverse-accessor / query-name change stays open (it can silently drop a write). Settled 2026-12-27: fixed in 76d35519e; a relation bound by the reverse query name is refused.
 - h72 `django_strawberry_framework/schema.py`: two failed re-passes (HUNT). Fix pinned at `refs/work/fix-h72-generic-args/save-4` (structural type-argument key incl. lazy, enum, container kind; argument walk; readable refusal). Owed: the generic-class identity rule (Strawberry same-type rule vs identity: re-import/factory false refusal vs same-qualname different-shape fail-open). Maintainer rules, then it can be finished and landed. After closeout: the saved fix was reviewed and not integrated (the generic identity check rejects equivalent specializations across reloads). Settled 2026-12-27: the argument half landed in 61dfe4599; the generic-class identity rule is closed with no change, since Strawberry's own same-type rule decides it.
-- h77 `django_strawberry_framework/types/base.py`: D1 sensitive (maintainer path); D2 after two failed re-passes. D2 fix pinned at `refs/work/fix-h77-mti-relay-id/save-3` (every-hop `holds_row_primary_key`, Relay pk suppression on MTI children, non-key `id` refusal; code verified with no false refusal or fail-open); owed: spec-029 Decision 8 stage 2 sentence, the refused-`id` enumeration, and the composite-pk ordering/remedy (name `relay.NodeID` or leave composite pk After closeout: D2 landed in 4b8de6a8 (inherited Relay primary keys; composite keys keep the finalization check); D1 (sensitive) stays open. Open 2026-12-27: D2 landed in part (4b8de6a8); D1 is spec-sweep item 28.
+- h77 `django_strawberry_framework/types/base.py`: D1 sensitive (maintainer path); D2 after two failed re-passes. D2 fix pinned at `refs/work/fix-h77-mti-relay-id/save-3` (every-hop `holds_row_primary_key`, Relay pk suppression on MTI children, non-key `id` refusal; code verified with no false refusal or fail-open); owed: spec-029 Decision 8 stage 2 sentence, the refused-`id` enumeration, and the composite-pk ordering/remedy (name `relay.NodeID` or leave composite pk After closeout: D2 landed in 4b8de6a8 (inherited Relay primary keys; composite keys keep the finalization check); D1 (sensitive) stays open. Settled 2026-12-27: D1 fixed with package and live tests in 9a207212d.
 - h80 `django_strawberry_framework/types/finalizer.py`: same retry-contract family as h21 and h60; Worker-2 names the remedy as the maintainer call (refuse a retry when an unfinalized class already carries the dataclass conversion, pointing at registry.clear(), or document the Phase-3 retry limit), with a census of the retry contract across finalizer.py, types/definition.py, types/relay.py, auth/mutations.py, utils/inputs.py, testing/relay.py, specs 010/031/032/040/060 + Settled 2026-12-27: fixed in 9d881399f: the retry refuses a type whose class the failed decoration had already converted.
 - h83 `django_strawberry_framework/types/resolvers.py`: the maintainer decides disclosure (SECURITY.md path) and the contract: which visibility a relation declared against a non-primary type follows (honour the declared type, refuse the shape at finalize, or document a limit), and which spec rows yield. Settled 2026-12-27: fixed in cbe182a9f.
 - h99 `django_strawberry_framework/utils/permissions.py`: maintainer decisions owed. D1: which key leaf(s) of the target set are the flat spelling's twin (for the affected target shapes and for the order family, where Django orders a relation by the target's Meta.ordering), and disclosure via SECURITY.md. D2: documented limit (each auth model's read answer must be one alias; README, GLOSSARY, spec-039, docstring) or new behaviour (e.g. grant every configured alias inside th Settled 2026-12-27: D1 fixed in 993f39766, be4a05cbd and 30bacc44b; D2 is a documented limit (1a6f85513).
 - h107 `django_strawberry_framework/utils/widgets.py`: after two failed re-passes (HUNT Worker-0). The defect (SelectDateWidget clear dropped over a defaulted `null=True` column, `utils/widgets.py::widget_entries`) is confirmed by three verifiers; save-3 of `fix-h107-sdw-null` fixes it for every undeclared-sibling shape. Decisions owed: (1) the key-collision family (a form field declared under a SelectDateWidget's `<key>_year/_month/_day`, by `Meta.fields` or `__init__`, After closeout: the saved fix was reviewed and not integrated (the partial widget fix still loses clears with overlapping date-part keys; create semantics and hook-bound collisions need a decision). Settled 2026-12-27: fixed in 167e36d72.
 - h113 `Scenario: Authorization and visibility across actors`: SENSITIVE (SECURITY.md maintainer path), reproducers held in git-ignored scratch only. Decisions owed: (1) are request-dependent default-manager filters inside the isolation contract (High) or correctness only (Medium); (2) the remedy: re-seed nested children per request / mark manager-seeded plans uncacheable, or a documented limit requiring a declared hook; (3) disclosure; (4) whether a generated M2M "complete set" Settled 2026-12-27: D1 fixed with a live regression test in 023df9e89. The to-many question is documented behaviour, no change.
 - h115 `Scenario: Response encoding of non-finite values`: no contract row governs non-finite numbers in responses (HUNT "A contract nobody can cite"). Decisions owed: (1) must package transports write RFC 8259 JSON, and where (encode override on both views + consumer, a package `JSON` scalar mapping, or a decode refusal) and what the client gets instead; (2) should the request decode refuse `NaN`/`Infinity`/`-Infinity` (accepted today while an over-long integer is refused); Settled 2026-12-27: closed with no change; no contract row governs non-finite numbers.
+### Side notes (each routed line, lead and note checked against main 2026-12-27)
+
+Checked by reading the named code and text, and by plain-script probes on SQLite where a line describes behaviour; no pytest run.
+
+Open, both waiting on the maintainer:
+
+- h96 N1 / h121 M6 N1: two models of one class name in two apps cannot both have a `DjangoMutation` over the full field set: both derive `<Model>Input`, and `finalize_django_types()` refuses the pair. Narrowing one mutation's `Meta.fields` separates them; `Meta.input_class` does not. The message prints one path twice and advises renaming a mutation, which changes nothing.
+- h115 / h121 M11b: a nullable payload field that raises leaves `result` holding the written row's values and an empty `errors` list, beside a top-level error, while the write is rolled back. The rollback is documented; that the payload can still show the row is not.
+
+Fixed since the note was written:
+
+- h77 verify-2, h120 L3 (reverse rows read through a second concrete parent): right rows, one query per parent row, as the GLOSSARY states.
+- h103 Worker-2 (a filter path through a JSON column): refused at finalization.
+- h70, h121 M2 (non-object `variables` over WebSocket): both protocols answer one masked error frame with a correlation id.
+- h102 N1, h121 M8 (a hook returning `distinct(*fields)`): refused by the visibility check as a `DISTINCT ON` hook.
+- h55, h75 N3, h78, h82 N3 / N5, h91 iterator policy and N3, h95 N4, h96 iterator policy, h98, h103 N1: fixed by later items of this run or the refactors after it.
+- h114 N1 / N2 (errors raised at commit): documented in the README, GLOSSARY and spec-036.
+- Every wording and stale-citation line (h03, h04, h07, h10, h15, h30, h38, h41, h64, h74, h81, h83 to h90, h92, h94, h95 N3 / N6 / N7, h97, h99, h103 N3, h104, h105, h113 lens A, h114 N3 / N4, h118, h119 and both stale re-verification lines): corrected.
+
+Closed without a change:
+
+- h110, h121 M10a (`Content-Type: Application/JSON`): the async view answers 400 where the sync view accepts it. The check is upstream's, it refuses loudly, and clients send the lower-case form.
+- h118, h120 L8 (an order chain mixing the declared and the continued reading): needs a declaration back down a multi-table parent link; the request is refused with a `ConfigurationError` naming the path.
+- h91 N1 (`directives=None`): the refusal is deliberate and `utils/directives.py` says why.
+- h93 N1 (a generated mutation under a nested on-loop `execute_sync`): the README names the `SyncMisuseError`; nothing is written.
+- h95 N2, h124 N1 (`ClassVar` / `InitVar` on a hand-written input), h97 (`source_digest` on a body no audited function has), h97 N2, h111 N2 / N3, h119 `dir(routers)`: outside the documented contract or without an effect a consumer meets.
+- h96 N2 (`FieldConversionBase.required` has no reader in the package): kept, since a registered converter passes it.
+- h100 N2 (a plain `strawberry.Schema` reads no `RESOURCE_POLICY`): the extension's docstring says so, and the package defaults apply.
+- h115 (`NaN` / `Infinity` in the test client): settled with the h115 item.
+- h123 (a non-null unenforced key naming no row): its verifier ruled the answer acceptable, equal to the JOIN's.
+
 ### Unexamined scope
 
 - Postgres, sharded and floor cells above; non-SQLite vendors.
 - The full 1044-row annotation gate module and the full test suite (CI only).
-- Leads recorded as notes or maintainer questions rather than items (each in its item record): h114 N1 / N2 (commit-time errors), h121 M2 / M10a / M11b, h120 L3 / L8, h123 non-null unenforced key vs unoptimized error, h124 N1 (ClassVar / InitVar pseudo-fields), h119 N5 undocumented exports, the routers `dir()` note.
-- Sensitive: h113 D1 and the h48 D2 family are fixed (see the regrade above); their reproducers stay in git-ignored scratch only.
+- Sensitive: every sensitive item is fixed (see above); their reproducers stay in git-ignored scratch only.
 
