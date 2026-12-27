@@ -6,17 +6,16 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from django.core.exceptions import FieldDoesNotExist
-from graphql import GraphQLError, assert_name
 from strawberry import relay
 from strawberry.relay.exceptions import NodeIDAnnotationError
 from strawberry.types.base import get_object_definition
 from strawberry.types.lazy_type import LazyType
 from strawberry.utils.str_converters import to_camel_case
 
-from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import class_namespace, read_attr
+from django_strawberry_framework.utils.strings import check_graphql_name
 from django_strawberry_framework.utils.typing import peel_strawberry_containers
 
 from .relay import _STRAWBERRY_RESOLVE_ID, MODEL_LABEL_STRATEGIES, TYPE_NAME_STRATEGIES
@@ -43,22 +42,6 @@ if TYPE_CHECKING:
     GlobalIDEncoder: TypeAlias = Callable[[type[DjangoType], type[models.Model], object], object]
     #: A validated ``globalid_strategy``: a ``STRING_GLOBALID_STRATEGIES`` name or an encoder.
     GlobalIDStrategy: TypeAlias = str | GlobalIDEncoder
-
-
-def _check_graphql_name(name: str, subject: str) -> None:
-    """Raise ``ConfigurationError`` unless ``name`` is a GraphQL Name a type can publish.
-
-    graphql-core's ``assert_name`` owns the Name grammar; the ``__`` prefix GraphQL
-    reserves for introspection is enforced by graphql-core only while validating a
-    built schema, so it is checked here, where the name is declared.
-    """
-    message = f"{subject} must be a valid GraphQL name; got {name!r}."
-    try:
-        _ = assert_name(name)
-    except GraphQLError as exc:
-        raise ConfigurationError(message) from exc
-    if name.startswith("__"):
-        raise ConfigurationError(message)
 
 
 def surface_type_name(origin: type, name: str | None) -> str:
@@ -230,7 +213,7 @@ class DjangoTypeDefinition:
         the introspection prefix.
         """
         published = surface_type_name(self.origin, self.name)
-        _check_graphql_name(published, f"GraphQL type name for {introspection.kind(self.origin)}")
+        check_graphql_name(published, f"GraphQL type name for {introspection.kind(self.origin)}")
         return published
 
     def related_target_for(

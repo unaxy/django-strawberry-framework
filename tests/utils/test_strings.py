@@ -13,6 +13,7 @@ from typing_extensions import override
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils.strings import (
+    check_graphql_name,
     flatten_lookup_path,
     pascal_case,
 )
@@ -130,3 +131,26 @@ def test_string_helpers_reject_a_value_that_is_not_really_a_string(
         # basedpyright: a non-string input is the bad value the helper must reject
         helper(value)  # pyright: ignore[reportArgumentType]
     assert str(excinfo.value) == f"String helper input must be a string; got {type_name}."
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["__x", "2Field", "A_\u0663b"],
+)
+def test_check_graphql_name_refuses_unpublishable_names(name: str) -> None:
+    """Names outside GraphQL's grammar (or under its reserved prefix) are refused.
+
+    ``A_`` followed by an Arabic-Indic digit holds a legal Django field-name
+    character outside the GraphQL Name grammar; ``__x`` keeps the
+    introspection prefix graphql-core only enforces while validating a built
+    schema.
+    """
+    with pytest.raises(ConfigurationError) as excinfo:
+        check_graphql_name(name, "Generated test name")
+    assert str(excinfo.value) == f"Generated test name must be a valid GraphQL name; got {name!r}."
+
+
+@pytest.mark.parametrize("name", ["ItemType", "_Private1", "Field_2Enum"])
+def test_check_graphql_name_accepts_publishable_names(name: str) -> None:
+    """Plain, underscored and digit-bearing names pass unchanged."""
+    check_graphql_name(name, "Generated test name")

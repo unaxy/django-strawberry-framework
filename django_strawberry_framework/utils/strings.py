@@ -3,17 +3,21 @@
 ``pascal_case`` builds type-name stems for generated filter operator bags
 and choice enums. ``flatten_lookup_path`` flattens Django paths for generated
 Python field attributes, permission method names, and ordering annotation
-aliases. The schema's name converter owns the published GraphQL field spelling.
+aliases. ``check_graphql_name`` refuses a generated type name outside
+GraphQL's Name grammar at its declaration seam. The schema's name converter
+owns the published GraphQL field spelling.
 """
 
 import re
+
+from graphql import GraphQLError, assert_name
 
 from django_strawberry_framework.exceptions import ConfigurationError
 
 from . import introspection
 from ._narrowing import is_str
 
-__all__ = ("flatten_lookup_path", "pascal_case")
+__all__ = ("check_graphql_name", "flatten_lookup_path", "pascal_case")
 
 
 def _plain_text(value: object) -> str:
@@ -82,3 +86,24 @@ def flatten_lookup_path(name: str) -> str:
     ordering aggregate annotation alias.
     """
     return re.sub(r"_{2,}", "_", _plain_text(name))
+
+
+def check_graphql_name(name: str, subject: str) -> None:
+    """Raise ``ConfigurationError`` unless ``name`` is a GraphQL Name a type can publish.
+
+    graphql-core's ``assert_name`` owns the Name grammar; the ``__`` prefix GraphQL
+    reserves for introspection is enforced by graphql-core only while validating a
+    built schema, so it is checked here, where the name is declared. The generated
+    name seams (``sets_mixins.py::ClassBasedTypeNameMixin.type_name_for``,
+    ``types/converters.py::choice_enum_name``,
+    ``utils/inputs.py::generated_input_type_name``) call this on the assembled
+    name, so a field name outside the grammar is refused naming its declaration
+    instead of escaping schema construction as a raw ``GraphQLError``.
+    """
+    message = f"{subject} must be a valid GraphQL name; got {name!r}."
+    try:
+        _ = assert_name(name)
+    except GraphQLError as exc:
+        raise ConfigurationError(message) from exc
+    if name.startswith("__"):
+        raise ConfigurationError(message)

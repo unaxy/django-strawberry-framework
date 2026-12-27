@@ -69,6 +69,7 @@ from django_strawberry_framework.utils.inputs import (
     claim_generated_type_name,
     duplicate_name_message,
     emit_set_input_field_triples,
+    generated_input_type_name,
     generated_type_name_collision,
     get_or_store_shape_build,
     is_input_attribute_name,
@@ -1414,6 +1415,72 @@ def test_name_set_input_type_name_token_boundaries_do_not_collide() -> None:
     assert left != right
     assert left == "ItemA_ubCInput"
     assert right == "ItemAB_ucInput"
+
+
+def test_generated_input_type_name_refuses_names_outside_graphql_grammar() -> None:
+    """An assembled write-input name GraphQL cannot publish is refused naming its base.
+
+    The base is a declaration ``__name__`` (model, form or serializer class)
+    the shape tokens cannot repair: they are ASCII-safe by construction, so
+    only the base can put the assembled name outside the grammar. Without the
+    refusal it escapes schema construction as a raw ``GraphQLError``.
+    """
+    with pytest.raises(ConfigurationError) as raised:
+        _ = generated_input_type_name(
+            "Caf\u00e9Probe",
+            is_partial=False,
+            is_full_shape=True,
+            token="",
+        )
+    assert str(raised.value) == (
+        "Generated input type name for Caf\u00e9Probe must be a valid GraphQL name; "
+        "got 'Caf\u00e9ProbeInput'."
+    )
+    with pytest.raises(ConfigurationError) as raised:
+        _ = generated_input_type_name(
+            "Caf\u00e9Probe",
+            is_partial=True,
+            is_full_shape=False,
+            token="Name",
+        )
+    assert str(raised.value) == (
+        "Generated input type name for Caf\u00e9Probe must be a valid GraphQL name; "
+        "got 'Caf\u00e9ProbeNamePartialInput'."
+    )
+    with pytest.raises(ConfigurationError) as raised:
+        _ = generated_input_type_name("__Probe", is_partial=False, is_full_shape=True, token="")
+    assert str(raised.value) == (
+        "Generated input type name for __Probe must be a valid GraphQL name; got '__ProbeInput'."
+    )
+    with pytest.raises(ConfigurationError) as raised:
+        _ = name_set_input_type_name(
+            "Caf\u00e9Probe",
+            is_partial=False,
+            effective_field_names=("name",),
+            full_field_names=("name",),
+        )
+    assert str(raised.value) == (
+        "Generated input type name for Caf\u00e9Probe must be a valid GraphQL name; "
+        "got 'Caf\u00e9ProbeInput'."
+    )
+    # ASCII shapes are byte-identical to the unvalidated assembly.
+    assert (
+        generated_input_type_name("PlainProbe", is_partial=False, is_full_shape=True, token="")
+        == "PlainProbeInput"
+    )
+    assert (
+        generated_input_type_name("PlainProbe", is_partial=True, is_full_shape=True, token="")
+        == "PlainProbePartialInput"
+    )
+    assert (
+        generated_input_type_name(
+            "PlainProbe",
+            is_partial=False,
+            is_full_shape=False,
+            token="Name",
+        )
+        == "PlainProbeNameInput"
+    )
 
 
 @dataclass(frozen=True)

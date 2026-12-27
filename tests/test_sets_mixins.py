@@ -240,6 +240,50 @@ def test_class_based_type_name_mixin() -> None:
         _SampleSet.type_name_for("__")
 
 
+def test_type_name_for_refuses_names_outside_graphql_grammar() -> None:
+    """An assembled name GraphQL cannot publish is refused naming its declaration.
+
+    A non-ASCII Django field name is legal Django (its system checks pass) but
+    the name generated from it is outside GraphQL's Name grammar; without the
+    refusal it escapes schema construction as a raw ``GraphQLError``.
+    """
+
+    class _SampleSet(ClassBasedTypeNameMixin):
+        _root_type_suffix = "RootType"
+        _field_type_suffix = "FieldType"
+
+    with pytest.raises(ConfigurationError) as raised:
+        _SampleSet.type_name_for("a_\u0663b")
+    assert str(raised.value) == (
+        "Generated type name for _SampleSet from field path 'a_\u0663b' must be a valid "
+        "GraphQL name; got '_SampleSetA_\u0663bFieldType'."
+    )
+
+    unicode_set = type(
+        "Caf\u00e9Set",
+        (ClassBasedTypeNameMixin,),
+        {"__module__": __name__, "_root_type_suffix": "RootType"},
+    )
+    with pytest.raises(ConfigurationError) as raised:
+        unicode_set.type_name_for()
+    assert str(raised.value) == (
+        "GraphQL type name for Caf\u00e9Set must be a valid GraphQL name; "
+        "got 'Caf\u00e9SetRootType'."
+    )
+
+    dunder_set = type(
+        "__SampleSet",
+        (ClassBasedTypeNameMixin,),
+        {"__module__": __name__, "_root_type_suffix": "RootType"},
+    )
+    with pytest.raises(ConfigurationError) as raised:
+        dunder_set.type_name_for()
+    assert str(raised.value) == (
+        "GraphQL type name for __SampleSet must be a valid GraphQL name; "
+        "got '__SampleSetRootType'."
+    )
+
+
 class _ModuleScopedTargetClass:
     pass
 

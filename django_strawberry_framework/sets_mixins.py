@@ -49,7 +49,7 @@ from .utils.permissions import (
     request_from_info,
 )
 from .utils.relations import is_model_class
-from .utils.strings import pascal_case
+from .utils.strings import check_graphql_name, pascal_case
 
 #: Django's ``import_string``: django-stubs types its result ``Any``; a lazy reference names
 #: an arbitrary object, which the family gate then checks.
@@ -99,7 +99,9 @@ class ClassBasedTypeNameMixin:
         An empty or all-underscore path supplies no stem and raises
         ``ConfigurationError``. The stem preserves edge underscores and a separator
         before a digit-leading segment. See ``utils/strings.py::pascal_case`` for
-        the complete conversion.
+        the complete conversion. An assembled name outside GraphQL's Name grammar
+        (a non-ASCII field path or set class name, say) raises
+        ``ConfigurationError`` naming the set and the field path.
 
         The class name and stem concatenate. For example, ``BookFilter`` with
         ``set_code`` and ``BookFilterSet`` with ``code`` both produce
@@ -111,7 +113,9 @@ class ClassBasedTypeNameMixin:
         """
         cls_name = cls.__name__
         if field_path is None:
-            return f"{cls_name}{cls._root_type_suffix}"
+            name = f"{cls_name}{cls._root_type_suffix}"
+            check_graphql_name(name, f"GraphQL type name for {cls_name}")
+            return name
         pascal = pascal_case(field_path)
         if not pascal:
             raise ConfigurationError(
@@ -119,7 +123,12 @@ class ClassBasedTypeNameMixin:
                 "which contains no word characters; rename the filter / field so "
                 "its name has at least one alphanumeric token.",
             )
-        return f"{cls_name}{pascal}{cls._field_type_suffix}"
+        name = f"{cls_name}{pascal}{cls._field_type_suffix}"
+        check_graphql_name(
+            name,
+            f"Generated type name for {cls_name} from field path {field_path!r}",
+        )
+        return name
 
 
 class LazyRelatedClassMixin:

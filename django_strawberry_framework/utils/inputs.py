@@ -69,7 +69,7 @@ from .imports import import_attr_if_importable
 from .input_values import UNSET
 from .lazy import unwrap_lazy_object
 from .permissions import set_bound_definition
-from .strings import flatten_lookup_path
+from .strings import check_graphql_name, flatten_lookup_path
 from .typing import (
     graphql_input_fields,
     graphql_type_of,
@@ -1078,12 +1078,15 @@ def generated_input_type_name(
     suffix rule + the full-vs-derived branching cannot drift between flavors.
     Name-set flavors compute token + full-shape via ``name_set_input_type_name``;
     the serializer still supplies its own descriptor digest and full-shape
-    decision.
+    decision. The base is a declaration ``__name__`` the tokens cannot repair:
+    an assembled name outside GraphQL's Name grammar (a non-ASCII or
+    ``__``-prefixed base, say) raises ``ConfigurationError`` naming the base
+    instead of escaping schema construction as a raw ``GraphQLError``.
     """
     suffix = "PartialInput" if is_partial else "Input"
-    if is_full_shape:
-        return f"{base_name}{suffix}"
-    return f"{base_name}{token}{suffix}"
+    name = f"{base_name}{suffix}" if is_full_shape else f"{base_name}{token}{suffix}"
+    check_graphql_name(name, f"Generated input type name for {base_name}")
+    return name
 
 
 def name_set_input_type_name(

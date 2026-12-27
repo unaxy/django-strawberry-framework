@@ -93,10 +93,11 @@ from django_strawberry_framework.utils.relations import (
     is_single_column_foreign_key,
     relation_kind,
 )
+from django_strawberry_framework.utils.strings import check_graphql_name
 from django_strawberry_framework.utils.typing import is_async_callable, object_result
 
 from .converters import _field_output_type_for, convert_field_output
-from .definition import DjangoTypeDefinition, _check_graphql_name, surface_type_name
+from .definition import DjangoTypeDefinition, surface_type_name
 from .relations import PendingRelationAnnotation
 from .relay import install_is_type_of
 
@@ -1327,7 +1328,7 @@ def _validate_meta(cls: type[DjangoType], meta: object) -> _ValidatedMeta:
             raise ConfigurationError(
                 f"{model_name}.Meta.name must be a non-empty string; got an empty name.",
             )
-        _check_graphql_name(name, f"{model_name}.Meta.name")
+        check_graphql_name(name, f"{model_name}.Meta.name")
     else:
         name = None
 

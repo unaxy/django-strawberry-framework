@@ -110,7 +110,7 @@ from django_strawberry_framework.utils._narrowing import (
 from django_strawberry_framework.utils.imports import import_attr_if_importable
 from django_strawberry_framework.utils.lazy import unwrap_lazy_object
 from django_strawberry_framework.utils.relations import generated_column
-from django_strawberry_framework.utils.strings import pascal_case
+from django_strawberry_framework.utils.strings import check_graphql_name, pascal_case
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -1094,9 +1094,15 @@ def choice_enum_name(type_name: str, field_name: str) -> str:
     name, a filter leaf's (``filters/inputs.py::_enum_prefix``), or the owning write
     input's name.
     The field name is converted to Pascal case. Each caller owns enum reuse
-    under that name.
+    under that name. An assembled name outside GraphQL's Name grammar raises
+    ``ConfigurationError`` naming the field and the type prefix.
     """
-    return f"{type_name}{pascal_case(field_name)}Enum"
+    name = f"{type_name}{pascal_case(field_name)}Enum"
+    check_graphql_name(
+        name,
+        f"Generated enum name for field {field_name!r} of {type_name}",
+    )
+    return name
 
 
 def convert_choices_to_enum(field: "ConcreteField", type_name: str) -> type[Enum]:
