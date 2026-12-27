@@ -74,8 +74,8 @@ router behavior is schema-agnostic, so deterministic scalar fields (plus one
 one-shot subscription, the only operation type the legacy ``graphql-ws``
 protocol can execute) are sufficient (spec-041 Test plan). Every out-of-band
 session / user mutation the revalidation rows need therefore rides
-``database_sync_to_async``, as the authenticated-session round trip's session
-mint already did.
+``database_sync_to_async``, and so does the session the authenticated round trip
+mints.
 
 The outbound-checkpoint rows additionally need an operation whose *timeline* the
 test body owns - one that has been admitted, has produced a payload, and is
@@ -109,6 +109,7 @@ import ast
 import asyncio
 import contextlib
 import datetime
+import functools
 import importlib
 import inspect
 import json
@@ -147,7 +148,7 @@ from asgiref.typing import (
     WebSocketScope,
 )
 from channels.auth import AuthMiddleware
-from channels.consumer import AsyncConsumer
+from channels.consumer import AsyncConsumer, SyncConsumer
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncWebsocketConsumer
 from channels.routing import ProtocolTypeRouter, URLRouter
@@ -495,7 +496,7 @@ class EmittedRow:
 
 @strawberry.type
 class Subscription:
-    """The subscription root the router rows drive: streams whose events carry failing fields."""
+    """The subscription root the router rows drive: one stream per timeline a row needs."""
 
     @strawberry.subscription
     async def leaky(self, count: int = 2) -> AsyncIterator[EmittedRow]:
@@ -515,10 +516,10 @@ class Subscription:
 
         The legacy ``graphql-ws`` protocol reaches Strawberry through
         ``Schema.subscribe``, whose ``allowed_operation_types`` is
-        ``(SUBSCRIPTION,)`` - a query sent as ``start`` raises
-        ``InvalidOperationTypeError`` inside the operation task and emits no
-        frame at all. So the legacy protocol's success baseline has to be a real
-        subscription; this is the smallest ORM-free one.
+        ``(SUBSCRIPTION,)`` - a query sent as ``start`` never runs and is
+        answered with an ``error`` frame ("queries are not allowed"). So the
+        legacy protocol's success baseline has to be a real subscription; this
+        is the smallest ORM-free one.
         """
         yield "tock"
 
@@ -663,10 +664,9 @@ def _router_class() -> type[routers_module.DjangoGraphQLProtocolRouter]:
 
 
 # ---------------------------------------------------------------------------
-# Construction seam: ``django_application`` is REQUIRED (spec-046 Decision 3),
-# so exactly ONE place in this module supplies it. Every test whose subject is
-# something else keeps its assertions byte-identical instead of growing the same
-# keyword eight times.
+# Construction seam: ``django_application`` is REQUIRED (spec-046 Decision 3), so
+# ``_router`` supplies one, and a test whose subject is something else does not
+# spell it.
 # ---------------------------------------------------------------------------
 
 
@@ -949,9 +949,8 @@ async def _ws_graphql_data(
 ) -> object:
     """Run one graphql-transport-ws operation on its own socket; return ``data``.
 
-    The single-operation shape (open, one operation, close) three tests still
-    want, expressed over ``_open_ws`` + ``_ws_operation`` so there is exactly one
-    handshake site in this module.
+    The single-operation shape (open, one operation, close), expressed over
+    ``_open_ws`` + ``_ws_operation`` so they stay the one place that shape is built.
     """
     async with _open_ws(application, cookie=cookie) as communicator:
         message = await _ws_operation(communicator, query)
@@ -1043,12 +1042,10 @@ def _make_user_and_session(
 ) -> tuple[AbstractBaseUser, str, str]:
     """Create a user plus a real logged-in session row; return (user, cookie, key).
 
-    Lifted verbatim out of the authenticated-session round trip's local
-    ``make_user_and_session_cookie`` when the revalidation rows needed a fifth
-    copy of it: same three session keys,
-    same ``session.save()``, same cookie spelling. The session key is returned
-    too, because the revocation rows revoke the row out of band. ``expiry`` is the
-    session's own ``set_expiry()`` in seconds; ``None`` leaves ``SESSION_COOKIE_AGE``.
+    The session holds the three keys Django's ``login`` writes and is saved through
+    the configured engine. The session key is returned too, because the revocation
+    rows revoke the row out of band. ``expiry`` is the session's own ``set_expiry()``
+    in seconds; ``None`` leaves ``SESSION_COOKIE_AGE``.
     """
     users = get_user_model().objects
     assert isinstance(users, UserManager)
@@ -1146,7 +1143,7 @@ def _advance_the_session_clock(monkeypatch: pytest.MonkeyPatch, seconds: int) ->
 def _poison_the_session_store(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the revalidation's fresh-store resolver raise on every call.
 
-    One poisoning target for three rows: it proves the fail-closed degrade when
+    One poisoning target, two uses: it proves the fail-closed degrade when
     the revalidation DOES run (no fallback to the cached actor), and it proves the two early
     returns skipped the session read entirely when they do NOT - a swallowed
     exception would surface as a denied operation, so "the operation succeeded"
@@ -1591,8 +1588,7 @@ async def _logout_through_a_real_second_request(session_key: str, username: str)
     Django's own ``logout``, reached over ``AsyncClient`` against this module's
     probe URLConf, asserting on the way that the request resolved the SAME session
     key and the SAME actor as the open socket - which is what makes it a separate
-    request rather than a second fixture. Lifted out of the real-second-request
-    logout row when the running-subscription rows needed the same revocation.
+    request rather than a second fixture.
     """
     cookie_name = _str_setting("SESSION_COOKIE_NAME")
     with override_settings(ROOT_URLCONF=__name__):
@@ -1632,10 +1628,10 @@ def test_router_is_a_protocol_type_router_mapping_exactly_http_and_websocket() -
 def test_http_branch_is_the_supplied_django_application_by_identity() -> None:
     """Spec-046 Decision 2: ``"http"`` IS the supplied object, with no wrapper.
 
-    Object identity, not structural equality: after the protocol split there is
-    nothing left to introspect on the HTTP branch, which is the point. The
-    negative assertions name the three wrappers a composed HTTP branch would
-    interpose (``AuthMiddlewareStack``'s outermost layer, a ``URLRouter``
+    Object identity, not structural equality: the router adds nothing to the HTTP
+    branch, so there is nothing of its own to introspect there. The negative
+    assertions name the three wrappers a composed HTTP branch would interpose
+    (``AuthMiddlewareStack``'s outermost layer, a ``URLRouter``
     holding the GraphQL route, and the origin validator WS still carries).
 
     Fakeshop has no ``config/asgi.py`` and does not mount this router, so rungs
@@ -1681,13 +1677,11 @@ def test_construction_rejects_an_unusable_django_application(unusable: object) -
     ) == ["AsyncDjangoGraphQLView", "DjangoGraphQLView"]
 
 
-def test_graphql_http_consumer_left_the_router_module_entirely() -> None:
+def test_the_router_module_never_names_the_http_consumer() -> None:
     """Spec-046 Decision 2: ``GraphQLHTTPConsumer`` is nowhere in ``routers.py``.
 
-    Read the module's own SOURCE, not ``dir(routers_module)``: an unimported name
-    is absent from ``dir()`` whether or not the module still references it, so
-    only the source text proves the import left in the same change as the
-    composition (Decision 2).
+    Read the module's own SOURCE, not ``dir(routers_module)``: the builder imports
+    its consumers inside a function, so ``dir()`` would not show one.
 
     Fakeshop has no ``config/asgi.py`` and does not mount this router, so rungs
     1-3 cannot observe ``ProtocolTypeRouter`` HTTP dispatch. Live HTTP sibling:
@@ -1864,10 +1858,10 @@ def test_malformed_websocket_url_pattern_fails_at_construction(pattern: object) 
         _router(websocket_url_pattern=pattern)
 
 
-def test_the_websocket_pattern_is_keyword_only_with_no_legacy_url_pattern_alias() -> None:
+def test_the_websocket_pattern_is_keyword_only_with_no_url_pattern_alias() -> None:
     """Only the documented keyword names the WebSocket pattern.
 
-    The constructor rejects the old keyword and a positional pattern
+    The constructor rejects ``url_pattern=`` and a positional pattern
     (spec-046 Decision 4).
 
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
@@ -1956,17 +1950,6 @@ def test_concurrent_first_class_access_returns_one_cached_class(
 # ---------------------------------------------------------------------------
 
 
-def _graphql_ws_consumer() -> type[GraphQLWSConsumer[None, None]]:
-    """Resolve upstream's consumer class at CALL time, not at collection time.
-
-    The eviction-simulated-absence tests replace and restore
-    ``sys.modules["strawberry.channels"]``; resolving through ``sys.modules`` per
-    call keeps ``issubclass`` comparisons in these rows against the same class
-    object the cached router closure holds, whatever ran before.
-    """
-    return GraphQLWSConsumer
-
-
 class _MountedConsumerApp(Protocol):
     """The ASGI app ``AsyncConsumer.as_asgi`` returns; channels sets both attributes on it."""
 
@@ -2015,15 +1998,15 @@ def test_the_default_websocket_consumer_is_the_packages_revalidating_subclass() 
     ``GraphQLWSConsumer`` itself (the bare upstream class, which the router
     mounts only when a consumer passes it explicitly) - and
     it is handed the exact schema object plus the default window of ``0.0``,
-    which is the "revalidate every operation" spelling.
+    which revalidates at every checkpoint.
 
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
     """
     callback = _mounted_ws_callback(_router())
 
-    assert issubclass(callback.consumer_class, _graphql_ws_consumer())
-    assert callback.consumer_class is not _graphql_ws_consumer()
+    assert issubclass(callback.consumer_class, GraphQLWSConsumer)
+    assert callback.consumer_class is not GraphQLWSConsumer
     assert callback.consumer_initkwargs == {"schema": SCHEMA, "revalidation_window": 0.0}
     assert callback.consumer_initkwargs["schema"] is SCHEMA
     # Both protocol pre-hooks are in place, each one level below upstream's.
@@ -2033,10 +2016,7 @@ def test_the_default_websocket_consumer_is_the_packages_revalidating_subclass() 
         for attribute in attributes
     }
     assert {
-        attribute: (
-            handler is getattr(_graphql_ws_consumer(), attribute),
-            handler.__mro__[1].__name__,
-        )
+        attribute: (handler is getattr(GraphQLWSConsumer, attribute), handler.__mro__[1].__name__)
         for attribute, handler in installed.items()
     } == {
         "graphql_transport_ws_handler_class": (False, "BaseGraphQLTransportWSHandler"),
@@ -2059,7 +2039,7 @@ def test_the_generated_consumer_installs_a_derived_websocket_adapter_class() -> 
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
     """
-    upstream_consumer = _graphql_ws_consumer()
+    upstream_consumer = GraphQLWSConsumer
     upstream_adapter = upstream_consumer.websocket_adapter_class
     consumer_class = _mounted_ws_callback(_router()).consumer_class
     installed = consumer_class.websocket_adapter_class
@@ -2120,7 +2100,7 @@ def test_an_injected_consumer_class_still_sits_inside_all_three_wrappers() -> No
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
     """
 
-    class Injected(_graphql_ws_consumer()):
+    class Injected(GraphQLWSConsumer):
         pass
 
     django_application = _RecordingDjangoApplication()
@@ -2183,10 +2163,10 @@ def test_a_factory_returning_a_non_application_fails_at_construction(
 ) -> None:
     """The factory's RESULT is validated before mounting.
 
-    Mounted unvalidated, a ``None`` or a scalar would become a URL route callback
-    and the first matching handshake would fail deep inside Channels' routing with
-    no mention of the seam. The rejection happens at construction and names both the factory and the
-    received value, which are the two things a migrant needs.
+    Unvalidated, a ``None`` or a scalar would reach Django's ``re_path``, whose
+    ``TypeError`` ("view must be a callable or a list/tuple") mentions neither the seam
+    nor the factory. The refusal names both the factory and the received value, which are
+    the two things a migrant needs.
 
     The last row is a value whose ``repr`` cannot be rendered at all: CPython
     refuses to convert an integer of more than 4300 digits to a string, so an
@@ -2224,12 +2204,9 @@ def test_a_consumer_subclass_whose_as_asgi_returns_a_non_application_fails_at_co
 ) -> None:
     """A subclass is mounted through its own ``as_asgi``, and that result is validated too.
 
-    The factory branch refuses a non-application result with a ``ConfigurationError`` naming
-    the seam, the factory, and the received value. The subclass branch mounted the returned
-    value unvalidated, so construction died inside ``re_path`` with Django's route error
-    ("view must be a callable or a list/tuple in the case of include()") naming neither. The
-    same mistake now refuses the same way on both halves of the seam: the accepted shapes,
-    the candidate, and what its ``as_asgi(schema=schema)`` returned.
+    A ``None`` or a scalar is refused like a factory's: a ``ConfigurationError`` naming the
+    contract, the subclass's ``as_asgi`` and the value it returned, raised before Django's
+    ``re_path`` could refuse the value with a route error that names neither.
 
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
@@ -2243,7 +2220,7 @@ def test_a_consumer_subclass_whose_as_asgi_returns_a_non_application_fails_at_co
     # shape, not a static override a checker must type against upstream's signature.
     broken_consumer = type(
         "_BrokenConsumer",
-        (_graphql_ws_consumer(),),
+        (GraphQLWSConsumer,),
         {"as_asgi": classmethod(_as_asgi)},
     )
 
@@ -2251,8 +2228,8 @@ def test_a_consumer_subclass_whose_as_asgi_returns_a_non_application_fails_at_co
         _router(websocket_consumer_class=broken_consumer)
 
     message = str(exc_info.value)
-    assert _UNUSABLE_CONSUMER_SUBSTRING in message
-    assert "as_asgi(schema=schema)" in message
+    assert _FACTORY_CONTRACT_SUBSTRING in message
+    assert "_BrokenConsumer'>> returned" in message
     assert f"returned {expected_tail}" in message
 
 
@@ -2260,9 +2237,8 @@ def test_a_consumer_subclass_whose_as_asgi_returns_a_coroutine_is_refused_and_cl
     """An ``async def as_asgi`` override hands back a coroutine, refused and closed like a factory's.
 
     A coroutine is not an ASGI application, and dropping it un-awaited makes CPython emit an
-    unraisable "never awaited" ``RuntimeWarning`` at an unrelated moment. The subclass branch
-    releases a refused coroutine through the same disposal the factory branch uses, so the
-    seam's return-half validation is one rule, not two.
+    unraisable "never awaited" ``RuntimeWarning`` at an unrelated moment. One validation serves
+    a factory and a subclass's ``as_asgi``, so the close holds for both.
 
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
@@ -2281,7 +2257,7 @@ def test_a_consumer_subclass_whose_as_asgi_returns_a_coroutine_is_refused_and_cl
     # ``type()`` again: the coroutine return is a runtime shape, not a static override.
     async_consumer = type(
         "_AsyncConsumer",
-        (_graphql_ws_consumer(),),
+        (GraphQLWSConsumer,),
         {"as_asgi": classmethod(_as_asgi)},
     )
 
@@ -2291,6 +2267,72 @@ def test_a_consumer_subclass_whose_as_asgi_returns_a_coroutine_is_refused_and_cl
     assert "returned coroutine" in str(exc_info.value)
     [refused] = coroutines
     assert refused.cr_frame is None, "the router must close the coroutine it refuses"
+
+
+@pytest.mark.parametrize(
+    ("returned", "expected_tail"),
+    [
+        pytest.param(
+            GraphQLWSConsumer(schema=SCHEMA),
+            "GraphQLWSConsumer <strawberry",
+            id="graphql-consumer-instance",
+        ),
+        pytest.param(
+            SyncConsumer(),
+            "SyncConsumer <channels",
+            id="other-channels-consumer-instance",
+        ),
+        pytest.param(GraphQLWSConsumer, "GraphQLWSConsumer <class", id="consumer-class"),
+    ],
+)
+def test_a_factory_returning_a_consumer_is_refused_at_construction(
+    returned: object,
+    expected_tail: str,
+) -> None:
+    """A factory that returns a Channels consumer, instance or class, is refused at construction.
+
+    One instance would serve every socket from one connection's state; the application
+    ``as_asgi()`` returns builds one per connection.
+
+    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
+    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
+    """
+
+    def factory(*, schema: object) -> object:
+        del schema  # the router passes schema= by keyword; this factory ignores it
+        return returned
+
+    with pytest.raises(ConfigurationError) as exc_info:
+        _router(websocket_consumer_class=factory)
+
+    message = str(exc_info.value)
+    assert _FACTORY_CONTRACT_SUBSTRING in message
+    assert "one instance would serve every connection" in message
+    assert f"returned {expected_tail}" in message
+
+
+def test_a_subscripted_consumer_class_is_refused_at_construction() -> None:
+    """``GraphQLWSConsumer[None, None]`` is no class at run time: calling it builds one instance.
+
+    So the router takes it for a factory, and refuses the consumer instance it returns.
+    """
+    with pytest.raises(ConfigurationError) as exc_info:
+        _router(websocket_consumer_class=GraphQLWSConsumer[None, None])
+
+    message = str(exc_info.value)
+    assert "one instance would serve every connection" in message
+    assert "returned GraphQLWSConsumer <strawberry" in message
+
+
+def test_the_application_a_factory_gets_from_as_asgi_is_mounted() -> None:
+    """What ``as_asgi()`` returns is mounted by identity: it builds one consumer per connection."""
+    application = GraphQLWSConsumer.as_asgi(schema=SCHEMA)
+
+    def factory(*, schema: object) -> object:
+        del schema  # the application is built above, so the row can compare identity
+        return application
+
+    assert _mounted_ws_app(_router(websocket_consumer_class=factory)) is application
 
 
 def test_a_factory_returning_a_lazy_proxy_is_refused_unevaluated() -> None:
@@ -2358,36 +2400,6 @@ def test_an_async_factory_is_rejected_and_the_refused_coroutine_is_closed() -> N
     assert refused.cr_frame is None, "the router must close the coroutine it refuses"
 
 
-def test_a_factory_returning_a_future_is_rejected_and_the_future_is_cancelled() -> None:
-    """A future is not an ASGI application either, and it is cancelled, not dropped.
-
-    The seam composes the package's one awaitable disposal
-    (``utils/querysets.py::_dispose_sync_awaitable``): the row above pins the
-    coroutine close, this row pins the future cancel. The async-factory hint
-    stays coroutine-specific (a future is not what an ``async def`` factory
-    returns), so the message carries the contract but not the addendum.
-
-    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
-    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
-    """
-    loop = asyncio.new_event_loop()
-    future = loop.create_future()
-
-    def future_factory(*, schema: object) -> object:
-        del schema  # the router passes schema= by keyword; this factory ignores it
-        return future
-
-    try:
-        with pytest.raises(ConfigurationError) as exc_info:
-            _router(websocket_consumer_class=future_factory)
-        message = str(exc_info.value)
-        assert _FACTORY_CONTRACT_SUBSTRING in message
-        assert _ASYNC_FACTORY_SUBSTRING not in message
-        assert future.cancelled() is True
-    finally:
-        loop.close()
-
-
 def test_a_factory_that_cannot_accept_the_schema_keyword_fails_at_construction() -> None:
     """The calling convention is a construction error too.
 
@@ -2424,7 +2436,7 @@ def test_an_asgi_application_passed_where_a_factory_goes_fails_at_construction()
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
     """
-    consumer_class = _graphql_ws_consumer()
+    consumer_class = GraphQLWSConsumer
     application = consumer_class.as_asgi(schema=SCHEMA, keep_alive=True)
     assert "schema" in inspect.signature(application).parameters
 
@@ -2442,6 +2454,45 @@ def test_an_asgi_application_passed_where_a_factory_goes_fails_at_construction()
     mounted = _mounted_ws_callback(_router(websocket_consumer_class=factory))
     assert mounted.consumer_class is consumer_class
     assert mounted.consumer_initkwargs == {"schema": SCHEMA, "keep_alive": True}
+
+
+def test_a_decorated_factory_is_judged_by_the_call_it_accepts() -> None:
+    """A decorator that supplies what the wrapped function asks for makes a valid factory.
+
+    ``functools.wraps`` leaves ``__wrapped__`` pointing at the inner function, whose
+    signature the call never meets.
+    """
+
+    def mount(_schema: object, _keep_alive: float) -> object:
+        return _valid_asgi_application
+
+    @functools.wraps(mount)
+    def factory(*, schema: object) -> object:
+        return mount(schema, 30.0)
+
+    assert _mounted_ws_app(_router(websocket_consumer_class=factory)) is _valid_asgi_application
+
+
+def test_a_factory_annotated_with_a_checker_only_name_is_mounted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An annotation naming an ``if TYPE_CHECKING:`` import is no refusal.
+
+    Python 3.14 evaluates annotations when the signature is read, through the hook replaced
+    here, and the name is absent at run time. An older Python never calls it.
+    """
+
+    def factory(*, schema: object) -> object:
+        del schema  # the router passes schema= by keyword; this factory ignores it
+        return _valid_asgi_application
+
+    def annotate(_format: int) -> dict[str, object]:
+        raise NameError("name 'BaseSchema' is not defined")
+
+    monkeypatch.setattr(factory, "__annotate__", annotate, raising=False)
+
+    router = _router(websocket_consumer_class=factory)
+    assert _mounted_ws_app(router) is _valid_asgi_application
 
 
 def test_a_factory_that_raises_from_its_body_is_not_normalized() -> None:
@@ -2494,9 +2545,9 @@ def test_a_factory_whose_signature_cannot_be_read_is_judged_by_the_call() -> Non
 def test_a_factory_signature_descriptor_failure_propagates() -> None:
     """A consumer-defined ``__signature__`` descriptor's own exception propagates.
 
-    ``inspect.signature``'s documented un-introspectable outcomes are
-    ``TypeError`` / ``ValueError``; anything else the descriptor raises is
-    consumer behaviour and reaches the caller unchanged.
+    A signature that cannot be read is a ``TypeError``, a ``ValueError``, or the
+    ``NameError`` of an annotation that names nothing at run time. Anything else
+    the descriptor raises is consumer behaviour and reaches the caller unchanged.
 
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
@@ -2695,7 +2746,7 @@ def test_injecting_a_consumer_class_with_a_window_is_a_construction_error() -> N
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
     """
 
-    class Injected(_graphql_ws_consumer()):
+    class Injected(GraphQLWSConsumer):
         pass
 
     with pytest.raises(ConfigurationError) as exc_info:
@@ -2706,10 +2757,10 @@ def test_injecting_a_consumer_class_with_a_window_is_a_construction_error() -> N
     assert _mounted_ws_callback(router).consumer_class is Injected
 
 
-def test_the_two_new_websocket_keywords_are_keyword_only() -> None:
-    """The three WebSocket options are keyword-only.
+def test_the_websocket_options_are_keyword_only() -> None:
+    """The three WebSocket options are keyword-only, with their documented defaults.
 
-    Inspect the signature for the keyword-only kinds and defaults.
+    ``schema`` and ``django_application`` stay positional-or-keyword, in that order.
 
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
@@ -2780,72 +2831,6 @@ async def test_http_branch_delegates_every_path_to_the_supplied_application() ->
     assert other_response["status"] == 418
 
     assert django_application.paths == ["/graphql", "/admin/login/"]
-
-
-@pytest.mark.django_db(transaction=True)
-async def test_websocket_handshake_with_the_matching_origin_connects() -> None:
-    """A handshake whose ``Origin`` is an allowed host connects on the requested subprotocol.
-
-    pytest-django's environment appends ``"testserver"`` to ``ALLOWED_HOSTS``, so
-    ``http://testserver`` is the matching origin. An allowed ``Host`` is sent too, so
-    the outer Host check (spec-046 Decision 19) is satisfied. The denied directions are
-    ``test_websocket_handshake_origin_directions``.
-
-    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
-    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
-    """
-    router = _router()
-    communicator = WebsocketCommunicator(
-        router,
-        "/graphql",
-        headers=[(b"origin", b"http://testserver"), (b"host", b"testserver")],
-        subprotocols=["graphql-transport-ws"],
-    )
-    handshake = await communicator.connect(timeout=10)
-    await communicator.disconnect()
-
-    assert handshake == (True, "graphql-transport-ws")
-
-
-@pytest.mark.parametrize(
-    "headers",
-    [
-        pytest.param([(b"origin", b"http://evil.example.com")], id="mismatched-origin"),
-        pytest.param([], id="missing-origin"),
-    ],
-)
-@pytest.mark.django_db(transaction=True)
-async def test_websocket_handshake_origin_directions(
-    headers: list[tuple[bytes, bytes]],
-) -> None:
-    """A mismatched or missing ``Origin`` denies the handshake with the denier's close code.
-
-    ``http://evil.example.com`` names no allowed host, and a handshake with NO
-    ``Origin`` header is denied exactly like a mismatched one (``ALLOWED_HOSTS``
-    never contains ``"*"`` in this suite). The matching direction is
-    ``test_websocket_handshake_with_the_matching_origin_connects``.
-
-    The parametrized headers carry the ORIGIN directions only, and an allowed
-    ``Host`` is appended to each: this row's subject is Channels' origin check on
-    its own, so the outer Host check (spec-046 Decision 19) must be satisfied for
-    every direction rather than becoming a second reason for the denial. The
-    Host directions, and the cross matrix that proves neither check does the
-    other's work, are ``test_the_websocket_host_and_origin_checks_are_independent``.
-
-    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
-    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
-    """
-    router = _router()
-    communicator = WebsocketCommunicator(
-        router,
-        "/graphql",
-        headers=[*headers, (b"host", b"testserver")],
-        subprotocols=["graphql-transport-ws"],
-    )
-    handshake = await communicator.connect(timeout=10)
-    await communicator.disconnect()
-
-    assert handshake == (False, _DENIED_HANDSHAKE_CLOSE_CODE)
 
 
 @pytest.mark.parametrize("path", ["/graphql", "/graphql/"], ids=["bare", "trailing-slash"])
@@ -3301,8 +3286,8 @@ async def test_the_websocket_host_and_origin_checks_are_independent(
     alone cannot refuse (spec-046 Decision 19): it loops the scope headers for
     ``b"origin"`` and never looks at ``Host``, so the handshake would connect. Its
     converse (allowed ``Host``, hostile or missing ``Origin``) is here too, so
-    neither check can be shown to be doing the other's work - passing one has never
-    substituted for passing the other. The both-allowed control is
+    neither check can be shown to be doing the other's work - passing one never
+    substitutes for passing the other. The both-allowed control is
     ``test_a_websocket_handshake_with_an_allowed_host_and_origin_connects``.
 
     The denial's shape is asserted as well as its existence: every refusal closes
@@ -3562,12 +3547,11 @@ async def test_a_handshake_carrying_no_host_information_at_all_is_denied() -> No
 
     No ``Host``, no ``X-Forwarded-Host``, no ``scope["server"]`` - which is exactly
     what ``channels.testing.WebsocketCommunicator`` synthesizes by default, and what
-    a non-conformant ASGI server can produce. Every other WebSocket row in this
-    module EXECUTES the ``"unknown"`` / ``"0"`` arm and CONSULTS none of it, because
-    every one of them also supplies an allowed ``Host`` and so takes
-    ``_get_raw_host``'s ``HTTP_HOST`` branch. That is statement coverage without
-    behavioral coverage - the shape a fail-open expression hides in - so this row
-    exists to make the fallback decide a verdict.
+    a non-conformant ASGI server can produce. A row that sends a ``Host`` and no
+    ``server`` EXECUTES the adapter's ``"unknown"`` / ``"0"`` arm and CONSULTS none
+    of it, because ``_get_raw_host`` answers from the header. That is statement
+    coverage without behavioral coverage - the shape a fail-open expression hides
+    in - so this row makes the fallback decide a verdict.
 
     The verdict is a denial, and it is Django's denial rather than the package's:
     ``"unknown"`` reconstructs to ``"unknown:0"`` (port ``0`` is not ``80``), which
@@ -3711,12 +3695,10 @@ async def test_with_no_host_header_the_scope_server_supplies_djangos_fallback() 
     ``_get_raw_host``'s third option reconstructs the host from ``SERVER_NAME`` /
     ``SERVER_PORT``, so the Host request hands the ASGI ``server`` key to Django's
     request adapter, which supplies them - including its ``"unknown"`` / ``"0"``
-    default, which is what every other row in this module exercises by carrying no
-    ``server`` at all. Without this the boundary would raise ``KeyError`` on a
-    handshake that omits ``Host``, and an unexpected exception is deliberately NOT
-    a denial - only a disallowed host becomes one - so the socket would fail with
-    a traceback instead of a
-    verdict.
+    default for a scope with no ``server``. Without this the boundary would raise
+    ``KeyError`` on a handshake that omits ``Host``, and an unexpected exception is
+    deliberately NOT a denial - only a disallowed host becomes one - so the socket
+    would fail with a traceback instead of a verdict.
 
     WebSocket Host handshake is not the HTTP ``ALLOWED_HOSTS`` boundary. Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``
@@ -3833,10 +3815,10 @@ async def test_the_debug_host_and_origin_defaults_diverge_on_a_localhost_subdoma
     anything. It is pinned precisely because the Host check is the PERMISSIVE one
     here: without these rows a change to the Origin side that adopted Django's
     dot-prefixed list would open every ``*.localhost`` origin under ``DEBUG`` with
-    nothing failing. That mutation is invisible to every other row in this module,
-    which all use ``evil.example.com`` or a missing ``Origin``, so the two depths are
-    parametrized deliberately - dot-prefixed matching is depth-independent, and one
-    row per depth means the property does not rest on a single assertion.
+    nothing failing. That mutation is invisible to a row whose refused ``Origin`` is
+    missing or a foreign domain, so the two depths are parametrized deliberately -
+    dot-prefixed matching is depth-independent, and one row per depth means the
+    property does not rest on a single assertion.
 
     All three legs are asserted (Host accepts, Origin refuses, socket denied) so a
     regression on either side is attributable rather than only visible in the net
@@ -4150,7 +4132,7 @@ def test_unrelated_attribute_miss_stays_a_plain_attribute_error() -> None:
     [
         pytest.param(
             "channels.security.websocket",
-            [_HINT_SUBSTRING],
+            [_HINT_SUBSTRING, "though `channels` is installed"],
             id="channels-half",
         ),
         pytest.param(
@@ -4765,8 +4747,8 @@ async def test_revalidation_resolves_its_session_store_outside_the_opt_in_auth_p
     The operation round trip is the other half of the proof. Window ``0.0`` and an
     authenticated actor mean the revalidation MUST run, and a failed resolver
     fails closed, so ``next`` with the real username is only reachable
-    if the store resolved through the new module - which the positive assertion on
-    ``utils.sessions`` pins by name.
+    if the store resolved through ``utils/sessions.py`` - which the positive assertion
+    on that module pins by name.
 
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
@@ -4800,7 +4782,7 @@ async def test_a_real_second_request_logout_denies_the_next_operation_on_the_ope
     """Spec-046 Decision 16: the separate request is a REAL request.
 
     The direct-ORM revocation rows - session flushed, user disabled, password
-    rotated - mutate the store in place: precise unit controls that stay, but none
+    rotated - mutate the store in place: precise unit controls, but none
     of them exercises a second HTTP request's own session lifecycle. This row does:
     while the socket stays open, an ``AsyncClient`` posts to a probe URLConf view that calls Django's own
     ``django.contrib.auth.logout``, so ``SessionMiddleware`` loads the session
@@ -5874,7 +5856,7 @@ async def test_a_revoked_operation_stops_when_its_every_later_result_is_already_
         assert not sibling.finalized
         assert sibling.emitted == []
 
-    # Upstream's own teardown finished the siblings, as it always did.
+    # Upstream's own teardown finished the siblings.
     assert sibling.finalized
     assert probe.reads == 3
 
@@ -6237,7 +6219,7 @@ def _consumer_with_a_controlled_teardown(
     package override - its ``try``/``finally`` and its settlement - against a
     teardown whose cancellation and failure it controls.
     """
-    upstream_consumer = _graphql_ws_consumer()
+    upstream_consumer = GraphQLWSConsumer
     monkeypatch.setattr(upstream_consumer, "disconnect", teardown, raising=False)
     consumer_class = _mounted_ws_callback(_router()).consumer_class
     assert issubclass(consumer_class, upstream_consumer)
@@ -7446,7 +7428,7 @@ async def test_a_non_dispatchable_frame_is_refused_and_the_connection_ends(
     shapes), supplied by the package on the legacy protocol where upstream spends
     no invalid-message close at all - and the teardown completes, which is what
     distinguishes "refused" from the dead-but-open socket the containment
-    replaces. ``{}`` rides the transport-ws KeyError arm; on legacy it reaches
+    prevents. ``{}`` rides the transport-ws KeyError arm; on legacy it reaches
     the package's guard through the same refusal.
 
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
@@ -7475,7 +7457,7 @@ async def test_a_non_dispatchable_frame_is_refused_and_the_connection_ends(
 async def test_an_unhashable_operation_id_is_refused_and_the_connection_ends(
     subprotocol: str,
 ) -> None:
-    """An unhashable operation id cannot crash the connection task.
+    """An unhashable operation id cannot end the message loop and leave the socket open.
 
     The ``TypeError`` it raises is a refusal because ``_CLIENT_FRAME_SHAPE_ESCAPES``
     in ``consumers.py`` holds ``TypeError``.
@@ -7712,9 +7694,9 @@ async def test_a_non_string_query_delivered_over_a_socket_does_not_break_the_loo
     that does not list the policy is masked on no transport. A well-formed
     operation on the SAME socket must still be served, and the socket must never
     close. The healthy operation is a
-    SUBSCRIPTION on both protocols, because the legacy ``Schema.subscribe`` rejects
-    a query outright (and emits no frame for it) - ``_TICK_SUBSCRIPTION`` is the one
-    operation that round-trips on both.
+    SUBSCRIPTION on both protocols, because the legacy ``Schema.subscribe`` refuses
+    any query with an ``error`` frame - ``_TICK_SUBSCRIPTION`` is the one operation
+    that round-trips on both.
 
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
@@ -7755,7 +7737,7 @@ async def test_a_non_string_query_delivered_over_a_socket_does_not_break_the_loo
 
 
 # The cancellation and raising-close arms of the loop containment are not
-# reachable from a live socket with deterministic timing, so three unit rows
+# reachable from a live socket with deterministic timing, so the unit rows below
 # drive them through a handler whose transport is scripted.
 
 

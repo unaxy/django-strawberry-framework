@@ -133,9 +133,9 @@ Spec: [Decision 5][d5].
   nothing to drift from; a governance row gates each constant against its
   [`pyproject.toml`][pyproject] row, and consumer-doc restatements are ungated.
 - **An unsynchronized class cache.** Two threads reaching for the symbol at once could build two
-  router classes, and two class identities make `isinstance` lie; the module-global lock with a
-  re-check inside it costs nothing after the first build and, being a module global, is dropped
-  with the module on eviction like the cache itself.
+  router classes, and two class identities make `isinstance` lie; the module-global lock around
+  the cache read costs one uncontended acquire per access after the first build and, being a
+  module global, is dropped with the module on eviction like the cache itself.
 
 ### Decision 6 — Constructor and composition
 

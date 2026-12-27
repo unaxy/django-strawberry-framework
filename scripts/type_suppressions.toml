@@ -341,7 +341,7 @@
 "tests/test_routers.py::test_a_non_conformant_header_shape_propagates_instead_of_denying" = { reportArgumentType = 1 }
 "tests/test_routers.py::test_construction_requires_the_django_application_argument" = { reportCallIssue = 1 }
 "tests/test_routers.py::test_control_frame_send_serializes_with_a_concurrent_revocation" = { reportArgumentType = 1 }
-"tests/test_routers.py::test_the_websocket_pattern_is_keyword_only_with_no_legacy_url_pattern_alias" = { reportCallIssue = 1 }
+"tests/test_routers.py::test_the_websocket_pattern_is_keyword_only_with_no_url_pattern_alias" = { reportCallIssue = 1 }
 "tests/test_schema.py::_unchecked_entries" = { reportReturnType = 1 }
 "tests/test_sets_mixins.py::test_a_longer_related_order_reaching_a_target_path_is_refused._ShelfOrder" = { reportArgumentType = 1 }
 "tests/test_sets_mixins.py::test_resolve_lazy_class_owner_scope_matrix" = { reportArgumentType = 1 }

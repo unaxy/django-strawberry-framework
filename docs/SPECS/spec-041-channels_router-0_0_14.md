@@ -713,7 +713,7 @@ Consumer-visible behavior:
 - **A `websocket_url_pattern` that is not a `str`, or does not compile** — a
   [`ConfigurationError`][glossary-configurationerror] at construction
   ([`routers.py::_validated_websocket_url_pattern`][routers]), never a route installed
-  that silently matches nothing. A `str` subclass installs its plain text.
+  that silently matches nothing. A `str` subclass is accepted.
 - **Cross-origin WebSocket** — the handshake is denied by
   `AllowedHostsOriginValidator` (connection closed before the GraphQL protocol
   starts); this is Channels' behavior, surfaced here because the router opts into
@@ -853,19 +853,20 @@ the same three-part architecture ([`spec-039`][spec-039] Decision 12, generalize
    hint, one module constant) and **interpolates** the floor from
    [`utils/imports.py::CHANNELS_FLOOR`][utils-imports] rather than re-typing it; a
    governance row compares the constant to its [`pyproject.toml`][pyproject]
-   dependency row, and consumer-doc restatements are ungated. No memoization: each access
-   re-fires the guard so the absence test can evict modules and re-hit it, exactly
-   the [`rest_framework/`][rf-init] guard's contract.
+   dependency row, and consumer-doc restatements are ungated. No memoization: every attempt
+   to build the class asks again, so the absence test can evict modules and re-hit the guard,
+   exactly the [`rest_framework/`][rf-init] guard's contract. Once the class is built, access
+   returns it without asking.
 2. **A lazy class, materialized on first access.** The class body subclasses
    `channels.routing.ProtocolTypeRouter`, so it **cannot** be defined at module
    import without paying the import. `routers.py` therefore defines the class
    inside a builder (`_build_router_class_uncached()`) and caches the built class in the
    module global **`_router_class`**, exposing it via a [PEP 562
    **module-level `__getattr__`**][glossary-pep-562-lazy-export]: accessing
-   `routers.DjangoGraphQLProtocolRouter` runs
-   `require_channels()`, builds (or returns the cached) class, and hands it out.
+   `routers.DjangoGraphQLProtocolRouter` returns the cached class, or runs
+   `require_channels()` and builds it.
    **First construction is serialized** behind a module-global lock, with the cache
-   re-checked inside it, so two threads reaching for the symbol at once still get
+   read inside it, so two threads reaching for the symbol at once still get
    one class rather than two — a router class is an identity, and two of them would
    make `isinstance` lie. Because both the cache and its lock are module globals,
    evicting `routers` from `sys.modules` drops them with the module — the property
@@ -1429,7 +1430,7 @@ assertions read as contract, not as attribute spelunking.
    non-callable raise [`ConfigurationError`][glossary-configurationerror], omitting
    the argument raises `TypeError`. Separately, the router module carries **no**
    Strawberry HTTP consumer at all — asserted positively from the module source, so
-   one cannot return silently (`tests/test_routers.py::test_construction_requires_the_django_application_argument`, `tests/test_routers.py::test_construction_rejects_an_unusable_django_application`, `tests/test_routers.py::test_graphql_http_consumer_left_the_router_module_entirely`).
+   one cannot return silently (`tests/test_routers.py::test_construction_requires_the_django_application_argument`, `tests/test_routers.py::test_construction_rejects_an_unusable_django_application`, `tests/test_routers.py::test_the_router_module_never_names_the_http_consumer`).
 4. The `websocket` branch is `AllowedHostsOriginValidator`-wrapped **outside** the
    `AuthMiddlewareStack`, with the package's Host validator outside that again
    (wrapping order asserted). Assertion mechanics:
@@ -1465,7 +1466,7 @@ assertions read as contract, not as attribute spelunking.
    `AllowedHostsOriginValidator` treats a missing origin as invalid unless
    `ALLOWED_HOSTS` contains `"*"`, [Edge cases](#edge-cases-and-constraints)). The
    `Host` directions belong to [`spec-046`][spec-046] Decision 19's own test plan,
-   not to this one; every direction here sends an allowed `Host` (`tests/test_routers.py::test_websocket_handshake_with_the_matching_origin_connects`, `tests/test_routers.py::test_websocket_handshake_origin_directions`).
+   not to this one; every direction here sends an allowed `Host` (`tests/test_routers.py::test_a_websocket_handshake_with_an_allowed_host_and_origin_connects`, `tests/test_routers.py::test_the_websocket_host_and_origin_checks_are_independent`).
 10. **Schema pass-through, proven without forcing sync ORM.** The router must
     hand the consumer's schema object to the consumer unchanged, not rebuild
     it. Both halves are asserted: structurally, the mounted WebSocket route's

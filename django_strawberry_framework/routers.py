@@ -27,9 +27,9 @@ seam (spec-046 Decision 11): by default ``consumers.py``'s revalidating
 project injects. All three wrappers are the ROUTER's either way, so an injected
 consumer cannot escape the Host check, the Origin check, or authentication. Host
 and Origin are separate checks, in that order, neither standing in for the other.
-Upstream's consumer-side Origin hook is answered in Channels' favour by the
-package consumer (``consumers.py``, "The Host boundary"); an injected consumer
-keeps upstream's own answer.
+Where the installed Strawberry has an Origin check of its own in the consumer, the
+package consumer answers it in Channels' favour (``consumers.py``, "The Host
+boundary") and an injected consumer keeps upstream's answer.
 
 ``channels`` is a SOFT dependency (spec-041 Decision 5): importing this module
 is channels-free, and the router class materializes lazily through the PEP 562
@@ -43,7 +43,6 @@ WSGI-only project adopts the GraphQL view without the soft dependency.
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 import re
 import threading
@@ -60,14 +59,19 @@ from .consumers import (
 )
 from .exceptions import ConfigurationError
 from .utils import introspection
-from .utils._narrowing import is_class, is_real_instance, is_str
-from .utils.imports import CHANNELS_FLOOR, STRAWBERRY_FLOOR, require_optional_module
+from .utils._narrowing import is_class, is_str
+from .utils.imports import (
+    CHANNELS_FLOOR,
+    STRAWBERRY_FLOOR,
+    loaded_attr,
+    require_optional_module,
+)
 from .utils.querysets import _dispose_sync_awaitable
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from types import ModuleType
-    from typing import Protocol, TypeAlias
+    from typing import Protocol
 
     from channels.routing import ProtocolTypeRouter
     from django.core.handlers.asgi import ASGIHandler
@@ -103,9 +107,6 @@ if TYPE_CHECKING:
         ) -> None:
             """Build the router; the runtime constructor in the builder is the one that runs."""
 
-    _CoroutineAny: TypeAlias = types.CoroutineType[object, object, object]
-else:
-    _CoroutineAny = types.CoroutineType
 
 # The one public symbol is resolved lazily via the PEP 562 module ``__getattr__``
 # below, so at run time it is never a module global; the ``TYPE_CHECKING``
@@ -171,16 +172,17 @@ _UNUSABLE_WEBSOCKET_CONSUMER_HINT = (
     "the wrappers."
 )
 
-# The factory half of that seam, spelled once and shared by BOTH of its
-# construction-time rejections (the calling convention and the returned object) -
-# a consumer who got one of them wrong needs the same whole contract restated
-# either way (spec-046 Decision 11).
+# The contract of the call that makes the application, for a factory and for a
+# subclass's own ``as_asgi`` alike. Both construction-time rejections (the calling
+# convention and the returned object) carry it whole, because whoever got one half
+# wrong needs the other too (spec-046 Decision 11).
 _FACTORY_CONTRACT_HINT = (
-    "A websocket_consumer_class factory is invoked ONCE, at router construction, as "
-    "`factory(schema=schema)`, and must return the ASGI application the WebSocket route "
-    "mounts - typically `YourConsumer.as_asgi(schema=schema)`, or an `async def "
-    "app(scope, receive, send)` function itself (never the coroutine that CALLING one "
-    "returns). The router wraps whatever it returns in DjangoWebSocketHostValidator, "
+    "A websocket_consumer_class factory, or a consumer subclass's own `as_asgi`, is invoked "
+    "ONCE, at router construction, as `factory(schema=schema)`, and must return the ASGI "
+    "application the WebSocket route mounts - typically `YourConsumer.as_asgi(schema=schema)`, "
+    "or an `async def app(scope, receive, send)` function itself. Never return the coroutine "
+    "that CALLING one returns, nor the consumer class or an instance of it: one instance would "
+    "serve every connection. The router wraps whatever it returns in DjangoWebSocketHostValidator, "
     "AllowedHostsOriginValidator and AuthMiddlewareStack."
 )
 # Appended only for the coroutine shape, which is the one mistake whose repair is
@@ -191,11 +193,6 @@ _ASYNC_FACTORY_HINT = (
     "keyword away from correct: make it a plain `def` that RETURNS the ASGI application. "
     "Router construction is synchronous and cannot await anything."
 )
-
-# The native coroutine and future classes with their parameters solved, so the
-# real-class checks against them narrow to a known type.
-_COROUTINE: type[_CoroutineAny] = types.CoroutineType
-_FUTURE: type[asyncio.Future[object]] = asyncio.Future
 
 # Rejecting the combination rather than ignoring the window: a knob that does
 # nothing is worse than an error
@@ -215,9 +212,10 @@ _INVALID_WEBSOCKET_URL_PATTERN_HINT = (
     "WebSocket URLRouter branch; got "
 )
 
-# The built router class, cached by the module ``__getattr__``. A module global so
-# evicting this module from ``sys.modules`` drops the cache with it - the property
-# the eviction-simulated absence and degraded-install tests rely on.
+# The built router class, stored by its builder and read by the module
+# ``__getattr__``. A module global so evicting this module from ``sys.modules``
+# drops the cache with it - the property the eviction-simulated absence and
+# degraded-install tests rely on.
 _router_class: type[ProtocolTypeRouter] | None = None
 _ROUTER_CLASS_LOCK = threading.Lock()
 
@@ -235,23 +233,21 @@ def _require_django_application(value: object) -> None:
 def _validated_websocket_url_pattern(value: object) -> str:
     """Validate the WebSocket URL regex before Django installs a route.
 
-    The pattern must be a ``str`` that compiles as a regular expression.
-    String subclasses use their underlying text. Django defers route pattern
-    compilation, so validate at construction and raise ``ConfigurationError``
-    for an invalid type or expression.
+    The pattern must be a ``str`` that compiles as a regular expression. Django defers
+    route pattern compilation, so validate at construction and raise
+    ``ConfigurationError`` for an invalid type or expression.
     """
-    if not is_str(value):
-        raise ConfigurationError(
-            f"{_INVALID_WEBSOCKET_URL_PATTERN_HINT}{introspection.describe(value)}.",
-        )
-    pattern = introspection.text(value)
-    try:
-        _ = re.compile(pattern)
-    except (re.error, OverflowError, RecursionError) as exc:
-        raise ConfigurationError(
-            f"{_INVALID_WEBSOCKET_URL_PATTERN_HINT}{introspection.describe(value)}.",
-        ) from exc
-    return pattern
+    cause = None
+    if is_str(value):
+        try:
+            _ = re.compile(value)
+        except (re.error, OverflowError, RecursionError) as exc:
+            cause = exc
+        else:
+            return value
+    raise ConfigurationError(
+        f"{_INVALID_WEBSOCKET_URL_PATTERN_HINT}{introspection.describe(value)}.",
+    ) from cause
 
 
 def require_channels() -> ModuleType:
@@ -260,28 +256,23 @@ def require_channels() -> ModuleType:
     A thin wrapper over the shared optional-import owner
     (``utils/imports.py::require_optional_module``) passing this module's
     ``_CHANNELS_INSTALL_HINT`` string - the ``rest_framework/__init__.py`` guard's
-    contract generalized (spec-041 Decision 5). No memoization: each access re-fires the
-    guard so eviction-based absence tests can re-hit it in one process.
+    contract generalized (spec-041 Decision 5). No memoization: every attempt to build the
+    router class asks again, so eviction-based absence tests can re-hit the guard in one
+    process. Once the class is built, ``__getattr__`` hands it out without asking.
     """
     return require_optional_module("channels", install_hint=_CHANNELS_INSTALL_HINT)
 
 
-def _release_refused_application(application: object) -> bool:
-    """Release a refused non-callable seam result that is a real coroutine or future.
+def _is_channels_consumer(value: object) -> bool:
+    """Return whether ``value`` is a Channels consumer, the class or an instance of it.
 
-    The refused value goes through the package's one awaitable disposal
-    (``utils/querysets.py::_dispose_sync_awaitable``): a coroutine is closed and a future
-    cancelled. A coroutine dropped un-awaited makes CPython emit an unraisable "never
-    awaited" RuntimeWarning at an unrelated moment, a hard error under ``-W error``. Both
-    tests read the real class, so a lazy proxy is never evaluated to decide the refusal;
-    anything else is disposed of by nobody. Shared by the factory branch and the subclass
-    branch, whose ``as_asgi`` result is validated the same way. Returns whether the refused
-    value was a coroutine, for the caller's message.
+    Channels' own base type answers, read from the module the router class build has
+    already loaded: importing it at the top would end this module's channels-free import.
     """
-    is_coroutine = is_real_instance(application, _COROUTINE)
-    if is_coroutine or is_real_instance(application, _FUTURE):
-        _dispose_sync_awaitable(application)
-    return is_coroutine
+    base = loaded_attr("channels.consumer", "AsyncConsumer")
+    return is_class(base) and (
+        isinstance(value, base) or (is_class(value) and issubclass(value, base))
+    )
 
 
 def _factory_application(
@@ -291,23 +282,25 @@ def _factory_application(
 ) -> Callable[..., object]:
     """Invoke a consumer factory and validate its result at construction.
 
-    Bind the schema keyword against the factory's own signature and against the
-    one ``inspect.signature`` reports through ``__wrapped__``, which can differ
-    from what the call accepts (an ``as_asgi()`` application reports its
-    consumer class). A bind error from either becomes a ``ConfigurationError``
-    with the original ``TypeError`` as its cause. A signature whose inspection
-    raises ``TypeError`` or ``ValueError`` is skipped. The separate call lets
-    exceptions raised by the factory itself propagate.
+    Bind the schema keyword against the signature the call itself has, never the one
+    ``__wrapped__`` points to: an ``as_asgi()`` application reports its consumer class's
+    there, and a decorator may supply what the function it wraps still asks for. A bind
+    error becomes a ``ConfigurationError`` with the original ``TypeError`` as its cause. A
+    signature that cannot be read is skipped. The separate call lets exceptions raised by
+    the factory itself propagate.
 
-    Construction requires a callable result. The mounted application handles the ASGI exchange.
+    The result must be callable and must not be a Channels consumer. The application
+    ``as_asgi()`` returns builds one consumer per connection; a consumer instance mounted in
+    its place would serve every socket from one connection's state. Nothing else about the
+    result is judged here.
     """
-    for follow_wrapped in (False, True):
-        try:
-            signature = inspect.signature(factory, follow_wrapped=follow_wrapped)
-        except (TypeError, ValueError):
-            # An un-introspectable callable is allowed through: neither error is evidence that
-            # the CALL would fail.
-            continue
+    try:
+        signature = inspect.signature(factory, follow_wrapped=False)
+    except (NameError, TypeError, ValueError):
+        # Not evidence that the CALL would fail. ``NameError``: Python 3.14 evaluates the
+        # annotations here, and one may name an ``if TYPE_CHECKING:`` import.
+        pass
+    else:
         try:
             _ = signature.bind(schema=schema)
         except TypeError as exc:
@@ -316,12 +309,15 @@ def _factory_application(
                 f"accept that call: {exc}.",
             ) from exc
     application = factory(schema=schema)
-    if callable(application):
+    if callable(application) and not _is_channels_consumer(application):
         return application
 
     received = introspection.describe(application)
-    is_coroutine = _release_refused_application(application)
-    addendum = _ASYNC_FACTORY_HINT if is_coroutine else ""
+    addendum = ""
+    if issubclass(type(application), types.CoroutineType):
+        # Closed: a coroutine dropped un-awaited warns "never awaited" at some later moment.
+        _dispose_sync_awaitable(application)
+        addendum = _ASYNC_FACTORY_HINT
     raise ConfigurationError(
         f"{_FACTORY_CONTRACT_HINT}{addendum} The factory {introspection.describe(factory)} returned "
         f"{received}.",
@@ -342,12 +338,9 @@ def _websocket_application(
     package's own revalidating consumer and hands it the validated window; a
     ``GraphQLWSConsumer`` subclass is mounted through its own
     ``as_asgi(schema=schema)``; any other callable is a factory, invoked as
-    ``factory(schema=schema)`` by ``_factory_application``, which validates both
+    ``factory(schema=schema)``. ``_factory_application`` makes both calls and validates
     the calling convention and the returned application before it is mounted.
-    The subclass branch's own ``as_asgi`` result is validated the same way the
-    factory's is (callability is the floor, and a refused coroutine or future is
-    released through ``_release_refused_application``), so neither half of the seam
-    mounts an unvalidated value. Everything else raises ``ConfigurationError``.
+    Everything else raises ``ConfigurationError``.
 
     The class test comes first on purpose: a class IS callable, so testing
     ``callable`` first would route a non-consumer class into the factory branch
@@ -364,18 +357,8 @@ def _websocket_application(
             revalidation_window=revalidation_window,
         )
     if is_class(candidate):
-        # Spelled before the ``issubclass`` narrowing, whose generic unknowns the refusal
-        # message below does not need.
-        description = introspection.describe(candidate)
         if issubclass(candidate, base_consumer_class):
-            application = candidate.as_asgi(schema=schema)
-            if callable(application):
-                return application
-            _ = _release_refused_application(application)
-            raise ConfigurationError(
-                f"{_UNUSABLE_WEBSOCKET_CONSUMER_HINT} Got {description}, "
-                f"whose as_asgi(schema=schema) returned {introspection.describe(application)}.",
-            )
+            return _factory_application(candidate.as_asgi, schema=schema)
     elif callable(candidate):
         return _factory_application(candidate, schema=schema)
     raise ConfigurationError(
@@ -444,6 +427,7 @@ def _build_router_class_uncached() -> type[ProtocolTypeRouter]:
             from django.urls import path
 
             from django_strawberry_framework.views import DjangoGraphQLView
+            from myproject.schema import schema
 
             urlpatterns = [
                 path("graphql/", DjangoGraphQLView.as_view(schema=schema)),
@@ -482,13 +466,15 @@ def _build_router_class_uncached() -> type[ProtocolTypeRouter]:
         ``strawberry.channels.GraphQLWSConsumer`` subclass - mounted through its
         own ``as_asgi(schema=schema)`` - or a factory callable invoked as
         ``factory(schema=schema)`` that returns the ASGI application to mount.
-        Anything else raises ``ConfigurationError``, and so does a factory that
-        cannot accept that call or does not return a mountable (callable)
-        application: the seam fails at construction rather than on the first
-        matching handshake. Whatever is injected, the
-        three wrappers above are applied by the ROUTER around it, so an injected
-        consumer opts out of the package's revalidation but never out of the Host
-        check, the Origin check, or authentication.
+        Anything else raises ``ConfigurationError`` at construction, and so does a
+        factory that cannot accept that call, or whose result is not callable or is
+        a consumer class or instance: the application ``as_asgi(...)`` returns is
+        what builds one consumer per connection. Any other callable is mounted as
+        given, so an application the project writes itself must keep its own
+        connections apart. Whatever is injected, the three wrappers above are
+        applied by the ROUTER around it, so an injected consumer opts out of the
+        package's revalidation but never out of the Host check, the Origin check,
+        or authentication.
 
         ``None`` (the default) selects the package's own
         ``consumers.py::GraphQLWebSocketConsumer``, which revalidates the session
@@ -501,8 +487,8 @@ def _build_router_class_uncached() -> type[ProtocolTypeRouter]:
         ``websocket_revalidation_window`` is the accepted revocation delay in
         seconds for that consumer: ``0.0`` (the default) revalidates at every
         checkpoint - every admission and every information-bearing frame - and a
-        positive value trades one session read per authenticated checkpoint for a
-        named number of seconds during which a revoked session still executes. It
+        positive value lets one session read authorize every checkpoint for that
+        many seconds, during which a revoked session still executes. It
         configures the package's consumer only, so pairing a positive window with
         ``websocket_consumer_class`` is a construction error rather than a
         silently ignored knob. See ``consumers.py``'s module docstring for
@@ -546,8 +532,9 @@ def _build_router_class_uncached() -> type[ProtocolTypeRouter]:
                     # answers which server authority was addressed, so it runs
                     # before Channels' Origin check, before the session
                     # middleware, and before any consumer is constructed. The
-                    # HTTP branch needs neither - Django's own ALLOWED_HOSTS
-                    # middleware already owns the question there.
+                    # HTTP branch needs neither: the Django application it
+                    # dispatches to checks the Host itself (``CommonMiddleware``
+                    # calls ``get_host()``).
                     "websocket": DjangoWebSocketHostValidator(
                         # basedpyright: channels-stubs types ``OriginValidator``'s scope as its
                         # private ``_ChannelScope``, which asgiref's ``WebSocketScope`` does not
@@ -580,13 +567,5 @@ def __getattr__(name: str) -> type[ProtocolTypeRouter]:
     """Build ``DjangoGraphQLProtocolRouter`` lazily under a lock; other names miss normally."""
     if name != "DjangoGraphQLProtocolRouter":
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    # A local snapshot, so the re-check under the lock reads the global afresh.
-    cached = _router_class
-    if cached is not None:
-        return cached
     with _ROUTER_CLASS_LOCK:
-        if _router_class is not None:
-            # Re-checked under the lock: another thread may have built the class while this one
-            # waited on the lock.
-            return _router_class
-        return _build_router_class_uncached()
+        return _router_class or _build_router_class_uncached()

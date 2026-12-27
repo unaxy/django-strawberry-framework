@@ -1303,25 +1303,35 @@ else — a class that is not a `GraphQLWSConsumer` subclass, or a non-callable �
 [`ConfigurationError`][glossary-configurationerror] at construction.
 
 **A factory is validated on both halves of its contract, before anything is mounted.** The
-*calling convention* is pre-bound with `.bind(schema=schema)` against both the factory's own
-signature and the one `inspect.signature` reports through `__wrapped__`, before the factory is
-invoked at all, with the binding `TypeError` preserved as `__cause__`; a signature that cannot
-be read is skipped, and a factory with none readable is judged by the call instead. The
+*calling convention* is pre-bound with `.bind(schema=schema)` against the factory's own
+signature, never the one a decorator reports through `__wrapped__`, before the factory is
+invoked at all, with the binding `TypeError` preserved as `__cause__`; a factory whose signature
+cannot be read (on Python 3.14 also one annotated with a name only a type checker imports) is
+judged by the call instead. A subclass's `as_asgi` is called and validated the same way. The
 *returned object* must then be callable, and a coroutine object — what an `async def`
 factory returns — is `close()`d on the way out, because dropping it makes CPython emit an
 unraisable "never awaited" `RuntimeWarning` from the collector at an unrelated moment, in
 the consumer's process. What "a valid ASGI application" means at this seam is stated rather
-than implied: **callability is the floor, and the only false-positive-free check available
-at construction**. ASGI conformance — accepting `(scope, receive, send)`, awaiting, emitting
-the right events — is observable only by running a real connection through the object, which
-router construction must not do, and an arity check on the result would falsely reject
-legitimate `*args` middleware, `functools.partial` mounts, and callable instances whose
-`__call__` is a C slot. So the validation converts every shape that *cannot* be an ASGI
-application (`None`, a scalar, a mapping, a coroutine) into an actionable
-`ConfigurationError` naming the contract, the factory, and the received value, and
-deliberately leaves a callable that merely misbehaves to fail at the handshake, where its own
-traceback is the useful signal. A `TypeError` raised from inside a correct factory's body is
-never normalized — that is why the convention is pre-bound rather than caught around the call.
+than implied: **the object is callable, and it is not a Channels consumer**: neither a subclass
+nor an instance of `channels.consumer.AsyncConsumer`, the base of every Channels consumer. The
+application `as_asgi()` returns is a function that builds one consumer per connection, and a
+consumer holds its connection's state. A consumer *instance* is callable, so mounted directly it
+would serve every socket from one shared state, and an operation sent on one socket could run as
+another socket's user; a consumer *class* would fail at every handshake. A subscripted class
+passed as `websocket_consumer_class` (`GraphQLWSConsumer[None, None]`) is refused by the same
+check: at run time it is not a class but a callable that builds one instance, so the router takes
+it for a factory. ASGI conformance — accepting `(scope, receive, send)`, awaiting, emitting the
+right events — is observable only by running a real connection through the object, which router
+construction must not do, and an arity check on the result would falsely reject legitimate
+`*args` middleware, `functools.partial` mounts, and callable instances whose `__call__` is a C
+slot. So the validation converts every shape that *cannot* be an ASGI
+application (`None`, a scalar, a mapping, a coroutine), and a consumer class or instance, into
+an actionable `ConfigurationError` naming the contract, the factory, and the received value.
+Any other callable is mounted as given: construction cannot tell whether it speaks ASGI or
+keeps its connections apart, and nothing guarantees that one which does not will fail at the
+handshake, so that much is the factory author's to get right. A `TypeError` raised from inside
+a correct factory's body is never normalized — that is why the convention is pre-bound rather
+than caught around the call.
 
 `None` selects the package's own `GraphQLWebSocketConsumer`, a thin `GraphQLWSConsumer`
 subclass that revalidates the session actor at both of
@@ -1526,7 +1536,7 @@ by the [live-first coverage mandate][glossary-live-first-coverage-mandate].
 - `tests/test_routers.py::test_http_branch_is_the_supplied_django_application_by_identity`
   — the `"http"` value **is** the supplied Django application object, identically; the
   HTTP branch is not auth-wrapped and routes no GraphQL.
-- `tests/test_routers.py::test_graphql_http_consumer_left_the_router_module_entirely` —
+- `tests/test_routers.py::test_the_router_module_never_names_the_http_consumer` —
   `GraphQLHTTPConsumer` is neither imported nor referenced in `routers.py`.
 - `tests/test_routers.py::test_construction_requires_the_django_application_argument` and
   `tests/test_routers.py::test_construction_rejects_an_unusable_django_application` —
@@ -1542,9 +1552,9 @@ by the [live-first coverage mandate][glossary-live-first-coverage-mandate].
   — the HTTP branch delegates every path to the supplied application unchanged.
 
 **The WebSocket composition** (`tests/test_routers.py`):
-`tests/test_routers.py::test_websocket_handshake_with_the_matching_origin_connects` (matching
-Origin), `tests/test_routers.py::test_websocket_handshake_origin_directions` (mismatched /
-missing Origin),
+`tests/test_routers.py::test_a_websocket_handshake_with_an_allowed_host_and_origin_connects`
+(matching Origin), `tests/test_routers.py::test_the_websocket_host_and_origin_checks_are_independent`
+(mismatched / missing Origin),
 `tests/test_routers.py::test_an_allowed_origin_on_another_allowed_host_connects` (an `Origin`
 Channels admits on a host other than `Host` connects; upstream's consumer-side hook defers to
 that verdict),
@@ -2983,10 +2993,14 @@ Maintainer-invoked gates only, per [`AGENTS.md`][agents].
     factory goes (whose `__wrapped__` signature accepts `schema=`), one returning a non-callable (`None`, a
     scalar, a mapping, an integer too long for CPython to print, a lazy proxy that stays unevaluated), and an `async def`
     factory (whose refused coroutine is closed, so no "never awaited" warning escapes into the
-    consumer's process) are each a [`ConfigurationError`][glossary-configurationerror]; a
-    sync factory returning an async ASGI callable is mounted **by identity** inside all three
-    wrappers; a `TypeError` raised from a correct factory's own body is not normalized; and a
-    factory whose signature cannot be introspected is judged by the call.
+    consumer's process) are each a [`ConfigurationError`][glossary-configurationerror], and so
+    is a factory returning a consumer class or a consumer instance, and a subscripted consumer
+    class passed as the option; a sync factory returning an async ASGI callable, or what
+    `as_asgi()` returned, is mounted **by identity** inside all three wrappers; a
+    `TypeError` raised from a correct factory's own body is not normalized; a factory whose
+    signature cannot be introspected, or whose annotation names an import only a type checker
+    makes, is judged by the call; and a decorated factory is judged by its own signature, not
+    the one it wraps.
 33. The revalidation resolves its session store **without** the opt-in `auth` package: under
     strict eviction of the whole `django_strawberry_framework.auth` prefix, a real
     authenticated operation over the package's own mount still returns the actor, with

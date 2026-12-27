@@ -302,10 +302,11 @@ def _dispose_sync_awaitable(value: object) -> None:
     """Release a rejected awaitable without awaiting it, when possible.
 
     Native coroutines are closed and futures cancelled; other awaitables have
-    no standard cleanup protocol. Used by every boundary that refuses an
-    awaitable - the sync misuse guards AND the async runners' nested /
-    residual awaitable rejections (those must not recursively await an
-    unbounded chain, so disposal is the only safe handling there too).
+    no standard cleanup protocol. Used by the sync misuse guards and by the
+    async runners' nested / residual awaitable rejections (those must not
+    recursively await an unbounded chain, so disposal is the only safe handling
+    there too). ``routers.py::_factory_application`` sends only a coroutine
+    here; a future it refuses is left as it is.
     """
     if inspect.iscoroutine(value):
         value.close()

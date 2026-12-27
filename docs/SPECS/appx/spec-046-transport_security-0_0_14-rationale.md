@@ -338,9 +338,6 @@ Spec: [Decision 11][s65-d11].
   `TypeError` raised by the call cannot be told apart from one raised *inside* a correct
   factory's body, so a consumer's own bug would be reported as "your factory has the wrong
   signature" — the wrong diagnosis, with the real traceback buried under `__cause__`.
-- **Validate the class branch's `as_asgi(schema=schema)` result too.** Rejected: that return
-  value is upstream's contract, not the consumer's, so checking it would assert against
-  Strawberry rather than against the injection seam.
 - **Resolve the session store from `auth/sessions.py`.** It is where the capability question
   about signed-cookie sessions lives, so the expression looks at home there. Rejected:
   importing a submodule executes its package's `__init__`, and `auth` is structurally opt-in
