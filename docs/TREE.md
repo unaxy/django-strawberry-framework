@@ -811,6 +811,7 @@ examples/fakeshop/test_query/    # Live GraphQL HTTP tests for fakeshop's consum
 ├── test_generated_reverse_filters_api.py  # Generated reverse relation predicates through native sync and async HTTP.
 ├── test_generic_connection_api.py  # Live HTTP tests for generic-connection content types, projection and pagination.
 ├── test_generic_connection_sharded_api.py  # Live HTTP tests for generic-connection content-type isolation across database aliases.
+├── test_generic_key_api.py       # A generic key's row is served through the hook of the type its annotation publishes it as.
 ├── test_globalid_filter_strategies_api.py  # GlobalID filters accept only the target's configured emitted identifier spellings.
 ├── test_globalid_naming_api.py   # Live GraphQL HTTP tests for type-strategy GlobalIDs under a type-renaming name converter.
 ├── test_glossary_api.py          # Live GraphQL HTTP tests for the glossary docs-as-data API.

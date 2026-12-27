@@ -501,68 +501,65 @@ _LIST_FIELD_ASYNC_RECOURSE = (
 
 
 def _execute_queryset_pipeline_sync(
-    target_type: type[DjangoType],
+    definition: DjangoTypeDefinition,
     source: models.QuerySet[models.Model, object],
     info: Info[object, object],
     args_record: _ListArguments,
     *,
     window: Callable[[object, Info[object, object], _ListArguments], object],
-    model: type[models.Model],
-    orderset_class: type[OrderSet] | None,
 ) -> object:
     queryset = apply_type_visibility_sync(
-        target_type,
+        definition.origin,
         source,
         info,
         async_recourse=_LIST_FIELD_ASYNC_RECOURSE,
-        model=model,
+        model=definition.model,
     )
     if args_record.order_by_supplied:
         queryset = apply_sidecar_sync(
-            require_orderset_class(target_type, orderset_class),
+            require_orderset_class(definition.origin, definition.orderset_class),
             queryset,
             args_record.order_by,
             info,
-            model=model,
+            model=definition.model,
         )
 
-    _check_nonzero_offset_guard(queryset, args_record, orderset_class, info)
+    _check_nonzero_offset_guard(queryset, args_record, definition.orderset_class, info)
 
     return window(queryset, info, args_record)
 
 
 async def _execute_queryset_pipeline_async(
-    target_type: type[DjangoType],
+    definition: DjangoTypeDefinition,
     source: models.QuerySet[models.Model, object],
     info: Info[object, object],
     args_record: _ListArguments,
     *,
     window: Callable[[object, Info[object, object], _ListArguments], object],
-    model: type[models.Model],
-    orderset_class: type[OrderSet] | None,
 ) -> object:
-    queryset = await apply_type_visibility_async(target_type, source, info, model=model)
+    queryset = await apply_type_visibility_async(
+        definition.origin,
+        source,
+        info,
+        model=definition.model,
+    )
     if args_record.order_by_supplied:
         queryset = await apply_sidecar_async(
-            require_orderset_class(target_type, orderset_class),
+            require_orderset_class(definition.origin, definition.orderset_class),
             queryset,
             args_record.order_by,
             info,
-            model=model,
+            model=definition.model,
         )
 
     if args_record.offset:
-        guard_arguments = (
-            queryset,
-            args_record,
-            orderset_class,
-            info,
-        )
+        orderset_class = definition.orderset_class
         if orders_by_own_columns(queryset):
-            _check_nonzero_offset_guard(*guard_arguments)
+            _check_nonzero_offset_guard(queryset, args_record, orderset_class, info)
         else:
             # Django can open a cursor to check backend features while compiling the order.
-            await sync_to_async(_check_nonzero_offset_guard)(*guard_arguments)
+            guard = sync_to_async(_check_nonzero_offset_guard)
+            await guard(queryset, args_record, orderset_class, info)
 
     return window(queryset, info, args_record)
 
@@ -699,18 +696,10 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
 
     pipeline_async = functools.partial(
         _execute_queryset_pipeline_async,
-        node_type,
+        definition,
         window=window,
-        model=target_model,
-        orderset_class=orderset_class,
     )
-    pipeline_sync = functools.partial(
-        _execute_queryset_pipeline_sync,
-        node_type,
-        window=window,
-        model=target_model,
-        orderset_class=orderset_class,
-    )
+    pipeline_sync = functools.partial(_execute_queryset_pipeline_sync, definition, window=window)
 
     if resolver is None:
 

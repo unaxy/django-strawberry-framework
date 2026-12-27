@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, TypeVar
 import strawberry
 from asgiref.sync import sync_to_async
 from django.db import connections, models, router
+from graphql import get_named_type, is_abstract_type, is_type
 from strawberry.types import Info
 from strawberry.utils.await_maybe import AwaitableOrValue, await_maybe
 
@@ -60,6 +61,7 @@ from django_strawberry_framework.resource_policy import (
 )
 from django_strawberry_framework.utils._narrowing import (
     is_list,
+    optional_instance,
     read_attr,
     require,
     require_instance,
@@ -80,9 +82,8 @@ from django_strawberry_framework.utils.querysets import (
     related_queryset,
     row_as,
 )
-from django_strawberry_framework.utils.relations import (
-    instance_accessor,
-)
+from django_strawberry_framework.utils.relations import instance_accessor, is_model_class
+from django_strawberry_framework.utils.typing import definition_backref
 
 from .converters import _field_output_type_for
 from .definition import DjangoTypeDefinition
@@ -157,11 +158,9 @@ def _build_fk_id_stub(root: object, field_meta: "FieldMeta", proxy: type | None 
         stub = (proxy or field_meta.related_model)(pk=related_id)
     except Exception:  # noqa: BLE001 - consumer code may raise anything
         return _FK_ELISION_UNSAFE
-    state = getattr(stub, "_state", None)
-    if state is not None:
-        state.adding = False
-        instance = root if getattr(root, "_state", None) is not None else None
-        state.db = router.db_for_read(field_meta.related_model, instance=instance)
+    stub._state.adding = False
+    instance = root if getattr(root, "_state", None) is not None else None
+    stub._state.db = router.db_for_read(field_meta.related_model, instance=instance)
     return stub
 
 
@@ -290,12 +289,10 @@ def _visible_related_object(
     ``Prefetch`` child, which runs the same hook, answers the relation instead
     when it plans one.
     """
-    if related is None:
-        return None
-    alias = read_attr(read_attr(related, "_state", None), "db", None)
-    using = alias if isinstance(alias, str) else None
-    rows = related_queryset(model_for(target_type), using=using)
-    source = rows.filter(pk=getattr(related, "pk", None))
+    alias = optional_instance(read_attr(read_attr(related, "_state"), "db"), str)
+    source = related_queryset(model_for(target_type), using=alias)
+    # A row of a multi-table child is keyed in the target's table by the target's own key.
+    source = source.filter(pk=read_attr(related, source.model._meta.pk.attname))
     run = (relation or RelationRead(info, "")).run
     if async_execution():
 
@@ -306,6 +303,35 @@ def _visible_related_object(
         return _resolve()
     visible = apply_type_visibility_sync(target_type, source, info, _RELATION_ASYNC_RECOURSE)
     return run(visible.first)
+
+
+def _row_published_as(
+    row: object,
+    info: Info[object, object],
+) -> "tuple[type[DjangoType] | None, type[models.Model] | None]":
+    """Return the hooked type a generic key's ``row`` is published as, and the proxy it is over.
+
+    A ``GenericForeignKey`` names no target model, so the field's annotation decides: its one
+    type, or the member of its union or interface the schema itself resolves ``row`` to. An
+    annotation naming no ``DjangoType`` (``str``) leaves the type registered for ``row``'s model,
+    as it does on any relation. Neither for a type over another model, which refuses ``row``.
+    """
+    raw_info = read_attr(info, "_raw_info")
+    published = get_named_type(require(read_attr(raw_info, "return_type"), is_type))
+    definition = definition_backref(published)
+    if is_abstract_type(published):
+        name = require(published.resolve_type, callable)(row, raw_info, published)
+        definition = info.schema.get_type_by_name(optional_instance(name, str) or "")
+    origin = read_attr(definition, "origin", None)
+    row_type = registry.get(type(require_instance(row, models.Model)))
+    target = registry.get_definition(origin) or registry.get_definition(row_type)
+    if target is None or not isinstance(
+        row,
+        require(target.model._meta.concrete_model, is_model_class),
+    ):
+        return None, None
+    row_model = None if isinstance(row, target.model) else target.model
+    return target.origin if target.has_custom_get_queryset else None, row_model
 
 
 def _visible_many_rows(
@@ -344,12 +370,11 @@ def _visible_many_rows(
 
 
 def _optimizer_scoped_relation(
-    info: Info[object, object],
-    parent_type: "type[DjangoType] | None",
+    parent_type: "type[DjangoType]",
     field_name: str,
+    info: Info[object, object],
     loaded: object,
     hook_type: "type[DjangoType]",
-    *,
     precomputed_key: str | None = None,
 ) -> bool:
     """Return whether ``loaded``, THIS relation's cached rows, came through ``hook_type``'s hook.
@@ -470,7 +495,8 @@ def _make_relation_resolver(
     kind = field_meta.relation_kind
     # The type whose custom ``get_queryset`` this resolver applies: the type
     # ``parent_type`` publishes the relation as (``published_relation_target``: the
-    # registered target, or the secondary an annotation override names). Optimizer
+    # registered target, or the secondary an annotation override names); a generic key,
+    # which names no target model, is asked per row (``_row_published_as``). Optimizer
     # prefetch planning applies the same type's hook to the child querysets of
     # relations it PLANS and to a consumer ``Prefetch`` it seals there; anything else
     # (no optimizer, an unplanned relation, a consumer's own unsealed cache) has not
@@ -479,6 +505,7 @@ def _make_relation_resolver(
     # proxy that type is over, if any, for ``row_as``. Read once, at the first call: the
     # published annotation exists only once Strawberry has decorated ``parent_type``,
     # after this resolver is attached.
+    arrived_scoped = partial(_optimizer_scoped_relation, parent_type, field_name)
     related_model = field_meta.related_model
 
     @cache
@@ -535,13 +562,7 @@ def _make_relation_resolver(
             # answers from the prefetch of an MTI ancestor the instance was reached
             # through) - is re-read through the boundary rather than trusted.
             hook_type, row_model = published_as()
-            if hook_type is not None and not _optimizer_scoped_relation(
-                info,
-                parent_type,
-                field_name,
-                cached,
-                hook_type,
-            ):
+            if hook_type is not None and not arrived_scoped(info, cached, hook_type):
                 source = partial(related_manager_rows, root, accessor_name, hook_type, hooked=True)
                 relation = RelationRead(info, field_name, held=cached is not None)
                 return _visible_many_rows(source, hook_type, info, relation)
@@ -573,19 +594,11 @@ def _make_relation_resolver(
         # ``related`` is served as read when it is an absent row, its target has no
         # custom hook, or it arrived already scoped by the optimizer's planned
         # ``Prefetch``; else it is re-checked through the hook.
-        hook_type, row_model = published_as()
-        if (
-            hook_type is not None
-            and related is not None
-            and not _optimizer_scoped_relation(
-                info,
-                parent_type,
-                field_name,
-                related,
-                hook_type,
-                precomputed_key=key,
-            )
-        ):
+        if related is None:
+            return None
+        generic = related_model is None
+        hook_type, row_model = _row_published_as(related, info) if generic else published_as()
+        if hook_type is not None and not arrived_scoped(info, related, hook_type, key):
             return _visible_related_object(related, hook_type, info, relation)
         if (
             isinstance(related, models.Model)

@@ -774,6 +774,7 @@ def test_from_django_field_stamps_generic_foreign_key_carriers() -> None:
     assert meta.relation_kind == "forward_single"
     assert meta.link_carrier_attnames == ("content_type_id", "object_id")
     assert meta.source_link_attnames == ("content_type_id", "object_id")
+    assert meta.joinable is False
 
 
 def test_from_django_field_multi_column_forward_foreign_object_has_no_single_target() -> None:

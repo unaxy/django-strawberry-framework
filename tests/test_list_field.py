@@ -102,6 +102,7 @@ from django_strawberry_framework.resource_policy import (
     ResourcePolicy,
     _windowed_rows,
 )
+from django_strawberry_framework.types.definition import DjangoTypeDefinition
 from django_strawberry_framework.utils._narrowing import read_attr, require_instance
 from django_strawberry_framework.utils._queryset_private import (
     set_queryset_hints,
@@ -1197,7 +1198,7 @@ def test_list_field_deadline_check_position(
 
     monkeypatch.setattr(Item._meta, "ordering", ("name",))
     res = _execute_queryset_pipeline_sync(
-        ItemDeadType,
+        require_instance(registry.get_definition(ItemDeadType), DjangoTypeDefinition),
         Item.objects.all(),
         info,
         args_record,
@@ -1208,8 +1209,6 @@ def test_list_field_deadline_check_position(
             offset=record.offset,
             requested_limit=record.limit,
         ),
-        model=Item,
-        orderset_class=None,
     )
     assert res is not None
     assert check_calls == 1

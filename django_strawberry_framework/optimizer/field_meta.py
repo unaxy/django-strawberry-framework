@@ -90,9 +90,10 @@ class FieldMeta:
             child's second parent, for the child and its own children) is listed.
             Source-carried links and links targeting only the source key store
             ``()`` here.
-        joinable: ``False`` for a reverse one-to-one whose JOIN Django does not
-            answer with the related row's own columns (``_joins_own_columns``), and for
-            the parent link of a multi-table child, which ``select_related`` never follows.
+        joinable: ``False`` for a relation naming no target model (a ``GenericForeignKey``),
+            for a reverse one-to-one whose JOIN Django does not answer with the related
+            row's own columns (``_joins_own_columns``), and for the parent link of a
+            multi-table child, which ``select_related`` never follows.
         prefetchable: ``False`` for a relation Django's prefetch matches by another
             key than its link's (``_loads_as_key``). Its rows are read per parent.
         auto_created: Django's auto-created flag. ``True`` for reverse
@@ -266,8 +267,8 @@ class FieldMeta:
                 for target in (() if source_carried else link.targets)
                 if target in misread or not _loads_as_key(target, model or field.model)
             ),
-            joinable=related_model is None
-            or (
+            joinable=related_model is not None
+            and (
                 _joins_own_columns(link, related_model, model or field.model)
                 if kind == "reverse_one_to_one"
                 else not relation_bool(field, "one_to_one")

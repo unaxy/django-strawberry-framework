@@ -805,10 +805,10 @@ def test_plan_prefetches_relation_with_missing_related_model_defensively(
     assert plan.planned_resolver_keys == ("generic@generic",)
 
 
-def test_plan_select_relation_with_missing_related_model_is_not_elided(
+def test_a_single_relation_with_no_target_model_is_prefetched_by_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Defensive branch: FK-id elision is unsafe when related_model is missing."""
+    """Django joins no relation without a target model, and its key answers for no row."""
     fake_field = SimpleNamespace(
         name="relation",
         is_relation=True,
@@ -824,7 +824,8 @@ def test_plan_select_relation_with_missing_related_model_is_not_elided(
     monkeypatch.setattr(Category._meta, "get_fields", lambda: [fake_field])
     plan = plan_optimizations([_sel("relation", selections=[_sel("id")])], Category)
 
-    assert plan.select_related == ("relation",)
+    assert plan.select_related == ()
+    assert plan.prefetch_related == ("relation",)
     assert plan.only_fields == ("relation_id",)
     assert plan.fk_id_elisions == ()
 

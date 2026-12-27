@@ -611,6 +611,7 @@ Module docstring = authoritative description; this = index. Read the docstring b
 | [`test_form_widget_parts_api.py`][test-form-widget-parts-api] | Form fields whose widget reads several form-data keys: PostgreSQL's `SplitArrayField` (Postgres tier, sync and async), a consumer `MultiValueField` (sync and async) and a split-array double on any database; values sent, omitted, prefixed, hook-bound, disabled, and longer than `size`. |
 | [`test_generic_connection_api.py`][test-generic-connection-api] | Generic relations, proxy content types, exact nested pages and optimizer query cost. |
 | [`test_generic_connection_sharded_api.py`][test-generic-connection-sharded-api] | Sharded generic-relation content types and database routing. |
+| [`test_generic_key_api.py`][test-generic-key-api] | An annotated `GenericForeignKey`: which published type's hook answers for its row, over every annotation, hint and prefetch, and what the plan costs. |
 | [`test_keyset_order_terms_api.py`][test-keyset-order-terms-api] | Hidden related ordering terms and per-parent keyset cursors under effective ordering; a hook order by a JSON column, by a relation itself, through an optional or multivalued relation or a `GenericForeignKey`, or by an annotation alias refused, beside scalar-column controls; a multi-table child's order ending in its parent-link primary key, and a declared order ending in a relation primary key spelled `pk` or by its attname, page. |
 | [`test_lateral_strategy_api.py`][test-lateral-strategy-api] | PostgreSQL lateral relation fetches, payloads, fallbacks and per-table SQL; a lateral row of a hooked type serving a reverse one-to-one's way back to it without its hook running again. |
 | [`test_model_mutation_flows_api.py`][test-model-mutation-flows-api] | Mutation hook state shared from authorization through writing on sync and async HTTP, model mutation ID strategies, related visibility, typed save refusals, M2M replacement, raw relation existence and the `select_for_update` opt-out; consumer and generated input fields keyed to the executing schema's names under default, snake and custom converters. |
@@ -786,6 +787,7 @@ Outside this dir: [`../tests/`][fakeshop-tests] = project-level rows (urls, sett
 [test-generated-reverse-filters-api]: test_generated_reverse_filters_api.py
 [test-generic-connection-api]: test_generic_connection_api.py
 [test-generic-connection-sharded-api]: test_generic_connection_sharded_api.py
+[test-generic-key-api]: test_generic_key_api.py
 [test-globalid-filter-strategies-api]: test_globalid_filter_strategies_api.py
 [test-globalid-naming-api]: test_globalid_naming_api.py
 [test-glossary-api]: test_glossary_api.py

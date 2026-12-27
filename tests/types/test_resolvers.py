@@ -79,7 +79,7 @@ from django_strawberry_framework.utils._narrowing import (
     require_instance,
 )
 from tests._idioms import saved_pk
-from tests._info import make_info, response_path, unread_info
+from tests._info import make_info, response_path
 from tests.optimizer._link_models import LnkParent, LnkTag, link_fixture_tables
 
 if TYPE_CHECKING:
@@ -161,6 +161,7 @@ def test_make_relation_resolver_forward_is_the_forward_resolver() -> None:
         many_to_many=False,
         one_to_many=False,
         one_to_one=False,
+        related_model=Category,
     )
     resolver = _stand_in_resolver(fake_field)
     assert resolver.__name__ == "forward_resolver"
@@ -1103,9 +1104,6 @@ def test_build_fk_id_stub_exceptions() -> None:
             BrokenDeferred(),
             FieldMeta.from_django_field(Item._meta.get_field("category")),
         )
-
-    # _visible_related_object(None, ...) -> None
-    assert _visible_related_object(None, DjangoType, unread_info()) is None
 
     # _build_fk_id_stub with an unreadable attname
     class BrokenRoot:
