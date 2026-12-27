@@ -358,36 +358,29 @@ def _coerce_pk_or_none(
 def _check_typed_match(
     target_type: type[DjangoType] | None,
     resolved: type[_RelayDjangoType],
+    gid: str,
     schema: Schema,
 ) -> None:
     """Raise the typed-form mismatch ``GraphQLError``; no-op for the bare form.
 
     Identity comparison (``resolved is not target_type``) on the decoded
-    candidate. The error names the expected and received types by the name the
-    executing ``schema`` published for each (the client's ``__typename``),
-    falling back to the consumer-facing ``graphql_type_name`` (honoring
-    ``Meta.name``) when the schema publishes no such type. It deliberately
-    carries NO ``extensions`` code - the spec assigns a code only to
-    ``GLOBALID_INVALID`` (Decision 4 / Error shapes).
+    candidate. The error names each type by the name the executing ``schema``
+    published for it (the client's ``__typename``). An expected type it does not
+    publish is named by its ``graphql_type_name`` (honoring ``Meta.name``), and a
+    received one by the type slot of ``gid`` alone, as the unpublished refusal is
+    (``types/relay.py::require_published_node``): the slot may be a model label,
+    which does not tell the client that type's name. It deliberately carries NO
+    ``extensions`` code - the spec assigns a code only to ``GLOBALID_INVALID``
+    (Decision 4 / Error shapes).
     """
     if target_type is None or resolved is target_type:
         return
-    expected = _client_type_name(target_type, schema)
-    received = _client_type_name(resolved, schema)
+    expected = (
+        published_node_type_name(schema, target_type)
+        or target_type.__django_strawberry_definition__.graphql_type_name
+    )
+    received = published_node_type_name(schema, resolved) or relay.GlobalID.from_id(gid).type_name
     raise GraphQLError(f"Wrong node type: expected a {expected} id, received a {received} id.")
-
-
-def _client_type_name(type_cls: type[DjangoType], schema: Schema) -> str:
-    """Return the name a client of ``schema`` sees for ``type_cls`` (its ``__typename``).
-
-    The schema-published name when ``schema`` publishes the type; otherwise the
-    definition's ``graphql_type_name`` (the default converter's spelling).
-    Error-path only.
-    """
-    published = published_node_type_name(schema, type_cls)
-    if published is not None:
-        return published
-    return type_cls.__django_strawberry_definition__.graphql_type_name
 
 
 class GlobalIDDecode(Enum):
@@ -813,7 +806,7 @@ def DjangoNodeField(  # noqa: N802 - PascalCase for graphene-django parity
         resolved, node_id = _decode_or_graphql_error(id_, schema)
         # Everything below runs OUTSIDE the decode try/except so a dispatch-time
         # ``SyncMisuseError`` surfaces as itself (see ``_decode_or_graphql_error``).
-        _check_typed_match(pinned, resolved, schema)
+        _check_typed_match(pinned, resolved, id_, schema)
         _require_published(resolved, id_, schema, info)
         single_override = introspection.overrides(resolved, relay.Node, "resolve_node")
         # A consumer override receives the original id after the fallback bind check.
@@ -932,7 +925,7 @@ def DjangoNodesField(  # noqa: N802 - PascalCase for graphene-django parity
         for raw_id, (resolved, _) in zip(ids, decoded, strict=True):
             if resolved in uses_default:
                 continue
-            _check_typed_match(pinned, resolved, schema)
+            _check_typed_match(pinned, resolved, raw_id, schema)
             _require_published(resolved, raw_id, schema, info)
             uses_default[resolved] = uses_default_resolve_nodes(resolved)
         # Default groups coerce on the visibility queryset's alias. For an override,

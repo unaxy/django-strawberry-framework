@@ -2894,6 +2894,33 @@ def test_typed_refetch_reports_an_unpublished_types_id_as_a_mismatch(field: str)
     }, payload
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize("field", ["node", "nodes"])
+def test_a_typed_mismatch_quotes_an_unpublished_types_model_label(field: str) -> None:
+    """A model-label id of an unpublished type is named by the label the client sent.
+
+    The label decodes to ``UnpublishedItemNode``, which no root publishes, so the
+    wrong-node-type text does not tell the client that name.
+    """
+    services.seed_data(1)
+    shown = _category_type("ShownNode")
+    unpublished = make_django_type("UnpublishedItemNode", Item, ("id", "name"))
+    assert registry.get(Item) is unpublished
+    target_field = DjangoNodeField(shown) if field == "node" else DjangoNodesField(shown)
+    schema = _schema_with("shown", _annotated(field, shown), target_field)
+    label_id = relay.to_base64("products.item", saved_pk(Item.objects.earliest("pk")))
+    if field == "node":
+        document = "query ($id: ID!) { shown(id: $id) { name } }"
+        variables: dict[str, object] = {"id": label_id}
+    else:
+        document = "query ($ids: [ID!]!) { shown(ids: $ids) { name } }"
+        variables = {"ids": [label_id]}
+    payload = _post(schema, document, variables=variables)
+    assert [json_at(error, "message") for error in json_list(payload, "errors")] == [
+        "Wrong node type: expected a ShownNode id, received a products.item id.",
+    ], payload
+
+
 _ROUTED_READS: list[str] = []
 
 
