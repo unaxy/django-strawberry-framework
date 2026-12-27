@@ -17,7 +17,10 @@ from apps.library.models import Book, Genre, Shelf
 from apps.scalars.models import MediaSpecimen
 from strategy_schemas import make_django_type
 from strawberry import relay
-from strawberry.exceptions import MissingReturnAnnotationError
+from strawberry.exceptions import (
+    FieldWithResolverAndDefaultValueError,
+    MissingReturnAnnotationError,
+)
 from strawberry.extensions import FieldExtension
 from strawberry.permission import BasePermission
 from strawberry.types.base import has_object_definition
@@ -578,6 +581,38 @@ def test_finalize_rerun_after_phase3_raise_keeps_finalized_sets_wired() -> None:
     assert set_bound_definition(AOrder) is a_def
     assert "AFilterInputType" in filter_inputs._materialized_names
     assert "AOrderInputType" in order_inputs._materialized_names
+
+
+def test_finalize_rerun_refuses_a_type_a_failed_decoration_already_converted() -> None:
+    """A type Strawberry converted before refusing it is not decorated a second time.
+
+    Strawberry refuses a field with both a resolver and a default after
+    ``dataclasses.dataclass`` has deleted the class's resolver-backed fields, so a rerun
+    over the repaired class would publish it without ``kept``.
+    """
+
+    def _text() -> str:
+        return "x"
+
+    class LabelledType(DjangoType):
+        class Meta:
+            model = Genre
+            fields = ("id", "name")
+
+        kept = strawberry.field(resolver=_text)
+        label = strawberry.field(resolver=_text, default="x")
+
+    with pytest.raises(FieldWithResolverAndDefaultValueError):
+        finalize_django_types()
+    assert "kept" not in vars(LabelledType)
+
+    LabelledType.label = strawberry.field(resolver=_text)
+    with pytest.raises(
+        ConfigurationError,
+        match=r"failed while decorating LabelledType.*call registry\.clear\(\)",
+    ):
+        finalize_django_types()
+    assert not registry.is_finalized()
 
 
 def test_finalize_binds_the_filter_family_before_the_order_family() -> None:

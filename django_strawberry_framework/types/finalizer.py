@@ -33,6 +33,10 @@ After repairing a Phase 2, 2.5, or 3 failure in place, call
 ``finalize_django_types()`` again. The retry re-enters the stages and skips types
 that completed decoration. Their sidecar sets are the exception: the retry clears
 every set's binding first, so it binds, expands and publishes the sets of every type.
+A retry keeps the relation targets Phase 1 bound: a type declared between the calls does
+not become the target of a relation already bound. The retry is refused when a failed
+decoration had already converted a type's class. Both cases need ``registry.clear()`` and
+fresh classes.
 """
 
 from __future__ import annotations
@@ -764,10 +768,25 @@ def finalize_django_types() -> None:
     and published (the pre-bind reset cleared every binding first). The
     registry is marked finalized only after every type completes decoration;
     use ``registry.clear()`` and fresh classes when the declaration cannot be
-    repaired in place. A call on a finalized registry is a no-op.
+    repaired in place, or when the repair is a new type for a relation Phase 1
+    already bound (the relation keeps its first target). A type whose failed
+    decoration had already converted its class is refused with that remedy. A
+    call on a finalized registry is a no-op.
     """
     if registry.is_finalized():
         return
+
+    # Strawberry's decoration first runs ``dataclasses.dataclass``, which deletes the class's
+    # resolver-backed fields, and restores them only when it succeeds: decorating the class
+    # again would publish it without those fields or their resolvers.
+    for type_cls, _definition in _unfinalized_definitions():
+        if "__dataclass_fields__" in vars(type_cls):
+            raise ConfigurationError(
+                f"An earlier finalize_django_types() call failed while decorating "
+                f"{type_cls.__name__}, after converting its class, so it cannot be decorated "
+                "again. Fix the declaration, then call registry.clear() and declare the types "
+                "again.",
+            )
 
     # Materialize the multi-type-model walk ONCE per finalize. The Phase-1
     # ambiguity audit and the two Phase-2.5 model-label checks consume this same
