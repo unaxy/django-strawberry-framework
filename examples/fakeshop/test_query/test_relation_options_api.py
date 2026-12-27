@@ -11,6 +11,9 @@ a generic relation (``tags``). Each target type hides the rows whose text starts
 The control is the same schema with every relation annotated alone: a redeclared relation answers
 the control's rows from the control's own statements, on both executors, with the optimizer
 (under ``strictness="raise"``) and without it, at two sizes.
+
+A column published by an interface or by the type's own annotation, which ``Meta.fields`` leaves
+out, is read in the statement that loads its row.
 """
 
 from collections.abc import Awaitable, Callable
@@ -219,12 +222,16 @@ def _publish(
     *,
     optimizer: bool,
     interfaces: tuple[type[object], ...] = (),
+    unnamed: tuple[str, ...] = (),
 ) -> DjangoSchema:
-    """Serve desks of a type with these annotations and assigned fields."""
+    """Serve desks of a type with these annotations and assigned fields.
+
+    ``Meta.fields`` names them all but the ``unnamed``.
+    """
     desk_type = make_django_type(
         "DeskType",
         models.CirculationDesk,
-        ("name", *dict.fromkeys([*annotations, *assigned])),
+        ("name", *(n for n in dict.fromkeys([*annotations, *assigned]) if n not in unnamed)),
         node=False,
         meta_extra={"interfaces": interfaces},
         namespace_extra={"__annotations__": annotations, **assigned},
@@ -594,3 +601,96 @@ def test_a_redeclared_relation_follows_the_secondary_type_it_names(*, optimizer:
             "desks": [{"branch": None}, {"branch": {"name": "hidden branch 1"}}, {"branch": None}],
         },
     }
+
+
+def _schema_naming_no_column(asked: _Asked, *, optimizer: bool) -> DjangoSchema:
+    """Publish two columns ``Meta.fields`` leaves out: an interface's, guarded, and a key's own."""
+    registry.clear()
+    guarded = object_result(strawberry.field, permission_classes=[_guard(asked)])
+    numbered = strawberry.interface(
+        type(
+            "Numbered",
+            (),
+            {"__annotations__": {"object_id": int | None}, "object_id": guarded},
+        ),
+    )
+    profile_type = make_django_type(
+        "DeskProfileType",
+        models.DeskProfile,
+        ("code", "desk"),
+        node=False,
+    )
+    return _publish(
+        {"branch_id": int, "profile": optional_annotation(profile_type)},
+        {},
+        optimizer=optimizer,
+        interfaces=(numbered,),
+        unnamed=("branch_id",),
+    )
+
+
+def _stored_columns() -> list[JSONObject]:
+    """Number every desk and return the two columns of each."""
+    _ = models.CirculationDesk.objects.update(object_id=7)
+    stored = models.CirculationDesk.objects.order_by("pk").select_related("branch")
+    return [{"objectId": 7, "branchId": saved_pk(desk.branch.pk)} for desk in stored]
+
+
+@_EXECUTOR
+@_OPTIMIZER
+@_DESKS
+def test_a_column_meta_fields_leaves_out_is_read_with_its_row(
+    record_compiled_sql: RecordCompiledSql,
+    *,
+    executor: str,
+    optimizer: bool,
+    desks: int,
+) -> None:
+    """Beside a column it names, each costs no statement, and the guard runs once a row."""
+    _ = _seed(desks)
+    shown = _stored_columns()
+    asked: _Asked = []
+    schema = _schema_naming_no_column(asked, optimizer=optimizer)
+
+    payload, sql = _read(
+        executor,
+        schema,
+        record_compiled_sql(),
+        "{ desks { name objectId branchId } }",
+    )
+
+    assert payload == {
+        "data": {
+            "desks": [{"name": f"desk {index}", **row} for index, row in enumerate(shown)],
+        },
+    }
+    assert statement_counts(sql) == {"library_circulationdesk": 1}
+    assert sorted(asked) == _every_read("objectId")
+
+
+@_EXECUTOR
+def test_a_left_out_column_only_the_way_back_selects_is_read_with_its_row(
+    record_compiled_sql: RecordCompiledSql,
+    executor: str,
+) -> None:
+    """Behind the desk's one-to-one and back, the columns are the desk's own, in one statement."""
+    _ = _seed(2)
+    shown = _stored_columns()
+    schema = _schema_naming_no_column([], optimizer=True)
+
+    payload, sql = _read(
+        executor,
+        schema,
+        record_compiled_sql(),
+        "{ desks { name profile { desk { objectId branchId } } } }",
+    )
+
+    assert payload == {
+        "data": {
+            "desks": [
+                {"name": f"desk {index}", "profile": {"desk": row}}
+                for index, row in enumerate(shown)
+            ],
+        },
+    }
+    assert statement_counts(sql) == {"library_circulationdesk": 1}

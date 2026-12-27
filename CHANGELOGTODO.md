@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 311 to do.
+Progress: 0 done, 312 to do.
 
 ## From dry-0_0_15_3
 
@@ -1610,6 +1610,9 @@ Progress: 0 done, 311 to do.
   of queries under the optimizer: from the parent to its child (`place { restaurant { ... } }`), a second parent's key
   and the relations read by it were another row's, and a column the two share loaded once per row; from the child to
   its parent (`restaurant { placePtr { ... } }`), the parent loaded once per row
+- [ ] 1222. CHANGELOG entry: a column a type publishes without naming it in `Meta.fields`, through an interface or an
+  annotation of its own (`branch_id: int`), loads with its row under the optimizer, where it cost one query per row and
+  raised `SynchronousOnlyOperation` on the async view
 
 <!-- LINK DEFINITIONS -->
 

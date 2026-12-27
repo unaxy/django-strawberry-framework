@@ -40,6 +40,7 @@ from django_strawberry_framework.utils.querysets import (
     apply_type_visibility_sync,
     base_queryset,
     manager_answers_per_request,
+    model_for,
     queryset_as,
     related_queryset,
 )
@@ -562,11 +563,22 @@ def _selected_columns(
     django_field: FieldMeta | None,
     type_cls: type[DjangoType] | None,
 ) -> Sequence[str]:
-    """Return the columns of its own row a selected field reads (a relation's: its link)."""
+    """Return the columns of its own row a selected field reads (a relation's: its link).
+
+    ``Meta.fields`` need not name the field: Strawberry reads one an interface or the type's
+    own annotation declares, with no resolver, off the row by its name, a key's ``attname`` too.
+    """
     if django_field is not None:
         return django_field.source_link_attnames if django_field.is_relation else (python_name,)
-    column = _relay_id_field(type_cls) if python_name == _RELAY_ID_PYTHON_NAME else None
-    return () if column is None else (column.attname,)
+    if python_name == _RELAY_ID_PYTHON_NAME:
+        column = _relay_id_field(type_cls)
+        return () if column is None else (column.attname,)
+    held = None if type_cls is None else get_object_definition(type_cls)
+    published = None if held is None else held.get_field(python_name)
+    if type_cls is None or published is None or read_attr(published, "base_resolver") is not None:
+        return ()
+    columns = model_for(type_cls)._meta.concrete_fields
+    return tuple(column.attname for column in columns if column.attname == python_name)
 
 
 def _asked(selection: FieldSelection) -> tuple[object, ...]:
@@ -704,7 +716,9 @@ def _walk_selections(
             continue
         django_field = field_map.get(python_name)
         if django_field is None:
-            # Neither namespace matched: an unknown name plans nothing.
+            # Neither namespace matched: a name that is no column of the row plans nothing.
+            read = _selected_columns(python_name, None, type_cls)
+            append_unique_many(plan.only_fields, [f"{prefix}{column}" for column in read])
             continue
         django_name = python_name
         if not django_field.is_relation:

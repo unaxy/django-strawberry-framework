@@ -42,6 +42,8 @@ The walker descends across queryset boundaries and emits nested `Prefetch` objec
 ### O5 — `only()` projection
 The walker records selected scalar columns and required relation connector columns in `OptimizationPlan.only_fields`. `OptimizationPlan.apply()` writes those fields through `plans.py::apply_projection` when the plan carries any. The walker records them under every operation, but only a `QUERY` plan introduces a projection: under a mutation or subscription a returned queryset that carries no `.only()` / `.defer()` keeps `select_related` / `prefetch_related` and loads every column, and one that carries a projection is widened to the selected columns (`docs/SPECS/spec-035-optimizer_hardening-0_0_10.md`).
 
+The selected columns are not only those `Meta.fields` names. A field an interface or the type's own annotation declares, with no resolver, is read off the row by its name, so the walker records the model column of that name, a key's `attname` included (`django_strawberry_framework/optimizer/walker.py::_selected_columns`). A relation published that way is not planned; it loads per row and strictness reports it.
+
 ### O6 — `get_queryset` + `Prefetch` downgrade
 When a target `DjangoType` has a custom `get_queryset`, the planner avoids `select_related` for that relation and emits a `Prefetch` with the target queryset instead. The planner does not invoke that `get_queryset` itself: the call runs through the package's shared visibility boundary (`django_strawberry_framework/utils/querysets.py::apply_type_visibility_sync`), which is what hands the planner a framework-owned queryset to compose over (`docs/SPECS/spec-045-visibility_boundary-0_0_14.md`). These plans are marked uncacheable because they may depend on request context.
 
