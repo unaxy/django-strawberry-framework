@@ -31658,25 +31658,20 @@ def test_library_to_attr_hint_below_a_hooked_relation_fills_its_attribute(
 @pytest.mark.django_db
 @pytest.mark.parametrize("notes", [1, 3])
 @pytest.mark.parametrize(
-    ("field", "per_note"),
-    [
-        pytest.param("allLibraryBranchNotesOverProxyChild", 0, id="proxy-seed"),
-        pytest.param("allLibraryBranchNotesOverConcreteChild", 1, id="concrete-seed"),
-    ],
+    "field",
+    ["allLibraryBranchNotesOverProxyChild", "allLibraryBranchNotesOverConcreteChild"],
+    ids=["proxy-seed", "concrete-seed"],
 )
-def test_library_consumer_prefetch_seals_only_a_seed_over_the_target_model(
+def test_library_consumer_prefetch_seals_a_seed_over_the_target_models_table(
     field: str,
     notes: int,
-    per_note: int,
 ) -> None:
-    """Only a consumer queryset over the relation's own target model is sealed.
+    """A consumer queryset over the relation's target model, or its concrete one, is sealed.
 
     ``BranchNote.branch`` targets ``ProxyBranch``, whose type declares
-    ``get_queryset``. A consumer ``Prefetch`` over ``ProxyBranch`` itself is sealed
-    through that hook: two statements for any number of notes. One over the
-    concrete ``Branch`` serves rows of another class than the type resolves, so it
-    is left to the consumer and each note's branch is re-read through the hook,
-    one statement per note.
+    ``get_queryset``. A consumer ``Prefetch`` over ``ProxyBranch`` itself or over the
+    concrete ``Branch`` reads the one table the two share, so either is handed to that
+    hook as the type's own model: two statements for any number of notes.
     """
     for index in range(notes):
         branch = models.ProxyBranch.objects.create(name=f"Proxy {index}", city="Boston")
@@ -31691,7 +31686,7 @@ def test_library_consumer_prefetch_seals_only_a_seed_over_the_target_model(
         f"Proxy {index}" for index in range(notes)
     ]
     sql = captured_sql(captured)
-    reads = {"library_branchnote": 1, "library_branch": 1 + per_note * notes}
+    reads = {"library_branchnote": 1, "library_branch": 1}
     assert table_reads(sql, *reads) == reads, sql
 
 
@@ -32428,13 +32423,11 @@ def test_library_consumer_prefetched_relation_keeps_target_visibility_over_http(
     """A consumer ``Prefetch`` the optimizer yields to still reads the target's visibility.
 
     The consumer's own ``Prefetch("branch", ...)`` wins over the planned one. Over
-    the ``ProxyBranch`` target itself it is sealed through
-    ``ProxyBranchType.get_queryset``; over the concrete ``Branch`` it serves rows of
-    another class, so it is left unsealed, ``branch`` is no longer optimizer-scoped,
-    and each note's branch is re-read through the hook. Either way the anonymous
-    request cannot see the ``city="restricted"`` branch, so its note's non-null
-    ``branch`` resolves to null and the field fails at that row without the hidden
-    branch on the wire; staff see both branches.
+    the ``ProxyBranch`` target itself or over the concrete ``Branch`` it is sealed
+    through ``ProxyBranchType.get_queryset``. The anonymous request cannot see the
+    ``city="restricted"`` branch, so its note's non-null ``branch`` resolves to null
+    and the field fails at that row without the hidden branch on the wire; staff see
+    both branches.
     """
     visible = models.ProxyBranch.objects.create(name="Proxy Central", city="Boston")
     hidden = models.ProxyBranch.objects.create(name="Proxy Vault", city="restricted")
