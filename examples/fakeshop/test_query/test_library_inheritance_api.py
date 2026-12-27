@@ -36,6 +36,9 @@ query shape, off the SQL the request emitted:
   ``venueSelfservedesk``) with the rows its nested spelling does, generated or overridden
   at class level, in one statement; ``venueWindowCount`` keeps the ``Decimal`` input its
   declaration's spelling types, and the set's plain django-filter ``.qs`` builds.
+- A consumer ``Prefetch("venue")`` over the multi-table child ``LendingDesk`` is not sealed
+  through the ``Venue`` type's hook: its statement runs as written, and each ticket's venue is
+  read through the hook, sync and async.
 - ``CirculationDesk``, one model carrying every relation kind: its reverse
   ``children`` / ``profile`` resolve, and its cascade scoped to ``branch`` /
   ``shelf`` serves rows despite the generic foreign key a full walk refuses.
@@ -106,7 +109,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.db import connection
 from django.db import models as db_models
-from django.db.models import F, Model, QuerySet, Window
+from django.db.models import F, Model, Prefetch, QuerySet, Window
 from django.db.models.functions import RowNumber
 from django.db.models.signals import pre_save
 from django.test import Client
@@ -1338,6 +1341,84 @@ def _desk_ticket_schema(child: type[FilterSet]) -> DjangoSchema:
         ),
     )
     return DjangoSchema(query=query, error_policy={"enabled": False})
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("tickets", [1, 3])
+def test_a_consumer_prefetch_over_a_multi_table_child_is_not_sealed(
+    *,
+    mode: str,
+    tickets: int,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A consumer ``Prefetch`` over a child of the relation's target model is left as written.
+
+    ``RepairTicket.venue`` targets ``Venue``, whose type declares ``get_queryset``. A
+    queryset over ``LendingDesk`` reads a table of its own, so it cannot be handed to that
+    hook as the type's rows, as one over ``Venue`` or a proxy of it is: its one statement
+    runs, and each ticket's venue is read through the hook, which hides the closed desk.
+    """
+    for index in range(tickets):
+        desk = models.LendingDesk.objects.create(name=f"desk {index}")
+        models.RepairTicket.objects.create(code=f"t-{index}", venue=desk)
+    make_django_type(
+        "SeededVenueNode",
+        models.Venue,
+        ("id", "name"),
+        node=False,
+        namespace_extra={"get_queryset": classmethod(_hide_closed_venues)},
+    )
+    ticket = make_django_type(
+        "SeededTicketNode",
+        models.RepairTicket,
+        ("id", "code", "venue"),
+        node=False,
+    )
+    finalize_django_types()
+
+    def _tickets() -> QuerySet[models.RepairTicket]:
+        desks = Prefetch("venue", queryset=models.LendingDesk.objects.all())
+        return models.RepairTicket.objects.order_by("pk").prefetch_related(desks)
+
+    query = strawberry.type(
+        type(
+            "Query",
+            (),
+            {"tickets": strawberry.field(resolver=_tickets, graphql_type=list[ticket])},
+        ),
+    )
+    extension = DjangoOptimizerExtension()
+    schema = DjangoSchema(
+        query=query,
+        extensions=[lambda: extension],
+        error_policy={"enabled": False},
+    )
+    recorded = record_compiled_sql()
+
+    payload = _branch_reads(schema, "{ tickets { code venue { name } } }", mode)
+
+    assert payload == {
+        "data": {
+            "tickets": [
+                {"code": f"t-{index}", "venue": {"name": f"desk {index}"}}
+                for index in range(tickets)
+            ],
+        },
+    }, payload
+    reads = {"library_repairticket": 1, "library_lendingdesk": 1, "library_venue": tickets}
+    assert table_reads(recorded, *reads) == reads, recorded
+
+    closed = models.LendingDesk.objects.create(name="Closed desk")
+    models.RepairTicket.objects.create(code="t-closed", venue=closed)
+
+    withheld = _branch_reads(schema, "{ tickets { code venue { name } } }", mode)
+
+    assert withheld["data"] is None, withheld
+    assert [json_at(error, "path") for error in json_list(withheld, "errors")] == [
+        ["tickets", tickets, "venue"],
+    ]
 
 
 def _ticket_rows(*codes: str) -> JSONObject:
