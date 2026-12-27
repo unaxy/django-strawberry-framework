@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 302 to do.
+Progress: 0 done, 309 to do.
 
 ## From dry-0_0_15_3
 
@@ -1582,6 +1582,25 @@ Progress: 0 done, 302 to do.
   at random, over a proxy, or routed by `.using(...)` onto a type with a `get_queryset` is paged per parent row, and
   `strictness="warn"` or `"raise"` reports it. A plain lookup string and a `Prefetch` with a `to_attr` supply nothing,
   as before
+- [ ] 1227. CHANGELOG entry: a default manager that overrides `all()` instead of `get_queryset()` seeds nested rows for
+  the request that asked. The plan cache could serve them to a later request
+- [ ] 1228. CHANGELOG entry: `apply_cascade_permissions` refuses a `.values()` root with an `annotate(...)` or
+  `alias(...)` named like a relation it narrows by. Django read the alias in place of the key, so rows with a hidden
+  target could stay
+- [ ] 1229. CHANGELOG entry: a typed `DjangoNodeField` that refuses the id of a type the schema does not publish quotes
+  the type slot the client sent. For a model-label id it named the unpublished type
+- [ ] 1230. CHANGELOG entry (breaking): a serializer relation whose queryset is over another model than the relation's
+  target, a proxy or subclass included, is a `ConfigurationError` at schema build. Every write through it was refused
+  already
+- [ ] 1231. CHANGELOG entry (breaking): a serializer relation bound by a reverse relation's query name is a
+  `ConfigurationError` naming the accessor to use; the write dropped it without an error. One bound by a default
+  accessor (`repairticket_set`) is checked like any other relation, and a scalar field named like the query name builds
+- [ ] 1232. CHANGELOG entry: calling `finalize_django_types()` again is refused for a type whose failed decoration had
+  already converted its class; it was published without its resolver-backed fields. Call `registry.clear()` and declare
+  the types again
+- [ ] 1233. CHANGELOG entry: the docs state three limits. An HTTP subscription keeps its request's user until it ends. A
+  serializer create updates a multi-table parent row stored under a client-assigned key, as DRF does. The auth models
+  need one fixed read alias
 
 <!-- LINK DEFINITIONS -->
 

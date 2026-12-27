@@ -1898,7 +1898,10 @@ single permission-evaluation call and permits statements on the explicitly ident
 **auth aliases** ([`utils/permissions.py`][utils-permissions]`::resolve_auth_aliases` — the
 router's read answer for the user model, `auth.Permission` / `Group`, `contenttypes`, and
 `sessions.Session`, which resolving the lazy user reads), so a divergent read/write router
-that keeps auth off the write alias can still resolve the user + permission set. That
+that keeps auth off the write alias can still resolve the user + permission set. The router
+is asked once per model, before the phase, so its read answer for these models must be one
+alias through the mutation: a router that draws a replica per read can send an auth read to
+an alias the phase did not open, which the guard refuses with nothing written. That
 boundary is **transactional and database-enforced, never lexical**: each non-pinned auth
 alias runs inside a `transaction.atomic` put in a **backend-enforced read-only mode**
 (`utils/write_transaction.py::_enforce_read_only_barrier` — PostgreSQL
@@ -2237,10 +2240,13 @@ The pipeline steps:
    persisted row of the backing model (a non-null pk, not `_state.adding`). What a custom
    `create()` returns is the consumer's: it must return the row it inserted. DRF's own
    `ModelSerializer.create` INSERTs (`QuerySet.create`), so the stock create meets a
-   concurrent commit under a client-assigned key as the `IntegrityError` envelope. Before
-   this check, an update whose save the witness saw INSERT (`created=True`) into the located
-   row's own table (`_meta.concrete_model`) under the `authorized_pk` on the pinned alias
-   returns the in-band `conflict` envelope on `id`, rolled back with the inserted row
+   concurrent commit under a client-assigned key as the `IntegrityError` envelope. That
+   INSERT is forced on the model's own table only: a multi-table parent row already stored
+   under the key is updated and adopted, as in plain DRF, and a serializer that must refuse
+   it saves with `force_insert=(models.Model,)` in its own `create()`. Before this check,
+   an update whose save the witness saw INSERT (`created=True`) into the located row's own
+   table (`_meta.concrete_model`) under the `authorized_pk` on the pinned alias returns the
+   in-band `conflict` envelope on `id`, rolled back with the inserted row
    (`_guarded_serializer_write`): DRF's `ModelSerializer.update` saves through Django's
    update-else-insert, so a located row a concurrent transaction deleted after the locate
    (whole, or only a multi-table child's own table) is re-inserted, where a present row

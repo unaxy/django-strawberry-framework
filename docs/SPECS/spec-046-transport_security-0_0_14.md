@@ -2776,6 +2776,12 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   deployment therefore gets exactly the routing it configured for those models, which is the
   cooperation the rule asks for; a stronger same-operation-alias guarantee is deliberately
   **not** claimed, because reaching it would mean reimplementing `get_user`.
+- **A subscription over HTTP is never revalidated.** A `graphql-sse` or
+  `multipart-subscription` stream of `AsyncDjangoGraphQLView` is one request, and it keeps
+  that request's actor until it ends: a logout or a deactivated account neither closes it nor
+  changes what its events resolve as. Revalidation is a property of the package's WebSocket
+  consumer alone. A deployment bounds a stream's life at its server or proxy, or serves
+  subscriptions over WebSocket where revocation matters.
 - **An injected consumer class opts out of revalidation, not out of the wrappers.** All
   **three** wrappers — the package's `DjangoWebSocketHostValidator`, Channels'
   `AllowedHostsOriginValidator`, and `AuthMiddlewareStack` — are applied by the router around

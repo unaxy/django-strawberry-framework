@@ -291,7 +291,9 @@ def resolve_auth_aliases() -> frozenset[str]:
     model, ``auth.Permission`` / ``auth.Group``, ``contenttypes.ContentType``,
     and ``sessions.Session`` (resolving the lazy request user loads a
     database-backed session from there) - so it tracks whatever alias each deployment
-    routes auth to (``default`` in the common single-database case). A model the
+    routes auth to (``default`` in the common single-database case). The router is
+    asked once per model, so its read answer for each must be one alias: a read a
+    random-replica router sends elsewhere is refused by the guard. A model the
     deployment does not install is skipped; an empty result grants nothing. No
     pre-guard permission-cache warming is needed: the authorization phase
     does its real work on the auth alias directly, which fills the same
