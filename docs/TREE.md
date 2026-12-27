@@ -829,6 +829,7 @@ examples/fakeshop/test_query/    # Live GraphQL HTTP tests for fakeshop's consum
 ├── test_list_field_api.py        # Live sync-HTTP contract for ``DjangoListField`` arguments.
 ├── test_list_field_async_api.py  # Live async-HTTP contract for ``DjangoListField`` arguments.
 ├── test_list_filter_range_bounds_api.py  # A shipped ``ListFilter`` with ``range`` applies exactly two bounds; any other count is refused.
+├── test_manager_all_plan_cache_api.py  # A planned child seeded by a manager ``all()`` override is rebuilt per request.
 ├── test_model_mutation_columns_api.py  # Live HTTP tests for a model mutation over the save overrides, tables and rules its columns carry.
 ├── test_model_mutation_flows_api.py  # Live HTTP tests for mutation identities, relation decoding, hook state and write errors.
 ├── test_mti_composite_relations_api.py  # Native HTTP relation verdicts needing MTI-forward-M2M or composite-key parents.

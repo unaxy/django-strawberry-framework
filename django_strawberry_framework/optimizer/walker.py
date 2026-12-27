@@ -39,7 +39,7 @@ from django_strawberry_framework.utils.querysets import (
     _SealPolicy,
     apply_type_visibility_sync,
     base_queryset,
-    manager_overrides_get_queryset,
+    manager_answers_per_request,
     queryset_as,
     related_queryset,
 )
@@ -903,7 +903,7 @@ def _plan_prefetch_relation(
     has_custom_get_queryset = _target_has_custom_get_queryset(target_definition)
     if has_custom_get_queryset or (
         django_field.related_model is not None
-        and manager_overrides_get_queryset(django_field.related_model)
+        and manager_answers_per_request(django_field.related_model)
     ):
         plan.cacheable = False
     if django_field.related_model is None:

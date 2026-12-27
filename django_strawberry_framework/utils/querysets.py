@@ -360,15 +360,23 @@ def base_queryset(model: type[_ModelT], *, using: str | None = None) -> models.Q
     return manager.using(using).all() if using is not None else manager.all()
 
 
-def manager_overrides_get_queryset(model: type[models.Model]) -> bool:
-    """Whether ``model``'s default manager declares its own ``get_queryset``.
+def manager_answers_per_request(model: type[models.Model]) -> bool:
+    """Whether ``model``'s default manager declares its own seed method.
 
-    Django calls that method on every read, so it may answer each one differently (the
-    current tenant, language or time). A queryset it seeded belongs to the request that
-    built it. ``as_manager()`` and ``from_queryset()`` managers inherit Django's method.
+    Django calls ``get_queryset`` on every read, and ``all()`` - the seed
+    :func:`base_queryset` reads a many-side child through - calls it, so an
+    override of either may answer each request differently (the current
+    tenant, language or time). A queryset either seeded belongs to the
+    request that built it, so a plan carrying it must never be cached across
+    requests. ``as_manager()`` and ``from_queryset()`` managers inherit both
+    of Django's methods: ``from_queryset`` copies only methods the manager
+    class lacks, and neither ``get_queryset`` nor ``all`` is lacking.
     """
+    manager_class = type(model._default_manager)
+    django_manager = models.Manager[models.Model]
     return (
-        type(model._default_manager).get_queryset is not models.Manager[models.Model].get_queryset
+        manager_class.get_queryset is not django_manager.get_queryset
+        or manager_class.all is not django_manager.all
     )
 
 

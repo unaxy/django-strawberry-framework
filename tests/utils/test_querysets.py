@@ -175,7 +175,7 @@ from django_strawberry_framework.utils.querysets import (
     joinless_relation_on,
     linkable_rows,
     lookup_target_fields,
-    manager_overrides_get_queryset,
+    manager_answers_per_request,
     manager_queryset_async,
     normalize_query_source,
     pks_present,
@@ -5236,6 +5236,18 @@ class _InheritingManager(_NarrowingManager):
     """A manager whose base class declares the method."""
 
 
+class _AllFilteringManager(models.Manager[Genre]):
+    """A manager whose ``all()`` seed answers per request, ``get_queryset`` Django's."""
+
+    @override
+    def all(self) -> models.QuerySet[Genre]:
+        return super().all().exclude(name="")
+
+
+class _InheritingAllManager(_AllFilteringManager):
+    """A manager whose base class declares ``all()``."""
+
+
 @pytest.mark.parametrize(
     ("manager", "overrides"),
     [
@@ -5244,6 +5256,8 @@ class _InheritingManager(_NarrowingManager):
         (models.Manager[Genre].from_queryset(_GenreRows)(), False),
         (_NarrowingManager(), True),
         (_InheritingManager(), True),
+        (_AllFilteringManager(), True),
+        (_InheritingAllManager(), True),
     ],
     ids=[
         "django",
@@ -5251,18 +5265,20 @@ class _InheritingManager(_NarrowingManager):
         "from-queryset",
         "override",
         "inherited-override",
+        "all-override",
+        "inherited-all-override",
     ],
 )
-def test_only_a_manager_with_its_own_get_queryset_seeds_per_request_rows(
+def test_only_a_manager_with_its_own_seed_method_seeds_per_request_rows(
     monkeypatch: pytest.MonkeyPatch,
     manager: models.Manager[Genre],
     *,
     overrides: bool,
 ) -> None:
-    """A manager built from a ``QuerySet`` class inherits Django's method, so its plans cache."""
+    """A manager built from a ``QuerySet`` class inherits Django's seed methods, so its plans cache."""
     monkeypatch.setitem(vars(Genre._meta), "default_manager", manager)
 
-    assert manager_overrides_get_queryset(Genre) is overrides
+    assert manager_answers_per_request(Genre) is overrides
 
 
 _LINK_TABLE = "library_book_genres"

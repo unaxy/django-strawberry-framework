@@ -53,7 +53,7 @@ from django_strawberry_framework.utils.connections import (
 )
 from django_strawberry_framework.utils.querysets import (
     expand_relation_order,
-    manager_overrides_get_queryset,
+    manager_answers_per_request,
 )
 from django_strawberry_framework.utils.relations import instance_accessor, is_model_class
 
@@ -1152,7 +1152,7 @@ def plan_connection_relation(
     # A target ``get_queryset``, or a default manager's own, built that base for THIS
     # request, and everything decided below - window or refusal - follows from it, so
     # the plan is request-scoped whether or not it windows.
-    if has_custom_get_queryset or manager_overrides_get_queryset(django_field.related_model):
+    if has_custom_get_queryset or manager_answers_per_request(django_field.related_model):
         plan.cacheable = False
     if base_queryset is None or unwindowable_child_queryset_reason(base_queryset) is not None:
         if keyset_context is not None:
