@@ -604,6 +604,27 @@ def test_root_keyset_last_zero_with_after_serves_the_first_zero_page() -> None:
     assert page == _root_page(first=0, after=after)
 
 
+@pytest.mark.django_db
+def test_root_keyset_last_zero_with_before_serves_the_first_zero_page() -> None:
+    """``last: 0`` + ``before:`` is ``first: 0`` + the same ``before:``.
+
+    The converted zero page reads ``hasNextPage`` from its overfetch alone, not
+    from the supplied cursor: no row lies before the first row, so the empty
+    window past ``before:`` carries no next page.
+    """
+    _seed_periodicals()
+    before = json_at(_root_page(first=1), "pageInfo", "startCursor")
+    page = _root_page(last=0, before=before)
+    assert json_at(page, "edges") == []
+    assert json_at(page, "pageInfo") == {
+        "hasNextPage": False,
+        "hasPreviousPage": False,
+        "startCursor": None,
+        "endCursor": None,
+    }
+    assert page == _root_page(first=0, before=before)
+
+
 NESTED_ZERO_PAGE = """
 query ($first: Int, $last: Int, $after: String) {
   allLibraryPeriodicalsConnection(first: 10) {

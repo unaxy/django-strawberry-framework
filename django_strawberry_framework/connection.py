@@ -791,8 +791,9 @@ def _consume_fallback(
     the guard and the window check.
     """
     # Read before ``page_arguments`` fills a default ``first``: a ``before`` cursor answers a
-    # keyset page's ``hasNextPage`` only where no client ``first`` bounds it.
-    first_supplied = is_supplied(first)
+    # keyset page's ``hasNextPage`` only where no client ``first`` bounds it. ``last: 0``
+    # converts to the ``first: 0`` page there, so it bounds the page the same way.
+    first_supplied = is_supplied(first) or last == 0
     # The page carries the same ``first`` / ``last`` the window derivations
     # hand their engines, so no slicer serves a wider page than a planned
     # window would.
