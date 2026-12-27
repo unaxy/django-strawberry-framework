@@ -29398,9 +29398,12 @@ def _inheritance_schema(*, optimizer: bool = True) -> strawberry.Schema:
 
 
 @pytest.mark.django_db
-def test_library_link_between_a_child_and_its_parent_is_no_way_back_to_the_child() -> None:
+@pytest.mark.parametrize("desks", [3, 9])
+def test_library_link_between_a_child_and_its_parent_is_no_way_back_to_the_child(
+    desks: int,
+) -> None:
     """Django reads the desk of a desk's venue again, so the venue and that desk are prefetched."""
-    for number in range(3):
+    for number in range(desks):
         _ = models.LendingDesk.objects.create(name=f"d{number}", window_count=number)
     document = "{ allDesks { windowCount venuePtr { name lendingdesk { windowCount } } } }"
 
@@ -29412,7 +29415,9 @@ def test_library_link_between_a_child_and_its_parent_is_no_way_back_to_the_child
 
     assert payload == reference, (payload, reference)
     assert payload.get("errors") is None, payload
-    assert len(sql) == 2, sql
+    assert _table_reads(sql, "library_venue") == 1, sql
+    assert _table_reads(sql, "library_lendingdesk") == 2, sql
+    assert len(sql) == 3, sql
 
 
 @pytest.mark.django_db
