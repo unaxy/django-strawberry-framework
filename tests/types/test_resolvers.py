@@ -916,20 +916,20 @@ def test_strictness_check_is_connection_agnostic_under_non_default_alias(
     shards = ConnectionHandler(
         {
             "default": {},
-            "shard_b": {"ENGINE": "django.db.backends.sqlite3", "NAME": tmp_path / "shard_b"},
+            "elsewhere": {"ENGINE": "django.db.backends.sqlite3", "NAME": tmp_path / "elsewhere"},
         },
     )
     monkeypatch.setattr(resolvers_module, "connections", shards)
     info = SimpleNamespace(context={DST_OPTIMIZER_STRICTNESS: "raise"})
     ran: list[str] = []
 
-    def read_shard_b() -> None:
-        with shards["shard_b"].cursor() as cursor:
+    def read_elsewhere() -> None:
+        with shards["elsewhere"].cursor() as cursor:
             cursor.execute("SELECT 1")
             ran.append("SELECT 1")
 
     with pytest.raises(OptimizerError, match=r"^Unplanned N\+1: shelf$"):
-        RelationRead(info, "shelf").run(read_shard_b)
+        RelationRead(info, "shelf").run(read_elsewhere)
 
     assert ran == []
     shards.close_all()
