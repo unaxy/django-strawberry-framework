@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 301 to do.
+Progress: 0 done, 302 to do.
 
 ## From dry-0_0_15_3
 
@@ -1576,6 +1576,12 @@ Progress: 0 done, 301 to do.
 - [ ] 1220. CHANGELOG entry: a relation annotated with a type over a proxy of the related model, or over its concrete
   model, serves that type's rows, in the relation's order, and its `get_queryset` runs even where the related model has
   no type. A hooked type over a proxy's concrete model now yields concrete instances
+- [ ] 1219. CHANGELOG entry: a nested connection pages the rows of a `Prefetch(..., queryset=...)` your resolver or
+  `get_queryset` puts on its relation, as the list beside it and the same connection with `orderBy:` do; it paged every
+  row. It is still one query for all parents, started from your queryset. A queryset that is distinct, locking, ordered
+  at random, over a proxy, or routed by `.using(...)` onto a type with a `get_queryset` is paged per parent row, and
+  `strictness="warn"` or `"raise"` reports it. A plain lookup string and a `Prefetch` with a `to_attr` supply nothing,
+  as before
 
 <!-- LINK DEFINITIONS -->
 

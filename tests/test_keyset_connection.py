@@ -79,7 +79,6 @@ from django_strawberry_framework.connection import (
 )
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.keyset import (
-    CursorColumn,
     CursorState,
     cursor_columns_for,
     declared_cursor_state_for_definition,
@@ -515,25 +514,24 @@ def test_resolve_order_path_field_arms(
 # =============================================================================
 
 
-def _slice_vocabulary() -> tuple[tuple[CursorColumn, ...], str, "GraphQLResolveInfo[object]"]:
-    """The declared keyset columns and fingerprint of an issue type, and a capped ``info``."""
+def _slice_vocabulary() -> tuple[CursorState, "GraphQLResolveInfo[object]"]:
+    """The declared cursor vocabulary of an issue type, and a capped ``info``."""
     issue_type = _make_issue_type("KeysetWalkerSliceNode")
     finalize_django_types()
     state = declared_cursor_state_for_definition(issue_type.__django_strawberry_definition__)
     assert state is not None
     info = raw_info_of(make_info(config=StrawberryConfig(relay_max_results=100)))
-    return state.columns, state.fingerprint, info
+    return state, info
 
 
 def test_keyset_window_slice_from_arguments_plans_a_plain_window_for_a_forward_page() -> None:
     """``first`` alone is a forward window from the start with no seek."""
-    columns, fingerprint, info = _slice_vocabulary()
+    state, info = _slice_vocabulary()
 
     sliced = _keyset_window_slice_from_arguments(
         {"first": 2},
         info,
-        columns=columns,
-        fingerprint=fingerprint,
+        state,
     )
 
     assert sliced is not None
@@ -544,16 +542,15 @@ def test_keyset_window_slice_from_arguments_plans_a_plain_window_for_a_forward_p
 
 def test_keyset_window_slice_from_arguments_seeks_after_a_minted_cursor() -> None:
     """``first`` + a minted ``after`` is the same forward window seeking past the cursor's values."""
-    columns, fingerprint, info = _slice_vocabulary()
+    state, info = _slice_vocabulary()
     # Encoding reads only the scalar carrier values; this probe needs no saved row.
     issue = Issue(pk=17, periodical_id=1, number=1, title="one")
-    after = encode_keyset_cursor(columns, issue, fingerprint=fingerprint)
+    after = encode_keyset_cursor(state.columns, issue, fingerprint=state.fingerprint)
 
     sliced = _keyset_window_slice_from_arguments(
         {"first": 2, "after": after},
         info,
-        columns=columns,
-        fingerprint=fingerprint,
+        state,
     )
 
     assert sliced is not None
@@ -582,13 +579,12 @@ def test_keyset_window_slice_from_arguments_answers_none_for_invalid_arguments(
     arguments: dict[str, object],
 ) -> None:
     """Arguments the page itself refuses plan no window, leaving the refusal to the resolver."""
-    columns, fingerprint, info = _slice_vocabulary()
+    state, info = _slice_vocabulary()
 
     sliced = _keyset_window_slice_from_arguments(
         arguments,
         info,
-        columns=columns,
-        fingerprint=fingerprint,
+        state,
     )
 
     assert sliced is None
@@ -598,14 +594,13 @@ def test_keyset_window_slice_from_arguments_signals_the_fallback_for_a_valid_bac
     None
 ):
     """A valid ``last`` page has no forward window, so the adapter signals the per-parent fallback."""
-    columns, fingerprint, info = _slice_vocabulary()
+    state, info = _slice_vocabulary()
 
     with pytest.raises(UnwindowableConnection) as excinfo:
         _keyset_window_slice_from_arguments(
             {"last": 2},
             info,
-            columns=columns,
-            fingerprint=fingerprint,
+            state,
         )
 
     assert excinfo.type is UnwindowableConnection

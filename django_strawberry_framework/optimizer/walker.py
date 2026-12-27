@@ -73,6 +73,7 @@ from .plans import (
     lookups_fill_rows,
     record_path_resolver_keys,
     runtime_path_from_info,
+    supplied_rows,
 )
 from .selections import (
     PYTHON_ARGUMENTS_ATTR,
@@ -103,6 +104,7 @@ if TYPE_CHECKING:
     from django_strawberry_framework.utils._queryset_private import PrefetchLookup
     from django_strawberry_framework.utils.typing import ConcreteField, ModelField
 
+    from .plans import SuppliedRows
     from .selections import ConvertedSelection, FieldSelection
 
 
@@ -113,6 +115,7 @@ def plan_optimizations(
     *,
     source_type: type[DjangoType] | None = None,
     rows_apart: bool = False,
+    supplied: SuppliedRows | None = None,
 ) -> OptimizationPlan:
     """Walk the selection tree and produce an ``OptimizationPlan``.
 
@@ -123,6 +126,7 @@ def plan_optimizations(
     returns the primary). Each nested level is planned against the type its
     parent publishes the relation as (``nested_planner.py::_resolve_relation_target``).
     ``rows_apart`` is the plan's own (``plans.py::OptimizationPlan``).
+    ``supplied`` names the rows the root queryset's own lookups supply (``plans.py::supplied_rows``).
     """
     # The operation decides once, here, whether the plan may introduce a
     # projection: only a ``QUERY`` (or a walk with no resolve info) turns a
@@ -133,8 +137,8 @@ def plan_optimizations(
     # optimizer's making. The plan carries the flag (cached with the plan under a
     # key that already names the operation), and every ``Prefetch`` child plan and
     # scalar-only connection window reads it from its parent plan.
-    introduce = info is None or info.operation.operation is OperationType.QUERY
-    plan = OptimizationPlan(introduce_projection=introduce, rows_apart=rows_apart)
+    plan = OptimizationPlan(rows_apart=rows_apart, supplied=supplied)
+    plan.introduce_projection = info is None or info.operation.operation is OperationType.QUERY
     _walk_selections(
         selected_fields,
         model,
@@ -1032,10 +1036,15 @@ def _build_prefetch_child_queryset_from_base(
     one-to-one passes it: Django points those rows back at the parent rows whatever they
     loaded. Any other child keeps its lookups, which then load whole rows of their own.
     """
+    above = None if lookup_path is None else parent_plan.supplied
     child_plan = OptimizationPlan(
         introduce_projection=parent_plan.introduce_projection,
         window_fetches=parent_plan.window_fetches,
         rows_apart=parent_plan.rows_apart or lookups_fill_rows(base_queryset),
+        supplied=supplied_rows(
+            base_queryset,
+            above and (lambda path: above(f"{lookup_path}{LOOKUP_SEP}{path}")),
+        ),
     )
     _walk_selections(
         sel.selections,
@@ -1495,13 +1504,7 @@ def _merge_aliased_selections(selections: Sequence[FieldSelection]) -> Sequence[
     ``_aliased_arguments_diverge``) all ``getattr``-default the ``_optimizer_*``
     markers a raw selection lacks, so the passthrough is shape-compatible.
     """
-    seen_names: set[str] = set()
-    for sel in selections:
-        key = sel.name
-        if key in seen_names:
-            break
-        seen_names.add(key)
-    else:
+    if len({sel.name for sel in selections}) == len(selections):
         return selections
     seen: dict[str, _MergedSelection] = {}
     result: list[FieldSelection] = []
@@ -1578,17 +1581,9 @@ def _record_response_key_arguments(
 def _merge_runtime_prefixes(merged: SimpleNamespace, selection: FieldSelection) -> None:
     """Union connection-carried runtime prefixes while preserving order."""
     incoming = _selection_runtime_prefixes(selection)
-    if incoming is None:
-        return
-    # The first-seen merge branch stored a list of runtime-path tuples or ``None``.
-    stored = read_attr(merged, RUNTIME_PREFIXES_ATTR)
-    if stored is None:
-        setattr(merged, RUNTIME_PREFIXES_ATTR, incoming)
-        return
-    carried = require(stored, is_list)
-    for prefix in incoming:
-        if prefix not in carried:
-            carried.append(prefix)
+    if incoming is not None:
+        carried = _selection_runtime_prefixes(merged) or []
+        setattr(merged, RUNTIME_PREFIXES_ATTR, list(dict.fromkeys((*carried, *incoming))))
 
 
 def _plan_connection_relation(
@@ -1616,8 +1611,7 @@ def _plan_connection_relation(
         runtime_prefixes=runtime_prefixes,
         type_cls=type_cls,
         model=model,
-        introduce_projection=plan.introduce_projection,
-        window_fetches=plan.window_fetches,
+        parent=plan,
         build_child_queryset=_build_connection_child_queryset,
         build_prefetch_child_queryset_from_base=_build_prefetch_child_queryset_from_base,
     )

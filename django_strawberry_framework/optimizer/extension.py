@@ -127,6 +127,7 @@ from .plans import (
     lookups_fill_rows,
     runtime_path_from_info,
     seals_consumer_prefetch,
+    supplied_rows,
 )
 from .selections import (
     ast_child_selections,
@@ -1084,7 +1085,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         queryset), which plan nothing, then ``_get_or_build_plan``'s two lookups
         (the cross-request cache, then the execution memo), which reuse a plan.
         The remaining case runs the walker and so consumer hooks; so does reusing a
-        plan whose reconciliation seals a consumer ``Prefetch`` of ``queryset``
+        plan that a consumer ``Prefetch`` of ``queryset`` has walked again, or sealed
         through its target type's hook (``plans.py::seals_consumer_prefetch``).
         """
         if not info.field_nodes or queryset.query.combinator:
@@ -1115,10 +1116,10 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
 
         Steps:
 
-        1. Build (or fetch from cache) an ``OptimizationPlan`` via
-           ``_get_or_build_plan`` (passing ``target_type`` as ``origin`` so
-           plans cache-separate by node type exactly as middleware plans do), and
-           take this request's own copy of its prefetches (``unshared_lookups``).
+        1. Build (or fetch from cache) an ``OptimizationPlan`` via ``_get_or_build_plan``
+           (passing ``target_type`` as ``origin`` so plans cache-separate by node type exactly
+           as middleware plans do), or this request's own where a consumer ``Prefetch`` supplies
+           a window's rows, and take a copy of its prefetches (``unshared_lookups``).
         2. Reconcile a non-empty plan against the consumer's existing queryset
            optimizations (``diff_plan_for_queryset``): a consumer ``Prefetch``
            carrying a queryset keeps the rows of its path, so the planned JOIN
@@ -1176,6 +1177,16 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
             target_type,
             queryset,
         )
+        supplied = supplied_rows(queryset, windows=plan.window_fetches)
+        if supplied is not None:
+            plan = plan_optimizations(
+                _node_selections(),
+                target_model,
+                info=info,
+                source_type=target_type,
+                rows_apart=plan.rows_apart,
+                supplied=supplied,
+            )
         # Before the diffing, which can move an entry into a consumer ``Prefetch``.
         plan = replace(plan, prefetch_related=unshared_lookups(plan.prefetch_related))
         # Queryset diffing: reconcile against consumer queryset optimizations BEFORE

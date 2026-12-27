@@ -10,7 +10,8 @@ instance installed on several schemas plans each schema's window under that
 schema's own ``relay_max_results``, and the members of a union selecting differently
 under one response path cache one plan each; a target hook that leaves the connection
 unwindowed for one caller never answers the next caller from the plan cache. A relation the
-type resolves itself is loaded by its hint whatever is selected below it. Private
+type resolves itself is loaded by its hint whatever is selected below it. A resolver's or a
+hook's own ``Prefetch`` queryset supplies a connection's rows as it does the list's. Private
 planted window records and exception identities remain in tests/test_relay_connection.py.
 """
 
@@ -46,11 +47,12 @@ from django.db import models as djmodels
 from django.db.models import ForeignObjectRel, Prefetch
 from django.db.models.functions import Lower
 from django.test import override_settings
-from django.test.utils import CaptureQueriesContext
+from django.test.utils import CaptureQueriesContext, isolate_apps
 from graphql import GraphQLInputObjectType, GraphQLObjectType, GraphQLSchema, get_named_type
 from graphql_client import (
     RecordCompiledSql,
     SchemaMount,
+    captured_sql,
     completed_selects,
     json_str,
     middleware_without_debug_toolbar,
@@ -355,6 +357,10 @@ _LOAN_EDGES = "edges { cursor node { note } }"
 _LOAN_PAGE = f"{_LOAN_EDGES} pageInfo {{ hasNextPage hasPreviousPage }}"
 
 
+#: What a resolver or a hook does to the queryset it returns.
+_QuerysetShape = Callable[[djmodels.QuerySet[djmodels.Model]], djmodels.QuerySet[djmodels.Model]]
+
+
 def _returning_patrons_schema(
     *,
     strategy: str | None = "windowed",
@@ -417,12 +423,16 @@ def _strict_list_schema(
     strategy: str | None,
     *,
     strictness: str = "raise",
+    shape: _QuerysetShape = lambda queryset: queryset,
 ) -> DjangoSchema:
-    """A ``root`` list of ``root_type`` by key, planned by ``strategy`` under ``strictness``."""
+    """A ``root`` list of ``root_type`` by key, planned by ``strategy`` under ``strictness``.
+
+    ``shape`` is what the resolver does to its queryset.
+    """
     model = root_type.__django_strawberry_definition__.model
 
     def ordered_rows(_root: object, _info: object) -> djmodels.QuerySet[djmodels.Model]:
-        return model._default_manager.order_by("pk")
+        return shape(model._default_manager.order_by("pk"))
 
     finalize_django_types()
     query_cls = strawberry.type(
@@ -448,11 +458,11 @@ def _strict_list_schema(
     )
 
 
-def _seed_patrons_with_cards() -> None:
-    """Three carded patrons with three loans each, and one with no loan."""
+def _seed_patrons_with_cards(patrons: int = 4) -> None:
+    """Carded patrons with three loans each, the first with none."""
     shelf = Shelf.objects.create(code="A1", branch=Branch.objects.create(name="central"))
     books = [Book.objects.create(title=f"t{loan}", shelf=shelf) for loan in range(3)]
-    for number in range(4):
+    for number in range(patrons):
         patron = Patron.objects.create(name=f"p{number}")
         _ = MembershipCard.objects.create(patron=patron, barcode=f"c{number}")
         for loan, book in enumerate(books if number else ()):
@@ -1550,6 +1560,569 @@ def _hiding(suffix: str) -> dict[str, object]:
         return queryset.exclude(note__endswith=suffix)
 
     return {"get_queryset": classmethod(get_queryset)}
+
+
+def _hooked(shape: _QuerysetShape) -> dict[str, object]:
+    """A ``get_queryset`` that puts its queryset through ``shape``."""
+
+    def get_queryset(
+        _cls: type[DjangoType],
+        queryset: djmodels.QuerySet[djmodels.Model],
+        _info: strawberry.Info[object, object],
+    ) -> djmodels.QuerySet[djmodels.Model]:
+        return shape(queryset)
+
+    return {"get_queryset": classmethod(get_queryset)}
+
+
+def _kept_loans() -> djmodels.QuerySet[Loan]:
+    """The loans a consumer's own ``Prefetch`` keeps: one of each patron's three is left out."""
+    return Loan.objects.exclude(note__endswith="-1")
+
+
+#: Consumer lookups on the patrons that supply the rows of ``loans``: on the relation itself,
+#: with another order only, and through the card that leads back to the same patron.
+_SUPPLIED_LOANS: dict[str, _QuerysetShape] = {
+    "filtered": lambda patrons: patrons.prefetch_related(Prefetch("loans", _kept_loans())),
+    "then-a-string": lambda patrons: patrons.prefetch_related(
+        Prefetch("loans", _kept_loans()),
+        "loans",
+    ),
+    "reordered": lambda patrons: patrons.prefetch_related(
+        Prefetch("loans", Loan.objects.order_by("-pk")),
+    ),
+    "over-the-card": lambda patrons: patrons.prefetch_related(
+        Prefetch("card__patron__loans", _kept_loans()),
+    ),
+    "in-the-cards-queryset": lambda patrons: patrons.prefetch_related(
+        Prefetch(
+            "card",
+            MembershipCard.objects.prefetch_related(Prefetch("patron__loans", _kept_loans())),
+        ),
+    ),
+}
+
+#: Lookups that supply no rows of ``loans``, with the reads of the loan table they make themselves.
+_UNSUPPLIED_LOANS: dict[str, tuple[_QuerysetShape, int]] = {
+    "none": (lambda patrons: patrons, 0),
+    "string": (lambda patrons: patrons.prefetch_related("loans"), 1),
+    "bare-prefetch": (lambda patrons: patrons.prefetch_related(Prefetch("loans")), 1),
+    "to-attr": (
+        lambda patrons: patrons.prefetch_related(
+            Prefetch("loans", _kept_loans(), to_attr="kept_loans"),
+        ),
+        1,
+    ),
+}
+
+_COUNTED_LOAN_PAGE = f"{{ {_LOAN_PAGE} totalCount }}"
+
+#: Every way a patron's row publishes its loans; each reads the one set of rows.
+_LOAN_READS = {
+    "whole": f"loansConnection {_COUNTED_LOAN_PAGE}",
+    "first": f"loansConnection(first: 1) {_COUNTED_LOAN_PAGE}",
+    "last": f"loansConnection(last: 1) {_COUNTED_LOAN_PAGE}",
+    "zero": f"loansConnection(first: 0) {_COUNTED_LOAN_PAGE}",
+    "count-alone": "loansConnection { totalCount }",
+    "beside-the-list": f"loans {{ note }} loansConnection(first: 1) {_COUNTED_LOAN_PAGE}",
+    "ordered-beside-the-list": (
+        f"loans {{ note }} loansConnection(orderBy: [{{ note: DESC }}]) {_COUNTED_LOAN_PAGE}"
+    ),
+    "beside-an-ordered-page": (
+        f"loansConnection(first: 1) {_COUNTED_LOAN_PAGE} "
+        f"sorted: loansConnection(orderBy: [{{ note: DESC }}]) {_COUNTED_LOAN_PAGE}"
+    ),
+    "aliases": (
+        f"a: loansConnection(first: 1) {_COUNTED_LOAN_PAGE} "
+        f"b: loansConnection(first: 5) {_COUNTED_LOAN_PAGE}"
+    ),
+    "two-deep": (
+        "loansConnection(first: 1) { edges { node { note book { title "
+        f"loansConnection(first: 2) {_COUNTED_LOAN_PAGE} }} }} }} }}"
+    ),
+    "over-the-card": (
+        f"loansConnection(first: 1) {_COUNTED_LOAN_PAGE} "
+        f"card {{ patron {{ loansConnection(first: 2) {_COUNTED_LOAN_PAGE} }} }}"
+    ),
+}
+
+
+def _supplied_loans_schema(
+    root: str,
+    shape: _QuerysetShape,
+    *,
+    strategy: str | None = "windowed",
+    strictness: str = "off",
+    target: str = "plain",
+    patron_hook: _QuerysetShape | None = None,
+    card_hook: _QuerysetShape | None = None,
+) -> DjangoSchema:
+    """``root`` (``patrons``, ``loans`` or ``cards``) by key, its resolver's queryset put through ``shape``.
+
+    ``target="hooked"`` gives the loan type a ``get_queryset`` hiding each patron's first
+    loan, ``"asking"`` one that reads the database to do so, ``"keyset"`` a ``cursor_field``,
+    and ``patron_hook`` and ``card_hook`` are the patron and card types' own.
+    ``strategy=None`` installs no optimizer.
+    """
+    loan_meta: dict[str, object] = {
+        "connection": {"total_count": True},
+        "orderset_class": _LoanSidecarOrder,
+    }
+    if target == "keyset":
+        loan_meta["cursor_field"] = ("note", "id")
+    both = {"relation_shapes": {"loans": "both"}}
+
+    def asking(loans: djmodels.QuerySet[djmodels.Model]) -> djmodels.QuerySet[djmodels.Model]:
+        return loans.exclude(note__endswith="-0") if Loan.objects.exists() else loans
+
+    hooks = {"hooked": _hiding("-0"), "asking": _hooked(asking)}
+    types = {
+        "loans": _make_type(
+            "LoanType",
+            Loan,
+            ("id", "note", "book"),
+            meta_extra=loan_meta,
+            namespace_extra=hooks.get(target),
+        ),
+        "books": _make_type("BookType", Book, ("id", "title", "loans"), meta_extra=both),
+        "cards": _make_type(
+            "CardType",
+            MembershipCard,
+            ("id", "patron"),
+            namespace_extra=_hooked(card_hook) if card_hook is not None else None,
+        ),
+        "patrons": _make_type(
+            "PatronType",
+            Patron,
+            ("id", "card", "loans"),
+            meta_extra=both,
+            namespace_extra=_hooked(patron_hook) if patron_hook is not None else None,
+        ),
+    }
+    return _strict_list_schema(
+        root,
+        types[root],
+        strategy,
+        strictness=strictness,
+        shape=shape,
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("target", ["plain", "hooked", "keyset"])
+@pytest.mark.parametrize("read", list(_LOAN_READS))
+@pytest.mark.parametrize("supplied", list(_SUPPLIED_LOANS))
+def test_a_consumer_prefetch_supplies_the_rows_of_every_connection_on_its_relation(
+    supplied: str,
+    read: str,
+    target: str,
+) -> None:
+    """A connection pages the rows a ``Prefetch`` of yours carries, as the list serves them.
+
+    Its rows, order, ``totalCount``, cursors and page flags are the ones the schema
+    gives without the optimizer, narrowed once by the loan type's hook where it has one.
+    """
+    _seed_patrons_with_cards()
+    query = f"{{ patrons {{ {_LOAN_READS[read]} }} }}"
+    shape = _SUPPLIED_LOANS[supplied]
+    expected = _exec(_supplied_loans_schema("patrons", shape, strategy=None, target=target), query)
+    registry.clear()
+
+    result = _exec(_supplied_loans_schema("patrons", shape, target=target), query)
+
+    assert result.data == expected.data
+
+
+@pytest.mark.django_db
+def test_a_consumer_prefetch_narrows_the_page_the_count_and_the_list_alike() -> None:
+    """The literal rows: two of three loans are kept, and the loan type's hook hides one of them."""
+    _seed_patrons_with_cards(2)
+    query = "{ patrons { loans { note } loansConnection(first: 1) { totalCount edges { node { note } } } } }"
+
+    plain = _exec(_supplied_loans_schema("patrons", _SUPPLIED_LOANS["filtered"]), query)
+    registry.clear()
+    hooked = _exec(
+        _supplied_loans_schema("patrons", _SUPPLIED_LOANS["filtered"], target="hooked"),
+        query,
+    )
+
+    assert json_at(plain.data, "patrons", 1) == {
+        "loans": [{"note": "p1-0"}, {"note": "p1-2"}],
+        "loansConnection": {"totalCount": 2, "edges": [{"node": {"note": "p1-0"}}]},
+    }
+    assert json_at(hooked.data, "patrons", 1) == {
+        "loans": [{"note": "p1-2"}],
+        "loansConnection": {"totalCount": 1, "edges": [{"node": {"note": "p1-2"}}]},
+    }
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("read", list(_LOAN_READS))
+async def test_a_consumer_prefetch_supplies_the_rows_of_every_connection_async(read: str) -> None:
+    """The asynchronous view pages the consumer's rows too, off the event loop."""
+    await sync_to_async(_seed_patrons_with_cards)()
+    query = f"{{ patrons {{ {_LOAN_READS[read]} }} }}"
+    shape = _SUPPLIED_LOANS["filtered"]
+    unplanned = await sync_to_async(_supplied_loans_schema)(
+        "patrons",
+        shape,
+        strategy=None,
+        target="hooked",
+    )
+    expected = await _exec_async(unplanned, query)
+    await sync_to_async(registry.clear)()
+
+    planned = await sync_to_async(_supplied_loans_schema)("patrons", shape, target="hooked")
+    result = await _exec_async(planned, query)
+
+    assert (expected.errors, result.errors) == (None, None)
+    assert result.data == expected.data
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_a_page_below_a_page_read_per_parent_is_planned_again_off_the_event_loop() -> None:
+    """Every patron's ordered page plans the supplied page below it, under a hook that queries."""
+    await sync_to_async(_seed_patrons_with_cards)()
+    query = (
+        "{ patrons { loansConnection(orderBy: [{ note: DESC }]) { edges { node { note book { "
+        f"loansConnection {_COUNTED_LOAN_PAGE} }} }} }} }} }} }}"
+    )
+    nested = _kept_loans().prefetch_related(Prefetch("book__loans", _kept_loans()))
+
+    def shape(patrons: djmodels.QuerySet[djmodels.Model]) -> djmodels.QuerySet[djmodels.Model]:
+        return patrons.prefetch_related(Prefetch("loans", nested.all()))
+
+    unplanned = await sync_to_async(_supplied_loans_schema)(
+        "patrons",
+        shape,
+        strategy=None,
+        target="asking",
+    )
+    expected = await _exec_async(unplanned, query)
+    await sync_to_async(registry.clear)()
+
+    planned = await sync_to_async(_supplied_loans_schema)("patrons", shape, target="asking")
+    result = await _exec_async(planned, query)
+
+    assert (expected.errors, result.errors) == (None, None)
+    assert result.data == expected.data
+
+
+@pytest.mark.django_db
+def test_two_pages_of_one_row_from_two_sources_are_two_windows() -> None:
+    """The card's hook supplies the patron's loans; the patron read above the card has none."""
+    _seed_patrons_with_cards(3)
+    page = f"loansConnection(first: 5) {_COUNTED_LOAN_PAGE}"
+    query = f"{{ patrons {{ {page} card {{ patron {{ {page} }} }} }} }}"
+
+    def schema(strategy: str | None) -> DjangoSchema:
+        return _supplied_loans_schema(
+            "patrons",
+            _UNSUPPLIED_LOANS["none"][0],
+            strategy=strategy,
+            card_hook=lambda cards: cards.prefetch_related(
+                Prefetch("patron__loans", _kept_loans()),
+            ),
+        )
+
+    expected = _exec(schema(None), query)
+    registry.clear()
+    result = _exec(schema("windowed"), query)
+
+    assert result.data == expected.data
+    patron = json_at(result.data, "patrons", 1)
+    assert json_at(patron, "loansConnection", "totalCount") == 3
+    assert json_at(patron, "card", "patron", "loansConnection", "totalCount") == 2
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("patrons", [3, 6])
+@pytest.mark.parametrize("lookup", list(_UNSUPPLIED_LOANS))
+def test_a_lookup_that_supplies_no_rows_keeps_the_window(lookup: str, patrons: int) -> None:
+    """A string, a ``Prefetch`` without a queryset and a ``to_attr`` leave the connection planned.
+
+    The page is one windowed statement at three patrons and at six, under
+    ``strictness="raise"``, beside the read the consumer's lookup makes itself.
+    """
+    _seed_patrons_with_cards(patrons)
+    shape, own_reads = _UNSUPPLIED_LOANS[lookup]
+    schema = _supplied_loans_schema("patrons", shape, strictness="raise")
+
+    with CaptureQueriesContext(db_connection) as captured:
+        result = _exec(schema, "{ patrons { loansConnection(first: 2) { totalCount } } }")
+
+    counts = [
+        json_at(row, "loansConnection", "totalCount") for row in json_list(result.data, "patrons")
+    ]
+    assert counts == [0, *[3] * (patrons - 1)]
+    reads = _table_selects(captured, "library_loan")
+    assert len(reads) == own_reads + 1, reads
+    assert sum("ROW_NUMBER() OVER" in sql.upper() for sql in reads) == 1, reads
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("patrons", [3, 6])
+@pytest.mark.parametrize("supplied", list(_SUPPLIED_LOANS))
+def test_a_supplied_page_is_one_windowed_statement(supplied: str, patrons: int) -> None:
+    """The window starts from the consumer's queryset, so the page stays planned.
+
+    Beside the reads the ``Prefetch`` makes itself, one statement serves three patrons and
+    six, under ``strictness="raise"``.
+    """
+    _seed_patrons_with_cards(patrons)
+    schema = _supplied_loans_schema("patrons", _SUPPLIED_LOANS[supplied], strictness="raise")
+
+    with CaptureQueriesContext(db_connection) as captured:
+        result = _exec(schema, "{ patrons { loansConnection(first: 2) { totalCount } } }")
+
+    kept = 3 if supplied == "reordered" else 2
+    counts = [
+        json_at(row, "loansConnection", "totalCount") for row in json_list(result.data, "patrons")
+    ]
+    assert counts == [0, *[kept] * (patrons - 1)]
+    reads = _table_selects(captured, "library_loan")
+    # Django reads the lookup in the cards' queryset for the cards and for their patrons.
+    own_reads = 2 if supplied == "in-the-cards-queryset" else 1
+    assert len(reads) == own_reads + 1, reads
+    assert sum("ROW_NUMBER() OVER" in sql.upper() for sql in reads) == 1, reads
+
+
+@pytest.mark.django_db
+def test_a_routed_prefetch_supplies_the_window_on_its_own_alias() -> None:
+    """With no hook to refuse the alias, the window reads where the consumer's queryset does."""
+    _seed_patrons_with_cards(2)
+
+    def shape(patrons: djmodels.QuerySet[djmodels.Model]) -> djmodels.QuerySet[djmodels.Model]:
+        return patrons.using("default").prefetch_related(
+            Prefetch("loans", _kept_loans().using("default")),
+        )
+
+    schema = _supplied_loans_schema("patrons", shape, strictness="raise")
+
+    result = _exec(schema, "{ patrons { loansConnection(first: 1) { totalCount } } }")
+
+    assert json_at(result.data, "patrons", 1, "loansConnection", "totalCount") == 2
+
+
+@pytest.mark.django_db
+def test_a_supplied_page_below_a_supplied_page_is_planned_too() -> None:
+    """A ``Prefetch`` in the consumer's own queryset supplies the page below that queryset's rows."""
+    _seed_patrons_with_cards(3)
+    nested = _kept_loans().prefetch_related(Prefetch("book__loans", _kept_loans()))
+    schema = _supplied_loans_schema(
+        "patrons",
+        lambda patrons: patrons.prefetch_related(Prefetch("loans", nested)),
+        strictness="raise",
+    )
+
+    with CaptureQueriesContext(db_connection) as captured:
+        result = _exec(
+            schema,
+            "{ patrons { loansConnection { edges { node { book { loansConnection { totalCount } } } } } } }",
+        )
+
+    # Each book is lent once to each of two patrons.
+    assert [
+        json_at(edge, "node", "book", "loansConnection", "totalCount")
+        for edge in json_list(result.data, "patrons", 1, "loansConnection", "edges")
+    ] == [2, 2]
+    windows = [sql for sql in captured_sql(captured) if "ROW_NUMBER() OVER" in sql.upper()]
+    assert len(windows) == 2, windows
+
+
+@pytest.mark.django_db
+def test_one_schema_serves_requests_with_and_without_a_supplied_page() -> None:
+    """A kept plan never carries one request's ``Prefetch`` to the next, nor hides it."""
+    _seed_patrons_with_cards(2)
+    shapes = iter(
+        [
+            _UNSUPPLIED_LOANS["none"][0],
+            _SUPPLIED_LOANS["filtered"],
+            _UNSUPPLIED_LOANS["none"][0],
+            _SUPPLIED_LOANS["reordered"],
+        ],
+    )
+
+    def shape(patrons: djmodels.QuerySet[djmodels.Model]) -> djmodels.QuerySet[djmodels.Model]:
+        return next(shapes)(patrons)
+
+    schema = _supplied_loans_schema("patrons", shape)
+
+    pages = [
+        json_at(
+            _exec(
+                schema,
+                "{ patrons { loansConnection(first: 1) { totalCount edges { node { note } } } } }",
+            ).data,
+            "patrons",
+            1,
+            "loansConnection",
+        )
+        for _ in range(4)
+    ]
+
+    assert [
+        (json_at(page, "totalCount"), json_at(page, "edges", 0, "node", "note")) for page in pages
+    ] == [
+        (3, "p1-0"),
+        (2, "p1-0"),
+        (3, "p1-0"),
+        (3, "p1-2"),
+    ]
+
+
+def _proxy_loans() -> djmodels.QuerySet[Loan]:
+    """The kept loans as rows of a proxy model, which the loan type's window does not read."""
+    meta = type("Meta", (), {"proxy": True, "app_label": "library"})
+    with isolate_apps("apps.library"):
+        proxy = type("ProxyLoan", (Loan,), {"Meta": meta, "__module__": __name__})
+    return proxy.objects.exclude(note__endswith="-1")
+
+
+#: Querysets no window can start from; the page is read per patron from the rows they load.
+_UNWINDOWABLE_LOANS: dict[str, Callable[[], djmodels.QuerySet[Loan]]] = {
+    "distinct": lambda: _kept_loans().distinct(),
+    "proxy": _proxy_loans,
+    "routed": lambda: _kept_loans().using("default"),
+}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("loans", "target"),
+    [
+        ("distinct", "plain"),
+        ("distinct", "hooked"),
+        ("distinct", "keyset"),
+        ("proxy", "plain"),
+        ("proxy", "hooked"),
+        # No hook refuses the alias on a type without one: that window stays planned.
+        ("routed", "hooked"),
+    ],
+)
+def test_a_queryset_no_window_starts_from_is_paged_per_parent(loans: str, target: str) -> None:
+    """The page still holds the consumer's rows, and strictness reports it."""
+    _seed_patrons_with_cards(3)
+    query = f"{{ patrons {{ loansConnection(first: 1) {_COUNTED_LOAN_PAGE} }} }}"
+
+    def shape(patrons: djmodels.QuerySet[djmodels.Model]) -> djmodels.QuerySet[djmodels.Model]:
+        return patrons.using("default").prefetch_related(
+            Prefetch("loans", _UNWINDOWABLE_LOANS[loans]()),
+        )
+
+    expected = _exec(_supplied_loans_schema("patrons", shape, strategy=None, target=target), query)
+    registry.clear()
+    result = _exec(_supplied_loans_schema("patrons", shape, target=target), query)
+    registry.clear()
+    refused = _exec(
+        _supplied_loans_schema("patrons", shape, target=target, strictness="raise"),
+        query,
+        expect_errors=True,
+    )
+
+    assert result.data == expected.data
+    assert json_at(result.data, "patrons", 1, "loansConnection", "totalCount") == (
+        1 if target == "hooked" else 2
+    )
+    assert [
+        (json_at(error, "message"), json_at(error, "path")) for error in refused.errors or ()
+    ] == [
+        (
+            "Unplanned N+1: loans (not window-planned; resolving per-parent)",
+            ["patrons", 0, "loansConnection"],
+        ),
+    ]
+
+
+@pytest.mark.django_db
+def test_a_consumer_prefetch_supplies_a_page_reached_back_over_a_planned_prefetch() -> None:
+    """A hooked card is a ``Prefetch`` of its own; the patron it leads back to is the same row."""
+    _seed_patrons_with_cards(3)
+    schema = _supplied_loans_schema(
+        "patrons",
+        _SUPPLIED_LOANS["filtered"],
+        strictness="raise",
+        card_hook=lambda cards: cards,
+    )
+
+    result = _exec(
+        schema,
+        "{ patrons { card { patron { loans { note } "
+        "loansConnection { totalCount edges { node { note } } } } } } }",
+    )
+
+    patron = json_at(result.data, "patrons", 1, "card", "patron")
+    assert json_at(patron, "loans") == [{"note": "p1-0"}, {"note": "p1-2"}]
+    assert json_at(patron, "loansConnection") == {
+        "totalCount": 2,
+        "edges": [{"node": {"note": "p1-0"}}, {"node": {"note": "p1-2"}}],
+    }
+
+
+#: Lookups on loans reaching ``book``, a relation the optimizer joins, and whether they
+#: supply that book's loans: Django skips a ``Prefetch`` onto a book the resolver joined.
+_SUPPLIED_BOOK_LOANS: dict[str, tuple[_QuerysetShape, bool]] = {
+    "longer-path": (
+        lambda loans: loans.prefetch_related(Prefetch("book__loans", _kept_loans())),
+        True,
+    ),
+    "in-the-books-queryset": (
+        lambda loans: loans.prefetch_related(
+            Prefetch("book", Book.objects.prefetch_related(Prefetch("loans", _kept_loans()))),
+        ),
+        True,
+    ),
+    "skipped-on-a-joined-book": (
+        lambda loans: loans.select_related("book").prefetch_related(
+            Prefetch("book", Book.objects.prefetch_related(Prefetch("loans", _kept_loans()))),
+        ),
+        False,
+    ),
+}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("lookup", list(_SUPPLIED_BOOK_LOANS))
+def test_a_consumer_prefetch_supplies_a_connection_below_a_joined_relation(lookup: str) -> None:
+    """The window below a joined book starts from the rows the consumer put on that book."""
+    _seed_patrons_with_cards(3)
+    shape, supplied = _SUPPLIED_BOOK_LOANS[lookup]
+    query = f"{{ loans {{ note book {{ loansConnection(first: 1) {_COUNTED_LOAN_PAGE} }} }} }}"
+    expected = _exec(_supplied_loans_schema("loans", shape, strategy=None), query)
+    registry.clear()
+
+    with CaptureQueriesContext(db_connection) as captured:
+        result = _exec(_supplied_loans_schema("loans", shape), query)
+
+    assert result.data == expected.data
+    # The second loan's book is lent to two patrons, and neither loan of it is kept.
+    assert json_at(result.data, "loans", 1, "book", "loansConnection", "totalCount") == (
+        0 if supplied else 2
+    )
+    windows = [sql for sql in captured_sql(captured) if "ROW_NUMBER() OVER" in sql.upper()]
+    assert len(windows) == 1, windows
+
+
+@pytest.mark.django_db
+def test_a_type_hooks_prefetch_supplies_the_connections_of_its_planned_rows() -> None:
+    """A ``Prefetch`` the patron type's ``get_queryset`` adds counts below another type too."""
+    _seed_patrons_with_cards(3)
+    query = f"{{ cards {{ patron {{ loansConnection(first: 1) {_COUNTED_LOAN_PAGE} }} }} }}"
+
+    def schema(strategy: str | None) -> DjangoSchema:
+        return _supplied_loans_schema(
+            "cards",
+            lambda cards: cards,
+            strategy=strategy,
+            patron_hook=_SUPPLIED_LOANS["filtered"],
+        )
+
+    expected = _exec(schema(None), query)
+    registry.clear()
+    result = _exec(schema("windowed"), query)
+
+    assert result.data == expected.data
+    assert json_at(result.data, "cards", 1, "patron", "loansConnection", "totalCount") == 2
 
 
 def _all_loans(root: Patron, _info: object) -> djmodels.QuerySet[Loan]:

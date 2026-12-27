@@ -260,9 +260,9 @@ class TestOptimizationPlanMerge:
 
         ``merge_from`` carries the full set, ``merge_metadata_from`` the metadata
         set, ``finalize`` derives the ``finalized_*`` fields, and the operation
-        flag and the window fetches are set when a plan is built: every plan of one
-        walk is built with its parent's, so a merge has nothing to reconcile. A new field fails here
-        until it is given an owner.
+        flag, the window fetches and the supplied rows are set when a plan is built: a child
+        plan's answer is its own level's, so a merge has nothing to reconcile. A new field
+        fails here until it is given an owner.
         """
         full = {
             "select_related",
@@ -284,7 +284,12 @@ class TestOptimizationPlanMerge:
             "finalized_planned_resolver_keys",
             "finalized_lookup_paths",
         }
-        construction = {"introduce_projection", "rows_apart", "window_fetches"}
+        construction = {
+            "introduce_projection",
+            "rows_apart",
+            "window_fetches",
+            "supplied",
+        }
         assert {item.name for item in fields(OptimizationPlan)} == (
             full | metadata | derived | construction
         )
@@ -861,6 +866,30 @@ class TestConsumerPrefetchSeal:
         assert (
             seals_consumer_prefetch(plan, Category.objects.prefetch_related(*lookups)) is expected
         )
+
+    @pytest.mark.parametrize(
+        ("queryset", "expected"),
+        [
+            pytest.param(Item.objects.order_by("pk"), True, id="supplies-the-window"),
+            pytest.param(None, False, id="no-queryset"),
+        ],
+    )
+    def test_seals_consumer_prefetch_for_a_window_to_walk_again(
+        self,
+        queryset: QuerySet[Item] | None,
+        *,
+        expected: bool,
+    ) -> None:
+        """A reused plan whose window a consumer supplies is walked again, hooks included.
+
+        Pages read per parent row share one plan for the request, and which of them builds
+        it depends on how the event loop schedules them, so no request pins this.
+        """
+        window = (Category._meta.get_field("items"), None)
+        plan = OptimizationPlan(window_fetches={window: []}).finalize()
+        source = Category.objects.prefetch_related(Prefetch("items", queryset=queryset))
+
+        assert seals_consumer_prefetch(plan, source) is expected
 
     @staticmethod
     def _items_beneath_category(*lookups: Prefetch[str] | str) -> QuerySet[Item]:

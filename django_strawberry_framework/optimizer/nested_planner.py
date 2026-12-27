@@ -35,10 +35,11 @@ from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
     is_concrete_field,
-    is_str,
     list_of,
+    optional_instance,
     require,
 )
+from django_strawberry_framework.utils._queryset_private import queryset_db
 from django_strawberry_framework.utils.connections import (
     ConnectionWindowBounds,
     FetchMode,
@@ -102,7 +103,6 @@ if TYPE_CHECKING:
     from django.db.models import QuerySet
     from graphql.type.definition import GraphQLResolveInfo
 
-    from django_strawberry_framework.keyset import CursorColumn
     from django_strawberry_framework.types.base import DjangoType
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
     from django_strawberry_framework.utils.typing import ConcreteField, _OptionsAny
@@ -721,32 +721,12 @@ def _project_scalar_only_window(
     operation it only widens a projection the child queryset already carries.
     """
     related_model = require(django_field.related_model, is_model_class)
-    fields: list[str] = []
-    append_unique(fields, related_model._meta.pk.attname)
-    for column in join.prefetch_attach_columns:
-        append_unique(fields, column)
-    for column in _concrete_order_columns(order_by, related_model):
-        append_unique(fields, column)
+    fields = [
+        related_model._meta.pk.attname,
+        *join.prefetch_attach_columns,
+        *_concrete_order_columns(order_by, related_model),
+    ]
     return apply_projection(child_queryset, fields, introduce=introduce_projection)
-
-
-def _int_argument(arguments: Mapping[str, object], name: str) -> int | None:
-    """Return the Python-named ``Int`` page argument ``name``, ``None`` when it was not given.
-
-    The payload is graphql-core-coerced (``selections.py::python_arguments``), so a
-    given ``Int`` argument is already an ``int``.
-    """
-    value = arguments.get(name)
-    return value if isinstance(value, int) else None
-
-
-def _cursor_argument(arguments: Mapping[str, object], name: str) -> str | None:
-    """Return the Python-named ``String`` cursor argument ``name``, ``None`` when it was not given.
-
-    The payload is graphql-core-coerced, so a given ``String`` argument is a ``str``.
-    """
-    value = arguments.get(name)
-    return value if is_str(value) else None
 
 
 def _connection_window_slice_from_arguments(
@@ -768,10 +748,10 @@ def _connection_window_slice_from_arguments(
     try:
         return derive_connection_window_bounds(
             info,
-            before=_cursor_argument(arguments, "before"),
-            after=_cursor_argument(arguments, "after"),
-            first=_int_argument(arguments, "first"),
-            last=_int_argument(arguments, "last"),
+            before=optional_instance(arguments.get("before"), str),
+            after=optional_instance(arguments.get("after"), str),
+            first=optional_instance(arguments.get("first"), int),
+            last=optional_instance(arguments.get("last"), int),
             # Only generated connections are planned, and each inherits the stock edge class.
             prefix=relay.Edge.CURSOR_PREFIX,
         )
@@ -782,9 +762,7 @@ def _connection_window_slice_from_arguments(
 def _keyset_window_slice_from_arguments(
     arguments: Mapping[str, object],
     info: GraphQLResolveInfo[object] | None,
-    *,
-    columns: tuple[CursorColumn, ...],
-    fingerprint: str,
+    state: CursorState,
 ) -> tuple[ConnectionWindowBounds, KeysetSeek | None] | None:
     """Resolve one keyset window ``(bounds, seek)`` per payload.
 
@@ -805,19 +783,19 @@ def _keyset_window_slice_from_arguments(
       ``last: 0`` as the forward ``first: 0`` bound. A supplied ``before:`` cursor
       still requires per-parent resolution.
     """
-    after = _cursor_argument(arguments, "after")
-    before = _cursor_argument(arguments, "before")
+    after = optional_instance(arguments.get("after"), str)
+    before = optional_instance(arguments.get("before"), str)
     try:
         # Validate both cursors before classifying a valid backward shape as
         # unwindowable. Otherwise strictness can mask malformed ``before:``
         # (or ``after:`` + ``last``) input as an unplanned N+1.
         seeks = {
             argument: KeysetSeek(
-                columns=columns,
+                columns=state.columns,
                 cursor=decode_keyset_cursor(
                     value,
-                    columns,
-                    fingerprint=fingerprint,
+                    state.columns,
+                    fingerprint=state.fingerprint,
                     argument=argument,
                 ),
             )
@@ -828,8 +806,8 @@ def _keyset_window_slice_from_arguments(
             info,
             before=before,
             after=after,
-            first=_int_argument(arguments, "first"),
-            last=_int_argument(arguments, "last"),
+            first=optional_instance(arguments.get("first"), int),
+            last=optional_instance(arguments.get("last"), int),
         )
     except (GraphQLError, ValueError, TypeError):
         return None
@@ -888,12 +866,7 @@ def _divergent_key_windows(
         seek: KeysetSeek | None = None
         try:
             if keyset_context is not None:
-                keyed = _keyset_window_slice_from_arguments(
-                    key_arguments,
-                    info,
-                    columns=keyset_context.columns,
-                    fingerprint=keyset_context.fingerprint,
-                )
+                keyed = _keyset_window_slice_from_arguments(key_arguments, info, keyset_context)
                 window, seek = keyed if keyed is not None else (None, None)
             else:
                 window = _connection_window_slice_from_arguments(key_arguments, info)
@@ -926,7 +899,7 @@ def _log_connection_fallback(
 def _identities_for_response_keys(
     runtime_paths: tuple[tuple[str, ...], ...],
     resolver_identities: tuple[str, ...],
-    response_keys: list[str | None],
+    response_keys: Sequence[str | None],
 ) -> tuple[str, ...]:
     """Filter parallel ``(runtime_paths, resolver_identities)`` to given keys.
 
@@ -935,13 +908,14 @@ def _identities_for_response_keys(
     path ENDS in its response key), so per-key selection is a filter over the
     parallel tuples, never a re-derivation. Used by the divergent-alias scheme
     to record identities only for the keys actually planned (or, for
-    malformed keys, accounted-for).
+    malformed keys, accounted-for). The shared window's key is ``None``, no
+    runtime path's suffix: it stands for every identity.
     """
     wanted = set(response_keys)
     return tuple(
         identity
         for runtime_path, identity in zip(runtime_paths, resolver_identities, strict=True)
-        if runtime_path[-1] in wanted
+        if None in wanted or runtime_path[-1] in wanted
     )
 
 
@@ -956,8 +930,7 @@ def plan_connection_relation(
     runtime_prefixes: tuple[tuple[str, ...], ...],
     type_cls: type[DjangoType] | None,
     model: type[models.Model],
-    introduce_projection: bool,
-    window_fetches: dict[object, list[WindowFetch]],
+    parent: OptimizationPlan,
     build_child_queryset: Callable[..., QuerySet[models.Model]],
     build_prefetch_child_queryset_from_base: Callable[..., QuerySet[models.Model]],
 ) -> OptimizationPlan:
@@ -972,6 +945,8 @@ def plan_connection_relation(
     ``_build_connection_child_queryset`` so the child's visibility seal spends the
     slice licence this path's own gate below answers for); the only addition is
     the window applied after ``child_plan.apply``.
+
+    ``parent`` is the plan of the level selecting the connection, only read here.
 
     ``prefix`` spells the JOIN path above the relation in the two vocabularies
     the walker carries (``plans.py::JoinPrefix``): query names for the
@@ -991,8 +966,8 @@ def plan_connection_relation(
     visibility hook runs before the window is built.
     """
     plan = OptimizationPlan(
-        introduce_projection=introduce_projection,
-        window_fetches=window_fetches,
+        introduce_projection=parent.introduce_projection,
+        window_fetches=parent.window_fetches,
     )
     fallback = partial(_log_connection_fallback, relation_field_name)
     django_field = field_map.get(relation_field_name)
@@ -1023,7 +998,7 @@ def plan_connection_relation(
         raise ConfigurationError(
             f"OptimizerHint.prefetch(obj) on {introspection.name(type_cls)}.{relation_field_name}: "
             "a Relay connection selects its own fetch backend "
-            "(OptimizerHint.strategy(...)), so a consumer Prefetch cannot seed its window. "
+            "(OptimizerHint.strategy(...)), so a hinted Prefetch does not seed its window. "
             "Drop the prefetch hint from this field, or use OptimizerHint.SKIP to leave "
             "the connection unplanned.",
         )
@@ -1101,15 +1076,11 @@ def plan_connection_relation(
 
     def account(keys: list[str | None]) -> None:
         # Record ``keys`` as planned: per-key under the divergent scheme; every
-        # identity for the shared window (``None`` is not a runtime_path suffix,
-        # so the filter would drop them all). No keys records nothing.
-        if keys:
-            append_unique_many(
-                plan.planned_resolver_keys,
-                _identities_for_response_keys(runtime_paths, resolver_identities, keys)
-                if divergent
-                else resolver_identities,
-            )
+        # identity for the shared window. No keys records nothing.
+        append_unique_many(
+            plan.planned_resolver_keys,
+            _identities_for_response_keys(runtime_paths, resolver_identities, keys),
+        )
 
     def settle(window_pass: _WindowPass) -> list[_KeyedWindow]:
         # Log declined windows and return the accepted bounds. Record only
@@ -1158,21 +1129,32 @@ def plan_connection_relation(
     # the schema's ``NameConverter`` publishes them under.
     node_selections = connection_node_children(sel, runtime_prefixes=runtime_paths)
     scalar_only = not node_selections
-    node_sel = SimpleNamespace(selections=node_selections)
 
     # Pre-build safety gate: the base child queryset comes from consumer
     # code even without a target ``get_queryset``: a custom default manager's
     # ``.all()`` can still return distinct/sliced/combined/values/locking
     # shapes no fetch strategy can window. Build that base exactly once,
     # classify it unconditionally, and feed the same value into child-plan
-    # application on the success path.
-    base_queryset = build_child_queryset(django_field, info, target_definition=target_definition)
+    # application on the success path. It starts from the rows a consumer ``Prefetch``
+    # supplies to the relation, where one does. Those of another model and an alias
+    # pinned ahead of the hook go to the per-parent pipeline before the hook sees them.
+    lookup = f"{prefix.accessor}{instance_accessor(django_field)}"
+    seed = None if parent.supplied is None else parent.supplied(lookup)
+    base_queryset = (
+        build_child_queryset(django_field, info, target_definition=target_definition, seed=seed)
+        if seed is None
+        or (
+            seed.model is django_field.related_model
+            and not (has_custom_get_queryset and queryset_db(seed))
+        )
+        else None
+    )
     # A target ``get_queryset``, or a default manager's own, built that base for THIS
     # request, and everything decided below - window or refusal - follows from it, so
     # the plan is request-scoped whether or not it windows.
     if has_custom_get_queryset or manager_overrides_get_queryset(django_field.related_model):
         plan.cacheable = False
-    if unwindowable_child_queryset_reason(base_queryset) is not None:
+    if base_queryset is None or unwindowable_child_queryset_reason(base_queryset) is not None:
         if keyset_context is not None:
             _ = settle(argument_pass)
         return plan
@@ -1183,11 +1165,11 @@ def plan_connection_relation(
     # plan's resolver keys / fk-id elisions / cacheable flip into the parent. The
     # parent plan absorbs the child metadata only on the success path.
     sub_plan = OptimizationPlan(
-        introduce_projection=introduce_projection,
-        window_fetches=window_fetches,
+        introduce_projection=parent.introduce_projection,
+        window_fetches=parent.window_fetches,
     )
     child_queryset = build_prefetch_child_queryset_from_base(
-        node_sel,
+        SimpleNamespace(selections=node_selections),
         raw_relation_field,
         sub_plan,
         info,
@@ -1322,7 +1304,7 @@ def plan_connection_relation(
             django_field,
             join,
             order_by,
-            introduce_projection=introduce_projection,
+            introduce_projection=parent.introduce_projection,
         )
     elif keyset_window_state is not None:
         # Keyset edges mint cursors from the rows' ORDERING-COLUMN VALUES
@@ -1373,7 +1355,6 @@ def plan_connection_relation(
     name = hint.nested_strategy if hint is not None else None
     strategy = active_strategy() if name is None else resolve_strategy(name)
     planned_keys: list[str | None] = []
-    advised = False
     for resp_key, bounds, window_seek in keyed_windows:
         range_plan = window_range_plan(
             offset=bounds.offset,
@@ -1408,6 +1389,7 @@ def plan_connection_relation(
         fetch, fetches = plan.name_window(
             (
                 raw_relation_field,
+                seed,
                 bounds,
                 None if window_seek is None else response_key_arguments[resp_key]["after"],
             ),
@@ -1427,7 +1409,7 @@ def plan_connection_relation(
             next_page_probe=fetch.mode is FetchMode.PROBED,
             keyset_seek=window_seek,
             to_attr=fetch.to_attr,
-            lookup=f"{prefix.accessor}{instance_accessor(django_field)}",
+            lookup=lookup,
         )
         strategy_plan = OptimizationPlan()
         if strategy.plan(request, strategy_plan):
@@ -1441,13 +1423,7 @@ def plan_connection_relation(
             # its relation name repeats elsewhere.
             plan.planned_windows.update(
                 dict.fromkeys(
-                    resolver_identities
-                    if resp_key is None
-                    else _identities_for_response_keys(
-                        runtime_paths,
-                        resolver_identities,
-                        [resp_key],
-                    ),
+                    _identities_for_response_keys(runtime_paths, resolver_identities, [resp_key]),
                     PlannedWindow(
                         bounds,
                         keyset_window_state,
@@ -1456,11 +1432,10 @@ def plan_connection_relation(
                     ),
                 ),
             )
-            if not advised:
+            if len(planned_keys) == 1:
                 # First accepted window: emit the field-static composite-index
                 # advisory exactly once (see the note above the loop).
                 _advise_composite_index(django_field.related_model, join, order_by)
-                advised = True
         else:
             fallback(
                 [resp_key] if resp_key is not None else response_keys(sel),

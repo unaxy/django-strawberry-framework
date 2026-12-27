@@ -28,6 +28,7 @@ The plan is a simple data class carrying optimization directives and metadata:
   relation, which run after the plan's own.
 - ``planned_windows`` / ``window_fetches``: for each planned connection window, the
   bounds and cursor vocabulary it was fetched under, and the fetches planned for it.
+  ``supplied`` names the consumer querysets those fetches start from.
 - ``finalized_*`` metadata: immutable membership sets computed during
   ``finalize()`` so context publishing can reuse cache-hit metadata without
   rebuilding sets or lookup paths.
@@ -135,6 +136,8 @@ if TYPE_CHECKING:
     #: ``order_by`` accept: a string ref, an ``F``, or an expression (``OrderBy``,
     #: ``Lower(...)``, ...).
     OrderEntry: TypeAlias = str | F | Expression
+    #: Answers a relation's accessor path with the queryset supplying its rows (``supplied_rows``).
+    SuppliedRows: TypeAlias = Callable[[str], QuerySet[models.Model] | None]
 
 
 #: ``Query.get_compiler``: django-stubs types its result ``Any``; Django returns the
@@ -427,11 +430,13 @@ class OptimizationPlan:
     mints the page's cursors under the same vocabulary. Resolver metadata
     (merged like ``planned_resolver_keys``), excluded from ``is_empty``.
     """
-    window_fetches: dict[object, list[WindowFetch]] = field(default_factory=dict)
+    window_fetches: dict[tuple[object, ...], list[WindowFetch]] = field(default_factory=dict)
     """The fetches of each relation connection window planned (``name_window``).
 
     One mapping for the whole root plan: every child plan is built with its parent's.
     """
+    supplied: SuppliedRows | None = None
+    """What the queryset this plan is walked for supplies to its windows (``supplied_rows``)."""
 
     finalized_fk_id_elisions: frozenset[str] | None = None
     """Frozen membership set for ``fk_id_elisions`` after ``finalize()``."""
@@ -554,7 +559,7 @@ class OptimizationPlan:
 
     def name_window(
         self,
-        window: object,
+        window: tuple[object, ...],
         page: WindowFetch,
     ) -> tuple[WindowFetch, Sequence[WindowFetch]]:
         """Return the fetch that serves ``page`` of ``window``, and every fetch of that window.
@@ -711,18 +716,10 @@ def _flatten_select_related(sr: object) -> set[str]:
       dotted lookup paths via recursive walk, e.g.
       ``{"category": {"parent": {}}}`` -> ``{"category", "category__parent"}``.
     """
-    if sr is False or sr is True or not is_dict(sr):
-        return set()
     paths: set[str] = set()
-
-    def _walk(d: Mapping[object, object], prefix: str) -> None:
-        for key, child in d.items():
-            path = f"{prefix}__{key}" if prefix else str(key)
-            paths.add(path)
-            if is_dict(child) and child:
-                _walk(child, path)
-
-    _walk(sr, "")
+    for key, child in sr.items() if is_dict(sr) else ():
+        paths.add(str(key))
+        paths.update(f"{key}__{path}" for path in _flatten_select_related(child))
     return paths
 
 
@@ -1760,22 +1757,20 @@ def _reverse_order_by(order_by: Sequence[OrderEntry]) -> list[OrderEntry]:
     """
     reversed_order: list[OrderEntry] = []
     for entry in order_by:
-        if isinstance(entry, str):
-            if entry == "?":
-                # Random order has no direction: the compiler matches the bare ``"?"``
-                # before reading a direction, and ``order_by("-?")`` is a FieldError.
-                reversed_order.append(entry)
-                continue
+        if entry == "?":
+            # Random order has no direction: the compiler matches the bare ``"?"``
+            # before reading a direction, and ``order_by("-?")`` is a FieldError.
+            reversed_order.append(entry)
+        elif isinstance(entry, str):
             reversed_order.append(entry[1:] if entry.startswith("-") else f"-{entry}")
-            continue
-        if isinstance(entry, OrderBy):
+        elif isinstance(entry, OrderBy):
             # Django's own reversal, the one its compiler applies to an ``OrderBy`` for
             # ``standard_ordering=False``: the flag flips and an explicit NULLS placement swaps.
             clone = entry.copy()
             _ = clone.reverse_ordering()
             reversed_order.append(clone)
-            continue
-        reversed_order.append(entry.desc())
+        else:
+            reversed_order.append(entry.desc())
     return reversed_order
 
 
@@ -1893,10 +1888,9 @@ def diff_plan_for_queryset(
         plan.hinted_below,
         new_select,
     )
-    if rerooted:
-        # Ahead of the plan's own lookups, so a planned prefetch beneath a
-        # rerooted JOIN resolves through it.
-        new_prefetch = [*rerooted, *new_prefetch]
+    # Ahead of the plan's own lookups, so a planned prefetch beneath a
+    # rerooted JOIN resolves through it.
+    new_prefetch = [*rerooted, *new_prefetch]
     # Strip the planned resolver keys only the withdrawn work satisfied: an
     # owned path's JOIN or elision, a dropped optimizer Prefetch (including
     # nested planned keys absorbed from its child plan), and a sealed path's
@@ -1906,15 +1900,13 @@ def diff_plan_for_queryset(
     # never enter ``dropped_keys`` through a prefetch drop - an elision reads
     # a column on the already-materialised parent row and adds no query.
     dropped_keys: set[str] = set(select_keys)
-    new_prefetch_path_keys = plan.prefetch_path_resolver_keys
-    if dropped_prefetch_paths or sealed_paths:
-        new_prefetch_path_keys = dict(plan.prefetch_path_resolver_keys)
-        for path in dropped_prefetch_paths:
-            dropped_keys.update(new_prefetch_path_keys.pop(path, ()))
-        for path in sealed_paths:
-            own = plan.prefetch_path_seals[path].own_keys
-            dropped_keys.update(k for k in new_prefetch_path_keys.get(path, ()) if k not in own)
-            new_prefetch_path_keys[path] = own
+    new_prefetch_path_keys = dict(plan.prefetch_path_resolver_keys)
+    for path in dropped_prefetch_paths:
+        dropped_keys.update(new_prefetch_path_keys.pop(path, ()))
+    for path in sealed_paths:
+        own = plan.prefetch_path_seals[path].own_keys
+        dropped_keys.update(k for k in new_prefetch_path_keys.get(path, ()) if k not in own)
+        new_prefetch_path_keys[path] = own
 
     only_fields = [name for name in plan.only_fields if not name.startswith(released_prefixes)]
     # A row neither side projects loads whole already.
@@ -2000,15 +1992,45 @@ def seals_consumer_prefetch(
     on a path the plan seals (``prefetch_path_seals``): ``diff_plan_for_queryset``
     may then seal the consumer's queryset through that hook, which is consumer code
     and may read the database, so an async caller runs the reconciliation off the
-    event loop.
+    event loop. True also when the plan is to be walked again (``supplied_rows``).
     """
-    if not plan.prefetch_path_seals:
-        return False
-    return any(
+    return supplied_rows(queryset, windows=plan.window_fetches) is not None or any(
         path == sealed or path.startswith(f"{sealed}{LOOKUP_SEP}")
         for path in _prefetch_lookup_paths(queryset_prefetch_lookups(queryset))
         for sealed in plan.prefetch_path_seals
     )
+
+
+def supplied_rows(
+    queryset: QuerySet[models.Model, object],
+    above: SuppliedRows | None = None,
+    *,
+    windows: Iterable[tuple[object, ...]] | None = None,
+) -> SuppliedRows | None:
+    """Return what names, by a relation's accessor path, the queryset that supplies its rows.
+
+    A ``Prefetch`` on ``queryset`` that carries a queryset supplies the rows of its relation
+    to every field publishing the relation, so a connection window starts from that queryset
+    (spec-033 Decision 4). What counts is the row, not the spelling: the lookup may end a
+    longer path, sit in another ``Prefetch``'s queryset, or come back to the row over a
+    one-to-one. ``above`` answers the paths ``queryset`` supplies nothing for, on rows that
+    lead back to the level above.
+
+    ``windows`` are the ``window_fetches`` of a plan walked without the answer, maybe a cached
+    one: ``None`` when none of their relations is supplied, else the plan is to be walked again.
+    """
+    lookups = queryset_prefetch_lookups(queryset)
+    supplied = _carriers_of_loaded_paths(queryset, ())[1] if lookups else {}
+    if windows is not None and not {row[-1] for row in supplied} & {w[0] for w in windows}:
+        return None
+    if not supplied:
+        return above
+
+    def rows(path: str) -> QuerySet[models.Model] | None:
+        row = _row_reached(relation_path_fields(queryset.model, path, source="accessor"))
+        return supplied.get(row) if row in supplied or above is None else above(path)
+
+    return rows
 
 
 def _consumer_owned_paths(queryset: QuerySet[models.Model]) -> frozenset[str]:
@@ -2027,16 +2049,11 @@ def _consumer_owned_paths(queryset: QuerySet[models.Model]) -> frozenset[str]:
     spelling of the JOINs, ``only()`` entries and select-path resolver keys
     they are compared against.
     """
-    joined = _flatten_select_related(queryset.query.select_related)
     return frozenset(
-        path
-        for path in (
-            _query_spelled(queryset.model, _lookup_path(entry))
-            for entry in queryset_prefetch_lookups(queryset)
-            if not isinstance(entry, str) and entry.queryset is not None
-        )
-        if path not in joined
-    )
+        _query_spelled(queryset.model, _lookup_path(entry))
+        for entry in queryset_prefetch_lookups(queryset)
+        if not isinstance(entry, str) and entry.queryset is not None
+    ).difference(_flatten_select_related(queryset.query.select_related))
 
 
 def _withdraw_owned_select_paths(
@@ -2164,7 +2181,7 @@ def _diff_prefetch_related(
         new_queryset = queryset.prefetch_related(None).prefetch_related(*keep)
 
     lookups = list(queryset_prefetch_lookups(new_queryset))
-    carriers = _carriers_of_loaded_paths(new_queryset, joins) if new_prefetch else {}
+    carriers = _carriers_of_loaded_paths(new_queryset, joins)[0] if new_prefetch else {}
     for opt_entry in tuple(new_prefetch):
         opt_path = _lookup_path(opt_entry)
         carrier = lookups[carriers[opt_path]] if opt_path in carriers else ""
@@ -2220,11 +2237,32 @@ def _diff_prefetch_related(
     )
 
 
+def _row_reached(fields: Sequence[object], own: int = 0) -> tuple[object, ...]:
+    """Return the relations that lead to the row ``fields`` ends on, less each hop back.
+
+    A hop back ends on the parent's row, whose relations are the parent's. A reverse
+    foreign key among the first ``own`` hops kept the parent its own lookups loaded.
+    """
+    row: list[object] = []
+    for index, hop in enumerate(fields):
+        link = row[-1] if row else None
+        back = relation_bool(link, "one_to_one") or (
+            index > own and relation_bool(link, "one_to_many")
+        )
+        if back and read_attr(link, "remote_field", None) == hop:
+            _ = row.pop()
+        else:
+            row.append(hop)
+    return tuple(row)
+
+
 def _carriers_of_loaded_paths(
-    queryset: QuerySet[models.Model],
+    queryset: QuerySet[models.Model, object],
     joins: Sequence[str],
-) -> dict[str, int]:
+) -> tuple[dict[str, int], dict[tuple[object, ...], QuerySet[models.Model]]]:
     """Return each path ``queryset``'s lookups load, with the position of the lookup that does.
+
+    Beside it, by the relations that lead to them, the rows a ``Prefetch`` queryset supplies.
 
     ``prefetch_related_objects`` moves the lookups of a ``Prefetch`` queryset into the list it
     is running, and refuses a later ``Prefetch`` carrying a queryset for a path it has done.
@@ -2238,22 +2276,8 @@ def _carriers_of_loaded_paths(
     earlier lookup loaded for some of the rows only counts as on them all.
     """
     carriers: dict[str, int] = {}
+    supplied: dict[tuple[object, ...], QuerySet[models.Model]] = {}
     wildcard: set[tuple[object, ...]] = set()
-
-    def reached(fields: Sequence[object], own: int = 0) -> tuple[object, ...]:
-        # A hop back ends on the parent's row, whose relations are the parent's. A reverse
-        # foreign key among the first ``own`` hops kept the parent its own lookups loaded.
-        row: list[object] = []
-        for index, hop in enumerate(fields):
-            link = row[-1] if row else None
-            back = relation_bool(link, "one_to_one") or (
-                index > own and relation_bool(link, "one_to_many")
-            )
-            if back and read_attr(link, "remote_field", None) == hop:
-                _ = row.pop()
-            else:
-                row.append(hop)
-        return tuple(row)
 
     def run(position: int, entry: PrefetchLookup, prefix: str) -> None:
         hops = f"{prefix}{_lookup_path(entry)}".split(LOOKUP_SEP)
@@ -2261,7 +2285,7 @@ def _carriers_of_loaded_paths(
         for end in range(own + 1, len(hops) + 1):
             path = LOOKUP_SEP.join(hops[:end])
             fields = relation_path_fields(queryset.model, path, source="accessor")
-            row = reached(fields, own)
+            row = _row_reached(fields, own)
             if (
                 row[:-1] in wildcard
                 and is_forward_single_relation(row[-1])
@@ -2288,9 +2312,10 @@ def _carriers_of_loaded_paths(
             inner = None if isinstance(entry, str) or end < len(hops) else entry.queryset
             if inner is None:
                 continue
+            supplied[row] = inner
             nested = queryset_prefetch_lookups(inner)
             held.update(
-                (*row, *reached(relation_path_fields(inner.model, joined, source="query")))
+                (*row, *_row_reached(relation_path_fields(inner.model, joined, source="query")))
                 for joined in _flatten_select_related(inner.query.select_related)
             )
             wildcard.update({row} if inner.query.select_related is True else ())
@@ -2298,18 +2323,18 @@ def _carriers_of_loaded_paths(
                 for own_path in _prefetch_lookup_paths(nested):
                     below = relation_path_fields(inner.model, own_path, source="accessor")
                     held.update(
-                        (*row, *reached(below[:stop])) for stop in range(1, len(below) + 1)
+                        (*row, *_row_reached(below[:stop])) for stop in range(1, len(below) + 1)
                     )
             for lookup in nested:
                 run(position, lookup, f"{path}{LOOKUP_SEP}")
 
     held = {
-        reached(relation_path_fields(queryset.model, path, source="query"))
+        _row_reached(relation_path_fields(queryset.model, path, source="query"))
         for path in (*_flatten_select_related(queryset.query.select_related), *joins)
     } | {()}
     for position, entry in enumerate(queryset_prefetch_lookups(queryset)):
         run(position, entry, "")
-    return carriers
+    return carriers, supplied
 
 
 def _sealed_consumer_prefetch(
@@ -2352,9 +2377,8 @@ def lookups_fill_rows(queryset: QuerySet[models.Model, object]) -> bool:
     loads what the plan would.
     """
     for entry in queryset_prefetch_lookups(queryset):
-        if not isinstance(entry, str):
-            return True
-        hops = relation_path_fields(queryset.model, entry, source="accessor")
+        named = isinstance(entry, str)
+        hops = relation_path_fields(queryset.model, entry, source="accessor") if named else ()
         if not hops or any(relation_bool(hop, "one_to_one") for hop in hops):
             return True
     return False

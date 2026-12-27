@@ -474,16 +474,11 @@ def included_field_selections(
     The result may be the input list itself; callers only iterate it, so
     sharing it is safe.
     """
-    for selection in selections:
-        if is_fragment(selection) or not should_include(selection.directives):
-            break
-    else:
-        # The probe loop found no fragment, so every member is a field selection.
+    if all(is_field_selection(s) and should_include(s.directives) for s in selections):
+        # The probe found no fragment, so every member is a field selection.
         return cast("Sequence[FieldSelection]", selections)
     result: list[FieldSelection] = []
-    for selection in selections:
-        if not should_include(selection.directives):
-            continue
+    for selection in (s for s in selections if should_include(s.directives)):
         if is_field_selection(selection):
             result.append(selection)
             continue
