@@ -25,7 +25,8 @@ decoration touches a consumer-facing class:
   and then binds filtersets and ordersets (each family binds every owner,
   decorated or not, audits expanded sets, checks orphans, publishes inputs).
 - Phase 3: ``strawberry.type(cls, name=..., description=...)`` decorates
-  each type, puts the root refetch route ahead of its ``is_type_of``
+  each type, refuses one publishing a field only the ``Meta`` of a type it
+  extends generates, puts the root refetch route ahead of its ``is_type_of``
   (``route_is_type_of``) and sets ``definition.finalized = True``.
 
 A successful call marks the registry finalized, and a subsequent call is a no-op.
@@ -318,6 +319,45 @@ def _audit_base_class_fields(type_cls: type[DjangoType], definition: DjangoTypeD
             )
 
 
+def _audit_inherited_fields(own: DjangoTypeDefinition, published: list[StrawberryField]) -> None:
+    """Reject a field a parent type generated from its model and ``own``'s type does not generate.
+
+    Strawberry publishes on a type every field of the decorated types it extends, so a name the
+    type's own ``Meta`` leaves out, a relation's other form or the key column a Relay type drops
+    would be published on the parent's ``Meta`` alone, and nothing written on the type takes it
+    away. ``StrawberryField.origin`` is the class whose declaration is published. A field the
+    parent's class body, an interface or a ``Meta``-less base declares is there to be inherited;
+    the base's is the very object the parent's column publishes.
+    """
+    inherited: list[str] = []
+    for field in published:
+        parent = read_attr(read_attr(field, "origin"), "__django_strawberry_definition__", None)
+        if not isinstance(parent, DjangoTypeDefinition) or parent is own:
+            continue
+        generated = {*parent.field_map, *(parent.relation_connections or ())}
+        generated -= parent.consumer_authored_fields | own.consumer_authored_fields
+        base = inherited_field(parent.origin, field.python_name)
+        if field.python_name in generated and (base is None or base[1] is not field):
+            inherited.append(f"{parent.origin.__name__}.{field.python_name}")
+    if inherited:
+        name = own.origin.__name__
+        raise ConfigurationError(
+            f"{name} would publish fields that only the Meta of a type it extends generates: "
+            f"{', '.join(sorted(inherited))}. Name each in Meta.fields on {name}, with that type's "
+            "Meta.interfaces and Meta.relation_shapes form, or move what the types share to a "
+            "Meta-less DjangoType base and extend that.",
+        )
+
+
+def _model_label_emitters(model: type[models.Model]) -> list[type[DjangoType]]:
+    """Return ``model``'s types whose recorded strategy emits model-label IDs, as registered."""
+    return [
+        type_cls
+        for type_cls in registry.types_for(model)
+        if _definition_or_raise(type_cls).effective_globalid_strategy in MODEL_LABEL_STRATEGIES
+    ]
+
+
 def _audit_model_label_routing(multi_type_models: tuple[type[models.Model], ...]) -> None:
     """Reject multi-type models whose primary cannot decode emitted model-label IDs.
 
@@ -342,25 +382,15 @@ def _audit_model_label_routing(multi_type_models: tuple[type[models.Model], ...]
     """
     offenders: list[tuple[type[models.Model], type[DjangoType], str | None]] = []
     for model in multi_type_models:
-        # The first type, in registration order, whose recorded strategy emits
-        # model-label IDs.
-        emitter = next(
-            (
-                type_cls
-                for type_cls in registry.types_for(model)
-                if _definition_or_raise(type_cls).effective_globalid_strategy
-                in MODEL_LABEL_STRATEGIES
-            ),
-            None,
-        )
-        if emitter is None:
+        emitters = _model_label_emitters(model)
+        if not emitters:
             continue
         # ``_audit_primary_ambiguity`` already rejected every multi-type model
         # without a declared primary; a ``None`` primary has no definition either.
         primary = registry.primary_for(model)
         primary_strategy = _definition_or_raise(primary).effective_globalid_strategy
         if primary_strategy not in MODEL_LABEL_STRATEGIES:
-            offenders.append((model, emitter, primary_strategy))
+            offenders.append((model, emitters[0], primary_strategy))
     if not offenders:
         return
     offenders.sort(key=lambda entry: entry[0].__name__)
@@ -416,13 +446,9 @@ def _warn_model_label_secondary_collapse(
     """
     for model in multi_type_models:
         primary = registry.primary_for(model)
-        secondaries = tuple(
-            type_cls
-            for type_cls in registry.types_for(model)
-            if type_cls is not primary
-            and _definition_or_raise(type_cls).effective_globalid_strategy
-            in MODEL_LABEL_STRATEGIES
-        )
+        secondaries = [
+            emitter for emitter in _model_label_emitters(model) if emitter is not primary
+        ]
         if not secondaries:
             continue
         secondary_names = ", ".join(sorted(type_cls.__name__ for type_cls in secondaries))
@@ -607,8 +633,6 @@ def _synthesize_relation_connections() -> None:
             continue
         shapes = definition.relation_shapes or {}
         for field in definition.selected_fields:
-            if not field.is_relation:
-                continue
             name = field.name
             if not definition.field_map[name].is_many_side:
                 continue
@@ -978,6 +1002,7 @@ def finalize_django_types() -> None:
         description = None if definition.description is None else str(definition.description)
         _ = strawberry.type(type_cls, name=definition.name, description=description)
         published = get_object_definition(type_cls, strict=True)
+        _audit_inherited_fields(definition, published.fields)
         route_is_type_of(type_cls, published)
         for field in published.fields:
             if field.python_name in definition.relation_options:

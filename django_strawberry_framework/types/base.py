@@ -221,12 +221,11 @@ def _validate_connection(
         raise ConfigurationError(
             f"{model_name}.Meta.connection must be a dict; got {connection!r}",
         )
-    unknown = [key for key in connection if key != "total_count"]
+    unknown = sorted(repr(key) for key in connection if key != "total_count")
     if unknown:
-        unknown_labels = sorted(repr(key) for key in unknown)
         raise ConfigurationError(
             f"{model_name}.Meta.connection has unknown sub-keys: "
-            f"[{', '.join(unknown_labels)}]. "
+            f"[{', '.join(unknown)}]. "
             "Only 'total_count' is recognized.",
         )
     # The returned options are built from the checks: the one recognized key, under its
@@ -666,13 +665,12 @@ class DjangoType:
         # final merge); an ``auto`` name that ALSO carries an assigned
         # ``strawberry.field`` keeps the assignment-override path (``auto`` loses to a
         # real override).
-        selected_field_names = {field.name for field in fields}
         auto_annotated_fields = frozenset(
             name
             for name, annotation in consumer_annotations.items()
             if _is_auto_annotation(annotation)
         )
-        unselected_auto = sorted(auto_annotated_fields - selected_field_names)
+        unselected_auto = sorted(auto_annotated_fields - field_map.keys())
         if unselected_auto:
             raise ConfigurationError(
                 f"{type_name}: fields annotated `auto` but not selected in Meta.fields: "
@@ -1672,14 +1670,11 @@ def _validate_nullability_override_targets(
             / the Relay-suppressed pk / a relation field.
 
     """
-    targets = nullable_overrides | required_overrides
-    if not targets:
-        return
     selected_by_name, sorted_targets = _selected_meta_targets(
         model=model,
         selected_fields=selected_fields,
         attr="nullable_overrides/required_overrides",
-        targets=targets,
+        targets=nullable_overrides | required_overrides,
         named="Meta nullable_overrides/required_overrides name",
         entry="override",
     )
@@ -1745,13 +1740,11 @@ def _validate_filesystem_path_targets(
             consumer-authored / not a file or image column.
 
     """
-    if not filesystem_path_fields:
-        return
     selected_by_name, sorted_targets = _selected_meta_targets(
         model=model,
         selected_fields=selected_fields,
         attr="filesystem_path_fields",
-        targets=set(filesystem_path_fields),
+        targets=filesystem_path_fields,
         named="Meta filesystem_path_fields names",
         entry="opt-in",
     )
@@ -1805,13 +1798,11 @@ def _validate_relation_shape_targets(
             / single-valued / consumer-authored field.
 
     """
-    if not relation_shapes:
-        return
     selected_by_name, sorted_targets = _selected_meta_targets(
         model=model,
         selected_fields=selected_fields,
         attr="relation_shapes",
-        targets=set(relation_shapes),
+        targets=set(relation_shapes or ()),
         named="Meta.relation_shapes names",
         entry="entry",
     )

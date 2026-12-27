@@ -25,6 +25,7 @@ import importlib
 import sys
 import types
 import uuid
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, ClassVar, get_args
 
 import pytest
@@ -73,6 +74,7 @@ from django_strawberry_framework.utils._narrowing import (
     is_tuple,
     read_attr,
     require,
+    require_class,
 )
 from django_strawberry_framework.utils.typing import object_result
 from tests._idioms import (
@@ -131,6 +133,37 @@ class RenamedKeyRoot(_KeyUnmanaged):
 
 class SecondIdChild(RenamedKeyRoot, KeyRoot):
     """Two parents: the first's key is the child's key; the second keeps the default ``id``."""
+
+
+class Leaflet(_KeyUnmanaged):
+    """The model of the types that extend a concrete type: each kind of field one generates."""
+
+    title: "models.TextField[str, str]" = models.TextField()
+    kind: "models.TextField[str, str]" = models.TextField(choices=[("a", "A")])
+    scan = models.FileField()
+    shelf: "models.ForeignKey[Shelf, Shelf]" = models.ForeignKey(
+        Shelf,
+        on_delete=models.CASCADE,
+        related_name="+",
+    )
+    genres: "models.ManyToManyField[Genre, models.Model]" = models.ManyToManyField(
+        Genre,
+        related_name="+",
+    )
+
+
+class ProxyLeaflet(Leaflet):
+    """A proxy of ``Leaflet``."""
+
+    class Meta(_KeyUnmanaged.Meta):
+        abstract = False
+        proxy = True
+
+
+class FoldedLeaflet(Leaflet):
+    """A multi-table child of ``Leaflet``."""
+
+    folds: "models.IntegerField[float | int | str, int]" = models.IntegerField()
 
 
 class NonKeyId(_KeyUnmanaged):
@@ -782,6 +815,11 @@ def _schema_over(
     return DjangoSchema(query=query, config=config)
 
 
+@strawberry.interface
+class _Titled:
+    title: str
+
+
 def _camel_collide_type() -> type[DjangoType]:
     """A DjangoType over two columns, ``foo_bar`` and ``fooBar``."""
 
@@ -1175,6 +1213,322 @@ def test_child_type_inherits_parent_field_surface() -> None:
         for field in get_object_definition(InheritedChildType, strict=True).fields
     }
     assert child_fields == {"extra"}
+
+
+def _extending(
+    parents: tuple[type[object], ...],
+    fields: tuple[str, ...] | None,
+    *,
+    model: type[models.Model] = Leaflet,
+    meta: Mapping[str, object] | None = None,
+    **namespace: object,
+) -> type[DjangoType]:
+    """A ``ChildType`` over ``model`` that extends ``parents``; ``fields=None`` leaves the key out."""
+    declared = {"model": model, **({} if fields is None else {"fields": fields}), **(meta or {})}
+    body = {"Meta": type("Meta", (), declared), "__module__": __name__, **namespace}
+    return require_class(type("ChildType", parents, body), DjangoType)
+
+
+def _parent(
+    fields: tuple[str, ...],
+    *,
+    base: type[DjangoType] = DjangoType,
+    meta: Mapping[str, object] | None = None,
+    **namespace: object,
+) -> type[DjangoType]:
+    """The primary ``ParentType`` over ``Leaflet``, with the types its relations reach."""
+    node = "interfaces" in (meta or {})
+    _ = make_django_type("GenreType", Genre, ("id", "name"), node=node)
+    _ = make_django_type("ShelfType", Shelf, ("id", "code"), node=node)
+    declared = {
+        "model": Leaflet,
+        "fields": fields,
+        "primary": True,
+        **(meta or {}),
+    }
+    body = {"Meta": type("Meta", (), declared), "__module__": __name__, **namespace}
+    return require_class(type("ParentType", (base,), body), DjangoType)
+
+
+def _published(type_cls: type[DjangoType]) -> set[str]:
+    """The Python names ``type_cls`` publishes after ``finalize_django_types()``."""
+    finalize_django_types()
+    return {field.python_name for field in get_object_definition(type_cls, strict=True).fields}
+
+
+def _fixed_text() -> str:
+    return "by hand"
+
+
+_NODE = {"interfaces": (relay.Node,)}
+_LIST = {**_NODE, "relation_shapes": {"genres": "list"}}
+_BOTH = {**_NODE, "relation_shapes": {"genres": "both"}}
+
+
+@pytest.mark.parametrize(
+    ("child", "leaked"),
+    [
+        (lambda: _extending((_parent(("id", "title")),), ("id",)), "title"),
+        (
+            lambda: _extending(
+                (_parent(("id", "title", "kind")),),
+                None,
+                meta={
+                    "exclude": (
+                        "kind",
+                        "scan",
+                        "shelf",
+                        "genres",
+                    ),
+                },
+            ),
+            "kind",
+        ),
+        (lambda: _extending((_parent(("id", "title", "kind")),), ("id", "title")), "kind"),
+        (lambda: _extending((_parent(("id", "scan")),), ("id",)), "scan"),
+        (lambda: _extending((_parent(("id", "shelf", "genres")),), ("id",)), "genres shelf"),
+        (
+            lambda: _extending(
+                (_parent(("id", "title"), __annotations__={"title": auto}),),
+                ("id",),
+            ),
+            "title",
+        ),
+        (
+            lambda: _extending((_parent(("id", "genres"), meta=_NODE),), ("id",), meta=_NODE),
+            "genres_connection",
+        ),
+        (
+            lambda: _extending(
+                (_parent(("id", "genres"), meta=_LIST),),
+                ("id", "genres"),
+                meta=_NODE,
+            ),
+            "genres",
+        ),
+        (
+            lambda: _extending(
+                (_parent(("id", "genres"), meta=_NODE),),
+                ("id", "genres"),
+                meta=_LIST,
+            ),
+            "genres_connection",
+        ),
+        (
+            lambda: _extending(
+                (_parent(("id", "title")),),
+                ("id", "title"),
+                meta={**_NODE, "globalid_strategy": "type"},
+            ),
+            "id",
+        ),
+        (lambda: _extending((_parent(("id", "title")),), ("id",), model=ProxyLeaflet), "title"),
+        (
+            lambda: _extending(
+                (_parent(("id", "title")),),
+                ("id", "folds"),
+                model=FoldedLeaflet,
+            ),
+            "title",
+        ),
+        (lambda: _extending((_parent(("id", "title")),), ("id",), title=None), "title"),
+        (
+            lambda: _extending(
+                (_parent(("id", "title")),),
+                ("id",),
+                __annotations__={"title": strawberry.Private[str]},
+            ),
+            "title",
+        ),
+        (
+            lambda: _extending(
+                (_parent(("id", "title")),),
+                ("id",),
+                __annotations__={"title": ClassVar[str]},
+            ),
+            "title",
+        ),
+        (
+            lambda: _extending(
+                (
+                    type("Mixin", (), {"title": strawberry.field(resolver=_fixed_text)}),
+                    _parent(("id", "title")),
+                ),
+                ("id",),
+            ),
+            "title",
+        ),
+    ],
+    ids=[
+        "fields",
+        "exclude",
+        "choice-enum",
+        "file-column",
+        "relations",
+        "auto-on-the-parent",
+        "connection",
+        "list-form",
+        "connection-form",
+        "relay-key",
+        "proxy",
+        "multi-table-child",
+        "none-on-the-child",
+        "private-on-the-child",
+        "classvar-on-the-child",
+        "plain-mixin-over-the-parent",
+    ],
+)
+def test_a_field_only_a_concrete_parents_meta_generates_is_refused(
+    child: Callable[[], type[DjangoType]],
+    leaked: str,
+) -> None:
+    """Strawberry would publish it on the child, so finalization names both types and the field.
+
+    Nothing the child writes over the name takes it away.
+    """
+    _ = child()
+    names = ", ".join(f"ParentType.{name}" for name in leaked.split())
+
+    with pytest.raises(ConfigurationError) as exc:
+        finalize_django_types()
+    assert str(exc.value) == (
+        "ChildType would publish fields that only the Meta of a type it extends generates: "
+        f"{names}. Name each in Meta.fields on ChildType, with that type's Meta.interfaces "
+        "and Meta.relation_shapes form, or move what the types share to a Meta-less "
+        "DjangoType base and extend that."
+    )
+
+
+def test_a_second_finalize_refuses_the_type_with_the_parents_field() -> None:
+    """The refusal comes after decoration, so a rerun refuses the type whose class it converted."""
+    _ = _extending((_parent(("id", "title")),), ("id",))
+    with pytest.raises(ConfigurationError, match=r"ParentType\.title"):
+        finalize_django_types()
+
+    with pytest.raises(ConfigurationError, match="failed while decorating ChildType, after"):
+        finalize_django_types()
+    assert not registry.is_finalized()
+
+
+def test_each_concrete_type_whose_meta_generates_a_left_out_field_is_named() -> None:
+    """Two parents answer for a field each; a grandchild answers for the nearest type's."""
+    near = _extending((_parent(("id", "title")),), ("id", "title", "kind"), meta={"name": "Near"})
+    side = make_django_type("SideType", Leaflet, ("id", "shelf"), node=False)
+    _ = _extending((near, side), ("id",))
+
+    with pytest.raises(ConfigurationError) as exc:
+        finalize_django_types()
+    assert "generates: ChildType.kind, ChildType.title, SideType.shelf. Name" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    ("child", "published"),
+    [
+        (lambda: _extending((_parent(("id", "title")),), ("id", "title")), "id title"),
+        (lambda: _extending((_parent(("id",)),), ("id", "title")), "id title"),
+        (
+            lambda: _extending((_parent(("title", "id"), meta=_NODE),), ("title",), meta=_NODE),
+            "_id title",
+        ),
+        (
+            lambda: _extending(
+                (_parent(("id", "genres"), meta=_BOTH),),
+                ("id", "genres"),
+                meta=_BOTH,
+            ),
+            "_id genres genres_connection",
+        ),
+        (
+            lambda: _extending(
+                (_parent(("id", "title"), __annotations__={"title": str}),),
+                ("id",),
+            ),
+            "id title",
+        ),
+        (
+            lambda: _extending(
+                (_parent(("id", "title"), title=strawberry.field(resolver=_fixed_text)),),
+                ("id",),
+            ),
+            "id title",
+        ),
+        (
+            lambda: _extending(
+                (_parent(("id", "genres"), __annotations__={"genres": list[int]}),),
+                ("id",),
+            ),
+            "genres id",
+        ),
+        (
+            lambda: _extending(
+                (_parent(("id", "title"), meta=_NODE),),
+                ("id", "title"),
+                meta=_NODE,
+                __annotations__={"title": relay.NodeID[str]},
+            ),
+            "_id title",
+        ),
+        (
+            lambda: _extending(
+                (_parent(("id", "title")),),
+                ("id",),
+                title=strawberry.field(resolver=_fixed_text),
+            ),
+            "id title",
+        ),
+        (
+            lambda: _extending(
+                (
+                    _parent(
+                        ("id", "title"),
+                        base=type("Base", (DjangoType,), {"title": strawberry.field(default="")}),
+                    ),
+                ),
+                ("id",),
+            ),
+            "id title",
+        ),
+        (
+            lambda: _extending(
+                (_parent(("id",), meta={"interfaces": (_Titled,)}),),
+                ("id",),
+                meta={"interfaces": (_Titled,)},
+            ),
+            "id title",
+        ),
+    ],
+    ids=[
+        "the-same-names",
+        "more-names",
+        "relay-id",
+        "both-forms",
+        "annotated-on-the-parent",
+        "assigned-on-the-parent",
+        "relation-annotated-on-the-parent",
+        "node-id-on-the-child",
+        "assigned-on-the-child",
+        "assigned-on-a-shared-base",
+        "interface",
+    ],
+)
+def test_a_child_publishes_its_own_fields_and_those_declared_by_hand(
+    child: Callable[[], type[DjangoType]],
+    published: str,
+) -> None:
+    """A field written in a parent's class body, a shared base or an interface is inherited."""
+    assert _published(child()) == set(published.split())
+
+
+def test_types_sharing_a_meta_less_base_publish_their_own_selections() -> None:
+    """The refusal's second remedy: nothing one type's ``Meta`` generates reaches the other."""
+    base = type("Base", (DjangoType,), {"title": strawberry.field(default="")})
+    wide = _parent(("id", "title", "kind"), base=base)
+    narrow = _extending((base,), ("id",))
+    titled = _extending((base,), ("id", "title"), meta={"name": "Titled"})
+
+    assert _published(narrow) == {"id"}
+    assert _published(titled) == {"id", "title"}
+    assert _published(wide) == {"id", "title", "kind"}
 
 
 def test_classvar_only_field_surface_raises() -> None:

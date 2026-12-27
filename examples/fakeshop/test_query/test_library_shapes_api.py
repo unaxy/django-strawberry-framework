@@ -93,6 +93,8 @@ One shape per planner rule, each read off the wire and off the SQL the request e
   ``permission_classes``: the type's own guarded relation runs its permission
   class, not the base's, a base's guarded column with a default answers staff
   alone, and a type selecting neither serves its own relation.
+  A guarded column a concrete parent or its shared base declares is served, guard
+  included, on a child whose ``Meta.fields`` leaves the name out.
   A column a concrete parent type declares without a guard is served on a child
   selecting it again, on a grandchild and on a proxy model's type, and so are the
   relation, connection and file column the parent generated. A base's unguarded field
@@ -2602,6 +2604,11 @@ def _staff_client() -> Client:
     return client
 
 
+def _primary_book_meta() -> type[object]:
+    """The ``Meta`` of a primary book type selecting ``title``."""
+    return type("Meta", (), {"model": models.Book, "fields": ("id", "title"), "primary": True})
+
+
 def _title_guarding_book() -> type[DjangoType]:
     """A book type publishing the ``title`` its shared base guards."""
 
@@ -2665,6 +2672,47 @@ def test_a_type_selecting_none_of_a_shared_bases_guarded_names_serves_its_own_re
     assert _books_payload(BookType, "shelf { code }") == {
         "data": {"books": [{"shelf": {"code": "A1"}}]},
     }
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("client", "expected"),
+    [
+        (Client, _refusal("refused to all but staff", "title")),
+        (_staff_client, {"data": {"books": [{"title": "Dune"}]}}),
+    ],
+    ids=["anonymous", "staff"],
+)
+@pytest.mark.parametrize(
+    "parent",
+    [
+        lambda: make_django_type(
+            "ParentType",
+            models.Book,
+            ("id", "title"),
+            node=False,
+            meta_extra={"primary": True},
+            namespace_extra={
+                "title": object_result(strawberry.field, permission_classes=[_StaffOnly]),
+                "__annotations__": {"title": str},
+            },
+        ),
+        lambda: type("ParentType", (_GuardedBook,), {"Meta": _primary_book_meta()}),
+    ],
+    ids=["on-the-parent", "on-a-shared-base"],
+)
+def test_a_guarded_column_a_child_leaves_out_keeps_the_guard_it_was_declared_with(
+    parent: Callable[[], type[object]],
+    client: Callable[[], Client],
+    expected: JSONObject,
+) -> None:
+    """Leaving the name out of ``Meta.fields`` publishes the parent's own field, guard included."""
+    create_users(1)
+    meta = type("Meta", (), {"model": models.Book, "fields": ("id",)})
+    book_type = require_class(type("BookType", (parent(),), {"Meta": meta}), DjangoType)
+
+    assert _books_payload(book_type, "title", client=client()) == expected
 
 
 def _fixed_title() -> str:

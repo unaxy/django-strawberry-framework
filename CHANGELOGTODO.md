@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 309 to do.
+Progress: 0 done, 310 to do.
 
 ## From dry-0_0_15_3
 
@@ -1601,6 +1601,11 @@ Progress: 0 done, 309 to do.
 - [ ] 1233. CHANGELOG entry: the docs state three limits. An HTTP subscription keeps its request's user until it ends. A
   serializer create updates a multi-table parent row stored under a client-assigned key, as DRF does. The auth models
   need one fixed read alias
+- [ ] 1224. CHANGELOG entry. Breaking: a `DjangoType` that extends another concrete `DjangoType` no longer publishes
+  fields its own `Meta` leaves out. A column, relation, connection or key that only the parent's `Meta` generates
+  raises `ConfigurationError` at `finalize_django_types()`, naming both types and the field; name the field in the
+  child's `Meta.fields`, or move what the types share to a `Meta`-less `DjangoType` base. Fields declared by hand on
+  the parent, a base or an interface are still inherited
 
 <!-- LINK DEFINITIONS -->
 
