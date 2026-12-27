@@ -6,7 +6,8 @@ function-local models and temporary tables through the shared fixture builder.
 A holder preserves that consumer declaration without changing the shipped Venue
 contract. Both visibility-hook and identity-hook verdicts use the native view.
 Under ``strictness="warn"`` / ``"raise"`` the ancestor-served list runs no query and
-is not reported, unless a target hook re-reads it per parent.
+is not reported, unless a target hook re-reads it per parent. The ancestor's rows are
+served whether the project prefetched them or the optimizer planned them.
 
 The composite-parent request reuses the existing Rp fixture: its explicit scalar
 NodeID lets the consumer publish a composite-PK parent, while the reverse
@@ -25,7 +26,7 @@ import pytest
 import strawberry
 from asgiref.sync import sync_to_async
 from django.db import connection
-from django.db.models import QuerySet
+from django.db.models import Model, QuerySet
 from django.test.utils import CaptureQueriesContext
 from graphql_client import (
     JSONObject,
@@ -35,15 +36,18 @@ from graphql_client import (
     json_str,
     response_json,
 )
+from strategy_schemas import build_strategy_schema, make_django_type
 from strawberry import relay
 from strawberry.relay import NodeID
 
 from django_strawberry_framework import (
+    DjangoListField,
     DjangoMutation,
     DjangoMutationField,
     DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
+    OptimizerHint,
     finalize_django_types,
     strawberry_config,
 )
@@ -203,6 +207,62 @@ def test_sync_forward_m2m_reuses_the_mti_ancestor_prefetch_over_http() -> None:
 
         assert payload == _expected_shops(["Alpha", "Beta", "Hidden"])
         _assert_mti_cost([entry["sql"] for entry in captured], tag_reads=1)
+    finally:
+        drop_mti_tag_tables(*models_in_order)
+
+
+@_ANCESTOR_PREFETCH_ONLY
+@pytest.mark.django_db(transaction=True)
+def test_a_list_reads_the_tags_the_optimizer_loaded_for_its_mti_ancestor_over_http() -> None:
+    """A shop's tags, which its type leaves unplanned, are the ones planned for the place above."""
+    tag_model, place_model, shop_model = declare_mti_tag_models()
+    models_in_order = (tag_model, place_model, shop_model)
+    create_mti_tag_tables(*models_in_order)
+    try:
+        seed_mti_tags(tag_model, shop_model)
+
+        _ = make_django_type("MtiTagType", tag_model, ("id", "name"), node=False)
+        _ = make_django_type(
+            "MtiShopType",
+            shop_model,
+            ("id", "tags"),
+            node=False,
+            meta_extra={"optimizer_hints": {"tags": OptimizerHint.SKIP}},
+        )
+        place_type = make_django_type(
+            "MtiPlaceType",
+            place_model,
+            ("id", "tags", "mtishop"),
+            node=False,
+        )
+
+        def places(_root: object, _info: object) -> QuerySet[Model]:
+            return place_model.objects.order_by("name")
+
+        annotations = {"places": list[place_type]}
+        roots = {
+            "__annotations__": annotations,
+            "places": DjangoListField(place_type, resolver=places),
+        }
+        query = strawberry.type(type("Query", (), roots))
+        finalize_django_types()
+        schema = build_strategy_schema(query, "windowed", schema_class=DjangoSchema)
+
+        with CaptureQueriesContext(connection) as captured:
+            payload = _post(schema, "{ places { tags { name } mtishop { tags { name } } } }")
+
+        one: list[JSONObject] = [{"name": "Alpha"}, {"name": "Beta"}, {"name": "Hidden"}]
+        two: list[JSONObject] = [{"name": "Beta"}]
+        assert payload == {
+            "data": {
+                "places": [
+                    {"tags": one, "mtishop": {"tags": one}},
+                    {"tags": two, "mtishop": {"tags": two}},
+                ],
+            },
+        }
+        statements = [entry["sql"] for entry in captured]
+        assert len(_selects_from(statements, "resolvers_mti_tag")) == 1, statements
     finally:
         drop_mti_tag_tables(*models_in_order)
 

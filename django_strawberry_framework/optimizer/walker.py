@@ -361,6 +361,10 @@ def _build_child_queryset(
         )
         # A field publishing the relation as another type starts from the same source.
         mark_scoped(queryset, target_definition.origin, source)
+    else:
+        # A connection beside the list starts from the rows, not from the list's selection.
+        source, queryset = queryset, queryset.all()
+        mark_scoped(queryset, None, source)
     return queryset
 
 

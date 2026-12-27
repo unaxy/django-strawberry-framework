@@ -137,11 +137,11 @@ from .errors import (
 )
 from .lazy import unwrap_lazy_object
 from .relations import (
-    _relation_spelled,
     generated_column,
     is_model_class,
     leading_relation_hops,
     order_column_paths,
+    relation_path_fields,
     stored_value_link,
 )
 from .typing import _OptionsAny, is_async_callable, object_result
@@ -1355,15 +1355,8 @@ def _prefetch_relation_target_or_none(
     """
     if not is_str(path):
         return None
-    current: type[models.Model] = parent_model
-    for part in str.split(path, LOOKUP_SEP):
-        field = _relation_spelled(current, part, "accessor")
-        field = field or _relation_spelled(current, part, "query")
-        related: object = getattr(field, "related_model", None)
-        if not getattr(field, "is_relation", False) or not is_model_class(related):
-            return None
-        current = related
-    return current
+    hops = relation_path_fields(parent_model, path, source="accessor", fallback="query")
+    return require(read_attr(hops[-1], "related_model"), is_model_class) if hops else None
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -2351,30 +2344,35 @@ def related_manager_rows(
     ``all()``) and a ``GenericRelation`` manager looks up its content type, so an
     asynchronous caller runs it in a ``sync_to_async`` hop.
 
-    The rows are the ones no type's ``get_queryset`` has narrowed: over a prefetch cache
-    the optimizer loaded through a type's hook, the manager reads that hook's own source
-    (the consumer's or a hint's ``Prefetch`` queryset, or the relation's rows) for
-    ``instance``, as Django's ``prefetch_one_level`` builds the cache entry. The source is
+    The rows are the ones no type's ``get_queryset`` has narrowed, free of the list's selection:
+    over a prefetch cache the optimizer loaded, the manager reads the source its ``Prefetch``
+    was built from (the consumer's or a hint's ``Prefetch`` queryset, or the relation's rows) for
+    ``instance``, as Django's ``prefetch_one_level`` builds the cache entry. A connection would
+    take the columns and lookups planned for the list as the consumer's own. The source is
     sealed as it was for the hook, which serves a combined one as its primary-key set. The
-    entry itself stays, for the fields published as that type. Rows not loaded yet start from
-    a clone, so no ``filter()`` the default manager ends in shares the parent's join.
+    entry itself stays, for the fields published as that type. Where no hook narrowed it, its
+    fetched rows are the answer's too. Rows not loaded yet start from a clone, so no ``filter()``
+    the default manager ends in shares the parent's join.
 
-    Rows loaded as ``read_as``, the type the list field publishes, are returned as cached:
-    its hook admits them again, and their queryset carries what the plan nested below them.
+    Rows loaded as ``read_as``, the type the list field publishes, are returned as cached, as are
+    rows no hook narrowed: its hook admits them again, and their queryset carries what the plan
+    nested below them.
     ``hooked`` rows are a clone whose join to ``instance``, and no other, is kept from a hook:
     the one their last test reads, where ``_apply_rel_filters`` puts the parent's key.
     """
     manager = require(read_attr(instance, accessor_name), is_manager)
     rows = manager.all()
-    source = scoped_source(rows)
+    source = scoped_source(rows, hooked=read_as is not None)
     served = None
     if source is None and rows._result_cache is None:
         served = base_queryset(rows.model).all()
     elif source is not None and (read_as is None or not is_scoped_for(rows, read_as)):
         served = _seal_or_defect(source, source.model, None, _LIST_RELATION_CHILD_POLICY)[0]
     if served is not None:
+        fetched = rows._result_cache if scoped_source(rows) is None else None
         filtered: object = call_method(manager, "_apply_rel_filters", served)
         rows = require(filtered, _yields_model_rows)
+        rows._result_cache = fetched
     if hooked:
         rows = rows.all()
         key = read_attr([None, *rows.query.where.leaves()][-1], "lhs", None)

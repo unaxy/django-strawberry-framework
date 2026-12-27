@@ -437,7 +437,7 @@ of the first foundation card.
   resolver probes `root._prefetched_objects_cache` under the relation's
   prefetch-cache name and otherwise reads the related manager's `all()`
   through `utils/querysets.py::related_manager_rows`, which answers a cache the optimizer
-  loaded under a type's hook from that hook's own source; it never probes a `to_attr`, and
+  loaded from the queryset its `Prefetch` was built from; it never probes a `to_attr`, and
   `optimizer/walker.py::_apply_hint` rejects hinted `to_attr` prefetches on generated
   relations for exactly that reason. When the target declares a custom `get_queryset`, the
   resolver serves the cache only when its queryset carries the mark of that hook's type

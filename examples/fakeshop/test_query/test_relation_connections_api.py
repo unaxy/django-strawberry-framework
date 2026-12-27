@@ -11,7 +11,9 @@ schema's own ``relay_max_results``, and the members of a union selecting differe
 under one response path cache one plan each; a target hook that leaves the connection
 unwindowed for one caller never answers the next caller from the plan cache. A relation the
 type resolves itself is loaded by its hint whatever is selected below it. A resolver's or a
-hook's own ``Prefetch`` queryset supplies a connection's rows as it does the list's. Private
+hook's own ``Prefetch`` queryset supplies a connection's rows as it does the list's. A
+connection read per parent beside its relation's list starts from the relation's rows, not from
+what the plan loaded for the list. Private
 planted window records and exception identities remain in tests/test_relay_connection.py.
 """
 
@@ -2123,6 +2125,234 @@ def test_a_type_hooks_prefetch_supplies_the_connections_of_its_planned_rows() ->
 
     assert result.data == expected.data
     assert json_at(result.data, "cards", 1, "patron", "loansConnection", "totalCount") == 2
+
+
+@pytest.fixture
+def lent_books_by_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Order plain lists by key through the models, leaving the types without a hook."""
+    for model in (Book, Genre, Loan):
+        monkeypatch.setattr(model._meta, "ordering", ("pk",))
+
+
+def _seed_lent_books(shelves: range) -> None:
+    """Shelves of three books, their titles out of key order; each book has two loans and two genres."""
+    branch = Branch.objects.create(name=f"branch {shelves}")
+    genres = [Genre.objects.get_or_create(name=f"g{number}")[0] for number in range(3)]
+    patrons = [Patron.objects.get_or_create(name=f"p{number}")[0] for number in range(2)]
+    for number in shelves:
+        shelf = Shelf.objects.create(code=f"s{number}", topic=f"t{number}", branch=branch)
+        for title in ("b", "C", "a"):
+            book = Book.objects.create(title=title, subtitle=f"of {title}", shelf=shelf)
+            book.genres.add(*genres[:2] if title == "a" else genres[1:])
+            for patron in patrons:
+                _ = Loan.objects.create(book=book, patron=patron, note=f"{title}-{patron.name}")
+
+
+def _lent_books_schema(
+    *,
+    strategy: str | None = "windowed",
+    target: str = "plain",
+    shape: _QuerysetShape = lambda shelves: shelves,
+) -> DjangoSchema:
+    """``shelves`` by key, each with its books as a list and as a connection.
+
+    ``target="hooked"`` gives the book type a ``get_queryset`` hiding one book of each
+    shelf, ``"keyset"`` a ``cursor_field``. ``shape`` is what the resolver does to its
+    queryset, and ``strategy=None`` installs no optimizer.
+    """
+
+    def without_c(books: djmodels.QuerySet[djmodels.Model]) -> djmodels.QuerySet[djmodels.Model]:
+        return books.exclude(title="C")
+
+    book_meta: dict[str, object] = {
+        "connection": {"total_count": True},
+        "filterset_class": _BookSidecarFilter,
+        "orderset_class": _BookSidecarOrder,
+        "relation_shapes": {"loans": "both", "genres": "both"},
+    }
+    if target == "keyset":
+        book_meta["cursor_field"] = ("title", "id")
+    _ = _make_type("LoanType", Loan, ("id", "note", "patron"))
+    _ = _make_type("PatronType", Patron, ("id", "name"))
+    _ = _make_type("GenreType", Genre, ("id", "name"))
+    _ = _make_type(
+        "BookType",
+        Book,
+        (
+            "id",
+            "title",
+            "subtitle",
+            "shelf",
+            "loans",
+            "genres",
+        ),
+        meta_extra=book_meta,
+        namespace_extra=_hooked(without_c) if target == "hooked" else None,
+    )
+    shelf_type = _make_type(
+        "ShelfType",
+        Shelf,
+        (
+            "id",
+            "code",
+            "topic",
+            "books",
+        ),
+        meta_extra={"relation_shapes": {"books": "both"}},
+    )
+    return _strict_list_schema(
+        "shelves",
+        shelf_type,
+        strategy,
+        strictness="off",
+        shape=shape,
+    )
+
+
+#: Pages of a shelf's books read per parent row: the arguments, whatever is listed beside them.
+_PER_PARENT_PAGES = {
+    "ordered": "(orderBy: [{ title: DESC }])",
+    "ordered-first": "(orderBy: [{ title: ASC }], first: 2)",
+    "filtered": '(filter: { title: { exact: "a" } })',
+    "filtered-and-ordered": '(filter: { not: { title: { exact: "b" } } }, orderBy: [{ title: ASC }])',
+    "backward-after": '(last: 1, after: "YXJyYXljb25uZWN0aW9uOjA=")',
+}
+#: The list beside the page: columns and relations of the books the page does not select.
+_BOOK_LISTS = {
+    "columns": "books { title }",
+    "loans": "books { title loans { id } }",
+    "joined": "books { shelf { code } }",
+    "own-pages": "books { genres { id } genresConnection(first: 1) { edges { node { id } } } }",
+}
+_LENT_NODE = "subtitle shelf { topic } loans { note patron { name } } genres { name }"
+
+
+def _book_page(arguments: str, node: str = _LENT_NODE) -> str:
+    page_info = "pageInfo { hasNextPage hasPreviousPage }"
+    edges = f"edges {{ cursor node {{ {node} }} }}"
+    return f"booksConnection{arguments} {{ totalCount {page_info} {edges} }}"
+
+
+def _shelf_statements(schema: DjangoSchema, selection: str) -> tuple[GraphQLResponse, int]:
+    """``shelves { selection }``'s answer and the statements it took."""
+    with CaptureQueriesContext(db_connection) as captured:
+        result = _exec(schema, f"{{ shelves {{ {selection} }} }}")
+    return result, len(captured)
+
+
+#: The page arguments each target reads per parent: a keyset cursor is not an offset one.
+_LISTED_PAGES = [
+    (target, page)
+    for target in ("plain", "hooked", "keyset")
+    for page in _PER_PARENT_PAGES
+    if (target, page) != ("keyset", "backward-after")
+]
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lent_books_by_key")
+@pytest.mark.parametrize("listed", list(_BOOK_LISTS))
+@pytest.mark.parametrize(("target", "page"), _LISTED_PAGES)
+def test_a_list_beside_a_page_read_per_parent_leaves_the_page_alone(
+    target: str,
+    page: str,
+    listed: str,
+) -> None:
+    """The page answers as it does without the optimizer, and as it does with no list beside it.
+
+    It starts from the relation's rows, not from the list's: the columns and the relations
+    the list selects are not taken for the project's own ``prefetch_related``.
+    """
+    _seed_lent_books(range(3))
+    selection = _book_page(_PER_PARENT_PAGES[page])
+    both = f"{_BOOK_LISTS[listed]} {selection}"
+    unplanned, _count = _shelf_statements(_lent_books_schema(strategy=None, target=target), both)
+    registry.clear()
+    schema = _lent_books_schema(target=target)
+
+    alone, _count = _shelf_statements(schema, selection)
+    beside, _count = _shelf_statements(schema, both)
+
+    assert beside.data == unplanned.data
+    pages = [
+        [json_at(row, "booksConnection") for row in json_list(result.data, "shelves")]
+        for result in (alone, beside)
+    ]
+    assert pages[0] == pages[1]
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lent_books_by_key")
+@pytest.mark.parametrize("shelves", [2, 6])
+@pytest.mark.parametrize("target", ["plain", "hooked", "keyset"])
+@pytest.mark.parametrize("listed", list(_BOOK_LISTS))
+def test_a_list_beside_an_ordered_page_adds_only_its_own_statements(
+    listed: str,
+    target: str,
+    shelves: int,
+) -> None:
+    """The two together cost what each costs alone, whatever the number of shelves."""
+    _seed_lent_books(range(shelves))
+    schema = _lent_books_schema(target=target)
+    page = _book_page(_PER_PARENT_PAGES["ordered"])
+
+    _listed, listed_alone = _shelf_statements(schema, _BOOK_LISTS[listed])
+    _page, page_alone = _shelf_statements(schema, page)
+    _both, together = _shelf_statements(schema, f"{_BOOK_LISTS[listed]} {page}")
+
+    # The root's own statement is in both.
+    assert together == listed_alone + page_alone - 1
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("lent_books_by_key")
+@pytest.mark.parametrize("page", list(_PER_PARENT_PAGES))
+async def test_a_list_beside_a_page_read_per_parent_leaves_the_page_alone_async(page: str) -> None:
+    """The asynchronous view serves the page too: nothing it selects is left to load per row."""
+    await sync_to_async(_seed_lent_books)(range(3))
+    query = f"{{ shelves {{ {_BOOK_LISTS['loans']} {_book_page(_PER_PARENT_PAGES[page])} }} }}"
+    unplanned = await sync_to_async(_lent_books_schema)(strategy=None)
+    expected = await sync_to_async(_exec)(unplanned, query)
+    await sync_to_async(registry.clear)()
+
+    planned = await sync_to_async(_lent_books_schema)()
+    result = await _exec_async(planned, query)
+
+    assert result.errors is None, result.errors
+    assert result.data == expected.data
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lent_books_by_key")
+@pytest.mark.parametrize("target", ["plain", "hooked"])
+@pytest.mark.parametrize("supplied", ["filtered", "reordered", "distinct"])
+def test_a_consumer_prefetch_supplies_the_page_beside_its_list(supplied: str, target: str) -> None:
+    """A ``Prefetch`` of the resolver's own is the source of both, whatever the list selects."""
+    books: dict[str, djmodels.QuerySet[Book]] = {
+        "filtered": Book.objects.exclude(title="b"),
+        "reordered": Book.objects.order_by("-pk"),
+        "distinct": Book.objects.filter(genres__name__in=["g1", "g2"]).distinct(),
+    }
+
+    def shape(shelves: djmodels.QuerySet[djmodels.Model]) -> djmodels.QuerySet[djmodels.Model]:
+        return shelves.prefetch_related(Prefetch("books", books[supplied]))
+
+    _seed_lent_books(range(3))
+    selection = " ".join(
+        [
+            _BOOK_LISTS["loans"],
+            _book_page(_PER_PARENT_PAGES["backward-after"]),
+            f"named: {_book_page(_PER_PARENT_PAGES['ordered'])}",
+        ],
+    )
+    unplanned = _lent_books_schema(strategy=None, target=target, shape=shape)
+    expected, _count = _shelf_statements(unplanned, selection)
+    registry.clear()
+
+    planned = _lent_books_schema(target=target, shape=shape)
+    result, _count = _shelf_statements(planned, selection)
+
+    assert result.data == expected.data
 
 
 def _all_loans(root: Patron, _info: object) -> djmodels.QuerySet[Loan]:

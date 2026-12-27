@@ -26,6 +26,7 @@ from __future__ import annotations
 import copy
 import copyreg
 import operator
+from dataclasses import dataclass
 from functools import cache
 from typing import TYPE_CHECKING, TypeGuard, TypeVar
 
@@ -147,8 +148,9 @@ def clone_without_known_related_objects(queryset: _QuerySetT) -> _QuerySetT:
 _SCOPED_FOR = "_dst_scoped_for"
 
 
+@dataclass(eq=False, slots=True)
 class _ScopedFor:
-    """Names the ``DjangoType`` whose ``get_queryset`` scoped a queryset and its rows.
+    """Names the ``DjangoType`` whose ``get_queryset`` scoped a queryset and its rows, if one did.
 
     ``source`` is the queryset a planned ``Prefetch`` was built from, before the visibility
     boundary sealed it for that hook. A pickled row or queryset, or a deep-copied row, carries
@@ -156,11 +158,8 @@ class _ScopedFor:
     pickling one never needs the type.
     """
 
-    __slots__: tuple[str, ...] = ("source", "type_cls")
-
-    def __init__(self, type_cls: type, source: models.QuerySet[models.Model] | None) -> None:
-        self.type_cls: type = type_cls
-        self.source: models.QuerySet[models.Model] | None = source
+    type_cls: type | None
+    source: models.QuerySet[models.Model] | None
 
     @override
     def __reduce__(self) -> tuple[type[None], tuple[()]]:
@@ -209,16 +208,20 @@ def scoped_rows(
 
 def mark_scoped(
     queryset: models.QuerySet[models.Model, object],
-    type_cls: type,
+    type_cls: type | None,
     source: models.QuerySet[models.Model] | None = None,
 ) -> None:
     """Mark ``queryset`` (the caller's own clone) and the rows it will yield as ``type_cls``'s.
+
+    A planned ``Prefetch`` no hook narrows passes ``None``, which marks the queryset alone.
 
     The mark on ``query`` follows every clone, so the queryset Django's prefetch caches for
     a many-side relation carries it, and ``source`` with it (``scoped_source``). An
     iterable that yields no model rows is kept.
     """
     setattr(queryset.query, _SCOPED_FOR, _ScopedFor(type_cls, source))
+    if type_cls is None:
+        return
     state = instance_state(queryset)
     iterable = require(state["_iterable_class"], is_class)
     if issubclass(iterable, ModelIterable) and not issubclass(iterable, _ScopedRows):
@@ -246,13 +249,14 @@ def is_scoped_for(loaded: object, type_cls: type) -> bool:
     return mark is not None and mark.type_cls is type_cls
 
 
-def scoped_source(rows: object) -> models.QuerySet[models.Model] | None:
+def scoped_source(rows: object, *, hooked: bool = True) -> models.QuerySet[models.Model] | None:
     """Return the queryset a hook narrowed to ``rows``, a many-side relation's cached queryset.
 
-    ``None`` when no planned ``Prefetch`` ran a hook to load them.
+    ``None`` when no planned ``Prefetch`` ran a hook to load them. ``hooked=False`` answers for
+    a ``Prefetch`` planned without one too: ``None`` then means the plan did not load them.
     """
     mark = _scoped_mark(rows)
-    return None if mark is None else mark.source
+    return None if mark is None or (hooked and mark.type_cls is None) else mark.source
 
 
 def queryset_fetch_mode(queryset: models.QuerySet[models.Model, object]) -> object | None:
@@ -260,36 +264,27 @@ def queryset_fetch_mode(queryset: models.QuerySet[models.Model, object]) -> obje
     return instance_state(queryset).get("_fetch_mode")
 
 
-_DJANGO_FETCH_ONE = import_attr_if_importable("django.db.models.fetch_modes", "FETCH_ONE")
+# Django's own fetch modes. Django 6.1 added ``QuerySet.fetch_mode`` and
+# ``django.db.models.fetch_modes``, where each of the three is the one stateless instance of its
+# class (``__slots__ = ()``), so an instance of exactly one of these classes behaves as that
+# singleton. Below 6.1 the module does not exist, no queryset carries ``_fetch_mode``, and each
+# is ``None``.
+_DJANGO_FETCH_MODES = tuple(
+    import_attr_if_importable("django.db.models.fetch_modes", name)
+    for name in ("FETCH_ONE", "FETCH_PEERS", "FETCH_RAISE")
+)
 
 
 def queryset_uses_default_fetch_mode(queryset: models.QuerySet[models.Model, object]) -> bool:
     """Return whether the queryset loads rows with Django's ``FETCH_ONE`` (always before 6.1)."""
-    return queryset_fetch_mode(queryset) is _DJANGO_FETCH_ONE
-
-
-def _django_fetch_mode_classes() -> frozenset[type[object]]:
-    """Return Django's own fetch-mode classes, empty on a release without fetch modes.
-
-    Django 6.1 added ``QuerySet.fetch_mode`` and ``django.db.models.fetch_modes``;
-    ``FETCH_ONE`` / ``FETCH_PEERS`` / ``FETCH_RAISE`` are the one stateless instance
-    of each class (``__slots__ = ()``), so an instance of exactly one of these
-    classes behaves as that singleton. Below 6.1 the module does not exist, no
-    queryset carries ``_fetch_mode``, and the set is never consulted.
-    """
-    classes: list[type[object]] = []
-    for class_name in ("FetchOne", "FetchPeers", "FetchRaise"):
-        fetch_mode_class = import_attr_if_importable("django.db.models.fetch_modes", class_name)
-        if is_class(fetch_mode_class):
-            classes.append(fetch_mode_class)
-    return frozenset(classes)
+    return queryset_fetch_mode(queryset) is _DJANGO_FETCH_MODES[0]
 
 
 # The fetch modes the framework carries from one queryset onto another it builds: an
 # instance of exactly one of Django's own fetch-mode classes. ``FetchMode.fetch`` runs on
 # every deferred-field and uncached single-valued relation load of the queryset's rows, so
 # anything else (a ``FetchMode`` subclass, a foreign object) is consumer code at row load.
-_DJANGO_FETCH_MODE_CLASSES = _django_fetch_mode_classes()
+_DJANGO_FETCH_MODE_CLASSES = frozenset(map(type, _DJANGO_FETCH_MODES)) - {type(None)}
 
 
 def is_django_fetch_mode(value: object) -> TypeGuard[FetchMode]:

@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 313 to do.
+Progress: 0 done, 314 to do.
 
 ## From dry-0_0_15_3
 
@@ -1617,6 +1617,9 @@ Progress: 0 done, 313 to do.
   query that selected it failed with `FieldError`, and an update whose payload selected it was rolled back), and its
   row is served through the `get_queryset` of the type it is published as (a row that hook hides was served before and
   resolves as a missing one now)
+- [ ] 1225. CHANGELOG entry: a connection with `filter:`, `orderBy:`, or `last:` with `after:`, selected beside the
+  same relation as a list, no longer loads the relations on its page once per row, and no longer fails with
+  `SynchronousOnlyOperation` under async
 
 <!-- LINK DEFINITIONS -->
 

@@ -16164,6 +16164,49 @@ def test_list_relation_and_connection_sibling_coexist_live() -> None:
     )
 
 
+_ORDERED_GENRES_PAGE = """
+genresConnection(orderBy: [{ name: DESC }]) {
+  edges { node { name books { title circulationStatus } } }
+}
+"""
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("books", [2, 5])
+def test_a_genres_list_beside_an_ordered_genres_page_loads_nothing_per_row(books: int) -> None:
+    """An ordered page is read per book; the list beside it adds its two statements and no more.
+
+    The page selects a column of the genres' books that the list leaves out. It starts from
+    the book's genres, not from the ones loaded for the list, so that column is in the page's
+    own read.
+    """
+    shelf = _seed_shelf()
+    genres = [models.Genre.objects.create(name=f"g{number}") for number in range(2)]
+    for number in range(books):
+        models.Book.objects.create(title=f"b{number}", shelf=shelf).genres.add(*genres)
+
+    def run(listed: str) -> tuple[list[object], dict[str, int]]:
+        query = f"{{ allLibraryBooks {{ {listed} {_ORDERED_GENRES_PAGE} }} }}"
+        with CaptureQueriesContext(connection) as captured:
+            payload = _graphql_payload(query)
+        assert "errors" not in payload, payload
+        pages = [
+            json_at(row, "genresConnection")
+            for row in json_list(payload, "data", "allLibraryBooks")
+        ]
+        return pages, table_reads(captured_sql(captured), "library_book", "library_genre")
+
+    alone, alone_reads = run("title")
+    beside, beside_reads = run("genres { books { title } }")
+
+    assert beside == alone
+    assert [json_at(edge, "node", "name") for edge in json_list(beside[0], "edges")] == [
+        "g1",
+        "g0",
+    ]
+    assert beside_reads == {table: reads + 1 for table, reads in alone_reads.items()}
+
+
 @pytest.mark.django_db
 def test_nested_connection_pagination_from_graphql_variable_live() -> None:
     """A GraphQL VARIABLE drives the nested window over ``/graphql/`` (not just a literal).

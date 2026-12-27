@@ -2973,6 +2973,7 @@ class _RelationLookup(models.TextChoices):
     BRANCH = "branch"
     SPONSORS = "venuesponsor_set"
     SPONSOR_VENUES = "venuesponsor_set__venues"
+    SPONSORS_BY_QUERY_NAME = "venuesponsor"
 
 
 @pytest.mark.parametrize(
@@ -2981,6 +2982,12 @@ class _RelationLookup(models.TextChoices):
         pytest.param(Shelf, _RelationLookup.BRANCH, Branch, id="forward-key"),
         pytest.param(Venue, _RelationLookup.SPONSORS, VenueSponsor, id="default-accessor"),
         pytest.param(Venue, _RelationLookup.SPONSOR_VENUES, Venue, id="through-an-accessor"),
+        pytest.param(
+            Venue,
+            _RelationLookup.SPONSORS_BY_QUERY_NAME,
+            VenueSponsor,
+            id="query-name",
+        ),
     ],
 )
 def test_prefetch_relation_target_resolves_native_text_choices_lookups(

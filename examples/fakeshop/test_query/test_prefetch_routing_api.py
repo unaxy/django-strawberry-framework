@@ -96,8 +96,9 @@ class Case(NamedTuple):
 
 
 #: Django asks a router twice for each many-to-many prefetch and fetches by the second answer.
-#: A connection beside its list, ordered, reads per parent from the rows the list's prefetch
-#: left, so the other request runs after that prefetch: in the desks' genres, planned behind it.
+#: A connection beside its list, ordered, reads per parent from the queryset the list's prefetch
+#: was built from, so the other request runs after that prefetch: in the desks' genres, planned
+#: behind it.
 CASES = [
     pytest.param(Case("books { title genres { name } }", Genre, 1), id="nested-list"),
     pytest.param(
@@ -377,9 +378,9 @@ def test_a_connection_beside_its_list_is_not_refused_for_another_request() -> No
     """Another request, on one database, never makes a connection's order set look like it rerouted.
 
     The package compares the hints before and after the order set runs. The other request runs in
-    between: inside the connection's own first read, the fourth of the books (one fetches the
-    list, two attach it to the shelves). Sync only: the async view makes that read on the event
-    loop, which the other request would block.
+    between: as the order set's source is read, the fifth read of the books (one fetches the list,
+    two attach it to the shelves, one starts the first shelf's page). Sync only: the async view
+    makes that read on the event loop, which the other request would block.
     """
     selection = (
         "books { title } booksConnection(orderBy: [{title: ASC}]) { edges { node { title } } }"
@@ -388,7 +389,7 @@ def test_a_connection_beside_its_list_is_not_refused_for_another_request() -> No
     seed_shelves("other", 2, first_pk=11)
 
     held, other, routed_by = overlap(
-        Case(selection, Book, 4),
+        Case(selection, Book, 5),
         "sync",
         held=("default", "held"),
         other=("default", "other"),

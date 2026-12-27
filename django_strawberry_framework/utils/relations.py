@@ -1069,15 +1069,18 @@ def relation_path_fields(
     path: str,
     *,
     source: RelationSpelling,
+    fallback: RelationSpelling | None = None,
 ) -> tuple[object, ...]:
     """Return the relation each hop of the lookup ``path`` from ``model`` names.
 
     Empty when a hop names no relation to a model in ``source`` spelling
-    (``_relation_spelled``).
+    (``_relation_spelled``), nor in ``fallback``, which a hop ``source`` names nothing for is read in.
     """
     fields: list[object] = []
     for part in path.split(LOOKUP_SEP):
         field = _relation_spelled(model, part, source)
+        if field is None and fallback is not None:
+            field = _relation_spelled(model, part, fallback)
         related: object = getattr(field, "related_model", None)
         if not getattr(field, "is_relation", False) or not is_model_class(related):
             return ()
