@@ -20,6 +20,7 @@ top-level mutation fields keep independent transactions) is pinned alongside, as
 mutation root's ``__typename`` meta-field, which carries no mutation class and resolves
 as a plain field, the errors the transaction raises only as it commits (a foreign key the
 database checks at COMMIT, an ``on_commit`` callback), each located at its mutation field,
+a database router that raises, located there too, or that queries as it is asked,
 and the refusal of a generated mutation that a plain
 ``strawberry.Schema`` serves, or that a ``DjangoSchema`` reaches with no window open
 (on a namespace type a plain root field returns, or under an execution context not
@@ -76,6 +77,7 @@ from django_strawberry_framework.testing.relay import global_id_for
 from tests._idioms import hidden_while_waited_on, saved_pk
 
 if TYPE_CHECKING:
+    from django.db.models import Model
     from django.test.client import _MonkeyPatchedASGIResponse, _MonkeyPatchedWSGIResponse
 
 _UPDATE_ITEM = """
@@ -1054,6 +1056,70 @@ async def test_an_error_raised_at_commit_is_masked_at_its_mutation_field_over_gr
     assert len(json_str(error, "extensions", "correlationId")) == 32
     assert message not in str(payload).lower()
     assert await sync_to_async(_commit_names)() == stored
+
+
+class _ItemRouter:
+    """A ``DATABASE_ROUTERS`` entry that runs ``ask`` whenever an item's write is routed."""
+
+    def __init__(self, ask: Callable[[], object]) -> None:
+        self._ask = ask
+
+    def db_for_write(self, model: type[Model], **_hints: object) -> str | None:
+        """Ask, then answer the default database for an item."""
+        if model is not models.Item:
+            return None
+        _ = self._ask()
+        return "default"
+
+
+def _no_primary() -> None:
+    raise RuntimeError("no primary is reachable")
+
+
+@pytest.mark.parametrize("url", ["/graphql-served/", "/graphql-async/"])
+@pytest.mark.django_db(transaction=True)
+async def test_a_router_that_raises_fails_the_mutation_at_its_field(url: str) -> None:
+    """The write database is asked for inside the field, so its failure names the field."""
+    variables = await sync_to_async(_three_creates_variables)()
+    client = await _async_client_with_perm("view_item_1", "add_item")
+
+    with _MOUNT.serving(_unmasked_schema(), DATABASE_ROUTERS=[_ItemRouter(_no_primary)]):
+        result = await AsyncTestClient(client=client).query(
+            _THREE_CREATES,
+            variables=variables,
+            assert_no_errors=False,
+            url=url,
+        )
+
+    payload = response_json(result.response)
+    assert payload["data"] is None, payload
+    (error,) = json_list(payload, "errors")
+    assert json_at(error, "message") == "no primary is reachable"
+    assert json_at(error, "path") == ["kept"], payload
+    assert await sync_to_async(_commit_names)() == []
+
+
+@pytest.mark.parametrize("url", ["/graphql-served/", "/graphql-async/"])
+@pytest.mark.django_db(transaction=True)
+async def test_a_router_that_reads_a_table_routes_a_mutation_in_either_colour(url: str) -> None:
+    """The router is asked on a thread that may query, under async execution too."""
+    variables = await sync_to_async(_three_creates_variables)()
+    client = await _async_client_with_perm("view_item_1", "add_item")
+
+    with _MOUNT.serving(
+        _unmasked_schema(),
+        DATABASE_ROUTERS=[_ItemRouter(models.Category.objects.count)],
+    ):
+        result = await AsyncTestClient(client=client).query(
+            _THREE_CREATES,
+            variables=variables,
+            assert_no_errors=False,
+            url=url,
+        )
+
+    payload = response_json(result.response)
+    assert "errors" not in payload, payload
+    assert await sync_to_async(_commit_names)() == ["commit-armed", "commit-kept", "commit-last"]
 
 
 @pytest.mark.django_db(transaction=True)

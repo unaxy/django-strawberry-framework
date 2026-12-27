@@ -2936,8 +2936,7 @@ def test_a_class_entry_is_constructed_fresh_and_bounded_for_every_operation() ->
     """A schema builds its own resource extension per operation, from its own policy.
 
     The entry is the supported spelling that declares the automatic extension,
-    and every operation still gets an instance of its own: one shared object
-    would share one set of charge counters between concurrent requests.
+    and every operation gets an instance of its own.
     """
 
     @strawberry.type

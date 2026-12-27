@@ -40,7 +40,8 @@ Execution-mode split:
   closes its connections, and the cancelled task ends only after that. Under
   a sync caller blocked in ``async_to_sync`` the window runs on that caller's
   thread and nests in whatever transaction the caller holds, exactly as sync
-  execution does.
+  execution does, unless a ``ThreadSensitiveContext`` given an ``executor``
+  surrounds it: there it is private.
 
 Already-running engine-owned field and list-item siblings finish inside that same
 window after an ordinary async completion failure. Their shared awaitables remain
@@ -50,7 +51,7 @@ Nullable errors preserve upstream surviving-sibling completion; queries, unmarke
 mutations and application-created jobs stay stock. The installed upstream methods
 are audited lazily when an async generated-mutation window opens, so a missing or
 changed source body refuses that window without preventing package import or queries.
-Optional upstream iterable patches do not control this mandatory transaction boundary.
+The ``APPLY_UPSTREAM_PATCHES`` setting does not control this boundary.
 
 Both modes apply the same three failure rules. Any error added during the window
 rolls it back. A window whose connection was closed inside it
@@ -58,10 +59,11 @@ rolls it back. A window whose connection was closed inside it
 ``channels.db.database_sync_to_async`` runs it before and after its body) cannot
 commit, because Django's atomic skips the commit of a transaction whose
 connection is gone, so the field fails with an error instead of reporting a
-write that was never stored. What the transaction raises as it ends fails the
-field too, located at it: a constraint the database checks only at COMMIT, with
-nothing written, or an ``on_commit`` callback. The callback runs after the COMMIT,
-so its write is stored, and only ``robust=True`` keeps its error out of the answer.
+write that was never stored. What the database router raises as it names the write
+alias fails the field too, located at it, and so does what the transaction raises as
+it ends: a constraint the database checks only at COMMIT, with nothing written, or an
+``on_commit`` callback. The callback runs after the COMMIT, so its write is stored,
+and only ``robust=True`` keeps its error out of the answer.
 
 Mutation root fields execute serially (the GraphQL spec's mutation semantics,
 graphql-core's ``execute_fields_serially``), so consecutive top-level mutation
@@ -140,6 +142,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
     from typing import TypeAlias
 
+    from django.db import models
     from graphql import GraphQLArgument, GraphQLInputField
     from graphql.execution import Executor
     from graphql.execution.collect_fields import FieldDetailsList
@@ -206,17 +209,17 @@ async def _single_frame(result: StrawberryExecutionResult) -> StreamResult:
 
 
 class _ResolutionError(Exception):
-    """An ``extensions=`` entry failing as an operation resolves it.
+    """An ``extensions=`` entry failing as an operation resolves it, with its masked answer.
 
-    Marked at resolution so the entry points answer exactly this failure while
-    failures building the extensions runner or binding its state keep
-    propagating, as ``extensions/operation_state.py`` pins them.
+    Raised at resolution so the entry points answer exactly this failure while
+    failures building the extensions runner or binding its state propagate as
+    raised.
     """
 
-    def __init__(self, error: Exception) -> None:
-        """Hold ``error``, the consumer failure this mark answers for."""
-        super().__init__(str(error))
-        self.error: Exception = error
+    def __init__(self, result: StrawberryExecutionResult) -> None:
+        """Hold ``result``, the masked result the entry points return."""
+        super().__init__()
+        self.result: StrawberryExecutionResult = result
 
 
 class DjangoMutationExecutionContext(CompletionExecutionContext):
@@ -236,7 +239,11 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
         position_context: DeliveryGroupMap | None,
     ) -> AwaitableOrValue[object] | UndefinedType:
         """Wrap a marked top-level mutation field in its completion-spanning transaction."""
-        mutation_cls = self._marked_mutation_class(parent_type, field_details_list)
+        mutation_cls = (
+            self._marked_mutation_class(parent_type, field_details_list)
+            if parent_type is self.schema.mutation_type
+            else None
+        )
         execute_field = super().execute_field
         if mutation_cls is None:
             return execute_field(parent_type, source, field_details_list, path, position_context)
@@ -256,10 +263,9 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
         )
         mutation_meta = introspection.mro_attr(mutation_cls, "_mutation_meta", None)
         model = getattr(mutation_meta, "model", None)
-        alias = resolve_write_alias(model)
         if async_execution():
-            return self._execute_mutation_field_async(alias, locate, execute)
-        return self._run_window(alias, locate, execute)
+            return self._execute_mutation_field_async(model, locate, execute)
+        return self._run_window(model, locate, execute)
 
     def _marked_mutation_class(
         self,
@@ -268,20 +274,18 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
     ) -> WriteMutationClass | None:
         """Return the field's bound mutation class, or ``None`` for any unmarked field.
 
-        Only TOP-LEVEL mutation fields qualify (``parent_type`` is the schema's
-        mutation root; ``execute_field`` also fires for every nested payload
-        field, whose completion the already-open transaction covers). The marker
-        is read off the synthesized ``_resolve`` the ``DjangoMutationField``
-        factory stamped with its mutation class (``utils/typing.py::wrapped_resolver``).
+        The caller asks only for a field of the schema's mutation root:
+        ``execute_field`` also fires for every nested payload field, whose
+        completion the already-open transaction covers. The marker is read off
+        the synthesized ``_resolve`` the ``DjangoMutationField`` factory stamped
+        with its mutation class (``utils/typing.py::wrapped_resolver``).
         """
-        if parent_type is not self.schema.mutation_type:
-            return None
         field_def = self.schema.get_field(parent_type, field_details_list[0].node.name.value)
         return getattr(wrapped_resolver(field_def), MUTATION_CLASS_MARKER, None)
 
     def _run_window(
         self,
-        alias: str,
+        model: type[models.Model] | None,
         locate: _Locate,
         run: Callable[[], _WindowT],
     ) -> _WindowT:
@@ -296,11 +300,13 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
         append-only during execution, so comparing its length is enough. The
         closed-connection rule runs after the atomic has exited.
 
-        What the atomic's own enter and exit raise, outside graphql-core's field
-        handling, is located here; a cancellation is no ``Exception`` and leaves as raised.
+        What the database router and the atomic's own enter and exit raise, outside
+        graphql-core's field handling, is located here; a cancellation is no
+        ``Exception`` and leaves as raised.
         """
         errors_before = len(self.collected_errors.errors)
         try:
+            alias = resolve_write_alias(model)
             with transaction.atomic(using=alias):
                 with managed_write_transaction(alias):
                     result = run()
@@ -321,24 +327,25 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
 
     async def _execute_mutation_field_async(
         self,
-        alias: str,
+        model: type[models.Model] | None,
         locate: _Locate,
         execute: Callable[[], AwaitableOrValue[object] | UndefinedType],
     ) -> object:
         """Async execution: run the window on a thread that drives the completion.
 
-        ``window`` is one sync call: it enters the atomic, then blocks in
-        ``async_to_sync(complete)`` while the event loop resolves and completes
-        the field. asgiref sends every thread-sensitive call from ``complete``'s
-        task tree (the pipeline's ``sync_to_async`` work, completion's
-        nested resolvers, ``channels.db.database_sync_to_async``) to the thread
-        blocked in ``async_to_sync`` before it consults any
-        ``ThreadSensitiveContext``, so the enter, the pipeline's queries and the
-        exit share one connection. Outside a blocked sync caller that thread is
-        a private single-thread executor's, whose connections ``window`` closes
-        when it ends; under one (``AsyncToSync.executors.current`` set) it is
-        the caller's thread, and the window nests in the caller's transaction
-        and leaves its connections alone.
+        ``window`` is one sync call: it asks the database router for the write
+        alias (a router may query, and Django refuses a query on the event loop's
+        thread), enters the atomic, then blocks in ``async_to_sync(complete)``
+        while the event loop resolves and completes the field. asgiref sends every
+        thread-sensitive call from ``complete``'s task tree (the pipeline's
+        ``sync_to_async`` work, completion's nested resolvers,
+        ``channels.db.database_sync_to_async``) to the thread blocked in
+        ``async_to_sync`` before it consults any ``ThreadSensitiveContext``, so
+        the enter, the pipeline's queries and the exit share one connection. Outside
+        a blocked sync caller that thread is a private single-thread executor's,
+        whose connections ``window`` closes when it ends; under one
+        (``AsyncToSync.executors.current`` set) it is the caller's thread, and the
+        window nests in the caller's transaction and leaves its connections alone.
 
         A cancellation arriving while ``complete`` runs is propagated into it by
         ``SyncToAsync``; one arriving before ``complete`` started has no task to
@@ -360,8 +367,11 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
         executor before any context, ``AsyncToSync.__call__`` publishes its
         executor before copying the context ``complete`` runs in, and a
         cancelled ``SyncToAsync`` cancels the task recorded in ``task_context`` -
-        is unchanged in every release from 3.9.1 (the ``pyproject.toml`` floor)
-        through 3.13.0.
+        is the same in 3.9.1 (the ``pyproject.toml`` floor), 3.12.1, 3.13.0 and
+        3.14.0. From 3.13.0 a ``ThreadSensitiveContext`` given an ``executor`` hides
+        that attribute for its block: a window opened in one is private even under a
+        blocked sync caller, and thread-sensitive calls a resolver makes in one go to
+        that executor, outside the window's transaction.
         """
         cancelled = False
 
@@ -374,7 +384,7 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
 
         def window() -> object:
             try:
-                return self._run_window(alias, locate, async_to_sync(complete))
+                return self._run_window(model, locate, async_to_sync(complete))
             finally:
                 if caller is None:
                     _close_thread_connections()
@@ -427,8 +437,8 @@ class DjangoSchema(strawberry.Schema):
     **The execution resource policy is resolved here, once.** ``resource_policy=``
     accepts a ``ResourcePolicy`` or a mapping of bound names to values; omitted,
     the ``DJANGO_STRAWBERRY_FRAMEWORK["RESOURCE_POLICY"]`` setting and then the
-    package defaults apply. The resolved object is validated at construction - an
-    invalid bound fails the deployment at startup, not on a request - is exposed
+    package defaults apply. The resolved object is validated at construction, so an
+    invalid bound fails the schema build and no operation runs; it is exposed
     as ``schema.resource_policy``, and is enforced by
     ``extensions/resource_policy.py::DjangoResourcePolicyExtension``, which every
     operation's chain carries behind the consumer's own extensions. A schema built
@@ -627,27 +637,32 @@ class DjangoSchema(strawberry.Schema):
         must be last, after every extension that reads ``GraphQLError.original_error``
         has had its turn (``extensions/debug.py::DjangoDebugExtension`` is exactly such
         an extension). The resource policy is last for the mirror-image reason: it
-        gates BEFORE execution, so it sets up last, with its own budget armed around
-        every consumer hook, and its validation hook restates a rejection a consumer
-        validation hook ahead of it replaced, whatever validation cache the consumer
-        keeps. Both authorities are constructed fresh per operation and read their
-        configuration from this schema: an instance shared across operations would
-        share one set of charge counters between concurrent requests.
+        gates BEFORE execution, so it sets up last, with its budget armed around every
+        consumer parse, validation and execution hook, and its validation hook restates
+        a rejection a consumer validation hook ahead of it replaced, whatever validation
+        cache the consumer keeps. Both authorities are constructed per operation and read
+        their configuration from this schema; what an operation charges is bound to that
+        operation, never held on the instance.
 
         The mode marker goes last because it is not a hook at all: it declares which
         executor is driving this operation, the runner reads it out of this list, and
         ``get_extensions(sync=True)`` is ``execute_sync`` alone - that flag, not the
         ambient event loop, names the executor (``utils/execution_mode.py``).
 
-        A failure resolving a consumer entry is marked ``_ResolutionError``
-        here, so the entry points answer exactly it - Strawberry resolves
-        entries before its lifecycle builds a result - while failures building
-        the runner or binding its state keep propagating unmarked.
+        A failure resolving a consumer entry is masked here and carried to the
+        entry points by ``_ResolutionError``, so they answer exactly it -
+        Strawberry resolves entries before its lifecycle builds a result - while
+        failures building the runner or binding its state propagate.
+        A resolution failure that :meth:`_masked_escape` does not answer leaves as
+        raised, its cause included.
         """
         try:
             resolved = super().get_extensions(sync=sync)
         except Exception as error:
-            raise _ResolutionError(error) from error
+            masked = self._masked_escape(error)
+            if masked is None:
+                raise
+            raise _ResolutionError(masked) from error
         return [
             DjangoErrorPolicyExtension(),
             *resolved,
@@ -691,17 +706,15 @@ class DjangoSchema(strawberry.Schema):
     ) -> StrawberryExecutionResult:
         """Run the operation synchronously and mask what is RETURNED.
 
-        The masking extension's teardown answers for a result upstream assigned
-        to the execution context, and for the ordinary operation that is the same
-        object this returns. It is not the same object when an exception escaped
-        a hook: upstream converts that exception into a fresh result inside the
-        ``except`` behind its operation lifecycle, which runs after every teardown
-        has already unwound over an execution context whose ``result`` was still
-        ``None``. No extension can reach that result, because none is still
-        running when it is built - so the schema masks the value it hands back.
+        The masking extension's teardown answers for the result upstream assigned
+        to the execution context, and for the ordinary operation the returned result
+        is built from that one, masked errors included. It is not when an exception
+        escaped a hook: upstream converts that exception into a fresh result inside
+        the ``except`` behind its operation lifecycle, after the last teardown.
+        No teardown can reach that result, so the schema masks the value it hands back.
         A resolution failure - an ``extensions=`` factory or class entry raising
         before that lifecycle starts - builds no result for this seam to mask,
-        so :meth:`_masked_escape` answers it here instead.
+        so :meth:`get_extensions` masks it and that answer is returned here.
         """
         try:
             result = super().execute_sync(
@@ -714,7 +727,7 @@ class DjangoSchema(strawberry.Schema):
                 operation_extensions,
             )
         except _ResolutionError as failure:
-            return self._answered(failure)
+            return failure.result
         return self._masked_return(result)
 
     @override
@@ -732,9 +745,9 @@ class DjangoSchema(strawberry.Schema):
 
         The async twin of :meth:`execute_sync`, for the same reason and with the
         same one hole to close: upstream's own ``except`` hands the coerced
-        exception to a handler that assigns ``execution_context.result`` only
-        AFTER the operation lifecycle has finished unwinding, so the teardown saw
-        nothing and the leak is identical. Streamed operations are not masked
+        exception to a handler that assigns it to ``execution_context.result`` only
+        AFTER the operation lifecycle has finished unwinding, so no teardown saw
+        that error and the leak is identical. Streamed operations are not masked
         here: each frame ``Schema.stream`` yields is masked by the extension's
         ``on_stream_result``, and a frame for an exception that escapes the
         stream is built by :meth:`_masked_escape`. A resolution failure is
@@ -751,7 +764,7 @@ class DjangoSchema(strawberry.Schema):
                 operation_extensions,
             )
         except _ResolutionError as failure:
-            return self._answered(failure)
+            return failure.result
         return self._masked_return(result)
 
     def _masked_return(self, result: StrawberryExecutionResult) -> StrawberryExecutionResult:
@@ -785,8 +798,8 @@ class DjangoSchema(strawberry.Schema):
         """Stream the operation's frames with this operation bound in every task.
 
         Each drive of a streamed operation runs in the resuming task's context.
-        This seam receives the runner and raw iterator, so its wrapper can bind
-        the package's budget, operation state and optimizer frame on each resume.
+        This seam receives the runner and makes the raw iterator, so its wrapper can
+        bind the package's budget, operation state and optimizer frame on each resume.
 
         ``stream`` and ``subscribe`` both come through here - the second is a
         thin wrapper around the first - so one override covers every streamed
@@ -835,14 +848,7 @@ class DjangoSchema(strawberry.Schema):
                 allowed_operation_types=allowed_operation_types,
             )
         except _ResolutionError as failure:
-            return _single_frame(self._answered(failure))
-
-    def _answered(self, failure: _ResolutionError) -> StrawberryExecutionResult:
-        """Return the masked result for ``failure``, or raise the error it marks."""
-        masked = self._masked_escape(failure.error)
-        if masked is None:
-            raise failure.error from None
-        return masked
+            return _single_frame(failure.result)
 
     def _masked_escape(self, error: Exception) -> StrawberryExecutionResult | None:
         """Return the masked result for ``error`` escaping before any result exists, or ``None``.
@@ -851,9 +857,9 @@ class DjangoSchema(strawberry.Schema):
         result, the shape :meth:`execute` returns for an exception escaping a hook.
         ``None`` - the exception propagates as raised - for a ``GraphQLError`` and
         under a pass-through policy, where a converted result would carry the
-        exception's own message. Cancellation is never answered here: resolution
-        marking refuses to wrap it, and the entry points answer only marked
-        failures.
+        exception's own message. Cancellation is never answered here: both callers,
+        :meth:`get_extensions` and the stream wrapper
+        (``extensions/operation_state.py::_ResumedStream``), pass only an ``Exception``.
         """
         if isinstance(error, GraphQLError) or not masking_is_active(self._error_policy):
             return None

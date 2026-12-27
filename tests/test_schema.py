@@ -1,7 +1,8 @@
-"""Permanent behavioral tests for django_strawberry_framework.schema.
+"""Behavioral tests for ``DjangoSchema`` and its mutation execution context.
 
-Construction, hostile extension matching, rollback windows, and the
-chain-resolution rows a request cannot express.
+Construction and its refusals (extension entries, policies, incremental delivery,
+generated names and name converters that clash), how a window locates an error, and
+the chain-resolution rows a request cannot express.
 The stream runner comparison needs a schema subclass that replaces the runner.
 Consumer-visible policy enforcement and masking live in
 ``examples/fakeshop/test_query/test_resource_policy_api.py`` and
@@ -216,7 +217,7 @@ def test_marked_mutation_class_is_none_off_a_marked_root_mutation_field() -> Non
     ctx = DjangoMutationExecutionContext.__new__(DjangoMutationExecutionContext)
     ctx.schema = graphql_schema
 
-    # A query-only schema has no mutation root
+    # A query field carries no marker
     query_type = graphql_schema.query_type
     assert query_type is not None
     assert (
@@ -378,7 +379,7 @@ async def test_a_raising_extension_factory_is_one_masked_subscribe_frame() -> No
 
 
 def test_a_factory_that_fails_only_at_runtime_is_masked_from_that_operation_on() -> None:
-    """A factory healthy at startup masks, rather than escapes, once it starts failing."""
+    """A factory that resolved one operation is masked, not escaped, once it starts failing."""
     schema = DjangoSchema(query=DummyQuery, extensions=[_FlakyResolutionFactory()])
     first = schema.execute_sync("{ hello }")
     assert first.data == {"hello": "world"}
@@ -419,6 +420,34 @@ async def test_resolution_failure_still_escapes_async_when_the_policy_is_disable
     run = schema.execute if entry_point == "execute" else schema.stream
     with pytest.raises(RuntimeError, match="resolution-secret"):
         _ = await run("{ hello }")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry_point", ["execute_sync", "execute", "stream"])
+async def test_an_escaping_resolution_failure_keeps_the_cause_it_was_raised_with(
+    entry_point: str,
+) -> None:
+    """The pass-through hands on the entry's own exception, chain included, as upstream does."""
+    missing = KeyError("TRACING_URL")
+
+    def _factory() -> SchemaExtension:
+        raise RuntimeError("tracing is not configured") from missing
+
+    schema = DjangoSchema(
+        query=DummyQuery,
+        extensions=[_factory],
+        error_policy={"enabled": False},
+    )
+
+    async def _run() -> object:
+        if entry_point == "execute_sync":
+            return schema.execute_sync("{ hello }")
+        return await (schema.execute if entry_point == "execute" else schema.stream)("{ hello }")
+
+    with pytest.raises(RuntimeError, match="tracing is not configured") as raised:
+        _ = await _run()
+
+    assert raised.value.__cause__ is missing
 
 
 def test_a_deliberate_graphql_error_from_resolution_still_escapes() -> None:
@@ -465,7 +494,7 @@ def _assert_located_crash(error: GraphQLError, message: str) -> None:
 
 
 @pytest.mark.django_db
-def test_execute_mutation_field_sync_exception_rolls_back() -> None:
+def test_an_exception_escaping_the_sync_window_is_located_at_its_field() -> None:
     """An exception graphql-core did not locate leaves the sync window located at its field."""
 
     class DummyMutationCls:
@@ -531,7 +560,7 @@ def test_an_error_located_inside_the_window_leaves_it_as_itself() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
-async def test_execute_mutation_field_async_exception_rolls_back() -> None:
+async def test_an_exception_escaping_the_async_window_is_located_at_its_field() -> None:
     """An exception graphql-core did not locate leaves the async window located at its field."""
 
     class DummyMutationCls:

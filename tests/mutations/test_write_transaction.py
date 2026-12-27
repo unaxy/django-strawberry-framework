@@ -1,7 +1,7 @@
 """The mutation write-transaction contract (``DjangoSchema`` + ``utils/write_transaction.py``).
 
 Completion-spanning transaction internals: concurrent async windows on their
-own connections, ``BaseException`` unwind, the async window's private thread
+own connections, an exception escaping the field, the async window's private thread
 (another socket's connection hygiene, client cancellation, an outer
 ``ThreadSensitiveContext``), the closed-connection failure rule in both modes, the
 zero-row ``conflict`` probe. Live HTTP (sync ``/graphql/``
@@ -240,7 +240,7 @@ def _seed_item(name: str = "Seeded") -> product_models.Item:
 
 
 # ===========================================================================
-# Async execution internals (concurrent windows, BaseException)
+# Window internals (concurrent windows, an exception escaping the field)
 # ===========================================================================
 
 
@@ -334,7 +334,7 @@ def test_concurrent_async_windows_on_two_event_loops_each_hold_their_own_transac
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
-async def test_async_execution_context_exits_transaction_on_raised_base_exception(
+async def test_async_execution_context_exits_transaction_on_an_escaping_exception(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A non-GraphQL exception escaping the field still exits the worker transaction."""
@@ -377,7 +377,7 @@ async def test_async_execution_context_exits_transaction_on_raised_base_exceptio
 
 
 @pytest.mark.django_db(transaction=True)
-def test_sync_execution_context_exits_transaction_on_raised_base_exception(
+def test_sync_execution_context_exits_transaction_on_an_escaping_exception(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The sync twin: a non-GraphQL exception escaping the field exits the transaction."""

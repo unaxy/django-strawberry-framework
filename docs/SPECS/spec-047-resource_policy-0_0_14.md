@@ -995,8 +995,8 @@ different envelope from the package's other typed failures.
 `schema.py::DjangoSchema.get_extensions` answers every operation with
 the chain it builds: a fresh `DjangoErrorPolicyExtension` first, the consumer's
 resolved extensions, a fresh `DjangoResourcePolicyExtension` reading the schema's own
-policy, and the operation's executor-mode marker. The extension is fresh per operation because
-a shared instance would share one set of charge counters across concurrent requests, and it is
+policy, and the operation's executor-mode marker. The extension is built per operation; what an
+operation charges is bound to that operation, never held on the instance. It is
 last so it sets up last, with its budget armed around every consumer parse, validation and
 execution hook.
 

@@ -1540,7 +1540,7 @@ def test_a_plain_schema_leaves_a_hook_failure_unmasked() -> None:
 
     A hook exception is thrown into every enclosing teardown and converted into a
     result only after all of them have unwound, so the exported extension never
-    holds a result to mask; ``DjangoSchema`` masks that result at its own return
+    holds that result; ``DjangoSchema`` masks it at its own return
     (``schema.py::DjangoSchema._masked_return``). A plain ``strawberry.Schema``
     carrying the extension by hand has no such return, so the identical hook
     failure reaches the client with its own message and no correlation id - the

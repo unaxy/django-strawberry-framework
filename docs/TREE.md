@@ -572,7 +572,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── test_review_plan.py           # Repo-tooling tests for the REVIEW plan generator, scope lister and reconciler.
 ├── test_routers.py               # Channels router tests: the protocol split, WebSocket wrappers and consumer seam, lazy imports.
 ├── test_scalars.py               # Scalar tests for BigInt, Upload, and the framework StrawberryConfig helper.
-├── test_schema.py                # Permanent behavioral tests for django_strawberry_framework.schema.
+├── test_schema.py                # Behavioral tests for ``DjangoSchema`` and its mutation execution context.
 ├── test_sets_mixins.py           # Pins for set-family mixins shared by ``FilterSet`` and ``OrderSet``.
 ├── test_shared_checkout_guard.py # Tests for ``scripts/shared_checkout_guard.py``: the Claude edit hook and the pytest guard.
 ├── test_sqlite_rows.py           # Script tests for ``scripts/_sqlite_rows.py``, the row-level merge ``work.py land`` runs.
@@ -1000,7 +1000,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── test_review_plan.py           # Repo-tooling tests for the REVIEW plan generator, scope lister and reconciler.
 ├── test_routers.py               # Channels router tests: the protocol split, WebSocket wrappers and consumer seam, lazy imports.
 ├── test_scalars.py               # Scalar tests for BigInt, Upload, and the framework StrawberryConfig helper.
-├── test_schema.py                # Permanent behavioral tests for django_strawberry_framework.schema.
+├── test_schema.py                # Behavioral tests for ``DjangoSchema`` and its mutation execution context.
 ├── test_sets_mixins.py           # Pins for set-family mixins shared by ``FilterSet`` and ``OrderSet``.
 ├── test_shared_checkout_guard.py # Tests for ``scripts/shared_checkout_guard.py``: the Claude edit hook and the pytest guard.
 ├── test_sqlite_rows.py           # Script tests for ``scripts/_sqlite_rows.py``, the row-level merge ``work.py land`` runs.
