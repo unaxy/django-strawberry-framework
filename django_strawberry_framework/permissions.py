@@ -590,8 +590,9 @@ def apply_cascade_permissions(
             another concrete table, is sliced (the walk narrows by
             ``.filter(...)``, which Django refuses after a slice), filters on a
             window function's value, is a combinator whose primary-key set would
-            change its rows, or is explicitly routed off an open write
-            pipeline's alias; a ``fields=`` that is a bare string, is not
+            change its rows, has an ``annotate(...)`` / ``alias(...)`` named like
+            an edge the walk narrows by, or is explicitly routed off an open
+            write pipeline's alias; a ``fields=`` that is a bare string, is not
             iterable, or holds a non-string entry or a name that is unknown,
             non-cascadable, or an unsupported forward relation; a full walk over
             a model carrying an unsupported forward relation
@@ -700,6 +701,14 @@ def _walk(
         target = cls.__django_strawberry_definition__.published_relation_target(field.name)
         if target is None:
             continue
+        # Django reads a condition's first name as an annotation before a field, so the
+        # edge's test would compare the alias's value and let a hidden target's row stay.
+        if field.name in queryset.query.annotations:
+            raise ConfigurationError(
+                f"The apply_cascade_permissions root for {introspection.name(cls)} has an "
+                f"annotate(...) or alias(...) name {field.name!r}, which shadows the relation "
+                "the cascade narrows by. Rename it, or annotate after the cascade.",
+            )
         render = _edge_error_renderer(target.origin, field, state.alias)
         edge_state = dataclasses.replace(
             state,

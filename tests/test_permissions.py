@@ -2046,6 +2046,35 @@ def test_values_root_is_supported_input() -> None:
         assert _cascade_state.get() is None
 
 
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("method", ["annotate", "alias"])
+def test_a_root_alias_shadowing_a_walked_edge_is_refused(method: str) -> None:
+    """A ``.values()`` root's alias named like a walked edge is refused, another name is not.
+
+    Django lets ``.values("name")`` take an alias named ``target`` and reads
+    ``target__in`` as that alias, not as the foreign key.
+    """
+    with model_tables(_CtTarget, _CtParent):
+        parent_type = _register_ct_pair(
+            lambda _cls, qs, _info: qs.exclude(name="hidden"),
+        )
+        visible = _CtTarget.objects.create(name="visible")
+        hidden = _CtTarget.objects.create(name="hidden")
+        _CtParent.objects.create(name="keeps", target=visible)
+        _CtParent.objects.create(name="drops", target=hidden)
+        root = _CtParent.objects.values("name")
+        key = models.Value(saved_pk(visible))
+        shadowing = root.annotate(target=key) if method == "annotate" else root.alias(target=key)
+
+        with pytest.raises(ConfigurationError, match="name 'target', which shadows the relation"):
+            apply_cascade_permissions(parent_type, shadowing, _INFO)
+        assert _cascade_state.get() is None
+
+        named_apart = root.annotate(key=key) if method == "annotate" else root.alias(key=key)
+        result = apply_cascade_permissions(parent_type, named_apart, _INFO)
+        assert [row["name"] for row in result] == ["keeps"]
+
+
 @pytest.mark.django_db
 def test_fields_scopes_walk() -> None:
     """``fields=["item"]`` cascades only ``item`` and leaves ``property`` alone.
