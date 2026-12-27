@@ -92,7 +92,6 @@ from django_strawberry_framework.exceptions import (
 )
 from django_strawberry_framework.optimizer.predicates import carries_field
 from django_strawberry_framework.registry import registry
-from django_strawberry_framework.relay import _coerce_pk_or_none, _node_id_slot
 from django_strawberry_framework.sets_mixins import RelatedSetTargetMixin
 from django_strawberry_framework.types.converters import _field_label
 from django_strawberry_framework.types.definition import DjangoTypeDefinition, _resolves_id_off_pk
@@ -103,6 +102,8 @@ from django_strawberry_framework.types.definition import DjangoTypeDefinition, _
 from django_strawberry_framework.types.relay import (
     MODEL_LABEL_STRATEGIES,
     TYPE_NAME_STRATEGIES,
+    _coerce_pk_or_none,
+    _node_id_slot,
     implements_relay_node,
     model_for_label_slot,
     node_definition_for_published_name,
@@ -2427,7 +2428,7 @@ class _GlobalIDTarget:
 
 
 class _OffPkIdSlot(NamedTuple):
-    """A Relay type's id slot that is not its primary key (``relay.py::_node_id_slot``).
+    """A Relay type's id slot that is not its primary key (``types/relay.py::_node_id_slot``).
 
     ``field`` is the model field behind ``id_attr``, ``None`` when no model field
     holds it (an attribute the type's ``get_queryset`` annotates).
@@ -2889,7 +2890,7 @@ def _decode_and_validate_global_id(
     named in the mismatch, malformed, and empty-id messages per
     spec-027-filters-0_0_8.md #"validates every element of the list". The resolved target's
     id slot owns the final coercion, the field the node field coerces against
-    (``relay.py::_coerce_pk_or_none``): its ``models.Field`` primary key, or the
+    (``types/relay.py::_coerce_pk_or_none``): its ``models.Field`` primary key, or the
     column a consumer ``relay.NodeID[...]`` annotation names. An ID with a
     correctly typed wire payload but an invalid integer / UUID / range / text
     value is rejected as ``GLOBALID_INVALID`` before Django can raise while

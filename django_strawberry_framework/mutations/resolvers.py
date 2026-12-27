@@ -129,9 +129,12 @@ from django_strawberry_framework.optimizer.extension import (
     apply_connection_optimization,
     mutation_payload_child_selections,
 )
-from django_strawberry_framework.relay import GlobalIDDecode, decode_model_global_id
 from django_strawberry_framework.resource_policy import check_deadline
-from django_strawberry_framework.types.relay import implements_relay_node
+from django_strawberry_framework.types.relay import (
+    GlobalIDDecode,
+    decode_model_global_id,
+    implements_relay_node,
+)
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
     call_method,
@@ -1913,7 +1916,7 @@ def coerce_lookup_id(
 
     The decode's NodeID-to-real-pk lookup reads through the mutation's write alias
     because the caller runs inside ``open_write_pipeline``, which pins it
-    (``relay.py::_real_pk_source``). ``schema`` is the
+    (``types/relay.py::_real_pk_source``). ``schema`` is the
     executing Strawberry schema (``strawberry_schema_from_info(info)``): a
     ``type``-strategy id carries the name that schema published for its type,
     so the decode resolves it through that schema's own type map.

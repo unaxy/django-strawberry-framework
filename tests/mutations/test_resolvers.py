@@ -264,7 +264,7 @@ def test_custom_node_id_real_pk_lookup_uses_pinned_alias(monkeypatch: pytest.Mon
     alias contract: a router may send reads to one alias and writes to another,
     and resolving the NodeID through the default manager would miss a row that
     exists only on the write alias. This package-level seam test pins the
-    ambient pipeline recovery on the single-id path (``relay.py::_real_pk_source``)
+    ambient pipeline recovery on the single-id path (``types/relay.py::_real_pk_source``)
     without requiring a second test database; the live sharded fakeshop suite
     exercises the same contract end to end.
     """

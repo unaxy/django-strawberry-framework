@@ -22,7 +22,10 @@ helpers split by lifecycle phase:
   its route, and the ``type``-strategy GlobalID naming authority -
   ``published_node_type_name`` / ``node_definition_for_published_name`` read
   the type names the executing schema published (a lazy per-schema table), so
-  a ``type`` id round-trips under whatever ``NameConverter`` that schema runs.
+  a ``type`` id round-trips under whatever ``NameConverter`` that schema runs. The one
+  id-slot rule (``_node_id_slot`` / ``_coerce_pk_or_none``) and both decodes over it:
+  ``decode_global_id`` for a read, ``decode_model_global_id`` for a write, which needs the
+  row's primary key.
 
 Each installer has the same contract as the matching behavior in
 ``strawberry_django/type.py`` or ``strawberry_django/relay/utils.py`` cited
@@ -33,10 +36,13 @@ package is not imported at runtime.
 from __future__ import annotations
 
 import contextlib
-from typing import TYPE_CHECKING, NamedTuple, TypeGuard, TypeVar, cast
+from enum import Enum
+from functools import cache
+from typing import TYPE_CHECKING, Literal, NamedTuple, TypeGuard, TypeVar, cast
 from weakref import WeakKeyDictionary
 
 from django.apps import apps
+from django.core.exceptions import FieldDoesNotExist
 from django.db import models
 from graphql import (
     GraphQLObjectType,
@@ -53,7 +59,7 @@ from strawberry.types.cast import TYPE_CAST_ATTRIBUTE, get_strawberry_type_cast
 
 from django_strawberry_framework.conf import relay_globalid_strategy_setting
 from django_strawberry_framework.exceptions import ConfigurationError
-from django_strawberry_framework.registry import registry
+from django_strawberry_framework.registry import register_subsystem_clear, registry
 from django_strawberry_framework.resource_policy import check_deadline
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
@@ -69,8 +75,11 @@ from django_strawberry_framework.utils.lazy import unwrap_lazy_object
 from django_strawberry_framework.utils.querysets import (
     apply_type_visibility_async,
     apply_type_visibility_sync,
+    base_queryset,
+    coerce_field_value_or_none,
     identity_key,
     initial_queryset,
+    lookup_read_alias,
     model_for,
 )
 from django_strawberry_framework.utils.typing import (
@@ -78,6 +87,7 @@ from django_strawberry_framework.utils.typing import (
     object_result,
     strawberry_schema_from_info,
 )
+from django_strawberry_framework.utils.write_transaction import current_write_pipeline
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
@@ -99,6 +109,12 @@ if TYPE_CHECKING:
 
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
+
+
+# Record validated node-field declarations for the finalizer's Node-type check
+# (spec-032 Decision 8). The registry clears the ledger.
+_node_fields_declared: list[str] = []
+register_subsystem_clear(_node_fields_declared.clear, owner="relay.node_fields")
 
 
 def implements_relay_node(type_cls: type[DjangoType]) -> TypeGuard[type[_RelayDjangoType]]:
@@ -432,6 +448,87 @@ _STRAWBERRY_RESOLVE_ID = require(
 )
 
 
+@cache
+def _node_id_slot(
+    resolved_type: type[_RelayDjangoType],
+) -> tuple[str, ModelField | None]:
+    """Resolve a Relay type's id slot to ``(id_attr, get_field result or None)``.
+
+    The single statement of "which model attribute backs the GlobalID id slot",
+    read by ``_coerce_pk_or_none``, the write decode, the ``resolve_nodes``
+    default, the GlobalID filters and the optimizer's ``id`` projection:
+    ``resolved_type.resolve_id_attr()`` names the slot - the literal ``"pk"``
+    maps to ``model._meta.pk``, any other value resolves through
+    ``model._meta.get_field`` - and the three non-concrete shapes each take
+    their own path: a name that is no model field at all
+    (``FieldDoesNotExist``) yields ``None`` (no column to coerce or filter on:
+    a read passes the raw literal on, a write refuses the id in
+    ``_decode_and_coerce``); a
+    reverse relation yields its ``Rel`` object, which the coercer maps to
+    ``None`` (read: ``null`` with no query; write: ``UNCOERCIBLE_PK``); a
+    non-concrete forward field (e.g. ``GenericForeignKey``) yields the field
+    object and the raw literal flows onward to the filter.
+
+    A finalized type's slot is fixed, so it is computed once per type; the memo
+    is cleared by ``registry.clear()``.
+    """
+    id_attr = resolved_type.resolve_id_attr()
+    model = model_for(resolved_type)
+    if id_attr == "pk":
+        return id_attr, model._meta.pk
+    try:
+        return id_attr, model._meta.get_field(id_attr)
+    except FieldDoesNotExist:
+        return id_attr, None
+
+
+register_subsystem_clear(_node_id_slot.cache_clear, owner="relay.node_id_slot")
+
+
+def _coerce_pk_or_none(
+    resolved_type: type[_RelayDjangoType],
+    node_id: object,
+    *,
+    alias: str | None = None,
+) -> object:
+    """Coerce ``node_id`` to the resolution field's Python type; ``None`` if uncoercible.
+
+    ``decode_global_id`` validates payload SHAPE only, so a well-formed
+    ``library.genre:abc`` decodes to ``(GenreType, "abc")``; a raw
+    ``qs.filter(<id_attr>="abc")`` against an integer column would leak Django's
+    ``ValueError: Field 'id' expected a number``. A coercion failure is treated
+    as "identifies no row" -> ``null`` (single) / positional ``null`` hole
+    (batch), with no query issued, so the no-existence-oracle property is
+    unaffected (Decision 5). The coercion mechanics (``to_python``, then the bind
+    the lookup makes on the database ``alias`` it reads, by default the read alias of the
+    type's model (``utils/querysets.py::lookup_read_alias``), and the column's storage
+    domain, so neither the node lookup nor the relation ``pk__in`` visibility query
+    can raise a backend error; the field's own validators are not run, so an id
+    they would refuse still resolves a row that holds it) are the shared
+    ``utils/querysets.py::coerce_field_value_or_none`` primitive; this function's only job is
+    picking WHICH field to coerce against.
+
+    The coercion field is the SAME one the resolution filters on - the concrete
+    field behind ``resolved_type.resolve_id_attr()`` (the value
+    ``_resolve_nodes_default`` builds its ``__in`` filter
+    from), NOT ``model._meta.pk`` unconditionally. They coincide for the
+    default (``"pk"``) but diverge for a consumer ``id: relay.NodeID[...]``
+    annotation, which makes the id slot a non-pk column (and is the documented
+    composite-pk escape hatch where ``_meta.pk`` is a ``CompositePrimaryKey``
+    with no single-column ``to_python``). Coercing against ``_meta.pk`` there
+    would mis-type the value (``"007"`` -> ``7`` -> filters ``code=7``
+    !=``"007"``) or spuriously reject an existing row. The slot-to-field
+    mapping (including a NodeID attr naming no model field at all, which
+    skips coercion and passes the raw string) is the shared
+    ``_node_id_slot`` rule.
+    """
+    using = lookup_read_alias(model_for(resolved_type)) if alias is None else alias
+    field = _node_id_slot(resolved_type)[1]
+    if field is None:
+        return node_id
+    return coerce_field_value_or_none(field, node_id, alias=using)
+
+
 def _node_values(
     cls: type[_RelayDjangoType],
     id_attr: str,
@@ -447,7 +544,7 @@ def _node_values(
     ``DjangoNodesField`` alike, per Strawberry's ``node_id: str`` contract - so the
     default resolver coerces it itself (a ``relay.GlobalID`` is unwrapped first),
     against the concrete field behind ``resolve_id_attr()`` through the same
-    ``relay.py::_coerce_pk_or_none`` rule the root fields use before calling a
+    ``_coerce_pk_or_none`` rule the root fields use before calling a
     consumer override. The default prepares values on the visibility queryset's
     alias. The coerced value both filters the queryset and keys the reorder, so an
     id spelling a row's value differently (``"007"`` for pk ``7``, an upper-case
@@ -460,10 +557,6 @@ def _node_values(
     catches one exception type for "required id identifies no row". Returns the
     values and the slot's field, which ``_order_nodes`` keys the reorder through.
     """
-    # In-function import: ``relay.py`` imports this module at module top, so a
-    # module-top import back would close the load cycle.
-    from django_strawberry_framework.relay import _coerce_pk_or_none, _node_id_slot  # noqa: PLC0415 - import cycle
-
     raw_ids = list(node_ids)
     slot = _node_id_slot(cls)
     values = [
@@ -982,7 +1075,7 @@ def decode_global_id(
       (``require_published_node``) or the field does not return
       (``require_returned_node``);
     - the write side's typed-id decode,
-      ``django_strawberry_framework/relay.py::_decode_and_coerce``, which
+      ``_decode_and_coerce``, which
       ``decode_model_global_id`` and the batched relation-id decode run;
     - the public re-export ``testing/relay.py::decode_global_id``.
 
@@ -1119,6 +1212,177 @@ def decode_global_id(
     return target_type, node_id
 
 
+class GlobalIDDecode(Enum):
+    """The outcome code of a typed ``GlobalID`` decode.
+
+    A non-raising classification the caller maps to its own error surface
+    (a ``FieldError`` on ``id`` or on the relation field), so the decode +
+    model-check + pk-coercion contract is single-sourced while the error shape
+    stays caller-specific.
+    """
+
+    OK = "ok"
+    DECODE_FAILED = "decode_failed"  # malformed / unresolvable type slot.
+    WRONG_MODEL = "wrong_model"  # decoded to a type whose model != the expected one.
+    UNCOERCIBLE_PK = "uncoercible_pk"  # right model, but no column value names a row by this id.
+
+
+class DecodeOk(NamedTuple):
+    """The ``GlobalIDDecode.OK`` result of a write decode.
+
+    ``pk`` is a primary-key value from ``decode_model_global_id``, and the coerced
+    id-slot value, not yet mapped to a primary key, from ``_decode_and_coerce``.
+    ``resolved_type`` is the decoded ``DjangoType``.
+    """
+
+    status: Literal[GlobalIDDecode.OK]
+    pk: object
+    resolved_type: type[_RelayDjangoType]
+
+
+class DecodeRefusal(NamedTuple):
+    """A refused write decode: every status but ``OK``.
+
+    ``pk`` is ``None``; ``resolved_type`` is the decoded ``DjangoType`` when decode
+    itself succeeded (``None`` when ``DECODE_FAILED``).
+    """
+
+    status: Literal[
+        GlobalIDDecode.DECODE_FAILED,
+        GlobalIDDecode.WRONG_MODEL,
+        GlobalIDDecode.UNCOERCIBLE_PK,
+    ]
+    pk: None
+    resolved_type: type[_RelayDjangoType] | None
+
+
+#: The structured result of both write decodes, told apart by ``status``.
+DecodeResult = DecodeOk | DecodeRefusal
+
+
+def _real_pk_source(resolved_type: type[_RelayDjangoType]) -> models.QuerySet[models.Model]:
+    """Return the default-manager queryset the NodeID -> real-pk lookups read.
+
+    Every write decode runs inside ``open_write_pipeline``, which pins the
+    transaction alias, so the lookup reads through that alias instead of the
+    router's default read database. Standalone decode callers have no pipeline
+    and keep the default-manager read.
+    """
+    pipeline = current_write_pipeline()
+    using = None if pipeline is None else pipeline.alias
+    return base_queryset(model_for(resolved_type), using=using)
+
+
+def _decode_and_coerce(
+    value: object,
+    expected_model: type[models.Model],
+    *,
+    schema: Schema | None = None,
+) -> DecodeResult:
+    """Decode + model-check + coerce a typed ``GlobalID`` WITHOUT the real-pk lookup.
+
+    The query-free half of ``decode_model_global_id`` shared by the single-id
+    primitive and the batched set decode
+    (``utils/write_values.py::decode_visible_relation_ids``): decode the value
+    via ``decode_global_id`` (shape-only, under ``schema``, the executing
+    schema whose published type names a ``type``-strategy slot carries), verify the resolved type's model
+    **is** ``expected_model``, and coerce ``node_id`` through the resolved
+    type's id field via ``_coerce_pk_or_none`` (the SAME coercer the node field
+    uses, so an uncoercible literal never reaches the ORM as a raw
+    ``ValueError``). A NodeID attribute that is no model field is refused as
+    ``UNCOERCIBLE_PK``: a write finds its row by a column, and the id's text taken as
+    a primary key could name another row.
+
+    Returns a :class:`DecodeResult` whose ``pk`` is the COERCED id-slot value when
+    ``status is GlobalIDDecode.OK``. The caller maps it to the real primary key through
+    ``_resolve_real_pks_batched``, which passes a ``"pk"`` slot's value on without a
+    query and gives ``None`` for any other slot's value that matches no row. Every
+    other status is final.
+    """
+    try:
+        resolved_type, node_id = decode_global_id(value, schema=schema)
+    except Exception:  # noqa: BLE001 - consumer code may raise anything
+        return DecodeRefusal(GlobalIDDecode.DECODE_FAILED, None, None)
+    if model_for(resolved_type) is not expected_model:
+        return DecodeRefusal(GlobalIDDecode.WRONG_MODEL, None, resolved_type)
+    has_field = _node_id_slot(resolved_type)[1] is not None
+    pk = _coerce_pk_or_none(resolved_type, node_id) if has_field else None
+    if pk is None:
+        return DecodeRefusal(GlobalIDDecode.UNCOERCIBLE_PK, None, resolved_type)
+    return DecodeOk(GlobalIDDecode.OK, pk, resolved_type)
+
+
+def _resolve_real_pks_batched(
+    pending: list[tuple[type[_RelayDjangoType], object]],
+) -> list[object]:
+    """Map coerced NodeID-attr values to real pks with one query per ``(type, id_attr)``.
+
+    Write consumers use the result as an actual primary key (``get(pk=...)``, a relation
+    ``pk__in``), so a NodeID over a non-pk column must map to the row's pk.
+    ``pending`` carries one ``(resolved_type, coerced)`` pair per successful
+    ``_decode_and_coerce`` result. The default primary-key shape passes
+    through without a query. Each remaining group reads via
+    ``_real_pk_source`` in one ``id_attr__in`` query. Each requested slot takes
+    the primary key of the last fetched row holding the requested field
+    value by ``identity_key``, matching ``_order_nodes``. Both
+    paths order by pk when the queryset has no order. An unmatched value maps to
+    ``None``, which the caller refuses. Callers apply the visibility check
+    downstream.
+    """
+    results: list[object] = [None] * len(pending)
+    groups: dict[tuple[type[_RelayDjangoType], str, ModelField | None], list[int]] = {}
+    for index, (resolved_type, _coerced) in enumerate(pending):
+        id_attr, field = _node_id_slot(resolved_type)
+        if id_attr == "pk":
+            results[index] = pending[index][1]
+            continue
+        groups.setdefault((resolved_type, id_attr, field), []).append(index)
+    for (resolved_type, id_attr, field), indices in groups.items():
+        source = _real_pk_source(resolved_type).filter(
+            **{f"{id_attr}__in": [pending[i][1] for i in indices]},
+        )
+        source = _node_lookup_order(source, id_attr)
+        pairs: list[tuple[object, object]] = list(source.values_list(id_attr, "pk"))
+        found: dict[object, object] = {}
+        for attr, pk in pairs:
+            found[identity_key(field, attr)] = pk
+        for i in indices:
+            results[i] = found.get(identity_key(field, pending[i][1]))
+    return results
+
+
+def decode_model_global_id(
+    value: object,
+    expected_model: type[models.Model],
+    *,
+    schema: Schema | None = None,
+) -> DecodeResult:
+    """Decode a typed ``GlobalID`` to a primary-key value of ``expected_model``, or a refusal.
+
+    The optional executing ``schema`` supplies the published names used by the
+    ``type`` strategy. The decoded model must be ``expected_model``. The id slot is
+    coerced through ``_coerce_pk_or_none``. Any slot other than ``"pk"``, such as the
+    column a ``relay.NodeID`` names, is then mapped to the row's primary key through
+    ``_resolve_real_pks_batched``, on the active write pipeline's alias when one is bound.
+
+    A decode failure, a different model, an uncoercible key, a slot that names no model
+    field, or a mapped value no row holds returns a refused ``GlobalIDDecode`` status for the
+    caller to translate. A ``"pk"`` slot's key is returned without asking whether its row
+    exists. An exception the coercion or the lookup raises propagates.
+
+    The batched set decoder uses the same query-free ``_decode_and_coerce``
+    step, followed by ``_resolve_real_pks_batched``.
+    """
+    intermediate = _decode_and_coerce(value, expected_model, schema=schema)
+    if intermediate.status is not GlobalIDDecode.OK:
+        return intermediate
+    resolved_type = intermediate.resolved_type
+    real_pk = _resolve_real_pks_batched([(resolved_type, intermediate.pk)])[0]
+    if real_pk is None:
+        return DecodeRefusal(GlobalIDDecode.UNCOERCIBLE_PK, None, resolved_type)
+    return DecodeOk(GlobalIDDecode.OK, real_pk, resolved_type)
+
+
 def _node_lookup_order(
     source: models.QuerySet[models.Model],
     id_attr: str,
@@ -1142,7 +1406,7 @@ def _order_nodes(
     ``strawberry_django/relay/utils.py::resolve_model_nodes #"def map_results"``: build
     an index of the rows and emit one entry per requested value. Both sides are keyed by
     ``utils/querysets.py::identity_key`` through ``field``, the id slot's field
-    (``relay.py::_node_id_slot``, as ``_node_values`` resolved it): the row's value
+    (``_node_id_slot``, as ``_node_values`` resolved it): the row's value
     of that column and the coerced id compare as the column's Python value, so a row
     matches every id spelling that value (an unconstrained decimal ``2.50`` is the
     stored ``2.5``, an aware datetime in any offset is the row read back in UTC); a

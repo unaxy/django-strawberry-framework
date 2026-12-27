@@ -924,7 +924,7 @@ def identity_key(field: ModelField | None, value: object) -> object:
 
     The comparison basis wherever the package matches an identity it decoded against
     the rows a query returned: the ``nodes`` reorder, the relation membership map, the
-    NodeID-to-pk mapping (``relay.py::_resolve_real_pks_batched``) and the one row a write
+    NodeID-to-pk mapping (``types/relay.py::_resolve_real_pks_batched``) and the one row a write
     id or relation id names (``names_row``).
     ``field.to_python`` (the cast every identity decode and every lookup goes through)
     turns both sides into the column's Python value, which compares by value, not by

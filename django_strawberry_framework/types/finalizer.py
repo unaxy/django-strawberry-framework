@@ -83,6 +83,7 @@ from .relations import PendingRelationAnnotation
 from .relay import (
     MODEL_LABEL_STRATEGIES,
     _check_composite_pk_for_relay_node,
+    _node_fields_declared,
     _validated_globalid_setting,
     apply_interfaces,
     implements_relay_node,
@@ -905,8 +906,6 @@ def finalize_django_types() -> None:
     # The check lives at finalization (not field construction) because the
     # factories run at class-body time, typically before any DjangoType
     # imports - only the finalizer sees the settled registry.
-    from django_strawberry_framework.relay import _node_fields_declared  # noqa: PLC0415 - import cycle
-
     if _node_fields_declared and not any(
         implements_relay_node(type_cls) for type_cls, _ in registry.iter_definitions()
     ):

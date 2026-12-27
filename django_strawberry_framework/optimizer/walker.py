@@ -21,7 +21,7 @@ from strawberry.types.field import StrawberryField
 from django_strawberry_framework.exceptions import ConfigurationError, OptimizerError
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.types.definition import _class_has_custom_id_resolver
-from django_strawberry_framework.types.relay import implements_relay_node
+from django_strawberry_framework.types.relay import _node_id_slot, implements_relay_node
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
     get_item,
@@ -378,7 +378,7 @@ _build_connection_child_queryset = partial(_build_child_queryset, policy=_PREFET
 def _relay_id_field(type_cls: type[DjangoType] | None) -> ConcreteField | None:
     """Return the concrete model field a Relay type's GlobalID is read from.
 
-    ``relay.py::_node_id_slot`` names the model field behind the id, over the
+    ``types/relay.py::_node_id_slot`` names the model field behind the id, over the
     model's own fields (so a ``relay.NodeID`` column ``Meta.fields`` leaves out,
     or a primary key it leaves out, is still found). ``None`` for a type that is no
     ``relay.Node``, and when the id is not read from a column: a consumer ``resolve_id``
@@ -389,9 +389,6 @@ def _relay_id_field(type_cls: type[DjangoType] | None) -> ConcreteField | None:
     is a one-to-one key; spec-015 Decision 7), and ``_selected_scalar_names``
     counts the selection as the field it reads.
     """
-    # Lazy import: ``relay`` imports ``list_field``, whose ``types`` import loads this walker.
-    from django_strawberry_framework.relay import _node_id_slot  # noqa: PLC0415 - import cycle
-
     if type_cls is None or not implements_relay_node(type_cls):
         return None
     if any(_class_has_custom_id_resolver(cls, "resolve_id") for cls in type_cls.__mro__):

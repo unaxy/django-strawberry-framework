@@ -57,15 +57,15 @@ from django_strawberry_framework import (
 )
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.registry import registry
-from django_strawberry_framework.relay import (
+from django_strawberry_framework.relay import _stamp_node_type
+from django_strawberry_framework.testing.relay import global_id_for
+from django_strawberry_framework.types.relay import (
     GlobalIDDecode,
     _coerce_pk_or_none,
     _node_fields_declared,
-    _stamp_node_type,
     decode_model_global_id,
+    implements_relay_node,
 )
-from django_strawberry_framework.testing.relay import global_id_for
-from django_strawberry_framework.types.relay import implements_relay_node
 from django_strawberry_framework.utils import introspection as real_introspection
 from django_strawberry_framework.utils._narrowing import call_method, read_attr
 from django_strawberry_framework.utils.querysets import SyncMisuseError

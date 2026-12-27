@@ -276,9 +276,8 @@ duplication that makes every cross-cutting change cost more than it should.
   `nested_fetch.py`, `single_parent_fetch.py` and `nested_planner.py`) and
   `types/` (`walker.py` imports
   `types/definition.py::_class_has_custom_id_resolver` and
-  `types/relay.py::implements_relay_node`; `extension.py` imports
-  `types/definition.py::DjangoTypeDefinition`), all at module level;
-  `walker.py` also imports `relay.py::_node_id_slot` function-locally; in the other direction `types/resolvers.py` and `connection.py`
+  `types/relay.py::implements_relay_node` / `_node_id_slot`; `extension.py` imports
+  `types/definition.py::DjangoTypeDefinition`), all at module level; in the other direction `types/resolvers.py` and `connection.py`
   import the private `_context` module, `mutations/resolvers.py` and
   `connection.py` import optimizer internals through `extension`,
   `connection.py`, `types/resolvers.py` and `list_field.py` import `plans`,
@@ -436,9 +435,8 @@ Contracts (initial set):
    `optimizer/_context.py`, `optimizer/extension.py`'s import of
    `types/definition.py::DjangoTypeDefinition`, and `optimizer/walker.py`'s
    imports of `types/definition.py::_class_has_custom_id_resolver` and
-   `types/relay.py::implements_relay_node`. `optimizer/walker.py` also
-   imports `relay.py::_node_id_slot` function-locally; the root `relay`
-   module is on neither list.
+   `types/relay.py::implements_relay_node` / `_node_id_slot`. The root `relay`
+   module is on neither list, and the optimizer does not import it.
 2. **Private-module protection** (`forbidden`): no module outside
    `django_strawberry_framework.optimizer` imports
    `django_strawberry_framework.optimizer._context` (generalize to
@@ -459,14 +457,12 @@ Contracts (initial set):
    module — `utils/connections.py` imports `effective_bound` /
    `policy_from_info` at module level — the root `conf` and `registry` modules, also imported at module level,
    and stdlib/Django only), with
-   exactly two sanctioned function-local deferred imports whitelisted via
-   the contract's `ignore_imports` — both import the root `relay` module and
-   exist to break a real import cycle, not as boundary leaks (`relay` imports
-   `utils.querysets` at module level; the cycle is documented at
-   `utils/write_values.py::type_check_relation_id`):
-   (i) `utils/write_values.py::type_check_relation_id`, inside the
-   Relay-target branch;
-   (ii) `utils/write_values.py::decode_visible_relation_ids`.
+   exactly one sanctioned import whitelisted via the contract's
+   `ignore_imports`: `utils/write_values.py` imports the write side's GlobalID
+   decode from `types/relay.py` at module level, for
+   `utils/write_values.py::type_check_relation_id` and
+   `utils/write_values.py::decode_visible_relation_ids`. It closes no load
+   cycle, since only the write flavors import `utils/write_values.py`.
    One existing module-level edge collides with the contract and must be
    sanctioned or removed before it is green: `utils/permissions.py`'s import
    of `types/definition.py::DjangoTypeDefinition`.

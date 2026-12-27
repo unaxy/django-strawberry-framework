@@ -553,7 +553,7 @@ _RELAY_ID_COLUMN_SHAPES = {
 def test_plan_relay_id_projects_the_id_column_meta_fields_does_not_name(shape: str) -> None:
     """An ``id`` selection projects the model column its GlobalID reads, listed or not.
 
-    The column comes from the model (``relay.py::_node_id_slot``), never from the
+    The column comes from the model (``types/relay.py::_node_id_slot``), never from the
     type's field map, so Strawberry's ``resolve_id`` finds it loaded on every row.
     """
     model, fields, node_id_attr, expected = _RELAY_ID_COLUMN_SHAPES[shape]

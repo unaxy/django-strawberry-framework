@@ -59,7 +59,6 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.forms.converter import FORM_FIELD_SCALARS, form_field_scalar
 from django_strawberry_framework.optimizer.predicates import row_among, row_among_any
 from django_strawberry_framework.registry import registry
-from django_strawberry_framework.relay import _node_id_slot
 from django_strawberry_framework.scalars import BigInt
 from django_strawberry_framework.types.converters import (
     _field_label,
@@ -70,6 +69,7 @@ from django_strawberry_framework.types.converters import (
     refuse_nested_array,
     scalar_for_field,
 )
+from django_strawberry_framework.types.relay import _node_id_slot
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._array_field import array_element_field
 from django_strawberry_framework.utils._narrowing import (

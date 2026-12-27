@@ -57,6 +57,12 @@ from strawberry import relay
 from strawberry.types.base import get_object_definition
 
 from django_strawberry_framework.registry import registry
+from django_strawberry_framework.types.relay import (
+    GlobalIDDecode,
+    _decode_and_coerce,
+    _resolve_real_pks_batched,
+    decode_model_global_id,
+)
 
 from . import introspection
 from ._narrowing import (
@@ -175,7 +181,7 @@ def _raw_choice_scalar(value: object) -> object:
 def coerce_relation_pk_or_none(related_model: type[models.Model], pk: object) -> object:
     """Coerce a raw M2M pk through the target's pk field; ``None`` if uncoercible / out of range.
 
-    The raw-pk M2M counterpart to ``relay.py::_coerce_pk_or_none`` (which coerces a
+    The raw-pk M2M counterpart to ``types/relay.py::_coerce_pk_or_none`` (which coerces a
     ``GlobalID`` ``node_id`` through the resolved Strawberry type's id field). A raw-pk
     relation has no Relay-Node type and so no ``resolve_id_attr`` seam: the existence
     query filters on ``pk__in`` directly, so coercion is against
@@ -258,15 +264,8 @@ def type_check_relation_id(
     through it unchanged. An embedded NUL never reaches it: the coercion
     (``querysets.py::coerce_field_value_or_none``) answers a NUL-bearing text id as
     naming no row, so it is the uniform relation error, raw pk and GlobalID alike.
-
-    The ``decode_model_global_id`` / ``GlobalIDDecode`` import is function-local:
-    the package's ``relay`` module imports ``utils.querysets`` at module level, so
-    a module-level import here would risk an import cycle through the utils
-    package.
     """
     if relation_takes_global_id(registry.get(related_model)):
-        from django_strawberry_framework.relay import GlobalIDDecode, decode_model_global_id  # noqa: PLC0415 - import cycle
-
         result = decode_model_global_id(
             value,
             related_model,
@@ -464,16 +463,7 @@ def decode_visible_relation_ids(
     Flavor null policy stays at the caller: the model M2M path rejects a
     whole-list ``None``; the serializer passes it through so ``is_valid()``
     decides. Returns ``(keys, None)`` in input order on success or ``(None, FieldError)``.
-
-    The ``relay`` imports are function-local for the same cycle dodge the
-    ``type_check_relation_id`` docstring documents.
     """
-    from django_strawberry_framework.relay import (  # noqa: PLC0415 - import cycle
-        GlobalIDDecode,
-        _decode_and_coerce,
-        _resolve_real_pks_batched,
-    )
-
     if not is_list(values):
         return None, relation_field_error(graphql_name)
     takes_global_id = relation_takes_global_id(registry.get(related_model))
