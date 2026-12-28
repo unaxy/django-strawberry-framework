@@ -1147,6 +1147,19 @@ def _lock_flags(words: list[str]) -> list[str]:
     ]
 
 
+def _floor_pins(step: YAMLMapping) -> list[tuple[str, str]]:
+    """Each ``"name==version"`` a floor step's one ``uv pip install`` pins, in order; else none."""
+    installs = [
+        segment
+        for segment in shell_segments(step_script(step))
+        if uv_command(segment)[0] == "pip install"
+    ]
+    return [
+        (match.group(1), match.group(2))
+        for match in re.finditer(r'"([^"=]+)==([^"]+)"', installs[0] if len(installs) == 1 else "")
+    ]
+
+
 def _floor_cell_problems(workflow_text: str, bounds: dict[str, str]) -> list[str]:
     """Each way the ``test`` job of ``workflow_text`` fails to run exactly the floors ``bounds`` states.
 
@@ -1212,17 +1225,9 @@ def _floor_cell_problems(workflow_text: str, bounds: dict[str, str]) -> list[str
         for later, earlier in _STEP_ORDER
         if at[later] < at[earlier]
     )
-    installs = [
-        segment
-        for segment in segments[at["soft floor"]]
-        if uv_command(segment)[0] == "pip install"
-    ]
-    pinned = [
-        (match.group(1), match.group(2))
-        for match in re.finditer(r'"([^"=]+)==([^"]+)"', installs[0] if len(installs) == 1 else "")
-    ]
+    pinned = _floor_pins(steps[at["soft floor"]])
     if [name for name, _version in pinned] != list(_FLOOR_ROWS[2:]):
-        problems.append(f"the soft floor step pins {installs}, not each of {_FLOOR_ROWS[2:]}")
+        problems.append(f"the soft floor step pins {pinned}, not each of {_FLOOR_ROWS[2:]}")
     problems.extend(
         f"the soft floor step pins {name} off its floor"
         for name, version in pinned
@@ -1254,6 +1259,33 @@ def test_every_floor_literal_in_the_django_workflow_is_its_pyproject_lower_bound
 
     assert [str(row).partition(">=")[0] for row in required] == list(FLOOR_PACKAGES)
     assert _floor_cell_problems(text, _pyproject_lower_bounds()) == []
+
+
+def test_the_postgres_tier_runs_every_shard_at_the_floor_its_pyproject_rows_state() -> None:
+    """The Postgres tier's floor end installs exactly the declared floors, before its tests.
+
+    The matrix pairs every shard with both Django values, so the floor row's
+    Python and Django are the declared bounds, it alone is marked, and the one
+    step that marker runs pins every required and soft dependency.
+    """
+    bounds = _pyproject_lower_bounds()
+    job = workflow_jobs(load_workflow(WORKFLOW_DIR / "postgres.yml"))["test-postgres"]
+    matrix = yaml_mapping(json_at(job, "strategy", "matrix"))
+    rows = [yaml_mapping(row) for row in json_list(matrix, "include")]
+    ends = [row for row in rows if "django" in row]
+    steps = job_steps(job)
+    floor = [index for index, step in enumerate(steps) if step.get("if") == SOFT_FLOOR_IF]
+    syncs = [index for index, step in enumerate(steps) if "uv sync" in step_script(step)]
+    runs = [index for index, step in enumerate(steps) if "pytest" in step_script(step)]
+
+    assert matrix["django"] == ["latest", bounds["Django"]]
+    assert [row["django"] for row in ends] == matrix["django"]
+    assert [row for row in ends if "compatibility_only" in row] == [
+        {"django": bounds["Django"], "python": bounds["python"], "compatibility_only": "1"},
+    ]
+    assert [len(syncs), len(floor), len(runs)] == [1, 1, 1]
+    assert syncs[0] < floor[0] < runs[0]
+    assert _floor_pins(steps[floor[0]]) == [(name, bounds[name]) for name in _FLOOR_ROWS]
 
 
 def _test_job_span(text: str) -> tuple[int, int]:
@@ -1658,7 +1690,7 @@ def _add_job(command: str) -> Callable[[str], str]:
 
 _LINT_SYNC = "        run: uv sync --locked\n"
 _KANBAN_SYNC = "        run: uv sync --locked --python 3.12\n"
-_POSTGRES_SYNC = "uv sync --python 3.14 --group pg --upgrade-package Django"
+_POSTGRES_SYNC = 'uv sync --python "$PYTHON" --group pg --upgrade-package Django'
 _POSTGRES_STEP = "job 'test-postgres', step 'Install dependencies with latest Django'"
 _TEST_STEP = "job 'test', step 'Run Tests (${{ matrix.database }}, ${{ matrix.shard }})'"
 _LINT_STEP = "job 'lint', step 'Install dependencies'"

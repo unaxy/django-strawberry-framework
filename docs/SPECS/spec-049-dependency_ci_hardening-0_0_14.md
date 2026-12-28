@@ -195,10 +195,11 @@ one. Each carries a
 job name, and the matrix comment states what the cell does and does not assert.
 
 The cell also installs every other package and soft dependency at its declared floor, so the
-whole suite runs at all of them together.
+whole suite runs at all of them together. `postgres.yml` runs its shards at the same floors
+beside the latest release, under the same key and suffix.
 
-The cell earns its place: an advertised floor with no test is a guess. It is the only node
-that installs the declared floors, so it is the evidence for each of them, the Strawberry
+The cell earns its place: an advertised floor with no test is a guess. No other node
+installs the declared floors, so it is the evidence for each of them, the Strawberry
 floor included, which
 [Per-operation extension isolation][glossary-per-operation-extension-isolation] is one
 reason for.

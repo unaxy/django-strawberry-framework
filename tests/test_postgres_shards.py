@@ -36,17 +36,16 @@ def test_the_shards_partition_every_collected_test_module_exactly_once() -> None
 
 def test_the_postgres_matrix_names_exactly_the_scripts_shards() -> None:
     """A shard the script adds but the matrix omits would leave its modules unrun."""
-    rows = [
-        json_object(row)
-        for row in json_list(json_at(_postgres_job(), "strategy", "matrix", "include"))
-    ]
+    matrix = json_at(_postgres_job(), "strategy", "matrix")
+    rows = [json_object(row) for row in json_list(matrix, "include")]
     universe = postgres_shards.collected_modules(postgres_shards.REPO_ROOT)
     assignment = postgres_shards.shards(
         universe,
         postgres_shards.load_weights(postgres_shards.REPO_ROOT),
     )
 
-    assert [row.get("shard") for row in rows] == list(assignment)
+    assert json_list(matrix, "shard") == list(assignment)
+    assert [row["shard"] for row in rows if "distribution" in row] == list(assignment)
     assert [row for row in rows if "pytest_targets" in row] == []
 
 

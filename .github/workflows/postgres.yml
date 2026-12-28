@@ -33,7 +33,7 @@ jobs:
     # here (see the `-m` filter on the test step). The sqlite tier (django.yml)
     # runs the whole suite and owns the fail_under=100 coverage gate on every
     # push/PR.
-    name: Postgres - Python 3.14 - Django latest - ${{ matrix.shard }}
+    name: Postgres - Python ${{ matrix.python }} - Django ${{ matrix.django }}${{ matrix.compatibility_only == '1' && ' [compatibility floor]' || '' }} - ${{ matrix.shard }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -45,7 +45,29 @@ jobs:
         # by their measured Postgres time (`scripts/postgres_shard_weights.json`);
         # `tests/test_postgres_shards.py` pins that these rows name exactly the
         # script's shards.
+        #
+        # Every shard runs at both ends of the supported range. The
+        # `compatibility_only` end installs each dependency at the floor
+        # `pyproject.toml` declares: it proves the advertised API floor on this
+        # database and names no safe deployment, as `django.yml`'s floor nodes
+        # do (spec-049 Decision 2). `tests/test_ci_governance.py` holds its
+        # versions to the declared bounds.
+        shard:
+          - library-api
+          - products-api
+          - other-live-1
+          - other-live-2
+          - other-live-3
+          - package-core
+          - example-non-live
+        django: ["latest", "5.2.20"]
+        # Each entry adds its keys to every shard / Django pair it matches.
         include:
+          - django: "latest"
+            python: "3.14"
+          - django: "5.2.20"
+            python: "3.10"
+            compatibility_only: "1"
           - shard: library-api
             distribution: load --maxschedchunk=1
           - shard: products-api
@@ -99,9 +121,12 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
-          cache-suffix: test-postgres
-      - name: Set up Python 3.14
-        run: uv python install 3.14
+          # One cache per Python, since the two ends install different wheels.
+          cache-suffix: test-postgres-${{ matrix.python }}
+      - name: Set up Python ${{ matrix.python }}
+        env:
+          PYTHON: ${{ matrix.python }}
+        run: uv python install "$PYTHON"
       - name: Install dependencies with latest Django
         # No ``--locked``: ``--upgrade-package Django`` re-resolves Django on purpose,
         # so ``--locked`` would fail the run whenever a Django release is newer than
@@ -110,10 +135,20 @@ jobs:
         # requirements force up (e.g. asgiref, sqlparse), directly or through
         # another package's bound, to its newest compatible release; every pin
         # it does not force stays at its uv.lock version.
+        env:
+          PYTHON: ${{ matrix.python }}
         run: |
           uv lock --check
-          uv sync --python 3.14 --group pg --upgrade-package Django
+          uv sync --python "$PYTHON" --group pg --upgrade-package Django
           uv run --no-sync django-admin --version
+      - name: Install every dependency at its floor (minimum supported floor)
+        # Over the sync, whose lock carries newer releases: the pins
+        # `django.yml`'s floor nodes install, Django included. The driver stays at
+        # its uv.lock version: only this tier's own group declares it.
+        if: matrix.compatibility_only == '1'
+        run: |
+          uv pip install "Django==5.2.20" "strawberry-graphql==0.328.0" "graphql-core==3.3.1" "django-filter==25.2" "typing-extensions==4.14.0" "asgiref==3.9.1" "cross-web==0.6.0" "channels[daphne]==4.3.2" "cryptography==44.0.0" "django-debug-toolbar==7.0.0" "djangorestframework==3.17.0"
+          uv pip show Django strawberry-graphql graphql-core django-filter typing-extensions asgiref cross-web channels cryptography django-debug-toolbar djangorestframework
       - name: Wait for Postgres to be healthy
         # Postgres has been booting since right after checkout (while the deps
         # installed), so this usually passes on the first poll.

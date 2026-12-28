@@ -1399,6 +1399,10 @@ def test_refetch_finds_a_text_key_by_its_value_not_its_collation(
     connection.vendor != "postgresql",
     reason="PostgreSQL numeric preserves written scale",
 )
+@pytest.mark.skipif(
+    django.VERSION < (6, 1),
+    reason="Django below 6.1 cannot create an unconstrained DecimalField on PostgreSQL",
+)
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("required", [False, True], ids=["optional", "required"])
 def test_refetch_matches_a_decimal_row_stored_at_another_scale(*, required: bool) -> None:
@@ -1425,6 +1429,10 @@ def test_refetch_matches_a_decimal_row_stored_at_another_scale(*, required: bool
 
 
 @pytest.mark.pg
+@pytest.mark.skipif(
+    django.VERSION < (6, 1),
+    reason="Django below 6.1 cannot create an unconstrained DecimalField on PostgreSQL",
+)
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("executor", ["sync", "async"])
 async def test_refetch_finds_a_zero_decimal_key_spelled_at_the_numeric_exponent_endpoint(
