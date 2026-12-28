@@ -439,6 +439,58 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  shuffled:
+    # The whole suite with its modules, classes and functions in a random order: a
+    # test that passes only after another one fails here. Weekly and on dispatch,
+    # apart from the `test` matrix, so an order fault never holds back the coverage
+    # report. The plugin comes from uv.lock's `shuffle` group, which no other job
+    # installs.
+    name: Shuffled order - ${{ matrix.shard }}
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # The `test` job's two shards; `tests/test_ci_governance.py` holds their
+        # targets to its.
+        include:
+          - shard: library-keyset
+            distribution: load
+            targets: >-
+              examples/fakeshop/test_query/test_library_api.py
+              examples/fakeshop/test_query/test_keyset_api.py
+          - shard: remainder
+            distribution: loadscope
+            targets: >-
+              --ignore=examples/fakeshop/test_query/test_library_api.py
+              --ignore=examples/fakeshop/test_query/test_keyset_api.py
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # This job never pushes, so the checkout credential has no consumer.
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-suffix: shuffled
+      - name: Set up Python 3.14
+        run: uv python install 3.14
+      - name: Install dependencies
+        run: uv sync --locked --python 3.14 --group shuffle
+      - name: Run Tests in a shuffled order
+        # The log's first lines print the seed (`--randomly-seed`), which repeats the
+        # order. `--randomly-dont-reset-seed` leaves the generators Faker and the tests
+        # draw from as every other run has them, so the order is the only difference.
+        env:
+          DISTRIBUTION: ${{ matrix.distribution }}
+          TARGETS: ${{ matrix.targets }}
+        run: >-
+          uv run --no-sync pytest
+          -o addopts="-v -n auto --dist $DISTRIBUTION --randomly-dont-reset-seed"
+          $TARGETS
+
   coverage:
     # Combines the coverage node's two shards into one report and gates it at
     # fail_under=100. Every shard runs from the same checkout path on the same

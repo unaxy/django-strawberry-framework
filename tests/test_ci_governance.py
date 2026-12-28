@@ -1288,6 +1288,35 @@ def test_the_postgres_tier_runs_every_shard_at_the_floor_its_pyproject_rows_stat
     assert _floor_pins(steps[floor[0]]) == [(name, bounds[name]) for name in _FLOOR_ROWS]
 
 
+def test_the_shuffled_job_runs_the_test_jobs_shards_with_the_shuffler_only_it_installs() -> None:
+    """Every module the ``test`` job runs also runs shuffled, and no other job shuffles.
+
+    The ``shuffled`` job spells the shard targets a second time, so they are held to the
+    ones the ``test`` job's script assigns. ``pytest-randomly`` shuffles any run it is
+    installed for, so the ``shuffle`` group is synced by that job alone.
+    """
+    jobs = workflow_jobs(load_workflow(WORKFLOW_DIR / "django.yml"))
+    script = "\n".join(step_script(step) for step in job_steps(jobs["test"]))
+    lives: list[str] = re.findall(r"^ *live=(\S+)$", script, re.MULTILINE)
+    targets: list[str] = re.findall(r'targets="([^"]+)"', script)
+    rows = [
+        yaml_mapping(row)
+        for row in json_list(json_at(jobs["shuffled"], "strategy", "matrix", "include"))
+    ]
+    syncing = [
+        (path.name, name)
+        for path in sorted(WORKFLOW_DIR.glob("*.yml"))
+        for name, job in workflow_jobs(load_workflow(path)).items()
+        if any("--group shuffle" in step_script(step) for step in job_steps(job))
+    ]
+
+    assert len(lives) == 1
+    assert [row["targets"] for row in rows] == [
+        text.replace("$live", lives[0]) for text in targets
+    ]
+    assert syncing == [("django.yml", "shuffled")]
+
+
 def _test_job_span(text: str) -> tuple[int, int]:
     """The character span of ``django.yml``'s ``test`` job."""
     start = text.index("\n  test:\n")

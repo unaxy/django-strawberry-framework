@@ -64,7 +64,7 @@ docker compose -f docker-compose.postgres.yml up -d
 FAKESHOP_PG_DSN=postgres://fakeshop:fakeshop@127.0.0.1:5432/fakeshop uv run --group pg pytest
 ```
 
-CI runs the single-database SQLite suite on every push to `main` and every pull request against it, at the exact dependency floor and at latest; the full `django.yml` matrix, the `FAKESHOP_SHARDED=1` cells included, runs on manual dispatch and weekly. The Postgres workflow (`postgres.yml`) runs on manual dispatch and weekly, at the same two ends.
+CI runs the single-database SQLite suite on every push to `main` and every pull request against it, at the exact dependency floor and at latest; the full `django.yml` matrix, the `FAKESHOP_SHARDED=1` cells and a run in shuffled test order included, runs on manual dispatch and weekly. The Postgres workflow (`postgres.yml`) runs on manual dispatch and weekly, at the same two ends.
 
 ## Linting, formatting, and pre-commit
 

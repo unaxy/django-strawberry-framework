@@ -170,6 +170,12 @@ dev = [
 pg = [
     "psycopg[binary]>=3.3.4",
 ]
+# Shuffled test order (opt-in): installed, the plugin shuffles every run, so it is
+# kept out of ``dev``. ``django.yml``'s weekly ``shuffled`` job runs with it. Its
+# current releases need 3.11+.
+shuffle = [
+    "pytest-randomly>=5.1.0; python_version >= '3.11'",
+]
 
 [tool.ruff]
 # Also read by scripts/check_trailing_commas.py at run time: a collapse must fit this width,
