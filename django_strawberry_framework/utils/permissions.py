@@ -366,7 +366,7 @@ def invoke_permission_method(
     if method is not None and not callable(method):
         raise ConfigurationError(
             f"The {introspection.name(type(bare_instance))} permission gate "
-            f"{method_name!r} must be callable; got {introspection.safe_repr(method)}. "
+            f"{method_name!r} must be callable; got {method!r}. "
             "Define check_<field>_permission as a method (def, not async def) "
             "or remove the attribute.",
         )

@@ -3,8 +3,8 @@
 ``pascal_case`` builds type-name stems for generated filter operator bags
 and choice enums. ``flatten_lookup_path`` flattens Django paths for generated
 Python field attributes, permission method names, and ordering annotation
-aliases. ``check_graphql_name`` refuses a generated type name outside
-GraphQL's Name grammar at its declaration seam. The schema's name converter
+aliases. ``check_graphql_name`` refuses a declared type name outside
+GraphQL's Name grammar. The schema's name converter
 owns the published GraphQL field spelling.
 """
 
@@ -93,12 +93,7 @@ def check_graphql_name(name: str, subject: str) -> None:
 
     graphql-core's ``assert_name`` owns the Name grammar; the ``__`` prefix GraphQL
     reserves for introspection is enforced by graphql-core only while validating a
-    built schema, so it is checked here, where the name is declared. The generated
-    name seams (``sets_mixins.py::ClassBasedTypeNameMixin.type_name_for``,
-    ``types/converters.py::choice_enum_name``,
-    ``utils/inputs.py::generated_input_type_name``) call this on the assembled
-    name, so a field name outside the grammar is refused naming its declaration
-    instead of escaping schema construction as a raw ``GraphQLError``.
+    built schema, so it is checked here, where the name is declared.
     """
     message = f"{subject} must be a valid GraphQL name; got {name!r}."
     try:

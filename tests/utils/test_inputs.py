@@ -66,7 +66,6 @@ from django_strawberry_framework.utils.inputs import (
     canonicalize_set_meta_fields,
     claim_generated_type_name,
     emit_set_input_field_triples,
-    generated_input_type_name,
     generated_type_name_collision,
     get_or_store_shape_build,
     is_input_attribute_name,
@@ -547,46 +546,6 @@ def test_normalize_field_name_sequence_sorts_an_unordered_name_key(
 
     assert normalized == tuple(canonical_order(declared))
     assert list(normalized or ()) != list(declared)
-
-
-@pytest.mark.parametrize(
-    ("value", "ordered"),
-    [
-        pytest.param({10**5000}, False, id="set-unprintable-int"),
-        pytest.param({(10**5000,)}, False, id="set-tuple-unprintable-int"),
-        pytest.param({10**5000}, True, id="ordered-set-unprintable-int"),
-        pytest.param(["name", 10**5000], True, id="list-unprintable-int"),
-    ],
-)
-def test_normalize_field_name_sequence_refuses_an_unprintable_int_entry_typed(
-    value: object,
-    *,
-    ordered: bool,
-) -> None:
-    """An entry CPython cannot print is refused by this gate, never by ``repr`` raising."""
-    with pytest.raises(ConfigurationError, match="an unprintable"):
-        normalize_field_name_sequence(value, flavor="Probe", ordered=ordered)
-
-
-class _ConstantReprStr(str):
-    @override
-    def __repr__(self) -> str:
-        return "CONSTANT"
-
-
-def test_normalize_field_name_sequence_stores_a_constant_repr_str_set_by_text() -> None:
-    """A set of ``str`` subclasses whose ``__repr__`` is constant stores in text order.
-
-    The stored tuple must be the same in every process; ordering the members by a
-    spelling their ``__repr__`` collapses would leave it to identity instead.
-    """
-    normalized = normalize_field_name_sequence(
-        {_ConstantReprStr("name"), _ConstantReprStr("label")},
-        flavor="Probe",
-        ordered=False,
-    )
-
-    assert normalized == ("label", "name")
 
 
 @pytest.mark.parametrize("label", ["optional_fields", "injected_fields"])
@@ -1419,72 +1378,6 @@ def test_name_set_input_type_name_token_boundaries_do_not_collide() -> None:
     assert left != right
     assert left == "ItemA_ubCInput"
     assert right == "ItemAB_ucInput"
-
-
-def test_generated_input_type_name_refuses_names_outside_graphql_grammar() -> None:
-    """An assembled write-input name GraphQL cannot publish is refused naming its base.
-
-    The base is a declaration ``__name__`` (model, form or serializer class)
-    the shape tokens cannot repair: they are ASCII-safe by construction, so
-    only the base can put the assembled name outside the grammar. Without the
-    refusal it escapes schema construction as a raw ``GraphQLError``.
-    """
-    with pytest.raises(ConfigurationError) as raised:
-        _ = generated_input_type_name(
-            "Caf\u00e9Probe",
-            is_partial=False,
-            is_full_shape=True,
-            token="",
-        )
-    assert str(raised.value) == (
-        "Generated input type name for Caf\u00e9Probe must be a valid GraphQL name; "
-        "got 'Caf\u00e9ProbeInput'."
-    )
-    with pytest.raises(ConfigurationError) as raised:
-        _ = generated_input_type_name(
-            "Caf\u00e9Probe",
-            is_partial=True,
-            is_full_shape=False,
-            token="Name",
-        )
-    assert str(raised.value) == (
-        "Generated input type name for Caf\u00e9Probe must be a valid GraphQL name; "
-        "got 'Caf\u00e9ProbeNamePartialInput'."
-    )
-    with pytest.raises(ConfigurationError) as raised:
-        _ = generated_input_type_name("__Probe", is_partial=False, is_full_shape=True, token="")
-    assert str(raised.value) == (
-        "Generated input type name for __Probe must be a valid GraphQL name; got '__ProbeInput'."
-    )
-    with pytest.raises(ConfigurationError) as raised:
-        _ = name_set_input_type_name(
-            "Caf\u00e9Probe",
-            is_partial=False,
-            effective_field_names=("name",),
-            full_field_names=("name",),
-        )
-    assert str(raised.value) == (
-        "Generated input type name for Caf\u00e9Probe must be a valid GraphQL name; "
-        "got 'Caf\u00e9ProbeInput'."
-    )
-    # ASCII shapes are byte-identical to the unvalidated assembly.
-    assert (
-        generated_input_type_name("PlainProbe", is_partial=False, is_full_shape=True, token="")
-        == "PlainProbeInput"
-    )
-    assert (
-        generated_input_type_name("PlainProbe", is_partial=True, is_full_shape=True, token="")
-        == "PlainProbePartialInput"
-    )
-    assert (
-        generated_input_type_name(
-            "PlainProbe",
-            is_partial=False,
-            is_full_shape=False,
-            token="Name",
-        )
-        == "PlainProbeNameInput"
-    )
 
 
 @dataclass(frozen=True)

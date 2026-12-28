@@ -200,30 +200,6 @@ def _narrow(model: type[models.Model], key: str, names: Iterable[str]) -> None:
         _ = editable_input_fields(model, exclude=names, operation_kind=PARTIAL)
 
 
-def test_mutation_input_shape_refuses_non_ascii_model_name() -> None:
-    """A model name outside GraphQL's Name grammar cannot mint its input name.
-
-    The generated name rides the raw model ``__name__`` base (the shape
-    tokens are ASCII-safe by construction); without the refusal it escapes
-    schema construction as a raw ``GraphQLError``.
-    """
-    cafe_model = type(
-        "Caf\u00e9Probe",
-        (models.Model,),
-        {
-            "name": models.CharField(max_length=8),
-            "__module__": __name__,
-            "Meta": type("Meta", (), {"app_label": _unique_app_label()}),
-        },
-    )
-    with pytest.raises(ConfigurationError) as raised:
-        _ = mutation_input_shape(cafe_model, CREATE)
-    assert str(raised.value) == (
-        "Generated input type name for Caf\u00e9Probe must be a valid GraphQL name; "
-        "got 'Caf\u00e9ProbeInput'."
-    )
-
-
 # ---------------------------------------------------------------------------
 # editable_input_fields - selection
 # ---------------------------------------------------------------------------

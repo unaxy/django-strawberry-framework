@@ -31,9 +31,11 @@ from apps.library.models import (
     Genre,
     Patron,
     PatronProfile,
+    ReadingList,
     Shelf,
     ShelfLabel,
     TaggedItem,
+    TitledEntry,
 )
 from django.contrib.auth.models import AnonymousUser, User
 from django.db import connection, models
@@ -338,22 +340,35 @@ def test_orderset_meta_fields_rejects_unknown_order_path() -> None:
         InvalidPathOrder.get_fields()
 
 
-def test_orderset_meta_fields_over_the_model_root_refuses_typed() -> None:
-    """Explicit paths over the bare ``Model`` root refuse as invalid order paths.
+@pytest.mark.django_db
+def test_an_order_set_over_an_abstract_base_orders_its_models_rows_by_pk() -> None:
+    """A ``pk`` term of a set keyed on an abstract base orders a concrete model's rows.
 
-    The root carries no ``_meta`` to resolve a segment on, so the declaration
-    answers the same typed refusal as a path no model carries, instead of a raw
-    ``AttributeError`` reading the missing ``_meta`` (the ``"__all__"`` sweep over
-    the root already refuses typed in ``tests/orders/test_inputs.py``).
+    The abstract base has no primary key of its own, so the gate walk names no key field
+    for the term; the path resolves on the model the queryset is over.
     """
 
-    class RootOrder(OrderSet):
+    class TitledOrder(OrderSet):
         class Meta:
-            model = Model
-            fields = ["id"]
+            model = TitledEntry
+            fields = ["pk"]
 
-    with pytest.raises(ConfigurationError, match="invalid order path"):
-        RootOrder.get_fields()
+        def check_pk_permission(self, request: HttpRequest) -> None:
+            del request  # every caller may order by the key.
+            fired.append("pk")
+
+    fired: list[str] = []
+    first = ReadingList.objects.create(title="b")
+    second = ReadingList.objects.create(title="a")
+
+    ordered = TitledOrder.apply_sync(
+        [{"pk": Ordering.DESC}],
+        ReadingList.objects.all(),
+        _make_info(),
+    )
+
+    assert list(ordered) == [second, first]
+    assert fired == ["pk"]
 
 
 def test_orderset_resolve_order_expressions_rejects_unknown_order_path() -> None:
@@ -660,39 +675,6 @@ def test_orderset_meta_exclude_refuses_a_declaration_it_cannot_apply(shape: str)
     with pytest.raises(ConfigurationError) as excinfo:
         _order_class(meta).get_fields()
     assert message in str(excinfo.value)
-
-
-@pytest.mark.parametrize(
-    ("meta", "message"),
-    [
-        pytest.param(
-            {"model": Model, "fields": ["title"], "exclude": ["nope"]},
-            "OrderSet ExcludeOrder.Meta.exclude names unknown fields: ['nope']. "
-            "Available: ['title']. Exclude only a field of Model or a Meta.fields entry.",
-            id="listed-root-model",
-        ),
-        pytest.param(
-            {"model": Model, "fields": "__all__", "exclude": ["id"]},
-            "OrderSet ExcludeOrder.Meta.exclude names unknown fields: ['id']. "
-            "Available: []. Exclude only a field of Model or a Meta.fields entry.",
-            id="sweep-root-model",
-        ),
-    ],
-)
-def test_orderset_meta_exclude_over_the_model_root_refuses_typed(
-    meta: dict[str, object],
-    message: str,
-) -> None:
-    """``Meta.model = Model`` carries no ``_meta``, so exclude names check against ``fields`` alone.
-
-    The root model is a model class with no fields to exclude against: every
-    name that is no ``Meta.fields`` entry is unknown, refused with the same
-    typed wording as a misspelt field instead of a raw ``AttributeError``
-    reading the missing ``_meta``.
-    """
-    with pytest.raises(ConfigurationError) as excinfo:
-        _order_class(meta).get_fields()
-    assert str(excinfo.value) == message
 
 
 def _shelf_code_order(name: str = "ShelfCodeOrder") -> type[OrderSet]:

@@ -654,30 +654,3 @@ def test_two_shapes_of_one_generated_name_in_one_set_raise_at_finalize(
         f"type per name, so it cannot serve both. {cause} Rename one so its generated "
         "type name is unique."
     )
-
-
-def test_filter_over_non_ascii_name_raises_at_finalize() -> None:
-    """A filter name outside GraphQL's Name grammar cannot mint its operator bag.
-
-    Finalize refuses naming the set and the field path instead of the schema
-    build escaping a raw ``GraphQLError`` from graphql-core's name check.
-    """
-    unicode_filter = type(
-        "UnicodeNameFilter",
-        (FilterSet,),
-        {
-            "a_\u0663b": CharFilter(field_name="name"),
-            "Meta": type(
-                "Meta",
-                (),
-                {"model": library_models.Branch, "fields": []},
-            ),
-        },
-    )
-    _node_over(library_models.Branch, unicode_filter, "name")
-    with pytest.raises(ConfigurationError) as raised:
-        finalize_django_types()
-    assert str(raised.value) == (
-        "Generated type name for UnicodeNameFilter from field path 'a_\u0663b' must be a valid "
-        "GraphQL name; got 'UnicodeNameFilterA_\u0663bFilterInputType'."
-    )

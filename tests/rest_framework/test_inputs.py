@@ -2499,26 +2499,6 @@ def test_resolve_injected_field_specs_valid() -> None:
     assert specs[1].target_name == "injected_int"
 
 
-def test_serializer_input_type_name_refuses_non_ascii_serializer_name() -> None:
-    """A serializer name outside GraphQL's Name grammar cannot mint its input name.
-
-    The generated name rides the raw serializer ``__name__`` base (the
-    descriptor tokens and digests are ASCII-safe by construction); without
-    the refusal it escapes schema construction as a raw ``GraphQLError``.
-    """
-    cafe_serializer = type(
-        "Caf\u00e9ProbeSerializer",
-        (serializers.Serializer,),
-        {"name": serializers.CharField(required=False)},
-    )
-    with pytest.raises(ConfigurationError) as raised:
-        _ = serializer_input_type_name(cafe_serializer, CREATE, is_full_shape=True)
-    assert str(raised.value) == (
-        "Generated input type name for Caf\u00e9ProbeSerializer must be a valid GraphQL name; "
-        "got 'Caf\u00e9ProbeSerializerInput'."
-    )
-
-
 # ---------------------------------------------------------------------------
 # Unordered Meta.fields containers (process-deterministic generated names)
 # ---------------------------------------------------------------------------

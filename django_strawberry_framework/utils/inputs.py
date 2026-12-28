@@ -68,7 +68,7 @@ from .imports import import_attr_if_importable
 from .input_values import UNSET
 from .lazy import unwrap_lazy_object
 from .permissions import set_bound_definition
-from .strings import check_graphql_name, flatten_lookup_path
+from .strings import flatten_lookup_path
 from .typing import (
     graphql_input_fields,
     graphql_type_of,
@@ -1026,15 +1026,12 @@ def generated_input_type_name(
     suffix rule + the full-vs-derived branching cannot drift between flavors.
     Name-set flavors compute token + full-shape via ``name_set_input_type_name``;
     the serializer still supplies its own descriptor digest and full-shape
-    decision. The base is a declaration ``__name__`` the tokens cannot repair:
-    an assembled name outside GraphQL's Name grammar (a non-ASCII or
-    ``__``-prefixed base, say) raises ``ConfigurationError`` naming the base
-    instead of escaping schema construction as a raw ``GraphQLError``.
+    decision.
     """
     suffix = "PartialInput" if is_partial else "Input"
-    name = f"{base_name}{suffix}" if is_full_shape else f"{base_name}{token}{suffix}"
-    check_graphql_name(name, f"Generated input type name for {base_name}")
-    return name
+    if is_full_shape:
+        return f"{base_name}{suffix}"
+    return f"{base_name}{token}{suffix}"
 
 
 def name_set_input_type_name(
@@ -1124,14 +1121,14 @@ def normalize_field_name_sequence(
     if is_text_atom(value):
         raise ConfigurationError(
             f"{flavor} Meta.{label} must be a sequence of field "
-            f"names, not a bare string: {introspection.safe_repr(value)}.",
+            f"names, not a bare string: {value!r}.",
         )
     unordered = is_set_or_frozenset(value)
     if unordered and ordered:
         raise ConfigurationError(
             f"{flavor} Meta.{label} must be an ordered sequence of field name "
             f"strings (a list or tuple), not an unordered {introspection.kind(value)}: "
-            f"{introspection.safe_repr(value)}. The order of Meta.{label} is the generated "
+            f"{value!r}. The order of Meta.{label} is the generated "
             "input's field order, and a set's iteration order varies between "
             "processes.",
         )
@@ -1158,7 +1155,7 @@ def normalize_field_name_sequence(
         raise ConfigurationError(
             f"{flavor} Meta.{label} must be a sequence of field name strings; "
             "got non-string entry(ies): "
-            f"[{', '.join(introspection.safe_repr(name) for name in non_strings)}].",
+            f"[{', '.join(repr(name) for name in non_strings)}].",
         )
     duplicates = sorted(name for name, count in Counter(names).items() if count > 1)
     if duplicates:

@@ -65,14 +65,7 @@ from strawberry.types.enum import StrawberryEnumDefinition
 from strawberry.types.field import StrawberryField
 from typing_extensions import override
 
-from django_strawberry_framework import (
-    DjangoFormMutation,
-    DjangoModelFormMutation,
-    DjangoMutationField,
-    DjangoSchema,
-    DjangoType,
-    finalize_django_types,
-)
+from django_strawberry_framework import DjangoFormMutation, DjangoType, finalize_django_types
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.forms.inputs import (
     _TEMPORAL_COLUMN_FORM_CLASSES,
@@ -3267,51 +3260,3 @@ def test_relation_spec_of_a_column_less_field_records_no_stored_column() -> None
 
     [spec] = specs
     assert (spec.related_model, spec.key_attname) == (Branch, None)
-
-
-def test_form_mutation_over_non_ascii_form_class_name_raises_at_construction() -> None:
-    """A form class name outside GraphQL's Name grammar cannot mint its input.
-
-    Building the mutation refuses naming the form class instead of the
-    schema build escaping a raw ``GraphQLError`` from graphql-core's name
-    check: a non-ASCII class name is legal Python, and tokens derived from
-    the form's field names are ASCII-safe by construction, so only the raw
-    ``__name__`` base can put the generated input name outside the grammar.
-    """
-    cafe_form = type(
-        "Caf\u00e9ProbeForm",
-        (forms.ModelForm,),
-        {"Meta": type("Meta", (), {"model": library_models.Genre, "fields": ("name",)})},
-    )
-
-    def _build_schema() -> None:
-        class GenreType(DjangoType):
-            class Meta:
-                model = library_models.Genre
-                fields = ["id", "name"]
-
-        assert registry.get(library_models.Genre) is GenreType
-
-        class CreateGenre(DjangoModelFormMutation):
-            class Meta:
-                form_class = cafe_form
-                operation = "create"
-                permission_classes = []
-
-        @strawberry.type
-        class Query:
-            ok: bool = True
-
-        @strawberry.type
-        class Mutation:
-            create_genre = DjangoMutationField(CreateGenre)
-
-        finalize_django_types()
-        _ = DjangoSchema(query=Query, mutation=Mutation)
-
-    with pytest.raises(ConfigurationError) as raised:
-        _build_schema()
-    assert str(raised.value) == (
-        "Generated input type name for Caf\u00e9ProbeForm must be a valid GraphQL name; "
-        "got 'Caf\u00e9ProbeFormInput'."
-    )

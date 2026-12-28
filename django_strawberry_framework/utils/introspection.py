@@ -12,8 +12,6 @@
   value names its type, and a ``str`` subclass such as a ``(str, Enum)`` member spells as
   its own text. ``plain_str`` passes any other value through unchanged.
 - ``describe`` spells the ``got`` tail of a refusal: the kind, then the value's ``repr``.
-  ``safe_repr`` is a bare ``repr`` with ``describe`` as its fallback, for a refusal that
-  spells a consumer value a bare ``repr`` would detonate on.
 - ``name`` names a C callable or a callable instance, which may carry no ``__name__`` of its
   own.
 - ``source_digest`` hashes one function's docstring-free syntax, the identity the
@@ -56,7 +54,6 @@ __all__ = (
     "name",
     "overrides",
     "plain_str",
-    "safe_repr",
     "source_digest",
     "text",
 )
@@ -147,34 +144,13 @@ def kind(value: object) -> str:
     return type(value).__name__ or "object"
 
 
-def _renders_through_a_builtin_container(value: object) -> bool:
-    """Whether ``value`` renders through a builtin container repr slot, inherited included.
-
-    The first class in the real MRO storing ``__repr__`` is the slot ``repr``
-    dispatches: builtin only when that class itself is a builtin container; a
-    consumer class storing it first is a consumer slot whose ``ValueError``
-    must propagate - only the interpreter's own rendering is absorbed.
-    """
-    defining = next(entry for entry in type(value).__mro__ if "__repr__" in class_namespace(entry))
-    return (
-        defining is list
-        or defining is tuple
-        or defining is dict
-        or defining is set
-        or defining is frozenset
-    )
-
-
 def describe(value: object) -> str:
     """Return an error message's ``got`` tail for ``value``: its ``kind``, then its ``repr``.
 
     An ``int`` or ``str`` subclass other than ``bool`` renders through the builtin's own
     ``__repr__`` slot, so no subclass ``__repr__`` runs, and an int too long for CPython to
     print reads ``an unprintable`` and its ``kind`` (``an unprintable int`` for an exact
-    ``int``) instead of raising. A builtin container still rendering through its own slot
-    (``list``/``tuple``/``dict``/``set``/``frozenset`` repr, inherited included) holding
-    such an int reads the same way instead of raising; a consumer ``__repr__`` raising
-    ``ValueError`` still propagates, as does any other exception it raises.
+    ``int``) instead of raising.
     """
     if is_real_instance(value, int) and type(value) is not bool:
         try:
@@ -183,35 +159,7 @@ def describe(value: object) -> str:
             return f"an unprintable {kind(value)}"
     if is_str(value):
         return f"{kind(value)} {str.__repr__(value)}"
-    try:
-        return f"{kind(value)} {value!r}"
-    except ValueError:
-        if _renders_through_a_builtin_container(value):
-            return f"an unprintable {kind(value)}"
-        raise
-
-
-def safe_repr(value: object) -> str:
-    """Return ``repr(value)``, falling back to ``describe`` when builtin rendering raises.
-
-    A refusal that spells the offending consumer value with a bare ``repr``
-    detonates on a builtin value itself: an ``int`` too long for CPython to
-    print raises ``ValueError`` from ``repr`` (a container holding one raises
-    the same way), so the typed refusal the message was built for never
-    lands. On ``ValueError`` the value falls back to ``describe`` - the same
-    base-slot rendering, ``an unprintable`` included - and, when even that
-    rendering raises ``ValueError`` (a consumer ``__repr__`` raising it),
-    to ``an unprintable`` and the value's ``kind``. Any other exception a
-    consumer ``__repr__`` raises propagates: that code is trusted project
-    Python, never contained here.
-    """
-    try:
-        return repr(value)
-    except ValueError:
-        try:
-            return describe(value)
-        except ValueError:
-            return f"an unprintable {kind(value)}"
+    return f"{kind(value)} {value!r}"
 
 
 def text(value: object, fallback: str = "") -> str:

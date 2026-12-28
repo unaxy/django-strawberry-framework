@@ -601,21 +601,6 @@ def test_choice_enum_name_composes_type_and_pascal_cased_field_name() -> None:
     assert choice_enum_name("ItemType", "status_code") == "ItemTypeStatusCodeEnum"
 
 
-def test_choice_enum_name_refuses_names_outside_graphql_grammar() -> None:
-    """A field name outside GraphQL's Name grammar is refused naming the field.
-
-    A non-ASCII Django field name is legal Django but its generated enum name
-    cannot publish; without the refusal it escapes schema construction as a
-    raw ``GraphQLError``.
-    """
-    with pytest.raises(ConfigurationError) as raised:
-        choice_enum_name("ItemType", "a_\u0663b")
-    assert str(raised.value) == (
-        "Generated enum name for field 'a_\u0663b' of ItemType must be a valid "
-        "GraphQL name; got 'ItemTypeA_\u0663bEnum'."
-    )
-
-
 def _blank_choice_model(
     *,
     choices: object,

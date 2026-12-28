@@ -49,7 +49,7 @@ from .utils.permissions import (
     request_from_info,
 )
 from .utils.relations import is_model_class
-from .utils.strings import check_graphql_name, pascal_case
+from .utils.strings import pascal_case
 
 #: Django's ``import_string``: django-stubs types its result ``Any``; a lazy reference names
 #: an arbitrary object, which the family gate then checks.
@@ -99,9 +99,7 @@ class ClassBasedTypeNameMixin:
         An empty or all-underscore path supplies no stem and raises
         ``ConfigurationError``. The stem preserves edge underscores and a separator
         before a digit-leading segment. See ``utils/strings.py::pascal_case`` for
-        the complete conversion. An assembled name outside GraphQL's Name grammar
-        (a non-ASCII field path or set class name, say) raises
-        ``ConfigurationError`` naming the set and the field path.
+        the complete conversion.
 
         The class name and stem concatenate. For example, ``BookFilter`` with
         ``set_code`` and ``BookFilterSet`` with ``code`` both produce
@@ -113,9 +111,7 @@ class ClassBasedTypeNameMixin:
         """
         cls_name = cls.__name__
         if field_path is None:
-            name = f"{cls_name}{cls._root_type_suffix}"
-            check_graphql_name(name, f"GraphQL type name for {cls_name}")
-            return name
+            return f"{cls_name}{cls._root_type_suffix}"
         pascal = pascal_case(field_path)
         if not pascal:
             raise ConfigurationError(
@@ -123,12 +119,7 @@ class ClassBasedTypeNameMixin:
                 "which contains no word characters; rename the filter / field so "
                 "its name has at least one alphanumeric token.",
             )
-        name = f"{cls_name}{pascal}{cls._field_type_suffix}"
-        check_graphql_name(
-            name,
-            f"Generated type name for {cls_name} from field path {field_path!r}",
-        )
-        return name
+        return f"{cls_name}{pascal}{cls._field_type_suffix}"
 
 
 class LazyRelatedClassMixin:
@@ -606,17 +597,15 @@ def require_field_names(
             if type(name) is not str:
                 raise ConfigurationError(
                     f"{subject} {set_cls.__qualname__}.Meta.{meta_attr} entries must be "
-                    f"field-name strings; got {introspection.kind(name)} "
-                    f"({introspection.safe_repr(name)}).",
+                    f"field-name strings; got {introspection.kind(name)} ({name!r}).",
                 )
             names.append(name)
         return names
     raise ConfigurationError(
         f"{subject} {set_cls.__qualname__}.Meta.{meta_attr} must be {accepted}; got "
-        f"{introspection.kind(value)} ({introspection.safe_repr(value)}). Accepted: a "
-        "re-readable collection of field names -- list, tuple, set, frozenset, dict "
-        "keys/values, or another sized collection; not a one-shot iterator or generator, "
-        "and not a bare string.",
+        f"{introspection.kind(value)} ({value!r}). Accepted: a re-readable collection of "
+        "field names -- list, tuple, set, frozenset, dict keys/values, or another sized "
+        "collection; not a one-shot iterator or generator, and not a bare string.",
     )
 
 
@@ -644,13 +633,13 @@ def require_lookup_names(set_cls: type[object], field_name: str, lookups: object
                 raise ConfigurationError(
                     f"FilterSet {set_cls.__qualname__}.Meta.fields[{field_name!r}] entries "
                     f"must be lookup-name strings; got {introspection.kind(lookup)} "
-                    f"({introspection.safe_repr(lookup)}).",
+                    f"({lookup!r}).",
                 )
         return
     raise ConfigurationError(
         f"FilterSet {set_cls.__qualname__}.Meta.fields[{field_name!r}] must be '__all__' or "
         "a re-readable collection of lookup-name strings; got "
-        f"{introspection.kind(lookups)} ({introspection.safe_repr(lookups)}).",
+        f"{introspection.kind(lookups)} ({lookups!r}).",
     )
 
 
@@ -695,12 +684,7 @@ def reject_unknown_exclude_names(
         )
     if not is_model_class(model):
         return
-    # ``models.Model`` itself is a model class carrying no ``_meta`` (no fields
-    # to exclude against), so the legal names are the listed entries alone.
-    if introspection.mro_attr(model, "_meta", None) is None:
-        legal = set(listed)
-    else:
-        legal = {field.name for field in model._meta.get_fields()} | set(listed)
+    legal = {field.name for field in model._meta.get_fields()} | set(listed)
     unknown = sorted(excluded_names - legal)
     if unknown:
         raise ConfigurationError(

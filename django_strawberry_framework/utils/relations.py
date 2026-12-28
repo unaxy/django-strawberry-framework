@@ -228,11 +228,8 @@ def _resolve_segment_field(model: type[models.Model], segment: str) -> ModelFiel
     anywhere in a path behaves like that pk field. Any other unresolvable
     segment surfaces as ``FieldDoesNotExist`` for the caller to convert into a
     typed ``PathResolutionError`` (this includes a hidden reverse relation
-    declared ``related_name="+"``, whose reverse name ``get_field`` rejects,
-    and a model carrying no ``_meta`` at all, as the bare ``Model`` root does).
+    declared ``related_name="+"``, whose reverse name ``get_field`` rejects).
     """
-    if introspection.mro_attr(model, "_meta", None) is None:
-        raise FieldDoesNotExist(f"{model.__name__} has no field named {segment!r}")
     if segment == "pk":
         return model._meta.pk
     return model._meta.get_field(segment)
@@ -585,8 +582,6 @@ def descendant_relation_path(
     if joined is None:
         return relation_path
     reached = require(joined._meta.concrete_model, is_model_class)
-    if introspection.mro_attr(target_model, "_meta", None) is None:
-        return relation_path
     target = require(target_model._meta.concrete_model, is_model_class)
     if target is reached or not issubclass(target, reached):
         return relation_path
@@ -963,8 +958,6 @@ def reverse_relation_by_accessor(model: type[models.Model], part: str) -> Foreig
     ``ForeignObjectRel`` in ``_meta.get_fields()`` for ``get_accessor_name()``.
     A miss returns ``None``.
     """
-    if introspection.mro_attr(model, "_meta", None) is None:
-        return None
     reverse = (rel for rel in model._meta.get_fields() if isinstance(rel, ForeignObjectRel))
     return next((rel for rel in reverse if rel.get_accessor_name() == part), None)
 
@@ -1011,8 +1004,6 @@ def _relation_spelled(
     holds names a column, never a relation hop. Under ``"accessor"`` a reverse
     relation answers by ``get_accessor_name()``, a forward field by its name.
     """
-    if introspection.mro_attr(model, "_meta", None) is None:
-        return None
     field: object
     if spelling == "accessor":
         field = field_by_attribute(model, part)
@@ -1166,10 +1157,7 @@ def generated_column_source(column: ConcreteField) -> models.GeneratedField | No
     name = getattr(column, "name", None)
     if not is_model_class(model) or not isinstance(name, str):
         return None
-    try:
-        field = model._meta.get_field(name)
-    except (AttributeError, FieldDoesNotExist):
-        return None
+    field = model._meta.get_field(name)
     if isinstance(field, models.GeneratedField) and generated_column(field) is column:
         return field
     return None
@@ -1220,8 +1208,6 @@ def row_key_names(model: type[models.Model]) -> tuple[str, ...]:
 
     ``("id", "venue_ptr", "lendingdesk_ptr")`` for the multi-table child ``SelfServeDesk``.
     """
-    if introspection.mro_attr(model, "_meta", None) is None:
-        return ()
     if introspection.mro_attr(model._meta, "pk", None) is None:
         return ()
     held = [field.name for field in model._meta.fields if holds_row_primary_key(field, model)]
