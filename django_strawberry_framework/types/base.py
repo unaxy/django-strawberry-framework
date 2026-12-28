@@ -64,7 +64,10 @@ from strawberry.types.field import StrawberryField
 from strawberry.utils.typing import type_has_annotation
 from typing_extensions import Format, get_annotations, override
 
-from django_strawberry_framework.conf import RELAY_GLOBALID_STRATEGY_KEY
+from django_strawberry_framework.conf import (
+    RELAY_GLOBALID_STRATEGY_KEY,
+    relay_globalid_strategy_setting,
+)
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.keyset import validate_cursor_field_references
 from django_strawberry_framework.optimizer.field_meta import FieldMeta
@@ -144,8 +147,7 @@ ALLOWED_META_KEYS: frozenset[str] = frozenset(
 # entries: none of them is reserved-but-nonfunctional.
 
 # The valid relation-shape vocabulary and the package default: the single
-# source of both (spec-032 Decision 7). Mirrors the
-# ``STRING_GLOBALID_STRATEGIES`` / ``DEFAULT_GLOBALID_STRATEGY`` precedent below.
+# source of both (spec-032 Decision 7).
 RELATION_SHAPE_VALUES: frozenset[str] = frozenset({"list", "connection", "both"})
 # ``"connection"`` is the secure default (spec-047 Decision 5): a raw many-side
 # list has no cursor and therefore no page of its own, so emitting one BESIDE the
@@ -179,14 +181,13 @@ def _require_relay_shape(
         raise ConfigurationError(f"{subject} {_RELAY_NODE_GATE_LEAD} {tail}")
 
 
-# The valid string-strategy set and the package default are the single source
-# of truth for the CONFIGURABLE GlobalID-encoding strategy vocabulary, what a
-# consumer may declare (spec-031 Decisions 4/5/6). What each strategy emits or
-# accepts is a separate contract, the payload-shape memberships in
-# ``types/relay.py``, sharing an extension today. ``callable`` strategies are
-# validated separately (arity + sync-ness), so they are not part of the string set.
+# The valid string-strategy set is the single source of truth for the
+# CONFIGURABLE GlobalID-encoding strategy vocabulary, what a consumer may
+# declare (spec-031 Decisions 4/6). What each strategy emits or accepts is a
+# separate contract, the payload-shape memberships in ``types/relay.py``,
+# sharing an extension today. ``callable`` strategies are validated separately
+# (arity + sync-ness), so they are not part of the string set.
 STRING_GLOBALID_STRATEGIES: frozenset[str] = frozenset({"model", "type", "type+model"})
-DEFAULT_GLOBALID_STRATEGY = "model"
 
 
 def _validate_connection(
@@ -361,11 +362,10 @@ def _validate_globalid_strategy(
 
     The single validator shared by BOTH the ``Meta.globalid_strategy`` path
     (via ``_validate_meta``) and the ``RELAY_GLOBALID_STRATEGY`` setting path
-    (via ``types/relay.py::_validated_globalid_setting``, the finalizer's
-    once-per-finalization setting snapshot) - spec-031 Decisions
-    6/7's "one validator, two sources, source-specific error text" rule. The
-    callable arity / sync-ness check lives here once so it is never duplicated
-    across the two call sites.
+    (via ``_validated_globalid_setting``, the finalizer's once-per-finalization
+    setting snapshot) - spec-031 Decisions 6/7's "one validator, two sources,
+    source-specific error text" rule. The callable arity / sync-ness check lives
+    here once so it is never duplicated across the two call sites.
 
     Structurally modeled on ``_validate_connection``: ``None``-short-circuits
     when unset; a string must be in ``STRING_GLOBALID_STRATEGIES`` (typo guard);
@@ -433,6 +433,34 @@ def _validate_globalid_callable(subject: str, value: Callable[..., object]) -> N
             f"{subject} callable encoder must accept "
             f"`(type_cls, model, root) -> str`; got an incompatible signature ({exc}).",
         ) from exc
+
+
+def _validated_globalid_setting() -> "GlobalIDStrategy | None":
+    """Read and validate the schema-wide ``RELAY_GLOBALID_STRATEGY`` setting once.
+
+    Reads ``conf.relay_globalid_strategy_setting()`` (a thin reader that does not
+    validate domain values) and, when non-``None``, validates it through the SAME
+    shared ``_validate_globalid_strategy`` rule the per-type ``Meta`` path uses
+    (one validator, two sources - spec-031 Decisions 6/7). An unknown string, a
+    wrong-arity callable, or an ``async def`` callable in ``RELAY_GLOBALID_STRATEGY``
+    therefore raises ``ConfigurationError`` naming the setting rather than failing
+    opaquely from the installed closure. A ``None`` setting returns ``None``
+    unchanged (no schema-wide override).
+
+    This is the single validation site for the setting: the finalizer computes it
+    ONCE per finalization and snapshots the result on the registry
+    (``registry._globalid_setting_snapshot``), so the value is read once per build
+    rather than once per defaulted type - and an explicitly configured invalid
+    value raises even when zero Relay types (or every type overriding) would
+    otherwise keep the resolver from ever reading it. Passes ``relay_shaped=True``
+    / ``model=None`` so the setting framing (naming ``RELAY_GLOBALID_STRATEGY``) is
+    used and the per-type Relay-shape gate - which already ran at type creation -
+    is skipped.
+    """
+    setting = relay_globalid_strategy_setting()
+    if setting is None:
+        return None
+    return _validate_globalid_strategy(None, setting, relay_shaped=True)
 
 
 # Token-shaped NodeID matcher used by the string-form arm of
@@ -1380,11 +1408,11 @@ def _validate_meta(cls: type[DjangoType], meta: object) -> _ValidatedMeta:
     optimizer_hints = _meta_optimizer_hints(meta, model)
     interfaces = _validate_interfaces(meta, model)
     relay_shaped = _is_relay_shaped(cls, interfaces)
-    # In-function imports dodge the `types -> filters / orders -> types` module-load
-    # cycles; validation runs after both modules load. Do NOT hoist to module top.
+    # Imported here: both modules import ``types``, and the package root loads neither
+    # sidecar subsystem.
     filterset_class = read_attr(meta, "filterset_class", None)
     if filterset_class is not None:
-        from django_strawberry_framework.filters.sets import FilterSet  # noqa: PLC0415 - import cycle
+        from django_strawberry_framework.filters.sets import FilterSet  # noqa: PLC0415 - the root never loads the filters subsystem
 
         if not (is_class(filterset_class) and issubclass(filterset_class, FilterSet)):
             raise ConfigurationError(

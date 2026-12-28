@@ -75,6 +75,7 @@ from django_strawberry_framework.types.base import (
     _validate_connection,
     _validate_globalid_callable,
     _validate_interfaces,
+    _validated_globalid_setting,
 )
 from django_strawberry_framework.types.converters import (
     DjangoFilePathType,
@@ -84,10 +85,7 @@ from django_strawberry_framework.types.converters import (
     convert_scalar,
 )
 from django_strawberry_framework.types.relations import PendingRelationAnnotation
-from django_strawberry_framework.types.relay import (
-    _validated_globalid_setting,
-    install_globalid_typename_resolver,
-)
+from django_strawberry_framework.types.relay import install_globalid_typename_resolver
 from django_strawberry_framework.utils._narrowing import read_attr
 from tests._idioms import (
     definition_raises,

@@ -57,7 +57,6 @@ from strawberry.schema import Schema
 from strawberry.types.base import StrawberryObjectDefinition, get_object_definition
 from strawberry.types.cast import TYPE_CAST_ATTRIBUTE, get_strawberry_type_cast
 
-from django_strawberry_framework.conf import relay_globalid_strategy_setting
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.registry import register_subsystem_clear, registry
 from django_strawberry_framework.resource_policy import check_deadline
@@ -582,51 +581,15 @@ def _node_values(
 # testing helpers live in ``testing/relay.py``.
 
 
-def _validated_globalid_setting() -> GlobalIDStrategy | None:
-    """Read and validate the schema-wide ``RELAY_GLOBALID_STRATEGY`` setting once.
-
-    Reads ``conf.relay_globalid_strategy_setting()`` (a thin reader that does not
-    validate domain values) and, when non-``None``, validates it through the SAME
-    shared ``_validate_globalid_strategy`` rule the per-type ``Meta`` path uses
-    (one validator, two sources - spec-031 Decisions 6/7). An unknown string, a
-    wrong-arity callable, or an ``async def`` callable in ``RELAY_GLOBALID_STRATEGY``
-    therefore raises ``ConfigurationError`` naming the setting rather than failing
-    opaquely from the installed closure. A ``None`` setting returns ``None``
-    unchanged (no schema-wide override).
-
-    This is the single validation site for the setting: the finalizer computes it
-    ONCE per finalization and snapshots the result on the registry
-    (``registry._globalid_setting_snapshot``), so the value is read once per build
-    rather than once per defaulted type - and an explicitly configured invalid
-    value raises even when zero Relay types (or every type overriding) would
-    otherwise keep the resolver from ever reading it. Passes ``relay_shaped=True``
-    / ``model=None`` so the setting framing (naming ``RELAY_GLOBALID_STRATEGY``) is
-    used and the per-type Relay-shape gate - which already ran at type creation -
-    is skipped.
-    """
-    # In-function import: ``base.py`` imports ``install_is_type_of`` from this
-    # module at module top, so a module-top ``relay.py -> base.py`` import would
-    # close the load cycle. This runs only at finalization - well after module
-    # load - so the local import resolves cheaply. Same cycle-dodge justification
-    # ``base.py`` documents for its ``FilterSet`` / ``OrderSet`` in-function
-    # imports. Do NOT hoist to module top.
-    from .base import _validate_globalid_strategy  # noqa: PLC0415 - import cycle
-
-    setting = relay_globalid_strategy_setting()
-    if setting is None:
-        return None
-    return _validate_globalid_strategy(None, setting, relay_shaped=True)
-
-
 # Single source of truth for the "strategy -> payload shape" mapping:
 # the payload-shape memberships read wherever a strategy's emitted
 # or accepted shape is decided, rather than re-typing ``{"model", "type+model"}``
 # / ``{"type", "type+model"}``. The configurable string vocabulary
-# (``STRING_GLOBALID_STRATEGIES`` / ``DEFAULT_GLOBALID_STRATEGY`` in
-# ``types/base.py``) is a separate contract. ``callable`` and ``custom`` are
-# intentionally in neither set: they are encode-only (no decode path), so the decoder's
-# "no decode for these" contract IS their absence from both memberships - there
-# is deliberately no ``{"callable", "custom"}`` literal.
+# (``types/base.py::STRING_GLOBALID_STRATEGIES``) is a separate contract.
+# ``callable`` and ``custom`` are intentionally in neither set: they are
+# encode-only (no decode path), so the decoder's "no decode for these" contract
+# IS their absence from both memberships - there is deliberately no
+# ``{"callable", "custom"}`` literal.
 #
 # ``MODEL_LABEL_STRATEGIES`` answers BOTH directions - which strategies EMIT a
 # model label and which ACCEPT one on decode - because for the framework
@@ -634,6 +597,10 @@ def _validated_globalid_setting() -> GlobalIDStrategy | None:
 # sets directly. Split the sets if encode and decode acceptance ever diverge.
 MODEL_LABEL_STRATEGIES = frozenset({"model", "type+model"})
 TYPE_NAME_STRATEGIES = frozenset({"type", "type+model"})
+
+# The package default: a type's strategy when neither its ``Meta`` nor the setting
+# names one (spec-031 Decision 5).
+DEFAULT_GLOBALID_STRATEGY = "model"
 
 
 def encode_typename(
@@ -970,8 +937,6 @@ def install_globalid_typename_resolver(
             )
         definition.effective_globalid_strategy = "custom"
         return
-
-    from .base import DEFAULT_GLOBALID_STRATEGY  # noqa: PLC0415 - import cycle
 
     strategy = definition.globalid_strategy
     if strategy is None:

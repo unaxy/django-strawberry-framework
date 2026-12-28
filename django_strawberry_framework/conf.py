@@ -115,7 +115,7 @@ MAX_FLAT_FILTERS_KEY = "MAX_FLAT_FILTERS"
 
 # Schema-wide default GlobalID type-name-slot strategy for Relay-Node-shaped
 # types without a per-type ``Meta.globalid_strategy`` (spec-031 Decision 5;
-# see ``types/relay.py::_validated_globalid_setting``, the finalizer's
+# see ``types/base.py::_validated_globalid_setting``, the finalizer's
 # once-per-finalization snapshot that validates the value where the strategy
 # vocabulary lives). Defaults to ``None`` - no
 # schema-wide override; the ``DEFAULT_GLOBALID_STRATEGY`` package default
@@ -323,7 +323,7 @@ def django_setting(name: str) -> object:
 # validate nothing: each value is returned verbatim, wrong type included, to
 # its one owner, which validates it (``filters/inputs.py`` coerces
 # ``HIDE_FLAT_FILTERS``'s truthiness, ``filters/sets.py::_flat_filter_limit``,
-# ``types/relay.py::_validated_globalid_setting``,
+# ``types/base.py::_validated_globalid_setting``,
 # ``views.py::_resolved_max_request_body_bytes``,
 # ``resource_policy.py::resolve_resource_policy`` and
 # ``error_policy.py::resolve_error_policy``). A configured ``None`` is a value

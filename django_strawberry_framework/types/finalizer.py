@@ -79,6 +79,7 @@ from django_strawberry_framework.utils.typing import object_result
 from .base import (
     DEFAULT_RELATION_SHAPE,
     _own_annotations,
+    _validated_globalid_setting,
     annotates_node_id,
     has_guards,
     inherited_field,
@@ -91,7 +92,6 @@ from .relay import (
     MODEL_LABEL_STRATEGIES,
     _check_composite_pk_for_relay_node,
     _node_fields_declared,
-    _validated_globalid_setting,
     apply_interfaces,
     implements_relay_node,
     install_globalid_typename_resolver,

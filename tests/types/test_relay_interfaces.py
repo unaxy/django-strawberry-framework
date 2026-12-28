@@ -2703,7 +2703,7 @@ def test_setting_read_and_validated_once_per_finalize(
     """N defaulted types -> exactly ONE setting read AND ONE validation per finalize.
 
     Counting monkeypatches on BOTH ``relay_globalid_strategy_setting`` (as
-    ``types/relay.py`` binds it) and
+    ``types/base.py`` binds it) and
     ``types/base.py::_validate_globalid_strategy`` (the two collaborators of
     ``_validated_globalid_setting``), installed AFTER the type bodies run so only
     the finalization pass is measured. A read per defaulted type
@@ -2734,7 +2734,7 @@ def test_setting_read_and_validated_once_per_finalize(
         validate_calls += 1
         return call_forwarded(real_validate, args, kwargs)
 
-    monkeypatch.setattr(types_relay, "relay_globalid_strategy_setting", _counting_read)
+    monkeypatch.setattr(types_base, "relay_globalid_strategy_setting", _counting_read)
     monkeypatch.setattr(types_base, "_validate_globalid_strategy", _counting_validate)
 
     finalize_django_types()
@@ -2762,7 +2762,7 @@ def test_no_request_time_setting_read(
     def _boom() -> NoReturn:
         raise AssertionError("relay_globalid_strategy_setting must not run post-finalize")
 
-    monkeypatch.setattr(types_relay, "relay_globalid_strategy_setting", _boom)
+    monkeypatch.setattr(types_base, "relay_globalid_strategy_setting", _boom)
     # Emission (default ``model``) still works without touching the reader.
     assert _emitted_typename(CategoryNode) == "products.category"
 
