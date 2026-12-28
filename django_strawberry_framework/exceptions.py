@@ -1,8 +1,7 @@
 """Exceptions raised by django-strawberry-framework.
 
-No Django or Strawberry imports run at module scope. The message builders defer
-``introspection`` because its typing helper imports ``ConfigurationError`` from
-this module.
+``utils/introspection.py`` and the modules it loads import nothing from here, so the
+message builders read it at module scope.
 """
 
 from __future__ import annotations
@@ -10,6 +9,8 @@ from __future__ import annotations
 from typing import ClassVar
 
 from typing_extensions import override
+
+from .utils import introspection
 
 __all__ = (
     "ConfigurationError",
@@ -78,8 +79,6 @@ def _label(value: object, attr: str, *, meta: bool = False) -> str:
 
     A model labels as ``_meta.label`` (``app_label.ModelName``), a Django field as its ``name``.
     """
-    from .utils import introspection  # noqa: PLC0415 - import cycle
-
     label = getattr(introspection.mro_attr(value, "_meta") if meta else value, attr, None)
     kind = introspection.kind(value)
     return introspection.text(label, fallback=kind) if isinstance(label, str) else kind

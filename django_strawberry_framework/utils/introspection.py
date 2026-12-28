@@ -34,6 +34,7 @@ import types
 from typing import TYPE_CHECKING, TypeVar
 
 from django_strawberry_framework.utils._narrowing import (
+    call_method,
     class_namespace,
     is_class,
     is_list_or_tuple,
@@ -41,7 +42,6 @@ from django_strawberry_framework.utils._narrowing import (
     is_str,
     read_attr,
 )
-from django_strawberry_framework.utils.typing import object_result
 
 if TYPE_CHECKING:
     from collections.abc import Container, Mapping
@@ -71,7 +71,7 @@ _NON_CALLABLE_C_TYPES = (types.GetSetDescriptorType, types.MemberDescriptorType)
 
 def mro_attr(cls: object, attr: str, default: object = None) -> object:
     """Return ``attr`` as ``inspect.getattr_static`` finds it on ``cls``, else ``default``."""
-    return object_result(inspect.getattr_static, cls, attr, default)
+    return call_method(inspect, "getattr_static", cls, attr, default)
 
 
 def class_mro_attr(cls: object, attr: str, default: object = None) -> object:
