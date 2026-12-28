@@ -31,7 +31,7 @@ from apps.products import services
 from apps.products.models import Category
 from debug_toolbar.toolbar import debug_toolbar_urls
 from django.db import connection
-from django.db.models import Manager, Prefetch, QuerySet
+from django.db.models import Manager, QuerySet
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from graphql_client import (
@@ -489,35 +489,6 @@ def test_per_field_strategy_hint_windowed_emits_over_when_the_default_refuses(
     assert any("OVER (" in sql and "PARTITION BY" in sql for sql in book_sql), book_sql
     windowed = [sql for sql in book_sql if "OVER (" in sql]
     assert len(windowed) == 1, book_sql
-
-
-@pytest.mark.django_db
-@pytest.mark.usefixtures("private_registry")
-def test_prefetch_hint_on_connection_refused_over_http(
-    install_hinted_strategy_schema: Callable[[StrategySelection, OptimizerHint], None],
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A ``Prefetch`` hint on a connection field is refused, never silently dropped.
-
-    The hint's queryset filters the relation's list shape, but a Relay
-    connection selects its own fetch backend: serving its window while
-    ignoring the hint would return the unfiltered rows and count. The query
-    answers an error instead of wrong rows; the production error policy
-    masks the message on the wire, and the server log names the field and
-    the two fixes.
-    """
-    _seed_hint_shelf()
-    install_hinted_strategy_schema(
-        "windowed",
-        OptimizerHint.prefetch(Prefetch("books", queryset=Book.objects.filter(title="a0"))),
-    )
-
-    response = TestClient().query(_HINT_PAGE_DOCUMENT, assert_no_errors=False)
-
-    assert response.data is None
-    assert response.errors
-    assert "An unexpected error occurred." in str(response.errors[0])
-    assert "OptimizerHint.prefetch(obj) on HintShelfType.books" in caplog.text
 
 
 @pytest.mark.django_db

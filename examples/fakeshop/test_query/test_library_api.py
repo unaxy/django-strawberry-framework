@@ -31165,7 +31165,7 @@ def _reread_loans_schema(
             model = models.Patron
             fields = ("id", "name", "loans")
             interfaces = (relay.Node,)
-            relation_shapes = {"loans": "both"}
+            relation_shapes = {"loans": "list" if combined_hint else "both"}
             name = "RereadPatronType"
             primary = True
             if combined_hint:
@@ -31225,30 +31225,6 @@ def test_library_combined_hint_serves_the_list() -> None:
         },
     }
     assert table_reads(sql, "library_loan") == {"library_loan": 1}, sql
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize("listed", ["", "loans { note } "], ids=["alone", "beside-the-list"])
-def test_library_combined_hint_refuses_the_ordered_connection(
-    caplog: pytest.LogCaptureFixture,
-    listed: str,
-) -> None:
-    """A connection over a relation hinted with a ``Prefetch`` is refused, its list selected or not.
-
-    The wire carries the masked message; the server log names the field.
-    """
-    _seed_back_to_parent()
-
-    payload, sql = _post_owned(
-        f"{{ allPatrons {{ name {listed}"
-        "loansConnection(orderBy: [{ note: DESC }]) { edges { node { note } } } } }",
-        lambda: _reread_loans_schema(combined_hint=True, strictness="off"),
-    )
-
-    assert payload["data"] is None, payload
-    assert json_str(payload, "errors", 0, "message") == "An unexpected error occurred."
-    assert "OptimizerHint.prefetch(obj) on RereadPatronType.loans" in caplog.text
-    assert table_reads(sql, "library_loan") == {"library_loan": 0}, sql
 
 
 @pytest.mark.django_db

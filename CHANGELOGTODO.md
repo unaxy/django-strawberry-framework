@@ -1654,9 +1654,9 @@ Progress: 0 done, 338 to do.
   count. It read every row after `after:`
 - [ ] 1242. CHANGELOG entry: under a union, a relation one branch selects by `id` alone no longer answers another
   branch's further columns with empty values
-- [ ] 1243. CHANGELOG entry (breaking): `OptimizerHint.prefetch(...)` on a relation read as a connection raises
-  `ConfigurationError`. The connection ignored the hint and served unfiltered rows and `totalCount`. Drop the hint there
-  or use `OptimizerHint.SKIP`
+- [ ] 1243. CHANGELOG entry (breaking): `OptimizerHint.prefetch(...)` on a relation that publishes a connection raises
+  `ConfigurationError` at `finalize_django_types()`. The connection ignored the hint and served unfiltered rows and
+  `totalCount`. Publish the list alone with `Meta.relation_shapes = {"<field>": "list"}`, or drop the hint
 - [ ] 1244. CHANGELOG entry: each queryset of a `GenericPrefetch` on a queryset your resolver or `get_queryset` returns
   is checked and served as a `Prefetch`'s queryset is: one filtering by a window function or routed to another database
   is refused

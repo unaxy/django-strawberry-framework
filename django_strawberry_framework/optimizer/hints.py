@@ -225,10 +225,10 @@ class OptimizerHint:
 
         This is a leaf operation in ordinary relation planning. The
         optimizer uses the supplied object and stops walking below the field.
-        On a Relay connection field it raises ``ConfigurationError`` at plan
-        time instead: a connection selects its own fetch backend through
-        ``strategy(...)``, so a consumer ``Prefetch`` cannot seed its window
-        (``optimizer/nested_planner.py::plan_connection_relation``).
+        A relation that publishes a Relay connection refuses it with a
+        ``ConfigurationError`` at finalize: a connection selects its own fetch
+        backend through ``strategy(...)``, so a consumer ``Prefetch`` cannot seed
+        its window (``types/finalizer.py::_synthesize_relation_connections``).
         The target type's ``get_queryset`` still narrows the relation's rows,
         whether the lookup names the relation or a hop below it.
 

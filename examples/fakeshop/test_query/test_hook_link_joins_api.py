@@ -221,7 +221,7 @@ def _schema(
             model = models.Genre
             fields = ("name", "books")
             interfaces = (relay.Node,)
-            relation_shapes = {"books": "both"}
+            relation_shapes = {"books": "list" if hints else "both"}
             optimizer_hints = hints or {}
 
         kept: list[BookType] = DjangoListField(BookType, resolver=kept_books)

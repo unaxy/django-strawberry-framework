@@ -739,6 +739,10 @@ def _synthesize_relation_connections() -> None:
     relations are skipped under the implicit default - an explicit key
     already raised at type creation (Decision 7).
 
+    A relation that gets a connection may not carry ``OptimizerHint.prefetch(...)``:
+    the window reads no prefetch hint, and leaving the hint out would serve the rows it
+    filters away (spec-033 Decision 6).
+
     Collision guard: the generated name is checked against every existing
     Python field name and any plain attribute the class has or inherits
     (attaching it would overwrite that attribute), and against a field with
@@ -800,6 +804,14 @@ def _synthesize_relation_connections() -> None:
             shape = shapes.get(name, DEFAULT_RELATION_SHAPE)
             if shape == "list":
                 continue
+            hint = definition.optimizer_hints.get(name)
+            if hint is not None and hint.prefetch_obj is not None:
+                raise ConfigurationError(
+                    f"OptimizerHint.prefetch(obj) on {type_cls.__name__}.{name}: the relation "
+                    f"publishes the connection {name}_connection, which reads no prefetch hint. "
+                    f'Publish the list alone with relation_shapes = {{"{name}": "list"}}, or '
+                    "drop the hint.",
+                )
             # ONE definition read for the whole synthesized field, taken from
             # the REGISTRY rather than from the target class: the connection
             # class this field publishes, the sidecar arguments it

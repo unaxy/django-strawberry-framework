@@ -389,7 +389,7 @@ Layers 1–4 of the lazy-resolution pipeline port from `django-graphene-filters`
 
 - **Proxy models**: a proxy carries its concrete parent's columns, so `"__all__"` yields the parent's column set.
 - **Multi-table inheritance (MTI)** children: the child's field list includes the inherited parent columns (plus the parent link), so `"__all__"` yields the union. Consumers wanting only the child's own columns declare `Meta.fields` explicitly.
-- **Abstract base models**: no rule targets them. Nothing rejects `OrderSet.Meta.model = <AbstractModel>`, and the expansion yields whatever `_meta.fields` holds for it; consumers declare `Meta.model = <ConcreteSubclass>`. Because paths are resolved against `queryset.model` at apply time ([Decision 8](#decision-8--cooperation-with-filtering-get_queryset-and-the-optimizer) step 7), an orderset keyed on a base model applies correctly to a concrete descendant's queryset.
+- **Abstract base models**: no rule targets them. Nothing rejects `OrderSet.Meta.model = <AbstractModel>`, and the expansion yields whatever `_meta.fields` holds for it; consumers declare `Meta.model = <ConcreteSubclass>`. Because paths are resolved against `queryset.model` at apply time ([Decision 8](#decision-8--cooperation-with-filtering-get_queryset-and-the-optimizer) step 7), an orderset keyed on a base model applies correctly to a concrete descendant's queryset. An abstract base has no primary key, so a `pk` term there runs `check_pk_permission` alone; on a concrete model it runs the gate of the key field's own name too.
 
 Rationale companion — this Decision's justification and its three rejected alternatives: [Decision 3][rationale-d3].
 

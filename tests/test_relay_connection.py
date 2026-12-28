@@ -17,6 +17,7 @@ from apps.library.models import Book, Branch, Genre, Loan, Shelf
 from apps.products.models import Category, Item, Property
 from asgiref.sync import sync_to_async
 from django.db import models as djmodels
+from django.db.models import Prefetch
 from django.db.models.manager import Manager
 from django.http import HttpRequest
 from strategy_schemas import make_django_type
@@ -31,6 +32,7 @@ from strawberry.utils.await_maybe import AwaitableOrValue
 from django_strawberry_framework import (
     DjangoSchema,
     DjangoType,
+    OptimizerHint,
     finalize_django_types,
     strawberry_config,
 )
@@ -552,6 +554,40 @@ def test_relation_connection_teardown_refuses_a_non_dict_annotations_entry() -> 
     category_type.__annotations__ = {}
     registry.clear()
     assert registry.get(Category) is None
+
+
+@pytest.mark.parametrize("shapes", [{}, {"books": "both"}], ids=["default", "both"])
+def test_a_prefetch_hint_on_a_relation_publishing_a_connection_is_refused_at_finalize(
+    shapes: dict[str, str],
+) -> None:
+    """The connection reads no prefetch hint, so no schema publishing one over it builds."""
+    _hinted_genre_types(shapes)
+    with pytest.raises(ConfigurationError) as exc:
+        finalize_django_types()
+    assert str(exc.value) == (
+        "OptimizerHint.prefetch(obj) on HintedGenreType.books: the relation publishes the "
+        "connection books_connection, which reads no prefetch hint. Publish the list alone "
+        'with relation_shapes = {"books": "list"}, or drop the hint.'
+    )
+
+
+def test_a_prefetch_hint_on_a_relation_publishing_its_list_alone_finalizes() -> None:
+    """The remedy the refusal names builds, and publishes no connection."""
+    genre_type = _hinted_genre_types({"books": "list"})
+    finalize_django_types()
+    assert genre_type.__django_strawberry_definition__.relation_connections is None
+
+
+def _hinted_genre_types(shapes: dict[str, str]) -> type[DjangoType]:
+    """Declare a book type and a genre type hinting ``books``, both Relay-Node-shaped."""
+    _make_type("HintedBookType", Book, ("id", "title"))
+    hint = OptimizerHint.prefetch(Prefetch("books", queryset=Book.objects.filter(title="a")))
+    return make_django_type(
+        "HintedGenreType",
+        Genre,
+        ("id", "name", "books"),
+        meta_extra={"optimizer_hints": {"books": hint}, "relation_shapes": shapes},
+    )
 
 
 def test_relation_connection_synthesis_refuses_a_non_class_related_model() -> None:
