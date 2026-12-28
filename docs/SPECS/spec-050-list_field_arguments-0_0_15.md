@@ -1382,7 +1382,7 @@ receives `offset`), while here a consumer resolver never receives a list argumen
 (Decision 1); and there a resolver returning `None` is replaced by the model's default
 manager, while here `None` stays `None`, and `orderBy` or a positive `offset` over it is
 rejected as `queryset_required` / `order_required` (Decision 8). The written migration guide
-belongs to card [`TODO-BETA-073-0.1.8`][kanban].
+belongs to card [`TODO-BETA-074-0.1.8`][kanban].
 
 ### Decision 12 — graphql-core workarounds have a dependency-owned lifecycle
 
@@ -2651,7 +2651,7 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
 - The boundary/DRY squeeze and the `0.0.15` release cut belong to
   [`TODO-ALPHA-055-0.0.15`][kanban].
 - The complete migration/adoption guide, including the mapping table in Decision 11,
-  belongs to [`TODO-BETA-073-0.1.8`][kanban].
+  belongs to [`TODO-BETA-074-0.1.8`][kanban].
 - Beta-release verification and the final parity claim belong to
   [`TODO-ALPHA-059-0.1.0`][kanban].
 - Filtering/search arguments on `DjangoListField`, response envelopes, list `totalCount`,

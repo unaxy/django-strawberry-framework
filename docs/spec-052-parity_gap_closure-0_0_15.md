@@ -122,7 +122,7 @@ package lines together. The only migration left is Slice 3's.
         `uv.lock`.
   - [ ] Live and package tests, and the doc sentences.
 - [ ] **Slice 5 — Verification, card amendments, docs fold-in, card wrap (no version cut)**
-  - [ ] Verify the rows on cards `073` and `055`, amend the seven card rows and
+  - [ ] Verify the rows on cards `074` and `055`, amend the seven card rows and
         add card `055`'s row
         ([Decision 11](#decision-11--board-rows-cross-card-rows-are-verified-the-cards-own-stale-rows-are-amended)).
   - [ ] Verify the version reads `0.0.15` and move nothing.
@@ -171,13 +171,13 @@ own enum.
 
 ## Non-goals
 
-- **No `through_defaults` input.** Card `073` owns that refusal; its remedy is
+- **No `through_defaults` input.** Card `074` owns that refusal; its remedy is
   a consumer-authored mutation over the through model.
 - **No description on filter or order inputs.** `help_text` describes the
   column, not a lookup object.
 - **No reverse-relation description.** The forward field's text describes the
   other side.
-- **No enum naming change.** Card `TODO-BETA-067-0.1.4` owns
+- **No enum naming change.** Card `TODO-BETA-068-0.1.4` owns
   `convert_choices_to_enum` naming and `Meta.choice_enum_names`.
 
 ## Borrowing posture
@@ -591,7 +591,7 @@ field has already loaded the module, and absence is the plain generated path.
 - A name collision, with a generated enum or between two declared enums of one
   class name (two models that each nest `class Status(TextChoices)`), stays
   Strawberry's own `DuplicatedTypeName`. The remedy is to decorate the declared
-  enum, `@strawberry.enum(name="BookStatus")`, which step 1 keeps. Card `067`
+  enum, `@strawberry.enum(name="BookStatus")`, which step 1 keeps. Card `068`
   owns generated naming.
 
 **The two blank rules.** Both are the column's own, with no check for the
@@ -655,7 +655,7 @@ Slice 5 edits the board in the kanban DB, never in the rendered files.
 
 **Verify** the rows already on the board, and edit only on a mismatch:
 
-- card `073`: the `CAMELCASE_ERRORS` row and the `through_defaults` refusal;
+- card `074`: the `CAMELCASE_ERRORS` row and the `through_defaults` refusal;
 - card `055`: the joint-cut sentence in its Slice 5, the GLOSSARY-flip DoD and
   the dependency on this card.
 
@@ -844,8 +844,8 @@ the live schema cannot show, such as a refusal that stops it from loading.
 
 ## Out of scope (explicitly tracked elsewhere)
 
-- `through_defaults` support: refused on card `073`.
-- Enum naming and the enum cache: card `067`.
+- `through_defaults` support: refused on card `074`.
+- Enum naming and the enum cache: card `068`.
 - The `0.0.15` cut, `CHANGELOG.md` entry and GLOSSARY status flips: card
   `055`.
 - The beta cut and its parity claim: card `059`.
@@ -862,7 +862,7 @@ the live schema cannot show, such as a refusal that stops it from loading.
       of `django-choices-field` changes nothing.
 - [ ] Items 5 and 6: their tests are green in CI.
 - [ ] Slice 5: the seven card rows are amended, card `055`'s row is added, and
-      the rows on cards `073` and `055` are confirmed.
+      the rows on cards `074` and `055` are confirmed.
 - [ ] Docs folded in, the card flipped Done, `import_spec_terms --check` green,
       and the glossary and board regenerated.
 - [ ] Full suite green under `fail_under = 100` in GitHub Actions. No version

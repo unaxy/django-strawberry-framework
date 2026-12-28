@@ -4158,9 +4158,9 @@ class FilterSet(
                             target._lifecycle.guard,
                         ):
                             _ = target._filter_table()
-                # TODO(spec-062 Slice 1): Remove this anchor when the dedicated search compiler lands.
-                # Meta.search_fields belongs to DjangoType (spec-062 Decision 1).
-                # Basic search rejects shortcut prefixes (spec-062 Decision 5).
+                # TODO(spec-063 Slice 1): Remove this anchor when the dedicated search compiler lands.
+                # Meta.search_fields belongs to DjangoType (spec-063 Decision 1).
+                # Basic search rejects shortcut prefixes (spec-063 Decision 5).
 
                 # The two-condition cache-write gate (own `related_filters` +
                 # no unresolved string lazy targets) is single-sited in

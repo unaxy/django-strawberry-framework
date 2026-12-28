@@ -20,7 +20,7 @@ filter / order / aggregate / fields / search / permissions surface, a
 tracked in `KANBAN.md` under the Layer-3 cards (spec-027
 filters, spec-028 orders, spec-030 `DjangoConnectionField`,
 spec-034 permissions, spec-061 fieldsets,
-spec-062 search, the aggregates card). The
+spec-063 search, the aggregates card). The
 shipped `filterset_class` + `orderset_class` + permissions surface is wired below;
 each `*Type` class still carries commented-out future-shape Meta keys
 and methods - uncomment each line as the corresponding card ships.
@@ -91,7 +91,7 @@ class CategoryType(DjangoType):
         orderset_class = orders.CategoryOrder
         # Future Layer-3 additions - uncomment each as the relevant card ships:
         # ruff: disable[ERA001] - fields to uncomment as each card ships
-        # needs spec-062:
+        # needs spec-063:
         # search_fields = ("name", "description")
         # needs the aggregates card + aggregates.py:
         # aggregate_class = aggregates.CategoryAggregate
@@ -141,7 +141,7 @@ class ItemType(DjangoType):
         orderset_class = orders.ItemOrder
         # Future Layer-3 additions - uncomment each as the relevant card ships:
         # ruff: disable[ERA001] - fields to uncomment as each card ships
-        # needs spec-062:
+        # needs spec-063:
         # search_fields = ("name", "description", "category__name", "category__description")
         # needs the aggregates card + aggregates.py:
         # aggregate_class = aggregates.ItemAggregate
@@ -191,7 +191,7 @@ class PropertyType(DjangoType):
         orderset_class = orders.PropertyOrder
         # Future Layer-3 additions - uncomment each as the relevant card ships:
         # ruff: disable[ERA001] - fields to uncomment as each card ships
-        # needs spec-062:
+        # needs spec-063:
         # search_fields = ("name", "description", "category__name", "category__description")
         # needs the aggregates card + aggregates.py:
         # aggregate_class = aggregates.PropertyAggregate
@@ -240,7 +240,7 @@ class EntryType(DjangoType):
         orderset_class = orders.EntryOrder
         # Future Layer-3 additions - uncomment each as the relevant card ships:
         # ruff: disable[ERA001] - fields to uncomment as each card ships
-        # needs spec-062:
+        # needs spec-063:
         # search_fields = ("value", "property__name", "item__name")
         # needs the aggregates card + aggregates.py:
         # aggregate_class = aggregates.EntryAggregate

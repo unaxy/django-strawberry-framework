@@ -1866,7 +1866,7 @@ def _connection_arguments(definition: DjangoTypeDefinition) -> list[StrawberryAr
     ``_helper_referenced_ordersets`` orphan ledgers, so ``finalize_django_types``
     orphan validation stays honest - no separate ``.add(...)`` is needed or
     wanted. The ``search:`` argument is NOT generated (search is the planned
-    spec-062 surface).
+    spec-063 surface).
     """
     # Imported when a field is built, not at module scope: ``import
     # django_strawberry_framework`` pulls in ``connection`` via ``__init__``, so it would

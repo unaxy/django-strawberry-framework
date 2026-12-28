@@ -1,9 +1,9 @@
 term,anchor,notes
 `FieldSet`,fieldset,planned for 0.1.1 (card 061); consumes FieldDependencyPlan
-`AggregateSet`,aggregateset,planned for 0.1.3 (card 064); consumes EdgeScope
+`AggregateSet`,aggregateset,planned for 0.1.3 (card 065); consumes EdgeScope
 `RelatedAggregate`,relatedaggregate,planned aggregate child construct
-`get_child_queryset`,get_child_queryset,aggregate child hook; card 064 consumes EdgeScope instead
-`Meta.search_fields`,metasearch_fields,planned for 0.1.2 (card 062)
+`get_child_queryset`,get_child_queryset,aggregate child hook; card 065 consumes EdgeScope instead
+`Meta.search_fields`,metasearch_fields,planned for 0.1.2 (card 063)
 `Meta.fields_class`,metafields_class,card 061 Meta key
 `Meta.filterset_class`,metafilterset_class,sidecar Set precedent
 `Meta.orderset_class`,metaorderset_class,sidecar Set precedent

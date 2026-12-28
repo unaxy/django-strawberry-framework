@@ -1,5 +1,5 @@
 term,anchor,notes
-AggregateSet,aggregateset,"Carried by Layer 8: the planned aggregate base, owned by TODO-BETA-064-0.1.3."
+AggregateSet,aggregateset,"Carried by Layer 8: the planned aggregate base, owned by TODO-BETA-065-0.1.3."
 apply_cascade_permissions,apply_cascade_permissions,Carried by Target outcome and Layer 10: the cascade visibility helper a get_queryset hook calls.
 ConfigurationError,configurationerror,Carried by Target outcome and Layer 3: deferred Meta keys and unresolved relation targets raise it.
 Definition-order independence,definition-order-independence,Carried by Track annotation provenance and Phase 2: relations resolve at finalization regardless of declaration order.

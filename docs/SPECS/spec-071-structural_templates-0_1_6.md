@@ -1,7 +1,7 @@
 # Spec: Structural optimization templates and nested sidecar batching
 
-Planned for `0.1.6` (card `TODO-BETA-070-0.1.6`, seated immediately ahead of
-the optimizer-explain card `TODO-BETA-071-0.1.6`). **The explain card shares this patch version, lands
+Planned for `0.1.6` (card `TODO-BETA-071-0.1.6`, seated immediately ahead of
+the optimizer-explain card `TODO-BETA-072-0.1.6`). **The explain card shares this patch version, lands
 last, and owns the `0.1.6` version cut, so this spec defers every
 release-state artifact to it**
 ([Decision 1](#decision-1--seat-this-card-before-explain-joint-cut-at-016)).
@@ -77,7 +77,7 @@ explain card's joint-cut slice must carry the maintainer's explicit grant.
 
 Every project-specific symbol below is anchored in
 [`docs/GLOSSARY.md`][glossary]; the companion
-[`spec-070-structural_templates-0_1_6-terms.csv`][templates-terms]
+[`spec-071-structural_templates-0_1_6-terms.csv`][templates-terms]
 is the audit ledger. Load-bearing entries:
 
 - [`DjangoOptimizerExtension`][glossary-djangooptimizerextension] — the
@@ -249,7 +249,7 @@ stable audit are allowed to build on today's internals:
   vocabulary; the consumer-visible effect is query counts, cache behavior,
   and explain completeness.
 - **No explain rendering.** The operation plan map is the *data*; rendering
-  it is the explain card (`TODO-BETA-071-0.1.6`), which is
+  it is the explain card (`TODO-BETA-072-0.1.6`), which is
   amended to consume the map and retire the legacy context key.
 - **No document-level parse/validation cache.** The BACKLOG
   operation-document cache is complementary (byte-identical repeats), not a
@@ -263,16 +263,17 @@ stable audit are allowed to build on today's internals:
 ### Decision 1 — Seat this card before explain; joint cut at `0.1.6`
 
 The hard constraints are a floor and a ceiling: after card `060` (this card
-consumes its vocabulary) and before the explain card (whose design assumes
+consumes its vocabulary) and card `062` (whose declared rules and schema
+restrictions the visibility slot reads), and before the explain card (whose design assumes
 the single context plan this card supersedes but does not delete, and which
 must render the plan
-map). Within that window the card seats at `070`, immediately ahead of
+map). Within that window the card seats at `071`, immediately ahead of
 explain — the tightest satisfying seat.
 The `0.1.4`/`0.1.5` cards neither feed nor consume this work and ship ahead
 of it unchanged.
 
 Two non-Done cards then share `0.1.6`: this card and explain
-(`TODO-BETA-071-0.1.6`). Explain renders what this card publishes — natural
+(`TODO-BETA-072-0.1.6`). Explain renders what this card publishes — natural
 joint-cut partners. Explain lands last, so per the
 [joint version cut][glossary-joint-version-cut] rule the explain card's
 final slice owns the version triplet, `CHANGELOG.md`, and all release-state
@@ -348,7 +349,8 @@ question below).
 time. A relation carries a visibility binding slot whenever its target type
 can filter rows under the executing schema, whether through a consumer
 `get_queryset` override, a declared rule on the target, or a schema-level
-restriction that reaches it. That verdict is read through one predicate on
+restriction that reaches it (the last two are card `062`'s). That verdict is
+read through one predicate on
 the type definition, never by inspecting whether a class body defines
 `get_queryset`, and it is part of the template key's static schema
 configuration (Decision 3), so two schemas that disagree on whether a
@@ -571,7 +573,7 @@ unchanged.
 - **Fingerprint normalization completeness.** A slot the fingerprint misses
   (a directive or pagination variable that *is* referenced in the subtree
   but not keyed) is a correctness bug, not a performance bug. Slice 1's
-  equivalence corpus plus an adversarial arm in the `074` suite guard it;
+  equivalence corpus plus an adversarial arm in the `075` suite guard it;
   under-keying fails closed to a walk, never to a wrong
   reuse — the bind stage revalidates referenced slots against the template.
 - **`FieldDependencyPlan` vocabulary breadth.** The template's dependency
@@ -579,11 +581,6 @@ unchanged.
   narrow form; `061` expands it). Binding treats unknown dependency kinds
   as bind-time walks, so the template layer does not gate on `061`'s
   expansion.
-- **Declared rules and schema restrictions are not scheduled.** Only
-  `get_queryset` filters rows today; the other two are the post-`1.0.0`
-  `declarative_row_and_field_permissions` row in `BACKLOG.md`. The verdict
-  predicate (Decision 4) reads whatever exists, so the arms of R1 (visibility
-  slot) and R10 (visibility bindings) that need one of them wait for that row.
 - **Legacy-key window.** Between this card and the explain card, the plan
   map and `DST_OPTIMIZER_PLAN` coexist; the legacy key stays last-wins and
   documented as such. The window is one card wide by seating (Decision 1).
@@ -591,9 +588,9 @@ unchanged.
 ## Out of scope (explicitly tracked elsewhere)
 
 - **Explain rendering over the plan map** — the explain card
-  (`TODO-BETA-071-0.1.6`) owns the surface and the legacy-key
+  (`TODO-BETA-072-0.1.6`) owns the surface and the legacy-key
   retirement.
-- **Adversarial attack suite** — the adversarial card (`TODO-BETA-074-0.1.8`),
+- **Adversarial attack suite** — the adversarial card (`TODO-BETA-075-0.1.8`),
   amended to attack the template store, binding boundary, and proof gate.
 - **Document-level parse/validation/plan cache** — BACKLOG
   (`operation_document_and_plan_cache`); complementary layer, shared
@@ -655,7 +652,7 @@ unchanged.
 
 <!-- docs/SPECS/ -->
 [spec-060]: spec-060-graph_substrate-0_1_1.md
-[templates-terms]: appx/spec-070-structural_templates-0_1_6-terms.csv
+[templates-terms]: appx/spec-071-structural_templates-0_1_6-terms.csv
 
 <!-- docs/builder/ -->
 

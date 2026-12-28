@@ -185,7 +185,7 @@ if TYPE_CHECKING:
 INPUTS_MODULE_PATH: str = "django_strawberry_framework.filters.inputs"
 
 
-# Upstream search-key prefixes the planned ``Meta.search_fields`` rejects (spec-062 Decision 5).
+# Upstream search-key prefixes the planned ``Meta.search_fields`` rejects (spec-063 Decision 5).
 LOOKUP_PREFIXES: dict[str, str] = {
     "^": "istartswith",
     "=": "iexact",

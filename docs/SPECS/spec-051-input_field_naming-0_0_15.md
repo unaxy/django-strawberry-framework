@@ -100,7 +100,7 @@ pins no input name and follows the config.
 ## Non-goals
 
 - Configurable logic keys (`FILTER_KEY` / `AND_KEY` / `OR_KEY` / `NOT_KEY`): card
-  [`TODO-BETA-072-0.1.7`][kanban].
+  [`TODO-BETA-073-0.1.7`][kanban].
 - Renaming generated input TYPES. Type names stay the package's own grammar
   (`generated_input_type_name`, `name_set_input_type_name`), which neither `auto_camel_case` nor a
   converter's field-name rule rewrites; a converter overriding `from_input_object`, `from_object`
@@ -389,7 +389,7 @@ Package tier (lines no real query reaches):
 
 ## Out of scope (explicitly tracked elsewhere)
 
-- Configurable logic keys - [`TODO-BETA-072-0.1.7`][kanban].
+- Configurable logic keys - [`TODO-BETA-073-0.1.7`][kanban].
 
 ## Definition of done
 

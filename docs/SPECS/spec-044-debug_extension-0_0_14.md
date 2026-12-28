@@ -2320,7 +2320,7 @@ through these gets its own targeted unit — named owner, never a blanket claim.
   shape.
 - **Fakeshop opting into the extension** (and replacing the probe URLconf
   with the shipped URLconf in the existing live tests) — no card schedules it;
-  the fakeshop-activation beta card ([`TODO-BETA-068-0.1.5`][kanban]) would be
+  the fakeshop-activation beta card ([`TODO-BETA-069-0.1.5`][kanban]) would be
   the natural host
   ([Decision 11](#decision-11--test-strategy-split-live-http-behavior-from-package-tier-mechanics)).
 - **Further knobs** (enable predicates, slow-query thresholds, redaction) —

@@ -230,7 +230,7 @@ Shipped surfaces that products' FK-only, text / boolean / datetime / one-file mo
 
 Three different populations, kept apart:
 
-**Literal `astronomy` gaps.** Declared row visibility (the `django_strawberry_framework.rules` module, the model `visibility` attribute and the schema's `visibility=` argument; the `declarative_row_and_field_permissions` entry in `BACKLOG.md`, with no owning card) and the three unshipped sidecars: [`FieldSet`][kanban-fieldset], [`Meta.search_fields`][kanban-search-fields] with its [Postgres primitives][kanban-full-text-search], and the [Aggregation subsystem][kanban-aggregation].
+**Literal `astronomy` gaps.** [Declared row visibility][kanban-declared-visibility] (the `django_strawberry_framework.rules` module, the model `visibility` attribute and the schema's `visibility=` argument) and the three unshipped sidecars: [`FieldSet`][kanban-fieldset], [`Meta.search_fields`][kanban-search-fields] with its [Postgres primitives][kanban-full-text-search], and the [Aggregation subsystem][kanban-aggregation].
 
 **Success-criterion gaps beyond the seven files.** [Graph substrate][kanban-graph-substrate] (to-many cascade semantics, row-preserving predicate composition), [nested sidecar batching][kanban-nested-batching], [filter / logic key namespace][kanban-filter-keys], [migration guides][kanban-migration-guides], [node-sentinel redaction][kanban-redaction], [explain mode][kanban-explain-mode], [idempotency keys][kanban-idempotency], [adversarial suite][kanban-adversarial], and the cookbook port ([cookbook parity][glossary-cookbook-parity], a glossary obligation proven at `1.0.0` with no owning card today).
 
@@ -246,6 +246,7 @@ Three different populations, kept apart:
 [kanban-aggregation]: KANBAN.html#aggregation_subsystem
 [kanban-beta-release]: KANBAN.html#beta_release_cleanup_verification_alpha_beta
 [kanban-choice-enum-naming]: KANBAN.html#stable_choice_enum_naming_override
+[kanban-declared-visibility]: KANBAN.html#declared_row_visibility_rule_visibility
 [kanban-explain-mode]: KANBAN.html#optimizer_explain_mode
 [kanban-fakeshop-activation]: KANBAN.html#fakeshop_graphql_schema_activation
 [kanban-fieldset]: KANBAN.html#fieldset_declarative_field_level_behavior_metafields_class

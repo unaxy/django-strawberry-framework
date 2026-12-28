@@ -359,7 +359,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 ├── sets_mixins.py                # Mixins and lifecycle machinery shared by the ``FilterSet`` and ``OrderSet`` families.
 ├── views.py                      # The package's Django GraphQL HTTP endpoint, declared in the consumer's URLconf.
 ├── write_mixins.py               # Lifecycle machinery shared by the write-flavor ``Mutation`` families.
-├── aggregates/    # planned by TODO-BETA-064-0.1.3 - Declarative AggregateSet output types with related, permissioned, selection-aware sync/async statistics.
+├── aggregates/    # planned by TODO-BETA-065-0.1.3 - Declarative AggregateSet output types with related, permissioned, selection-aware sync/async statistics.
 ├── auth/    # Opt-in session-auth field factories.
 │   ├── mutations.py              # Session-auth mutation factories + the phase-2.5 auth bind.
 │   ├── queries.py                # The ``current_user()`` query-field factory + its return-alias namespace.
@@ -420,7 +420,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 │   ├── finalizer.py              # Order family's phase-2.5 binding: its expansion, its audit and its binder.
 │   ├── inputs.py                 # Order input namespace, direction enum, and input-data adapters.
 │   └── sets.py                   # ``OrderSet`` + ``OrderSetMetaclass`` - declaration, validation, and the apply pipeline.
-├── permissions/    # planned by TODO-BETA-066-0.1.4 - Cascade-permission package migration plus opt-in node-sentinel redaction (``Meta.redaction_mode``).
+├── permissions/    # planned by TODO-BETA-067-0.1.4 - Cascade-permission package migration plus opt-in node-sentinel redaction (``Meta.redaction_mode``).
 ├── rest_framework/    # DRF serializer mutations: generated inputs, conversion, binding, and execution behind an import guard.
 │   ├── accessors.py              # Typed reads of the DRF attributes djangorestframework-stubs declares with bare generics.
 │   ├── hook_context.py           # The frozen serializer-hook context.
@@ -429,6 +429,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 │   ├── serializer_converter.py   # DRF serializer-field -> Strawberry input conversion + the per-input-field reverse map.
 │   ├── sets.py                   # Declarations and input binding for DRF serializer mutations.
 │   └── validator_guard.py        # Keep DRF's validator call in control while guarding its actual ORM operations.
+├── rules/    # planned by TODO-BETA-062-0.1.2 - Declared row visibility (`Rule`, `visibility`).
 ├── templates/
 │   └── django_strawberry_framework/
 │       └── debug_toolbar.html
@@ -1011,7 +1012,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── test_work.py                  # Repo-tooling tests for the private-working-copy manager's names, copies, pins, landing and cleanup.
 ├── test_workspace.py             # Repo-tooling tests for the agentflow workspace tool's copies, pool, evidence and cleanup.
 ├── test_write_mixins.py          # Pins for the write-flavor substrate shared by every ``Mutation`` family.
-├── aggregates/    # planned by TODO-BETA-064-0.1.3 - Mirrored package tests for the aggregates subsystem.
+├── aggregates/    # planned by TODO-BETA-065-0.1.3 - Mirrored package tests for the aggregates subsystem.
 ├── auth/    # Package-internal tests for the opt-in auth subsystem.
 │   ├── _helpers.py               # Shared auth-test helpers the individual test modules import.
 │   ├── conftest.py               # Shared fixtures for the auth test modules.
@@ -1033,9 +1034,9 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 │   ├── test_form_binding.py      # Filter form overlays preserve lazy mapping reads and QueryDict copy protocols.
 │   ├── test_inputs.py            # Filter input-generation tests for lookup naming, field construction, normalization, references, and reset.
 │   ├── test_operator_bag_reads.py  # A dict is a per-field operator bag only when every key is a lookup-attr string.
-│   ├── test_pg_full_text.py      # planned by TODO-BETA-063-0.1.2 - Postgres full-text search filter primitives.
+│   ├── test_pg_full_text.py      # planned by TODO-BETA-064-0.1.2 - Postgres full-text search filter primitives.
 │   ├── test_relation_quantifiers.py  # The inputs a ``RelatedFilter`` generates by relation: names, kinds and the build refusal.
-│   ├── test_search_fields.py     # planned by TODO-BETA-062-0.1.2 - `Meta.search_fields` support.
+│   ├── test_search_fields.py     # planned by TODO-BETA-063-0.1.2 - `Meta.search_fields` support.
 │   ├── test_sets.py              # FilterSet construction, generation provenance, form data, callback counts, and object identity.
 │   └── fixtures/    # Fixture modules for filter lazy resolution and cyclic input-generation tests.
 │       └── filtersets.py         # Fixture FilterSet declarations for cross-module lazy resolution and self-referential cycle handling.
@@ -1093,6 +1094,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 │   ├── test_resolvers.py         # Serializer-mutation resolver internals a live products `/graphql/` cannot drive.
 │   ├── test_sets.py              # ``SerializerMutation`` base, ``Meta`` validation, and the phase-2.5 bind.
 │   └── test_soft_dependency.py   # The DRF soft-dependency import guard.
+├── rules/    # planned by TODO-BETA-062-0.1.2 - Declared row visibility (`Rule`, `visibility`).
 ├── testing/    # Package tests for public consumer testing utilities.
 │   ├── test_client.py            # DB-free test-client tests for endpoints, multipart bodies, responses, mixin assertions, and exports.
 │   ├── test_relay.py             # Public Relay helper tests for global_id_for and decode_global_id.

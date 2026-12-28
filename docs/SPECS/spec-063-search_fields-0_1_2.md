@@ -1,10 +1,10 @@
 # Spec: `Meta.search_fields` — declarative OR'd search on connection fields
 
-Planned for `0.1.2` (card `TODO-BETA-062-0.1.2`); **`TODO-BETA-063-0.1.2`
-(Postgres full-text search filter primitives) shares this patch version and
+Planned for `0.1.2` (card `TODO-BETA-063-0.1.2`); **`TODO-BETA-064-0.1.2`
+(Postgres full-text search filter primitives) lands last on this patch line and
 depends on this card, so the `0.1.2` version bump belongs to the joint cut
 and this spec defers every release-state artifact to it**
-([Decision 10](#decision-10--joint-cut-at-012--release-state-defers-to-card-063)).
+([Decision 10](#decision-10--joint-cut-at-012--release-state-defers-to-card-064)).
 The Strawberry analogue of `django-graphene-filters`' `Meta.search_fields`:
 a `DjangoType` declares a tuple of model-field paths
 (`search_fields = ("name", "description", "galaxy__name")`), and every
@@ -76,7 +76,7 @@ own.
 
 Permission caveat: [`AGENTS.md`][agents] prohibits `CHANGELOG.md` edits
 without explicit permission. This card does not touch `CHANGELOG.md`; card
-063's joint-cut slice must carry the maintainer's explicit grant.
+064's joint-cut slice must carry the maintainer's explicit grant.
 
 ---
 
@@ -84,13 +84,13 @@ without explicit permission. This card does not touch `CHANGELOG.md`; card
 
 Every project-specific symbol below is anchored in
 [`docs/GLOSSARY.md`][glossary]; the companion
-[`spec-062-search_fields-0_1_2-terms.csv`][search-terms]
+[`spec-063-search_fields-0_1_2-terms.csv`][search-terms]
 is the audit ledger. Load-bearing entries:
 
 - [`Meta.search_fields`][glossary-metasearch_fields] — the surface this card
-  implements (card 063's joint cut owns the final shipped-release status;
+  implements (card 064's joint cut owns the final shipped-release status;
   this card moves the entry to a precise intermediate status,
-  [Decision 10](#decision-10--joint-cut-at-012--release-state-defers-to-card-063)).
+  [Decision 10](#decision-10--joint-cut-at-012--release-state-defers-to-card-064)).
 - [`DjangoConnectionField`][glossary-djangoconnectionfield] — where the
   `search:` argument surfaces.
 - [`FilterSet`][glossary-filterset] /
@@ -128,7 +128,7 @@ is the audit ledger. Load-bearing entries:
   filter side share it (Decision 12), the shared `active_search` predicate (canonical home
   `utils/connections.py`, re-exported — Decision 3), the
   `SEARCH_MAX_LENGTH` cap, explicit rejection of the `LOOKUP_PREFIXES`
-  vocabulary reserved to card 063, and unit tests under
+  vocabulary reserved to card 064, and unit tests under
   `tests/filters/test_search_fields.py`.
 - [ ] **Slice 2 — Meta surface.** Declaration-time shape validation
   (including duplicate-path and padded-path rejection) in `types/base.py`,
@@ -175,11 +175,11 @@ is the audit ledger. Load-bearing entries:
   [`Meta.search_fields`][glossary-metasearch_fields] reads "implemented on
   `main`; release pending the joint `0.1.2` cut" and regenerate
   `docs/GLOSSARY.md`, **audit the three Slice-0 fold-in obligations named
-  in the opener** (below), flip card 062 + regenerate the board. Leave
+  in the opener** (below), flip card 063 + regenerate the board. Leave
   README/docs README shipped-surface wording, GOAL/TODAY release status,
   `CHANGELOG.md`, and the version triplet untouched — all are owned by the
-  `TODO-BETA-063-0.1.2` joint cut
-  ([Decision 10](#decision-10--joint-cut-at-012--release-state-defers-to-card-063)).
+  `TODO-BETA-064-0.1.2` joint cut
+  ([Decision 10](#decision-10--joint-cut-at-012--release-state-defers-to-card-064)).
 
 ## Problem statement
 
@@ -194,7 +194,7 @@ with a typed [`ConfigurationError`][glossary-configurationerror], so the
 declaration — flat names AND relation-traversal paths in one tuple —
 cannot be written. The fakeshop products schema stages four commented
 `search_fields` tuples that this card's Slice 4 activates (card
-`TODO-BETA-068-0.1.5`, the `node` / `nodes` entry points plus
+`TODO-BETA-069-0.1.5`, the `node` / `nodes` entry points plus
 `totalCount`, does not gate them). The consumer-facing promise is small and sharp: one
 declarative tuple, one generated `search: String` argument, OR'd
 case-insensitive containment across every declared path, composed with
@@ -212,10 +212,10 @@ viewer cannot see.
   `@` → `search`, `$` → `iregex`)
   is the upstream prefix map (spec-027 Decision 2). No consumer surface
   reads it, and its comment says the planned `Meta.search_fields` rejects
-  these prefixes. Card 062 is basic OR'd `icontains`; card 063 owns the
+  these prefixes. Card 063 is basic OR'd `icontains`; card 064 owns the
   shortcut parity decision and its Postgres guard.
 - `filters/sets.py::FilterSet.get_filters` carries a
-  `TODO(spec-062 Slice 1)` removal reminder. Slice 1 deletes the reminder
+  `TODO(spec-063 Slice 1)` removal reminder. Slice 1 deletes the reminder
   when the dedicated compiler lands
   ([Decision 1](#decision-1--search-support-lives-in-filterssearchpy-not-inside-filterset)).
 - `connection.py::_connection_arguments` generates the `filter:` / `orderBy:`
@@ -346,7 +346,7 @@ viewer cannot see.
 
 - **Ranked / weighted / similarity full-text search and search-field shortcut
   prefixes.** Those are
-  `TODO-BETA-063-0.1.2` (Postgres `SearchQueryFilter` / `SearchRankFilter`
+  `TODO-BETA-064-0.1.2` (Postgres `SearchQueryFilter` / `SearchRankFilter`
   / `TrigramFilter` primitives plus the `^` / `=` / `@` / `$` parity
   watch-item), explicitly distinct from this card's basic OR'd `icontains`
   surface and gated on it.
@@ -382,7 +382,7 @@ upstream shipping this shape is `django-graphene-filters` (verified in
 `recipes/schema.py`), and the consumer-facing contract —
 [Cookbook parity][glossary-cookbook-parity] — is that an unprefixed
 graphene-era `search_fields` tuple carries over verbatim when the import line
-changes. Prefix-bearing declarations belong to card 063.
+changes. Prefix-bearing declarations belong to card 064.
 Element classification:
 
 - **Borrowed verbatim**: the Meta key name and tuple-of-paths shape; the
@@ -420,7 +420,7 @@ Element classification:
   typo'd paths fail loudly at finalize with
   [`ConfigurationError`][glossary-configurationerror] instead of upstream's
   silent runtime `FieldError`; shortcut-prefixed declarations fail loudly
-  until card 063 resolves their parity and backend-safety contract.
+  until card 064 resolves their parity and backend-safety contract.
 
 ## User-facing API
 
@@ -478,7 +478,7 @@ Semantics:
   ([Decision 13](#decision-13--search-honors-filterset-permission-gates)).
 - `search_fields = ("=code",)` (or any leading `^` / `@` / `$`) raises
   [`ConfigurationError`][glossary-configurationerror] at declaration time;
-  card 063 owns those shortcuts and the non-Postgres behavior of `@`.
+  card 064 owns those shortcuts and the non-Postgres behavior of `@`.
 - `search_fields = ("name", "name")` (duplicates) or `(" name",)`
   (padding) raise at declaration time
   ([Decision 2](#decision-2--declaration-time-shape-validation-finalize-time-path-validation)).
@@ -556,7 +556,7 @@ corrective message (a padded model path must never be silently stripped
 or allowed to fail later with a less useful resolution error). A
 declaration beginning with any key in
 `filters/inputs.py::LOOKUP_PREFIXES` raises at declaration time with a
-message that assigns shortcut support to card 063; it must never be
+message that assigns shortcut support to card 064; it must never be
 treated as a literal model-field name or escape to a backend error. The
 validated tuple lands on a new `search_fields` slot of
 `types/definition.py::DjangoTypeDefinition`
@@ -654,7 +654,7 @@ user-visible, so it must be pinned now: **this package ships phrase
 semantics.** Rationale beyond card fidelity: phrase semantics are the
 conservative subset (every phrase match is also a term-AND match), so a
 later opt-in to term splitting (e.g. a `Meta.search_mode` key, or riding
-`TODO-BETA-063-0.1.2`'s full-text surface where ranked term handling
+`TODO-BETA-064-0.1.2`'s full-text surface where ranked term handling
 belongs) widens results without breaking existing queries, whereas
 launching with term-AND and narrowing later silently drops rows.
 Term-splitting as the default is therefore rejected for `0.1.2`; the
@@ -677,17 +677,17 @@ when one value contains both words, the test plan retains a distinct
 multi-field phrase case where separate words match different fields — so
 the deliberate upstream divergence stays unmistakable.
 
-### Decision 5 — Card 062 is `icontains`-only; shortcut prefixes fail loudly
+### Decision 5 — Card 063 is `icontains`-only; shortcut prefixes fail loudly
 
 Every entry is a model-field path and always becomes `<path>__icontains`.
 The `^` / `=` / `@` / `$` vocabulary is not silently accepted: those leading
 characters raise [`ConfigurationError`][glossary-configurationerror] during
-declaration validation. Card 062 pins the basic OR-of-`icontains`
-contract, while card 063 explicitly owns the shortcut parity watch-item and
+declaration validation. Card 063 pins the basic OR-of-`icontains`
+contract, while card 064 explicitly owns the shortcut parity watch-item and
 already requires a clear non-Postgres posture for its full-text surface.
 
 This also keeps SQLite safe: `@` cannot become a late `__search` lookup and
-fail at query execution before card 063 has specified and tested the backend
+fail at query execution before card 064 has specified and tested the backend
 gate. This card keeps the shared `LOOKUP_PREFIXES`
 constant, which declaration validation reads to refuse the prefixes. Automatically adopting the vocabulary here is
 rejected because it expands the KANBAN contract and splits ownership of the
@@ -915,7 +915,7 @@ Slice 2, because this card ships the key applied end-to-end (declaration →
 definition slot → SDL argument → queryset mutation → live fakeshop
 coverage) — the exact promotion criterion the DoD states ("only when the
 pipeline applies it end-to-end"). This card owns the promotion outright,
-and the aggregation card (`TODO-BETA-064-0.1.3`) owns only the later
+and the aggregation card (`TODO-BETA-065-0.1.3`) owns only the later
 table-driven binder generalization for the remaining deferred key
 (`aggregate_class`) — the same resolution spec-061 Decision 8 records for
 `fields_class`. `aggregate_class`
@@ -937,15 +937,16 @@ This is a deliberate, documented upstream divergence (Borrowing posture);
 migrating consumers who used the nested spelling rewrite it to the
 top-level argument.
 
-### Decision 10 — Joint cut at `0.1.2` — release state defers to card 063
+### Decision 10 — Joint cut at `0.1.2` — release state defers to card 064
 
-Two non-Done cards share the `0.1.2` patch version: this card and
-`TODO-BETA-063-0.1.2` (Postgres full-text primitives), and 063 explicitly
-depends on 062 ("basic search lands first"). The
+Three non-Done cards share the `0.1.2` patch version: `TODO-BETA-062-0.1.2`
+(declared row visibility), this card and `TODO-BETA-064-0.1.2` (Postgres
+full-text primitives). 062 lands ahead of this card, and 064 explicitly
+depends on 063 ("basic search lands first"). The
 [Joint version cut][glossary-joint-version-cut] rule therefore assigns card
-063 the release-cut artifacts: the version triplet, README/docs README
+064 the release-cut artifacts: the version triplet, README/docs README
 shipped-surface moves, GOAL/TODAY release wording, and the cumulative
-`0.1.2` CHANGELOG entry covering both cards. Card 062 ships its
+`0.1.2` CHANGELOG entry covering all three cards. Card 063 ships its
 implementation, card-local spec/TREE updates, and card flip.
 
 The generated GLOSSARY is NOT deferred wholesale: [`AGENTS.md`][agents]
@@ -955,9 +956,9 @@ completing spec's Slice 5, so leaving
 after the implementation lands would make the source-of-truth lie. Slice
 5 updates the glossary database and regenerates `docs/GLOSSARY.md` to the
 precise intermediate status **"implemented on `main`; release pending the
-joint `0.1.2` cut"**; card 063's cut rewords it to shipped. Writing
+joint `0.1.2` cut"**; card 064's cut rewords it to shipped. Writing
 release notes or marking the surface *released* while the package still
-reports `0.1.1` remains rejected. If the maintainer re-sequences and 062
+reports `0.1.1` remains rejected. If the maintainer re-sequences and 063
 is descoped or retargeted, the cut ownership returns here — recorded in
 Risks.
 
@@ -1064,9 +1065,10 @@ answered over the rows each hop's target type lets the request see:
      `relation_target_type` per `leading_relation_hops` hop with
      `root=` the declaring type, so a hop re-entering the root's table
      (the same `_meta.concrete_model`) answers for the exact owner. A hop scopes only when that type
-     declares a `get_queryset` of its own
-     (`utils/permissions.py::UndeclaredHop.scope`): a model with no
-     registered type, or a type keeping the identity default hook, reads
+     can hide rows, through a `get_queryset` of its own
+     (`utils/permissions.py::UndeclaredHop.scope`) or a rule card `062`
+     declares: a model with no registered type, or a type that hides
+     nothing, reads
      the raw relation, since scoping would change no row. Search consumes
      that one resolution rather than carrying its own.
 
@@ -1356,7 +1358,7 @@ implement the original per-action policy.
 | 2 | `django_strawberry_framework/types/base.py`, `django_strawberry_framework/types/definition.py`, `django_strawberry_framework/types/finalizer.py`, `tests/types/` | shape validation + `DEFERRED_META_KEYS` → `ALLOWED_META_KEYS` promotion; `search_fields` + frozen search-path-plan definition slots; phase-2.5 `build_search_path_plan` call with the exact owning definition, permission-dispatch plan and declared-prefix hop resolution (Decision 12) built after `filterset_binder` (assign only after all succeed, retry-safe) |
 | 3 | `django_strawberry_framework/utils/connections.py`, `django_strawberry_framework/connection.py`, `django_strawberry_framework/optimizer/extension.py`, `django_strawberry_framework/optimizer/selections.py`, `tests/filters/test_search_fields.py`, `tests/test_connection.py` | `CONNECTION_SEARCH_KWARG` + sidecar-guard extension with the `active_search` presence predicate (defined in `utils/connections.py` by Slice 1 — Decision 3); synthesized `search:` param; sync/async pipeline steps (visibility-aware, permission-gated) running every relational arm through `related_rows_exist` over each hop's visible rows; guard coverage |
 | 4 | `examples/fakeshop/apps/products/schema.py`, the library schema module declaring `GenreType`, `examples/fakeshop/test_query/` | uncomment all four products `search_fields` tuples; add `GenreType.Meta.search_fields = ("name", "books__title")` and the acceptance-only `LoanType` reverse-FK search surface (Decision 7); live HTTP tests per the required-live-case list (products cases in `test_products_api.py` seeded via `seed_data(N)` / `create_users(N)`, library cases in `test_library_api.py` with inline creates); the non-gating PostgreSQL plan-evidence artifact |
-| 5 | `docs/TREE.md`, `examples/fakeshop/test_query/README.md`, `docs/GLOSSARY.md` (DB + regen), `KANBAN.md`/`KANBAN.html` (DB + regen) | card-local tree regeneration; live-suite descriptions for the search coverage; glossary intermediate status ("implemented on `main`; release pending the joint `0.1.2` cut"); card wrap; version triplet / README marketing / CHANGELOG defer to card 063 (Decision 10) |
+| 5 | `docs/TREE.md`, `examples/fakeshop/test_query/README.md`, `docs/GLOSSARY.md` (DB + regen), `KANBAN.md`/`KANBAN.html` (DB + regen) | card-local tree regeneration; live-suite descriptions for the search coverage; glossary intermediate status ("implemented on `main`; release pending the joint `0.1.2` cut"); card wrap; version triplet / README marketing / CHANGELOG defer to card 064 (Decision 10) |
 
 ## Helper-reuse obligations (DRY)
 
@@ -1506,7 +1508,7 @@ implement the original per-action policy.
   no dead cached window, and strictness can report the per-parent access.
   This is a documented performance consequence, not a correctness one.
 - **Shortcut prefix** — declaration-time `ConfigurationError` assigning the
-  syntax to card 063; no backend-specific lookup reaches execution.
+  syntax to card 064; no backend-specific lookup reaches execution.
 - **`%` / `_` / quotes in input** — literal characters (Decision 11).
 - **Non-queryset consumer resolver + active `search:` input** — the
   extended sidecar guard raises, matching `filter:` / `orderBy:` behavior;
@@ -1775,7 +1777,7 @@ compiler shape.
   [`Meta.search_fields`][glossary-metasearch_fields] reads "implemented on
   `main`; release pending the joint `0.1.2` cut" and regenerate
   `docs/GLOSSARY.md` (Decision 10); README/docs README, GOAL/TODAY, and
-  `CHANGELOG.md` release status stay untouched for card 063's joint cut.
+  `CHANGELOG.md` release status stay untouched for card 064's joint cut.
 - The spec/public docs state the contracts explicitly: a relation path
   runs as the branch chain it spells, and a related row the hop target
   type's `get_queryset` hides or a walked `RelatedFilter(queryset=...)`
@@ -1838,10 +1840,10 @@ compiler shape.
   before first release of the surface — it must be decided before `0.1.2`
   ships because the two differ user-visibly on multi-word input and
   switching later is a semantic break.
-- **Prefix ownership (Decision 5).** Card 062 rejects shortcut-prefixed
-  declarations. Card 063 must decide which shortcuts ship, pin the migration
+- **Prefix ownership (Decision 5).** Card 063 rejects shortcut-prefixed
+  declarations. Card 064 must decide which shortcuts ship, pin the migration
   contract, and define the `@` backend guard before accepting any of them.
-- **Joint-cut re-sequencing (Decision 10).** If `TODO-BETA-063-0.1.2` is
+- **Joint-cut re-sequencing (Decision 10).** If `TODO-BETA-064-0.1.2` is
   descoped/retargeted after this card ships, the `0.1.2` cut ownership
   returns to this card as a post-ship follow-up; the maintainer owns that
   call.
@@ -1866,7 +1868,7 @@ compiler shape.
   nested connections fall back per parent under the current optimizer,
   inheriting the documented sidecar N+1. If strictness=`raise` makes
   nested search effectively unusable for a consumer, that is by design
-  until nested sidecar batching (`TODO-BETA-070-0.1.6`) lands; documented
+  until nested sidecar batching (`TODO-BETA-071-0.1.6`) lands; documented
   explicitly.
 - **List-field / node-field search.** The card scopes `search:` to
   connection fields. Whether [`DjangoListField`][glossary-djangolistfield]
@@ -1877,21 +1879,21 @@ compiler shape.
 ## Out of scope (explicitly tracked elsewhere)
 
 - Ranked / weighted / trigram full-text search and the `^` / `=` / `@` / `$`
-  shortcut parity decision — `TODO-BETA-063-0.1.2` (depends on this card;
+  shortcut parity decision — `TODO-BETA-064-0.1.2` (depends on this card;
   owns the `0.1.2` cut).
 - The generalized deferred-key promotion sweep and
   [`Meta.aggregate_class`][glossary-metaaggregate_class] /
   [`AggregateSet`][glossary-aggregateset] — the aggregation card
-  `TODO-BETA-064-0.1.3`.
+  `TODO-BETA-065-0.1.3`.
 - [`FieldSet`][glossary-fieldset] /
   [`Meta.fields_class`][glossary-metafields_class] composition — spec-061
   (`TODO-BETA-061-0.1.1`; ships before this card).
 - The Relay `node` / `nodes` root entry points and the connection
-  `totalCount` opt-in — `TODO-BETA-068-0.1.5` (the product-catalog root
+  `totalCount` opt-in — `TODO-BETA-069-0.1.5` (the product-catalog root
   schema is already live; this card's Slice 4 owns only the
   `search_fields` activations).
-- Nested-connection search batching — `TODO-BETA-070-0.1.6` (nested
-  sidecar batching, [`spec-070`][spec-070]).
+- Nested-connection search batching — `TODO-BETA-071-0.1.6` (nested
+  sidecar batching, [`spec-071`][spec-071]).
 - A dedicated search permission hook — no owning card; Decision 13 pins
   the contract.
 - [`Meta.choice_enum_names`][glossary-metachoice_enum_names] and the
@@ -1899,7 +1901,7 @@ compiler shape.
 
 ## Definition of done
 
-- [ ] `docs/SPECS/spec-062-search_fields-0_1_2.md` (this file) is the card's
+- [ ] `docs/SPECS/spec-063-search_fields-0_1_2.md` (this file) is the card's
   spec of record.
 - [ ] `filters/search.py` ships `apply_search_sync` / `apply_search_async`
   / `build_search_path_plan` / `active_search` / `SEARCH_MAX_LENGTH`;
@@ -1966,7 +1968,7 @@ compiler shape.
   rewritten; no release-cut artifact is changed.
 - [ ] **No release-cut edit** — the `0.1.2` triplet, README shipped-surface
   moves, and CHANGELOG entry belong to the
-  `TODO-BETA-063-0.1.2` joint cut (Decision 10).
+  `TODO-BETA-064-0.1.2` joint cut (Decision 10).
 
 <!-- LINK DEFINITIONS -->
 
@@ -2005,9 +2007,9 @@ compiler shape.
 
 <!-- docs/SPECS/ -->
 [fieldset-redaction]: spec-061-fieldset-0_1_1.md#decision-9--cascade-first-composition--field-gates-never-see-hidden-rows
-[search-terms]: appx/spec-062-search_fields-0_1_2-terms.csv
+[search-terms]: appx/spec-063-search_fields-0_1_2-terms.csv
 [spec-060]: spec-060-graph_substrate-0_1_1.md
-[spec-070]: spec-070-structural_templates-0_1_6.md
+[spec-071]: spec-071-structural_templates-0_1_6.md
 
 <!-- docs/builder/ -->
 

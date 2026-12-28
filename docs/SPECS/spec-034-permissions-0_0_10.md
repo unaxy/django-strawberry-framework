@@ -295,7 +295,7 @@ a user see an item whose `category` is hidden; the row drops, where upstream
 choice, not a parity break: relation visibility is handled by row-narrowing, while
 `TODO-BETA-061-0.1.1` codifies `FieldSet` as the field-level tier. There is no
 node-sentinel tier: row exclusion is the contract, and an opt-in sentinel tier
-(`Meta.redaction_mode`) is planned on [`TODO-BETA-066-0.1.4`][kanban].
+(`Meta.redaction_mode`) is planned on [`TODO-BETA-067-0.1.4`][kanban].
 
 ### Decision 7 — Cascade performance: lazy subquery composition — zero added round-trips
 

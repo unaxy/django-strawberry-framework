@@ -1313,51 +1313,23 @@ class ItemType(DjangoType):
 
 ### `declarative_row_and_field_permissions`
 
-**Realistic**: 8/10 — Row is sugar over `get_queryset`; field gating follows the spec card's decision.
+**Realistic**: 8/10 — The rule language and its scopes arrive with the row half; field gating follows the spec card's decision.
 
-**Impact**: 7/10 — Removes the `get_queryset` boilerplate every team writes; near-parity positioning is honest.
+**Impact**: 7/10 — A field gate is declared once and reused; near-parity positioning is honest.
 
-**Difficulty**: 4/10 — Meta key + schema scopes + composition order + one restricted rule language.
+**Difficulty**: 3/10 — One more scope for an existing rule language.
 
 **Source**: item 1, row + field halves.
 
-**What we'd do**: declare row and field permissions as rules at the scope that owns them (schema, model mixin, type, field) instead of in hand-written queryset hooks.
+**What we'd do**: declare field permissions as rules at the scope that owns them, in the rule language the row half uses. The row half is the promoted [Declared row visibility][card-declared-row-visibility] card, which owns `Rule`, `visibility` and the schema's `visibility=` / `restrictions=`.
 
 **Spec**:
 
-```python path=null start=null
-from django_strawberry_framework.rules import Actor, Field, Rule
-
-Public = Rule("public", Field("is_private").is_false())
-StaffBypass = Rule("staff_bypass", Actor("is_staff").is_true())
-ActiveOnly = Rule("active_only", Actor("is_active").is_true())
-
-
-class Privatable(models.Model):
-    is_private = models.BooleanField(default=False)
-    visibility = (Public,)
-
-    class Meta:
-        abstract = True
-
-
-class ItemType(DjangoType):
-    class Meta:
-        model = Item
-        visibility = (Rule("in_stock", Field("stock").gt(0)),)
-
-
-schema = DjangoSchema(query=Query, visibility=[StaffBypass], restrictions=[ActiveOnly])
-```
-
-- Row permissions compose with (not replace) `get_queryset`: declaration is sugar over the queryset hook, applied before consumer hooks run.
 - Field permissions are a scope below the model and gate at resolution per the decision in `permission_redaction_nullability_spec`.
-- Row visibility is declared as rules: `Meta.visibility` is a tuple of `Rule` objects written in a restricted rule language whose terms are row fields and actor attributes, and the same tuple is declarable as `visibility` on an abstract model mixin, reaching every model that inherits it.
-- `DjangoSchema(visibility=[...], restrictions=[...])` holds the actor-only rules: `visibility` the grants (bypasses, ORed), `restrictions` the universal conjuncts; restrictions are evaluated first on every type, then bypasses, then the type's model and edge rules, ANDed.
-- Opaque callables and permission strings are not rule values; a hand-written `get_queryset` is the escape hatch, and an audit reports it as such.
+- An actor-only rule gates a field on a type; a hand-written `check_<field>_permission` stays the escape hatch.
 - Honest positioning note carried in the docs: row + field permissions are near-parity with `strawberry-graphql-django`'s `permission_classes`; the differentiation lives in the cascade card.
 
-**Composes with**: `permission_redaction_nullability_spec` (prerequisite), `cascade_permission_prefetch_enforcement`, `role_scoped_schema_variants`.
+**Composes with**: the promoted [Declared row visibility][card-declared-row-visibility] card and `permission_redaction_nullability_spec` (prerequisites), `cascade_permission_prefetch_enforcement`, `role_scoped_schema_variants`.
 
 ### `cascade_permission_prefetch_enforcement`
 
@@ -1378,7 +1350,7 @@ schema = DjangoSchema(query=Query, visibility=[StaffBypass], restrictions=[Activ
 - Relay surfaces inherit it: `resolve_node`, root `node(id:)` / `nodes(ids:)`, and connection lookups all pass through the same visibility combinator (per the parking lot's Relay-aware-permissions note).
 - The behavioral baseline already shipped in-package (`DONE-034-0.0.10`): `permissions.py::apply_cascade_permissions` / `aapply_cascade_permissions` narrow forward FK / OneToOne edges through each target type's `get_queryset` as inline subqueries — but as a **callable** consumers invoke from their own `get_queryset`, acting on the root queryset's forward edges only. This card is the step past it: declarative (`Meta.permissions`), enforced inside every optimizer-built `Prefetch` (the reverse/many side the callable can't reach), and with the `select_related` boundary downgrade.
 
-**Composes with**: `declarative_row_and_field_permissions` (prerequisite), `soft_delete_cooperation` (shared combinator seam), the promoted [Optimizer explain mode][card-optimizer-explain-mode] card (plans show permission filters and downgrade reasons).
+**Composes with**: the promoted [Declared row visibility][card-declared-row-visibility] card (prerequisite), `soft_delete_cooperation` (shared combinator seam), the promoted [Optimizer explain mode][card-optimizer-explain-mode] card (plans show permission filters and downgrade reasons).
 
 **Sequencing**: this card's "visibility combinator seam" and the [graph substrate][card-graph-substrate] card's `EdgeScope` are **one abstraction**, not two — the closest sibling relationship in this file. Whichever lands first defines the seam; this card must not ship a permission-private child-scoping mechanism parallel to the contextual edge scope. `soft_delete_cooperation` composes through the same seam as a third consumer.
 
@@ -1838,7 +1810,7 @@ Cards in this section are intentionally unscheduled — kept for design context,
 must define exactly which concrete schema hookups count and keep multi-type-per-model support
 intentional.
 
-**Source**: relocated 2026-07-20 from the migration-guides card (now `TODO-BETA-073-0.1.8`; targeting `0.1.6` at relocation time), where it was implementation scope on a docs-only card.
+**Source**: relocated 2026-07-20 from the migration-guides card (now `TODO-BETA-074-0.1.8`; targeting `0.1.6` at relocation time), where it was implementation scope on a docs-only card.
 
 **What we'd do**: Add a DSF settings knob capping the number of schema hookups per model, raising a loud error when a model exceeds the cap (original card bullet: "Add ability to set dsf settings to cap the number of schema hookups per model and error if it is more").
 
@@ -1899,6 +1871,7 @@ If a card turns out to be wrong (the upstream packages ship it, real-world adopt
 
 <!-- Root -->
 [card-connection-aware-optimizer-planning]: KANBAN.md#connection_aware_optimizer_planning
+[card-declared-row-visibility]: KANBAN.md#declared_row_visibility_rule_visibility
 [card-django-model-based-globalid-encoding]: KANBAN.md#django_model_based_globalid_encoding
 [card-graph-substrate]: KANBAN.md#graph_substrate_shared_graph_policy_and_dependency_planning
 [card-multi-database-cooperation-contract]: KANBAN.md#multi_database_cooperation_contract

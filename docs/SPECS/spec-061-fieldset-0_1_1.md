@@ -134,7 +134,7 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   `examples/fakeshop/apps/products/fields.py` and owns the stale-comment sweep
   that activation implies: retire every `spec-061`
   fieldset placeholder comment in `apps/products/schema.py`; the sibling
-  search / aggregate comments stay for cards 062 / 064.
+  search / aggregate comments stay for cards 063 / 065.
 - [ ] **Slice 5 — docs + version cut + card wrap.** GLOSSARY status flips
   (DB + regen), `docs/README.md` / `README.md` / `GOAL.md` / `TODAY.md`
   touch-ups where the surface change is reflected, `docs/TREE.md` regen,
@@ -246,7 +246,7 @@ example and `django-graphene-filters`'
   visibility = queryset narrowing
   ([`apply_cascade_permissions`][glossary-apply-cascade-permissions]), field
   visibility = `FieldSet` (redact value / deny). The opt-in third tier is
-  tracked as its own card, `TODO-BETA-066-0.1.4` (`Meta.redaction_mode`),
+  tracked as its own card, `TODO-BETA-067-0.1.4` (`Meta.redaction_mode`),
   which explicitly amends this Non-goal as its realized form — `FieldSet`
   redaction runs only on fields of rows that already survived the cascade.
 - **Schema-shape control.** `FieldSet` never adds or removes model fields
@@ -260,10 +260,10 @@ example and `django-graphene-filters`'
   `FilterSet` / `OrderSet` (the `(self, request)`-shaped gates judging
   filter/order input) already shipped in `0.0.8` and are untouched.
 - **`Meta.search_fields` / `Meta.aggregate_class`.** The other two deferred
-  Layer-3 keys stay deferred (`TODO-BETA-062-0.1.2` /
-  `TODO-BETA-064-0.1.3`-line cards own them).
+  Layer-3 keys stay deferred (`TODO-BETA-063-0.1.2` /
+  `TODO-BETA-065-0.1.3`-line cards own them).
 - **The generalized Meta-key promotion machinery.** The aggregation card
-  `TODO-BETA-064-0.1.3` owns the dispatched binding form; this card
+  `TODO-BETA-065-0.1.3` owns the dispatched binding form; this card
   ships the direct `_bind_fieldsets` and promotes only its own key
   ([Decision 8](#decision-8--metafields_class-promotes-in-this-card)).
 
@@ -499,7 +499,7 @@ and has **no helper-reference ledger** (there is no `fieldset_input_type`
 helper for a consumer to orphan against); forcing it through the spec
 object would mean null-object `expand` / `materialize` / `factory_cls`
 stubs — machinery pretending to be shared. The aggregation card
-`TODO-BETA-064-0.1.3` owns whatever dispatched generalization later absorbs
+`TODO-BETA-065-0.1.3` owns whatever dispatched generalization later absorbs
 all three families; this card keeps the direct form and shares only the
 genuinely-common owner skeleton.
 
@@ -614,7 +614,7 @@ definition slot `DjangoTypeDefinition.fields_class` gets its populator.
 The card's DoD line reads "…only when the resolver-binding pipeline applies
 end-to-end; this card owns the promotion (spec-061 Decision 8), and the
 table-driven binder generalization is owned by the aggregation card"
-(`TODO-BETA-064-0.1.3`). A shipped `FieldSet` whose Meta key still raises
+(`TODO-BETA-065-0.1.3`). A shipped `FieldSet` whose Meta key still raises
 would be unusable.
 
 ### Decision 9 — Cascade-first composition — field gates never see hidden rows
@@ -636,7 +636,7 @@ unshipped aggregate layer): a field with a FieldSet read gate remains
 filterable via `FilterSet` and orderable via `OrderSet` for users those
 layers authorize — the layers compose by intersection of independent
 checks, never by implication. Slice 4's composability tests pin all three
-pairings. `Meta.search_fields` (card 062) and filtering can still match the stored value of a column
+pairings. `Meta.search_fields` (card 063) and filtering can still match the stored value of a column
 that `resolve_<field>` redacts, and ordering can still sort by it.
 
 ### Decision 10 — Joint cut at `0.1.1` — this slice owns the version cut
@@ -899,15 +899,15 @@ cannot reach.
 
 ## Out of scope (explicitly tracked elsewhere)
 
-- `Meta.search_fields` — `TODO-BETA-062-0.1.2` ([`spec-062`][spec-062]).
+- `Meta.search_fields` — `TODO-BETA-063-0.1.2` ([`spec-063`][spec-063]).
 - `AggregateSet` / `Meta.aggregate_class` — the `0.1.3` aggregate card.
 - Layer-3 Meta key promotion machinery (dispatched binding form) — the
-  aggregation card `TODO-BETA-064-0.1.3`.
+  aggregation card `TODO-BETA-065-0.1.3`.
 - Opt-in node-sentinel redaction tier (`Meta.redaction_mode`) —
-  `TODO-BETA-066-0.1.4`; this card's Non-goal note is the seam it amends.
-- Product-catalog Layer-3 HTTP GraphQL sweep — `TODO-BETA-069-0.1.5`
+  `TODO-BETA-067-0.1.4`; this card's Non-goal note is the seam it amends.
+- Product-catalog Layer-3 HTTP GraphQL sweep — `TODO-BETA-070-0.1.5`
   (Slice 4 ships the fieldset-focused live tests; the catalog-wide sweep is
-  069's).
+  070's).
 - [`Meta.choice_enum_names`][glossary-metachoice-enum-names] — the `0.1.4`-line key, untouched.
 
 ## Definition of done
@@ -1002,7 +1002,7 @@ cannot reach.
 [spec-004]: spec-004-optimizer_beyond-0_0_3.md
 [spec-034]: spec-034-permissions-0_0_10.md
 [spec-059]: spec-059-beta_release-0_1_0.md
-[spec-062]: spec-062-search_fields-0_1_2.md
+[spec-063]: spec-063-search_fields-0_1_2.md
 
 <!-- docs/builder/ -->
 

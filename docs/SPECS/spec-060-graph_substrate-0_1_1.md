@@ -12,8 +12,8 @@ This is the first of two foundation cards — the framework-internal
 graph-planning vocabulary (`GraphPathPlan`, `PredicatePlan`, `EdgeScope`,
 `FieldDependencyPlan`, `RowIdentityProof`) plus the operation-scoped
 dependency memo, extracted into one shared package boundary **before**
-[`FieldSet`][glossary-fieldset] (card 061), search (card 062), and
-[`AggregateSet`][glossary-aggregateset] (card 064) freeze three private
+[`FieldSet`][glossary-fieldset] (card 061), search (card 063), and
+[`AggregateSet`][glossary-aggregateset] (card 065) freeze three private
 versions of the same machinery. The second foundation card (structural
 optimization templates + nested sidecar batching) is **not** this spec; it is
 tracked under `Out of scope`.
@@ -27,7 +27,7 @@ never a parallel imperative registration API. The plan objects themselves are
 internal vocabulary, not shipped API.
 
 Status: **PLANNED — no slice built yet; the consumer-card amendments are
-recorded on cards 061 / 062 / 064 / 071 / 074.**
+recorded on cards 061 / 062 / 063 / 065 / 072 / 075.**
 Five slices: Slice 1 (**`graph/` package + operation dependency memo**),
 Slice 2 (**`GraphPathPlan` + path/lookup splitter + `RowIdentityProof`
 vocabulary**), Slice 3 (**`PredicatePlan` compiler** — one-`.filter()`
@@ -51,11 +51,11 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   `FieldDependencyPlan` per this spec's amendment obligation
   ([Decision 8](#decision-8--fielddependencyplan-normalizes-metadepends_on)).
 - [`Meta.search_fields`][glossary-metasearch_fields] — planned for `0.1.2`
-  (card 062); its path planning moves onto `GraphPathPlan` per the amendment
+  (card 063); its path planning moves onto `GraphPathPlan` per the amendment
   scope [Decision 2](#decision-2--a-dedicated-graph-package-boundary) pins.
 - [`AggregateSet`][glossary-aggregateset] / [`RelatedAggregate`][glossary-relatedaggregate]
   / [`get_child_queryset`][glossary-get_child_queryset] — planned for `0.1.3`
-  (card 064); consume `EdgeScope` instead of a private child-visibility hook.
+  (card 065); consume `EdgeScope` instead of a private child-visibility hook.
 - [`get_queryset` visibility hook][glossary-get_queryset-visibility-hook] —
   shipped; the binding slot `PredicatePlan` and `EdgeScope` compose with.
 - [`apply_cascade_permissions`][glossary-apply_cascade_permissions] — shipped;
@@ -147,7 +147,7 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   grouping object keyed on the classifier's complete relation chain **plus a
   terminal-is-relation flag** (a relation-terminal arm like `patron` and a
   scalar-terminal arm like `patron__name` share their relation hops but must
-  not share a correlated body; test-pinned — the key card 062's arm-grouping
+  not share a correlated body; test-pinned — the key card 063's arm-grouping
   needs), exact owning-`DjangoTypeDefinition`
   identity with injected (not `graph/`-resolved) type references, and
   per-hop target-visibility metadata slots. `graph/proofs.py`: the
@@ -246,7 +246,7 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   [`Meta.relation_shapes`][glossary-metarelation_shapes] pattern
   (Decision 11). Live fakeshop activation: `Loan.confidential` column +
   migration in `examples/fakeshop/apps/library/models.py`, the
-  `LoanType.get_queryset` visibility hook (a fixture shared with card 062,
+  `LoanType.get_queryset` visibility hook (a fixture shared with card 063,
   created here) **plus `Meta.primary = True` on `LoanType`** (the R9
   secondary type otherwise trips the finalizer's primary-ambiguity audit),
   the **rewrite** of the existing `BookType.get_queryset` (the shipped
@@ -256,7 +256,7 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   cases), the
   `edge_scopes` declaration on `BookType.loans`, the R9 secondary Loan type
   + acceptance connection riding the existing `FAKESHOP_TEST_LOAN_CONNECTION`
-  flag (coordinated with card 062, which searches through that flag's
+  flag (coordinated with card 063, which searches through that flag's
   existing `allLibraryLoansConnection`, a `DjangoConnectionField(LoanType)`,
   so one card owns each fixture), the R9 plan arm:
   an `edge_scopes` declaration on a parent edge to `Loan` whose relation
@@ -277,7 +277,7 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   `PredicatePlan`, `EdgeScope`, `FieldDependencyPlan`, `RowIdentityProof`,
   and the operation dependency memo, then regenerate `docs/GLOSSARY.md`;
   update `examples/fakeshop/test_query/README.md` suite descriptions; audit
-  that the card-061/062/064/071/074 amendment obligations are still recorded
+  that the card-061/062/063/065/072/075 amendment obligations are still recorded
   on those cards (Decision 1);
   flip card 060. Leave README / GOAL /
   TODAY release prose, `CHANGELOG.md`, and the version triplet untouched —
@@ -316,7 +316,7 @@ query-count matrix are recorded in
   counts and page flags).
 
 Every non-Done Layer 3 card — [`FieldSet`][glossary-fieldset] (061), search
-(062), [`AggregateSet`][glossary-aggregateset] (064) — needs the same path
+(063), [`AggregateSet`][glossary-aggregateset] (065) — needs the same path
 classification, visibility composition, exact-owner identity, and
 row-preserving compilation. Built independently they will diverge on owner
 identity, async visibility, alias sharing, database pinning, and strictness.
@@ -395,7 +395,7 @@ of the first foundation card.
     `filters/sets.py::FilterSet._scoped_rows`, a path re-entering the set's
     table reading the type the set is bound to, or every row when no
     type scopes them); the planned search arms are specified onto it
-    too ([search spec][spec-062] Decision 12).
+    too ([search spec][spec-063] Decision 12).
   - **`OrderSet` value helpers** sit beside them:
     `optimizer/predicates.py::visible_row_exists` is the order-side test
     "the row an outer join already reached is one of these rows",
@@ -542,7 +542,7 @@ both accept JOIN-plus-`DISTINCT` fan-out in that position. The borrowing here
 is internal: the substrate extracts and generalizes machinery this package
 already shipped and proved (the `utils/relations.py` classifier, the
 `optimizer/predicates.py` primitives, the exact-owner rule pinned by the
-[search spec][spec-062]). Both upstream-shaped alternatives are
+[search spec][spec-063]). Both upstream-shaped alternatives are
 rejected here: consumer-queryset authorization by Decision 7, JOIN-plus-`DISTINCT`
 fan-out by Decision 4.
 
@@ -618,12 +618,12 @@ surface and normalizes into `FieldDependencyPlan`; this card ships the
 The root-cause fix for the divergences catalogued above is a shared substrate, not five
 per-subsystem implementations. The card is `TODO-BETA-060-0.1.1`, sequenced
 after `TODO-ALPHA-059-0.1.0` and before `TODO-BETA-061-0.1.1`. Cards 061,
-062, 064, 071, and 074 consume it. **The amendment obligations live on those
-cards, not in this card's Slice 5** — if card 062 starts first, the private
+062, 063, 065, 072, and 075 consume it. **The amendment obligations live on those
+cards, not in this card's Slice 5** — if card 063 starts first, the private
 path-plan twin this substrate exists to prevent gets built anyway; each of
-the five carries a `Scope` item plus a reference edge back to this card (a
-`Dependency` on 061, 062 and 064, a `Related` edge on 071 and 074, which also
-carry a `Dependency` on the sibling card `TODO-BETA-070-0.1.6`).
+the six carries a `Scope` item plus a reference edge back to this card (a
+`Dependency` on 061, 062, 063 and 065, a `Related` edge on 072 and 075, which also
+carry a `Dependency` on the sibling card `TODO-BETA-071-0.1.6`).
 **Rejected:** letting each Layer 3
 card ship private path/visibility/identity machinery (the divergence this
 spec catalogues); deferring the substrate past the `1.0.0` API freeze
@@ -657,10 +657,10 @@ resolution, each `PredicatePlan` hop's type at `graph.apply`, goes through
 the shipped `utils/querysets.py::relation_target_type` with `root=` the owner,
 scoping only when that type declares a `get_queryset` of its own
 (`utils/permissions.py::UndeclaredHop.scope`)
-(Decision 4), never a `graph/`-local lookup. The card-062 amendment scope this boundary implies:
-`GraphPathPlan` + `GraphPathPlanSet` (chain-keyed grouping) subsume 062's
-path classification and arm grouping, while 062's `LOOKUP_PREFIXES` prefix
-rejection and its permission-dispatch plan **stay 062-local** — they are
+(Decision 4), never a `graph/`-local lookup. The card-063 amendment scope this boundary implies:
+`GraphPathPlan` + `GraphPathPlanSet` (chain-keyed grouping) subsume 063's
+path classification and arm grouping, while 063's `LOOKUP_PREFIXES` prefix
+rejection and its permission-dispatch plan **stay 063-local** — they are
 search policy, not substrate. **Rejected:** folding into `optimizer/` — the
 optimizer is one *consumer* of the vocabulary, and card 055 is about to
 freeze optimizer subsystem boundaries; a substrate both layers import must
@@ -751,7 +751,7 @@ Contract lines, each pinned and tested:
   (`utils/context.py::stash_on_context` is silently lossy on frozen
   contexts); `info` feeds error messages and `scope_key`.
 
-A declared visibility rule splits on the structural/request-bound line. Its
+A declared visibility rule (card 062) splits on the structural/request-bound line. Its
 canonical form, footprint, and owning scope are structural: frozen at
 finalize, hashable, and safe in any cross-request structural object. Its
 actor-folded predicate is request-bound: memoized here under
@@ -777,7 +777,7 @@ Every correlated branch — `related(path, Q)` and
 Decision 2): the restriction every declared `RelatedFilter` branch and
 every walked flat filter leaf's hops, one over a `FilteredRelation` alias
 aside, already use, and the one search's relational
-arms are specified onto ([search spec][spec-062] Decision 12), measured on
+arms are specified onto ([search spec][spec-063] Decision 12), measured on
 PostgreSQL 16
 ([`tests/test_predicate_pg_explain.py`][row-preserving-pg],
 [spec-027 restriction-shape measurements][spec-027-restriction-measured]).
@@ -891,7 +891,7 @@ through a `LEFT OUTER JOIN`, so negated it is `NOT IN (..., NULL)` and
 matches no row at all; and it is correct only while every hop membership
 and the terminal share one inner relation alias, which Django does not
 guarantee across `.filter()` calls on a multi-valued relation (the
-[search spec][spec-062] Decision 7 rejects the same shape). **Rejected:**
+[search spec][spec-063] Decision 7 rejects the same shape). **Rejected:**
 a parent-side `IN` (`pk IN (SELECT pk FROM <parent> ...)` built from the
 queryset handed in): it re-scans the parent per restriction and embeds
 every earlier restriction, so the k-th carries 2^(k-1) copies (970.64 ms
@@ -928,7 +928,7 @@ same-row grouping is opt-in for consumer predicates. (Search keeps a hop's
 visibility and its terminal condition on one related row through the same
 target-side restriction, `optimizer/predicates.py::related_rows_exist` over
 each hop's visible rows, without this construct —
-[search spec][spec-062] Decision 12.)
+[search spec][spec-063] Decision 12.)
 Tests assert both result behavior and **inner-query** alias
 sharing (every condition reads the one base-table alias of the deepest
 body; the outer query holds no related table and no annotation) — a
@@ -951,9 +951,9 @@ type, outside any target hook, and a plan path re-entering `Loan`
 filter side applies the same rule to its own surface (an undeclared hop
 re-entering a set's table reads the type the set is bound to,
 `utils/permissions.py::walk_declared_relation_path`), and the planned search arms
-inherit it ([search spec][spec-062]); those are parity, not this plan's
+inherit it ([search spec][spec-063]); those are parity, not this plan's
 proof. The identity carrier is the **`DjangoTypeDefinition`** (matching the
-[search spec][spec-062]'s rule — never a bare `(type_name, model)` pair);
+[search spec][spec-063]'s rule — never a bare `(type_name, model)` pair);
 a `DjangoType` class passed as `owner=` resolves through its definition
 handle. Structural identities key on that definition, and two types over one
 model never compare equal as owners. Re-entry is by table: a hop re-enters
@@ -1222,7 +1222,7 @@ sibling card, which consumes this vocabulary. A framework shape is proven by
 construction. A consumer hook's queryset is graded by the joins Django
 recorded on it: only a join the relation classifier calls to-many is unproven,
 so a column filter, a to-one filter and a cascade stay windowable as they are
-today (card 070 Decision 8). An unproven shape stays unproven unless a
+today (card 071 Decision 8). An unproven shape stays unproven unless a
 validated assertion contract is added (an open question, see `Risks and open
 questions`). **Rejected:**
 shipping the gate here without the sidecar-normalization machinery that
@@ -1344,7 +1344,7 @@ ownership partition applies.
 - Reserved naming: the `_dst_` namespace (with the `$` response-key escape)
   stays the only reserved-attribute discipline; no second naming scheme.
 - The search spec's path-plan builder migrates onto
-  `GraphPathPlan` / `GraphPathPlanSet` in card 062's amended form rather
+  `GraphPathPlan` / `GraphPathPlanSet` in card 063's amended form rather
   than keeping a private twin; this card must not copy any of its logic
   forward.
 
@@ -1430,7 +1430,7 @@ ownership partition applies.
 The twelve reproductions this spec is organized around are indexed here so
 every `R<n>` reference in this document resolves against this document. R2–R6
 and R9 are this card's acceptance surface, except the arms the bullets below
-leave to cards 061, 062, and 064; R1, R7, R8, and R10 belong to the
+leave to cards 061, 063, and 065; R1, R7, R8, and R10 belong to the
 sibling card (R8's *characterization baseline* lands here with Slice 2); R11
 is optional and non-gating; R12 is consumer-repository work.
 
@@ -1438,7 +1438,7 @@ is optional and non-gating; R12 is consumer-repository work.
 | --- | --- | --- | --- |
 | R1 | Five-root structural cache isolation | Each root produces one explain entry; a selection or argument change invalidates only its own subtree; aliasing a root needs no new structural template; a repeat request hits every template | sibling |
 | R2 | Operation dependency isolation | One compute per operation with request-local hits; a second request recomputes; viewer, tenant, and DB alias never share; a failing or cancelled factory leaves no poisoned entry; sync and async agree | this card |
-| R3 | Root visibility versus edge visibility | A visible root leaves a hidden child unselectable, unable to qualify search, and unable to contribute to a count; staff policy sees both; parent count does not change query count | this card (edge selection); search and count arms: cards 062 / 064 |
+| R3 | Root visibility versus edge visibility | A visible root leaves a hidden child unselectable, unable to qualify search, and unable to contribute to a count; staff policy sees both; parent count does not change query count | this card (edge selection); search and count arms: cards 063 / 065 |
 | R4 | Same-related-row authorization | Sequential filters false-positive across two different rows; one same-row predicate does not qualify the root; the relation alias is shared inside one correlated body; negation keeps its quantifier | this card |
 | R5 | Custom predicate cardinality | A raw `Q` over a to-many path fans out, and `.distinct()` masks it while retaining outer joins; the predicate plan returns one row, puts no child table in the root alias map, and adds no `DISTINCT` | this card |
 | R6 | Computed dependency batching | A computed field over related rows runs no per-parent, per-child, or deferred-column query; count is constant across parent counts; omitting the field omits its queries | this card (dependency normalization); live computed field: card 061 |
@@ -1481,10 +1481,10 @@ raise paths, and interleavings a real query cannot produce.
   *correctness-gated only* here — the current resolver executes filtered
   connections per parent by design, and parent-count-independent filtered
   batching is the sibling sidecar card's acceptance surface
-  (`TODO-BETA-070-0.1.6`, [spec][spec-070]), so its per-parent counts are
+  (`TODO-BETA-071-0.1.6`, [spec][spec-071]), so its per-parent counts are
   characterized, not required equal. The other R3 arms — hidden children
   not qualifying search, not contributing to counts/aggregates — are
-  deferred to cards 062/064 and recorded in those cards'
+  deferred to cards 063/065 and recorded in those cards'
   consume-the-substrate amendments.
 - **R4 — same-related-row (package SQL-shape, Slice 3; live result
   semantics, Slice 4):** the split-`.filter()` false positive demonstrated
@@ -1554,8 +1554,8 @@ Slice 5 owns: `docs/TREE.md` regenerate (new `graph/` package + new
 pre-commit hook otherwise rolls back commits that add tracked files),
 `docs/GLOSSARY.md` via glossary DB entries for the five plan objects and the
 memo, `examples/fakeshop/test_query/README.md`. The kanban card
-amendments (061, 062, 064, 071, 074 carry explicit consume-the-substrate
-scope lines; 062/064 additionally record the deferred R3 arms) are already
+amendments (061, 062, 063, 065, 072, 075 carry explicit consume-the-substrate
+scope lines; 063/065 additionally record the deferred R3 arms) are already
 on the board (Decision 1), so Slice 5 only audits them.
 `README.md`, `GOAL.md`, `TODAY.md`, `CHANGELOG.md`, and the
 version triplet stay untouched (Decision 10).
@@ -1563,8 +1563,8 @@ version triplet stay untouched (Decision 10).
 ## Risks and open questions
 
 - **The consumer-card amendments are recorded**, discharging Decision 1's
-  obligation: cards 061 / 062 / 064 / 071 / 074 each carry a
-  consume-the-substrate `Scope` item; 062 and 064 additionally record their
+  obligation: cards 061 / 062 / 063 / 065 / 072 / 075 each carry a
+  consume-the-substrate `Scope` item; 063 and 065 additionally record their
   deferred R3 arms (search qualification and count/aggregate contribution).
   What remains open is
   ordinary execution risk: the amendments are prose obligations, so a card
@@ -1596,14 +1596,14 @@ version triplet stay untouched (Decision 10).
   answers keep the rule: compose the edge scope over the hinted queryset, or
   refuse the hint on a scoped edge with a typed error. Neither is chosen, and
   the `Meta.edge_scopes` slice needs one before it ships.
-- **Fixture collision with card 062.** Card 062's spec plans
+- **Fixture collision with card 063.** Card 063's spec plans
   `LoanType.Meta.search_fields`, searched through the existing
   acceptance-only `allLibraryLoansConnection` (a
   `DjangoConnectionField(LoanType)` under `FAKESHOP_TEST_LOAN_CONNECTION`),
-  over the same library schema this card extends; 062
+  over the same library schema this card extends; 063
   already assumes a `LoanType` visibility hook exists, which this card
   creates. One card must own each shared fixture — this spec claims the
-  visibility hook and the R9 secondary-type surface, and the card-062
+  visibility hook and the R9 secondary-type surface, and the card-063
   amendment records the dependency.
 - **Open product decisions in the originating consumer application**
   (unauthorized target-user
@@ -1615,22 +1615,25 @@ version triplet stay untouched (Decision 10).
 
 - **Structural optimization templates + nested sidecar batching + operation
   plan map + row-identity gate enforcement** — the second foundation card
-  (`TODO-BETA-070-0.1.6`, seated immediately ahead of the explain card;
-  [spec][spec-070]); owns
+  (`TODO-BETA-071-0.1.6`, seated immediately ahead of the explain card;
+  [spec][spec-071]); owns
   reproductions R1, R7, R8, and R10.
 - **`FieldSet` itself** — card 061 ([spec][spec-061]), amended to consume
   `FieldDependencyPlan(columns=...)`; the expanded dependency vocabulary
   ships with its first consumer (Decision 8).
-- **Search** — card 062 ([spec][spec-062]), amended to consume
+- **Declared row visibility** — card 062, which keeps a rule's actor values in
+  the operation memo (Decision 3) and compiles its relation terms through
+  `PredicatePlan`.
+- **Search** — card 063 ([spec][spec-063]), amended to consume
   `GraphPathPlan` / `GraphPathPlanSet` for path classification and arm
   grouping; its relational arms restrict through the filter side's
   `optimizer/predicates.py::related_rows_exist` over each hop's visible
-  rows (spec-062 Decision 12), not `PredicatePlan`;
+  rows (spec-063 Decision 12), not `PredicatePlan`;
   `LOOKUP_PREFIXES` rejection and the permission-dispatch plan stay
-  062-local (Decision 2).
-- **Aggregation child scoping** — card 064, amended to consume `EdgeScope`.
-- **Optimizer explain over an operation plan map** — card 071.
-- **Adversarial graph suite** — card 074.
+  063-local (Decision 2).
+- **Aggregation child scoping** — card 065, amended to consume `EdgeScope`.
+- **Optimizer explain over an operation plan map** — card 072.
+- **Adversarial graph suite** — card 075.
 - **Per-event subscription memo scope** — deferred with an explicit
   invalidation-rule requirement (Decision 3).
 - **Optional PostgreSQL repeatable-read snapshot policy** — R11;
@@ -1736,8 +1739,8 @@ version triplet stay untouched (Decision 10).
 <!-- docs/SPECS/ -->
 [spec-027-restriction-measured]: appx/spec-027-filters-0_0_8-rationale.md#restriction-shape-measured
 [spec-061]: spec-061-fieldset-0_1_1.md
-[spec-062]: spec-062-search_fields-0_1_2.md
-[spec-070]: spec-070-structural_templates-0_1_6.md
+[spec-063]: spec-063-search_fields-0_1_2.md
+[spec-071]: spec-071-structural_templates-0_1_6.md
 
 <!-- docs/builder/ -->
 

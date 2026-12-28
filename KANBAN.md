@@ -1,6 +1,6 @@
 # django-strawberry-framework Kanban
 
-Last refreshed: 2026-12-24
+Last refreshed: 2026-12-28
 
 This board summarizes what is shipped, what has recently landed, and what remains to finish based on the current code, tests, docs, and release-readiness notes. It is intentionally written as a project-management view: each card has a status, priority, scope, and a practical definition of done.
 
@@ -11,7 +11,7 @@ Editing this board: `KANBAN.md` is a rendered artifact, not a source. The source
 Every card uses the form `<STATUS>[-<MILESTONE>]-NNN-X.Y.Z`:
 
 - `<STATUS>` — the card workflow state: `BACKLOG` (unscheduled investigation / strategic-differentiation candidate), `TODO` (committed to a milestone, not yet active), `WIP` (actively being worked), or `DONE` (shipped). Updated when the card moves between workflow states. Blocking is not part of the workflow status; blocked cards render a derived `blocked` badge from unfinished `blocked_by` references and stay in their normal planning column.
-- `<MILESTONE>` *(optional)* — the development phase the card lives in while it's still pre-shipping: `ALPHA` (pre-`0.1.0`), `BETA` (post-`0.1.0` / pre-`1.0.0`), or `STABLE` (post-`1.0.0`). Used on `BACKLOG`, `TODO`, and `WIP` cards. The two release cards themselves are tagged with the phase they usher in: `TODO-ALPHA-059-0.1.0` is the alpha → beta cut-over and `TODO-STABLE-075-1.0.0` is the beta → stable cut-over. **Dropped when the card ships** — `DONE` cards use the bare `DONE-NNN-X.Y.Z` form (no milestone segment). The card's version tag (`X.Y.Z`) already encodes which phase the shipment belongs to, and the bare form keeps the shipped-card cluster compact and uniform across the package's history.
+- `<MILESTONE>` *(optional)* — the development phase the card lives in while it's still pre-shipping: `ALPHA` (pre-`0.1.0`), `BETA` (post-`0.1.0` / pre-`1.0.0`), or `STABLE` (post-`1.0.0`). Used on `BACKLOG`, `TODO`, and `WIP` cards. The two release cards themselves are tagged with the phase they usher in: `TODO-ALPHA-059-0.1.0` is the alpha → beta cut-over and `TODO-STABLE-076-1.0.0` is the beta → stable cut-over. **Dropped when the card ships** — `DONE` cards use the bare `DONE-NNN-X.Y.Z` form (no milestone segment). The card's version tag (`X.Y.Z`) already encodes which phase the shipment belongs to, and the bare form keeps the shipped-card cluster compact and uniform across the package's history.
 - `NNN` — a 3-digit sequence number indicating the order the card was completed (`DONE` cards) or is being tracked (everything else; scheduled cards are ordered by planned ship version, and backlog cards sort after the scheduled board). **Unlike status, milestone, and version, this number is not stable** — it is recomputed whenever a card's position in the shipping sequence changes (reordered, new card inserted between two existing cards, version-tag bumped). Use the card title, not the NNN, when referencing a card from long-lived documents.
 - `X.Y.Z` — the package version the card shipped in (`DONE` cards), is planned to ship in (scheduled cards), or is provisionally bucketed under (`BACKLOG` cards). Alpha cards span `0.0.1` through `0.0.17` leading up to `0.1.0`; Beta cards span `0.1.1` through `0.1.8` leading up to `1.0.0`. The `0.1.0` and `1.0.0` tags are reserved for the two release cards themselves. Backlog cards may use post-`1.0.0` buckets as ordering placeholders; they stay unscheduled until promoted to `TODO`.
 
@@ -29,12 +29,12 @@ A five-point T-shirt estimate of build effort — a planning estimate, not a com
 
 ## Progress to 1.0.0
 
-**64.6% complete** toward `1.0.0` - 51 of 79 cards done (62.4% size-weighted). Across all non-backlog cards (incl. post-`1.0.0`), 51 of 80 (63.8%, 61.4% size-weighted). Past the 50% mark. Backlog excluded; size-weighted by relative size (XS=1 .. XL=5).
+**63.8% complete** toward `1.0.0` - 51 of 80 cards done (61.4% size-weighted). Across all non-backlog cards (incl. post-`1.0.0`), 51 of 81 (63.0%, 60.5% size-weighted). Past the 50% mark. Backlog excluded; size-weighted by relative size (XS=1 .. XL=5).
 
 | Milestone | Cards done | Size-weighted |
 | --- | --- | --- |
 | Alpha (pre-0.1.0) | 51/62 (82.3%) | 80.3% |
-| Beta (pre-1.0.0) | 0/16 (0.0%) | 0.0% |
+| Beta (pre-1.0.0) | 0/17 (0.0%) | 0.0% |
 | Stable (post-1.0.0) | 0/2 (0.0%) | 0.0% |
 
 ## Card index
@@ -51,27 +51,28 @@ Every card on the board, in board order. Links jump to the card.
 | [`TODO-ALPHA-057-0.0.16`](#apollo_federation_as_the_standalone_django_strawberry_federation_package) | Apollo Federation as the standalone django-strawberry-federation package | To Do - Alpha (0.1.0) |
 | [`TODO-ALPHA-058-0.0.17`](#alpha_documentation_debt_discharge) | Alpha documentation-debt discharge | To Do - Alpha (0.1.0) |
 | [`TODO-ALPHA-059-0.1.0`](#beta_release_cleanup_verification_alpha_beta) | Beta release (cleanup, verification, alpha → beta) | To Do - Alpha (0.1.0) |
-| [`TODO-ALPHA-079-0.0.17`](#owning_spec_for_the_nested_connection_fetch_strategy_seam) | Owning spec for the nested-connection fetch-strategy seam | To Do - Alpha (0.1.0) |
-| [`TODO-ALPHA-080-0.0.17`](#owning_spec_for_the_mutation_write_pipeline_transaction_locks_write_alias_authorization) | Owning spec for the mutation write pipeline (transaction, locks, write alias, authorization) | To Do - Alpha (0.1.0) |
-| [`TODO-ALPHA-081-0.0.17`](#scriptsarchive_specpy_mechanize_the_spec_and_build_plan_archive_sweep) | `scripts/archive_spec.py`: mechanize the spec and build-plan archive sweep | To Do - Alpha (0.1.0) |
+| [`TODO-ALPHA-080-0.0.17`](#owning_spec_for_the_nested_connection_fetch_strategy_seam) | Owning spec for the nested-connection fetch-strategy seam | To Do - Alpha (0.1.0) |
+| [`TODO-ALPHA-081-0.0.17`](#owning_spec_for_the_mutation_write_pipeline_transaction_locks_write_alias_authorization) | Owning spec for the mutation write pipeline (transaction, locks, write alias, authorization) | To Do - Alpha (0.1.0) |
+| [`TODO-ALPHA-082-0.0.17`](#scriptsarchive_specpy_mechanize_the_spec_and_build_plan_archive_sweep) | `scripts/archive_spec.py`: mechanize the spec and build-plan archive sweep | To Do - Alpha (0.1.0) |
 | [`TODO-BETA-060-0.1.1`](#graph_substrate_shared_graph_policy_and_dependency_planning) | Graph substrate: shared graph policy and dependency planning | To Do - Beta (1.0.0) |
 | [`TODO-BETA-061-0.1.1`](#fieldset_declarative_field_level_behavior_metafields_class) | `FieldSet` declarative field-level behavior (`Meta.fields_class`) | To Do - Beta (1.0.0) |
-| [`TODO-BETA-062-0.1.2`](#metasearch_fields_support) | `Meta.search_fields` support | To Do - Beta (1.0.0) |
-| [`TODO-BETA-063-0.1.2`](#postgres_full_text_search_filter_primitives) | Postgres full-text search filter primitives | To Do - Beta (1.0.0) |
-| [`TODO-BETA-064-0.1.3`](#aggregation_subsystem) | Aggregation subsystem | To Do - Beta (1.0.0) |
-| [`TODO-BETA-065-0.1.3`](#mutation_idempotency_keys) | Mutation idempotency keys | To Do - Beta (1.0.0) |
-| [`TODO-BETA-066-0.1.4`](#opt_in_node_sentinel_redaction_tier_metaredaction_mode) | Opt-in node-sentinel redaction tier (`Meta.redaction_mode`) | To Do - Beta (1.0.0) |
-| [`TODO-BETA-067-0.1.4`](#stable_choice_enum_naming_override) | Stable choice enum naming override | To Do - Beta (1.0.0) |
-| [`TODO-BETA-068-0.1.5`](#fakeshop_graphql_schema_activation) | Fakeshop GraphQL schema activation | To Do - Beta (1.0.0) |
-| [`TODO-BETA-069-0.1.5`](#product_catalog_layer_3_http_graphql_tests) | Product-catalog Layer 3 HTTP GraphQL tests | To Do - Beta (1.0.0) |
-| [`TODO-BETA-070-0.1.6`](#structural_optimization_templates_and_nested_sidecar_batching) | Structural optimization templates and nested sidecar batching | To Do - Beta (1.0.0) |
-| [`TODO-BETA-071-0.1.6`](#optimizer_explain_mode) | Optimizer explain mode | To Do - Beta (1.0.0) |
-| [`TODO-BETA-072-0.1.7`](#configurable_filterlogic_key_namespace_filter_keyand_keyor_keynot_key) | Configurable filter/logic key namespace (`FILTER_KEY`/`AND_KEY`/`OR_KEY`/`NOT_KEY`) | To Do - Beta (1.0.0) |
-| [`TODO-BETA-073-0.1.8`](#migration_and_adoption_guides) | Migration and adoption guides | To Do - Beta (1.0.0) |
-| [`TODO-BETA-074-0.1.8`](#adversarial_non_live_test_suite) | Adversarial non-live test suite | To Do - Beta (1.0.0) |
-| [`TODO-STABLE-075-1.0.0`](#stable_release_api_freeze_cleanup_verification_beta_stable) | Stable release (API freeze, cleanup, verification, beta → stable) | To Do - Beta (1.0.0) |
-| [`TODO-STABLE-076-1.1.0`](#dynamic_schemas_from_datatype_specs_synthetic_unmanaged_models) | Dynamic schemas from dataType specs (synthetic unmanaged models) | To Do - Beta (1.0.0) |
-| [`TODO-BETA-082-0.1.6`](#optimizer_planned_nodeid_and_nodesids_roots) | Optimizer-planned `node(id:)` and `nodes(ids:)` roots | To Do - Beta (1.0.0) |
+| [`TODO-BETA-062-0.1.2`](#declared_row_visibility_rule_visibility) | Declared row visibility (`Rule`, `visibility`) | To Do - Beta (1.0.0) |
+| [`TODO-BETA-063-0.1.2`](#metasearch_fields_support) | `Meta.search_fields` support | To Do - Beta (1.0.0) |
+| [`TODO-BETA-064-0.1.2`](#postgres_full_text_search_filter_primitives) | Postgres full-text search filter primitives | To Do - Beta (1.0.0) |
+| [`TODO-BETA-065-0.1.3`](#aggregation_subsystem) | Aggregation subsystem | To Do - Beta (1.0.0) |
+| [`TODO-BETA-066-0.1.3`](#mutation_idempotency_keys) | Mutation idempotency keys | To Do - Beta (1.0.0) |
+| [`TODO-BETA-067-0.1.4`](#opt_in_node_sentinel_redaction_tier_metaredaction_mode) | Opt-in node-sentinel redaction tier (`Meta.redaction_mode`) | To Do - Beta (1.0.0) |
+| [`TODO-BETA-068-0.1.4`](#stable_choice_enum_naming_override) | Stable choice enum naming override | To Do - Beta (1.0.0) |
+| [`TODO-BETA-069-0.1.5`](#fakeshop_graphql_schema_activation) | Fakeshop GraphQL schema activation | To Do - Beta (1.0.0) |
+| [`TODO-BETA-070-0.1.5`](#product_catalog_layer_3_http_graphql_tests) | Product-catalog Layer 3 HTTP GraphQL tests | To Do - Beta (1.0.0) |
+| [`TODO-BETA-071-0.1.6`](#structural_optimization_templates_and_nested_sidecar_batching) | Structural optimization templates and nested sidecar batching | To Do - Beta (1.0.0) |
+| [`TODO-BETA-072-0.1.6`](#optimizer_explain_mode) | Optimizer explain mode | To Do - Beta (1.0.0) |
+| [`TODO-BETA-073-0.1.7`](#configurable_filterlogic_key_namespace_filter_keyand_keyor_keynot_key) | Configurable filter/logic key namespace (`FILTER_KEY`/`AND_KEY`/`OR_KEY`/`NOT_KEY`) | To Do - Beta (1.0.0) |
+| [`TODO-BETA-074-0.1.8`](#migration_and_adoption_guides) | Migration and adoption guides | To Do - Beta (1.0.0) |
+| [`TODO-BETA-075-0.1.8`](#adversarial_non_live_test_suite) | Adversarial non-live test suite | To Do - Beta (1.0.0) |
+| [`TODO-STABLE-076-1.0.0`](#stable_release_api_freeze_cleanup_verification_beta_stable) | Stable release (API freeze, cleanup, verification, beta → stable) | To Do - Beta (1.0.0) |
+| [`TODO-STABLE-077-1.1.0`](#dynamic_schemas_from_datatype_specs_synthetic_unmanaged_models) | Dynamic schemas from dataType specs (synthetic unmanaged models) | To Do - Beta (1.0.0) |
+| [`TODO-BETA-083-0.1.6`](#optimizer_planned_nodeid_and_nodesids_roots) | Optimizer-planned `node(id:)` and `nodes(ids:)` roots | To Do - Beta (1.0.0) |
 | [`DONE-051-0.0.15`](#generated_input_field_names_follow_the_schema_naming_config_auto_camel_case_nameconverter) | Generated input field names follow the schema naming config (`auto_camel_case`, `NameConverter`) | Done |
 | [`DONE-050-0.0.15`](#djangolistfield_argument_surface_offset_limit_and_orderby) | `DjangoListField` argument surface: `offset` / `limit` and `orderBy` | Done |
 | [`DONE-049-0.0.14`](#dependency_and_ci_hardening_refresh_django_locks_add_audit_automation_least_privilege_ci) | Dependency and CI hardening: refresh Django locks, add audit automation, least-privilege CI | Done |
@@ -144,10 +145,10 @@ The six code gaps left by the `0.1.0` parity audit after everything homeable was
 
 #### Scope
 
-- A `through=` class-creation guard: reject at type creation a `through=`-declared M2M whose through model carries required extra columns (non-null, no default, beyond the two FKs) wherever the relation is writable through generated inputs, with a [`ConfigurationError`](docs/GLOSSARY.md#configurationerror) naming the through model and the offending columns — today `django_strawberry_framework/mutations/resolvers.py::_assign_m2m` is a plain `.set()` and neither `django_strawberry_framework/mutations/inputs.py` nor `django_strawberry_framework/utils/relations.py` guards the declaration, so the failure happens at runtime inside Django's `.set()` and reaches the client as the generic `"__all__"` constraint `FieldError`, naming neither the through model nor the column. Fail-loud is package doctrine; the `through_defaults` refusal homed on TODO-BETA-073-0.1.8 relies on this guard for the required columns.
+- A `through=` class-creation guard: reject at type creation a `through=`-declared M2M whose through model carries required extra columns (non-null, no default, beyond the two FKs) wherever the relation is writable through generated inputs, with a [`ConfigurationError`](docs/GLOSSARY.md#configurationerror) naming the through model and the offending columns — today `django_strawberry_framework/mutations/resolvers.py::_assign_m2m` is a plain `.set()` and neither `django_strawberry_framework/mutations/inputs.py` nor `django_strawberry_framework/utils/relations.py` guards the declaration, so the failure happens at runtime inside Django's `.set()` and reaches the client as the generic `"__all__"` constraint `FieldError`, naming neither the through model nor the column. Fail-loud is package doctrine; the `through_defaults` refusal homed on TODO-BETA-074-0.1.8 relies on this guard for the required columns.
 - `GeneratedField` support: resolve type and nullability from the field's `output_field` in `django_strawberry_framework/types/converters.py::convert_field_output` (the upstream answer — 🍓 `strawberry_django/fields/types.py` #"GeneratedField" — and a direct fit for our converter table), and exclude the column from generated write inputs since it is database-computed. A `GeneratedField` reached through `Meta.fields = "__all__"` converts as the column its `output_field` describes, as `docs/README.md` documents under "Database-computed columns". The unwrap (`django_strawberry_framework/types/converters.py::generated_output_field`) refuses three outputs at type creation with a `ConfigurationError` naming the generated field: a file or image output, an output class with no `SCALAR_MAP` ancestor that is no `ArrayField` / `HStoreField`, and an `ArrayField` output whose `base_field` declares choices. The per-field escapes on the type are [`Meta.exclude`](docs/GLOSSARY.md#metaexclude) and a consumer-authored field (an annotation-only override or an assigned `strawberry.field`).
 - Model `help_text` as the SDL field description: thread the model column's `help_text` into the generated field's GraphQL description. Today no model-column path exists — the only `help_text` handling is on the DRF serializer-input side (`django_strawberry_framework/rest_framework/serializer_converter.py`) and `django_strawberry_framework/types/base.py` synthesizes bare annotations — so a ⚛️ migrant takes a silent whole-schema SDL regression on every documented model. The spec decides always-on (⚛️ threads `str(field.help_text)` unconditionally) versus opt-in (🍓 gates it behind `FIELD_DESCRIPTION_FROM_HELP_TEXT`); an explicit consumer-declared description wins over `help_text` either way.
-- `django-choices-field` enum reuse: when a `TextChoicesField` / `IntegerChoicesField` declares a `choices_enum`, reuse the consumer's own enum instead of silently minting a second one from the raw choices (🍓 parity: `strawberry_django/fields/types.py` #"TextChoicesField"). Soft-dependency detection only — no hard dependency on `django-choices-field`; the `(model, field)` enum-reuse cache contract is unchanged. Coordinate with TODO-BETA-067-0.1.4, which owns `convert_choices_to_enum()` naming and that cache on the far side of the beta cut.
+- `django-choices-field` enum reuse: when a `TextChoicesField` / `IntegerChoicesField` declares a `choices_enum`, reuse the consumer's own enum instead of silently minting a second one from the raw choices (🍓 parity: `strawberry_django/fields/types.py` #"TextChoicesField"). Soft-dependency detection only — no hard dependency on `django-choices-field`; the `(model, field)` enum-reuse cache contract is unchanged. Coordinate with TODO-BETA-068-0.1.4, which owns `convert_choices_to_enum()` naming and that cache on the far side of the beta cut.
 - `FieldError` keying: every flavor keys an exposed field's `FieldError.field` to the GraphQL input field the client sent, and a field the input does not expose keeps its validator-side name. One builder (`django_strawberry_framework/utils/errors.py::build_error_key_map`) produces each flavor's map: the model flavor's from `django_strawberry_framework/utils/errors.py::model_field_error_names` (`keys_of=`, so `category` and `category_id` both reach `categoryId`), the one-level `django_strawberry_framework/utils/errors.py::save_time_error_key_map` for a Django `ValidationError` raised by `ModelForm` or serializer save-time code, the form field names for `form.errors`, and the serializer's recursive map over its nested specs. Validator-origin errors (`full_clean()`, `form.errors`, a save-time Django `ValidationError`) re-key through `django_strawberry_framework/utils/errors.py::validation_error_to_field_errors`, relation-decode errors are built under the GraphQL input name (`django_strawberry_framework/utils/errors.py::relation_field_error`), and DRF errors re-key at every depth (`django_strawberry_framework/rest_framework/resolvers.py::serializer_errors_to_field_errors`) — an FK suffix (`category` / `categoryId`) and a `Meta.input_class` rename have no casing relation, so the answer is a key map, not a casing function, and there is no casing setting. `examples/fakeshop/test_query/test_mutation_error_keys_api.py` pins the flavor-by-key-shape matrix over HTTP, including a multi-word snake_case cell on every flavor; the app-specific live suites also pin the input-name keying per flavor: model (`publisherName`, `houseCode`), `ModelForm` (the `categoryId` FK suffix), plain form (`statusKey`) and serializer (`shelfCode`). ⚛️ context: `graphene_django/settings.py` #"CAMELCASE_ERRORS", default on, in the exact `ErrorType` our `FieldError` mirrors.
 - Connection pagination rejections carry an audited `extensions.code`: every `django_strawberry_framework/utils/connections.py::PaginationArgumentError` carries `PAGINATION_INVALID` (`django_strawberry_framework/utils/errors.py::PAGINATION_INVALID_ERROR_CODE`), so a migrant's first contact reads as a policy. This discharges TODO-ALPHA-059-0.1.0's open question.
 
@@ -159,7 +160,7 @@ The six code gaps left by the `0.1.0` parity audit after everything homeable was
 - [ ] A `TextChoicesField` / `IntegerChoicesField` with a declared `choices_enum` publishes the consumer's enum (one enum type, not two); absence of `django-choices-field` changes nothing.
 - [ ] `FieldError.field` keying is uniform across model, relation-decode, and serializer flavors; a live test pins a multi-word snake_case field on each flavor with a stock fakeshop shape (model `houseCode`, plain form `statusKey`, serializer `shelfCode`); `register` (the stock user model has no multi-word required field) and `ModelForm` (no stock form can fail validation on a multi-word field) are pinned at package tier.
 - [x] Connection pagination rejections ([`PaginationArgumentError`](docs/GLOSSARY.md#paginationargumenterror)) carry the audited `extensions.code` `PAGINATION_INVALID` (`django_strawberry_framework/utils/errors.py::PAGINATION_INVALID_ERROR_CODE`); TODO-ALPHA-059-0.1.0's open question is closed against this card.
-- [ ] TODO-BETA-073-0.1.8's upstream-settings disposition table gains its `CAMELCASE_ERRORS` row stating the keying story that ships (no toggle: keys are always the input name; `__all__` kept, not graphene's `_All__`) — ⚛️'s key is a toggle (`graphene_django/types.py` camelizes only when true, default on) and no equivalent knob exists here, so the row is owed under any outcome.
+- [ ] TODO-BETA-074-0.1.8's upstream-settings disposition table gains its `CAMELCASE_ERRORS` row stating the keying story that ships (no toggle: keys are always the input name; `__all__` kept, not graphene's `_All__`) — ⚛️'s key is a toggle (`graphene_django/types.py` camelizes only when true, default on) and no equivalent knob exists here, so the row is owed under any outcome.
 - [ ] TODO-ALPHA-055-0.0.15's Slice 5 joint-cut sentence and its GLOSSARY-flip DoD were amended for every card on the line, and the dependency edge sequencing it behind this card was added, at the 2026-08-29 board review; verify both still hold at wrap.
 - [ ] Docs fold-in and card wrap: GLOSSARY terms via the DB, TREE regenerated, card flipped Done, KANBAN regenerated, `import_spec_terms` green.
 - [ ] Full suite green under `fail_under = 100`; live-first placement respected. No version triplet, GLOSSARY status flip or CHANGELOG entry — all three ride TODO-ALPHA-055-0.0.15's joint `0.0.15` cut, which lands last on this line.
@@ -181,7 +182,7 @@ The six code gaps left by the `0.1.0` parity audit after everything homeable was
 
 #### Why it matters
 
-- The beta line is defined as feature parity with both upstreams. These six are the entire build-side delta the `0.1.0` parity audit left after homing everything else: two declarations (`through=` with required extras, which fails every write that links a new target, and `GeneratedField`, which converts through its `output_field`), a whole-schema SDL regression (`help_text`), a duplicate-enum surprise, an error keying that is uniform and pinned, with its `CAMELCASE_ERRORS` disposition row on TODO-BETA-073-0.1.8, and rejections that read as bugs. Closing them before `0.1.0` is what makes the parity claim on TODO-ALPHA-059-0.1.0 true rather than asserted.
+- The beta line is defined as feature parity with both upstreams. These six are the entire build-side delta the `0.1.0` parity audit left after homing everything else: two declarations (`through=` with required extras, which fails every write that links a new target, and `GeneratedField`, which converts through its `output_field`), a whole-schema SDL regression (`help_text`), a duplicate-enum surprise, an error keying that is uniform and pinned, with its `CAMELCASE_ERRORS` disposition row on TODO-BETA-074-0.1.8, and rejections that read as bugs. Closing them before `0.1.0` is what makes the parity claim on TODO-ALPHA-059-0.1.0 true rather than asserted.
 
 #### Dependencies
 
@@ -191,9 +192,9 @@ The six code gaps left by the `0.1.0` parity audit after everything homeable was
 #### Card references
 
 - Related: Its masked-rejections open question is discharged by this card. -> `TODO-ALPHA-059-0.1.0` - Beta release (cleanup, verification, alpha → beta)
-- Related: Carries the `CAMELCASE_ERRORS` row on its upstream-settings disposition table, and the `through_defaults` refusal that relies on this card's `through=` guard for required through columns. -> `TODO-BETA-073-0.1.8` - Migration and adoption guides
+- Related: Carries the `CAMELCASE_ERRORS` row on its upstream-settings disposition table, and the `through_defaults` refusal that relies on this card's `through=` guard for required through columns. -> `TODO-BETA-074-0.1.8` - Migration and adoption guides
 - Related: Its Slice 5, the joint `0.0.15` cut, waits for this card. -> `TODO-ALPHA-055-0.0.15` - Boundary hardening and system-wide DRY squeeze
-- Related: Owns `convert_choices_to_enum()` naming and the enum-reuse cache on the far side of the beta cut; this card lands the enum-reuse behaviour that card then names. -> `TODO-BETA-067-0.1.4` - Stable choice enum naming override
+- Related: Owns `convert_choices_to_enum()` naming and the enum-reuse cache on the far side of the beta cut; this card lands the enum-reuse behaviour that card then names. -> `TODO-BETA-068-0.1.4` - Stable choice enum naming override
 
 <a id="extract_djangodebugextension_into_the_standalone_django_strawberry_debug_package"></a>
 ### [TODO-ALPHA-053-0.0.15 - Extract DjangoDebugExtension into the standalone django-strawberry-debug package](KANBAN.html#extract_djangodebugextension_into_the_standalone_django_strawberry_debug_package)
@@ -350,7 +351,7 @@ When the optimizer prefetches a relation, the target type's `get_queryset` recei
 - The [`DjangoListField`](docs/GLOSSARY.md#djangolistfield) ordering text states the [`DjangoConnectionField`](docs/GLOSSARY.md#djangoconnectionfield) pk tiebreaker as conditional at every site: `docs/SPECS/spec-020-list_field-0_0_7.md` `### Decision 8`, the `Ordering contract` passage of `django_strawberry_framework/list_field.py::DjangoListField`'s docstring, and the `DjangoListField` entry of `docs/GLOSSARY.md` #"**Ordering.**" say the pk is appended only when the order does not already end in a unique column. The spec and the glossary entry also say that a keyset ([`Meta.cursor_field`](docs/GLOSSARY.md#metacursor_field)) connection's declared default order gets none. Both rules match `django_strawberry_framework/optimizer/plans.py::deterministic_order` and `django_strawberry_framework/optimizer/plans.py::effective_connection_order`. The `orderBy` recourse is accurate: spec-050 gives every `DjangoListField` published `offset` / `limit` / `orderBy` arguments.
 - `django_strawberry_framework/list_field.py`'s comment above the consumer-wrapper branch no longer characterizes `is_async_callable`; it points at `utils/typing.py::is_async_callable`, whose docstring states the full contract (`functools.partial` and raw `staticmethod` layers peeled to any nesting, metaclass `async def __call__` read).
 - `docs/GLOSSARY.md`'s [`SyncMisuseError`](docs/GLOSSARY.md#syncmisuseerror) entry (anchor `#syncmisuseerror`) names both `DjangoListField` raise paths: the sync default resolver among the surfaces where `django_strawberry_framework/utils/querysets.py::apply_type_visibility_sync` raises on a coroutine-returning `get_queryset`, and `django_strawberry_framework/utils/querysets.py::reject_async_iterable_in_sync_context`, which raises the same error when a `DjangoListField` or `DjangoConnectionField` resolver returns an async-only iterable under synchronous execution.
-- No build-phase name survives in shipped package source: the lead comment on `django_strawberry_framework/types/base.py` `_RELAY_NODE_GATE_INHERIT_TAIL` states the invariant (byte-identical at every compose site) without the pass name. `filters/sets.py` #"TODO(spec-062 Slice 1)" is a live staged-slice anchor, which AGENTS.md requires to name its doc and slice, and is not part of this vocabulary.
+- No build-phase name survives in shipped package source: the lead comment on `django_strawberry_framework/types/base.py` `_RELAY_NODE_GATE_INHERIT_TAIL` states the invariant (byte-identical at every compose site) without the pass name. `filters/sets.py` #"TODO(spec-063 Slice 1)" is a live staged-slice anchor, which AGENTS.md requires to name its doc and slice, and is not part of this vocabulary.
 - No `workstream [A-D]` token survives in live `.py`: 0 occurrences across `django_strawberry_framework/`, `tests/` and `examples/`. Each former site states its invariant by content, the spec-033 partition-marker and conditional `_dst_total_count` sites under their real names. The walker leaves unhinted consumer-assigned relations to their own resolvers (`optimizer/walker.py::_walk_selections` #"if consumer_assigned and hints_map.get(django_name) is None:").
 - `tests/test_ci_governance.py`'s first docstring line names every corpus the module governs (CI workflows, Dependabot, install floors and first-party source), and `docs/TREE.md` renders that line under both render roots.
 - Every multi-line schema construction example in package docstrings registers the package scalars with `config=strawberry_config()`: `optimizer/extension.py` (module docstring and the singleton-in-a-factory method docstring) and `extensions/debug.py` (module docstring) build `DjangoSchema(..., config=strawberry_config(), ...)`, the canonical form in `docs/README.md`, and `extensions/resource_policy.py::DjangoResourcePolicyExtension` carries it on both its `DjangoSchema(...)` example and the plain-schema fallback. Count on `config=strawberry_config`, never on `config=strawberry_config()`: the empty parens miss `extra_scalar_map=` call sites.
@@ -435,7 +436,7 @@ When the optimizer prefetches a relation, the target type's `get_queryset` recei
 
 ## To Do - Alpha (0.1.0)
 
-Cards required to reach feature parity with both upstreams (`⚛️ graphene-django` and `🍓 strawberry-graphql-django`). Cards target `0.0.x` patches on the road to **0.1.0**; the remaining alpha work spans three joint-cut lines - `0.0.15` (050-055, DRY squeeze owns the cut), `0.0.16` (056-057, federation owns the cut), and `0.0.17` (058 and 079-081). The final card in this column is the `0.1.0` release itself (cleanup, verification, alpha → beta cut-over). Cards in NNN order = planned ship order; dependency and parallelism notes live on each card.
+Cards required to reach feature parity with both upstreams (`⚛️ graphene-django` and `🍓 strawberry-graphql-django`). Cards target `0.0.x` patches on the road to **0.1.0**; the remaining alpha work spans three joint-cut lines - `0.0.15` (050-055, DRY squeeze owns the cut), `0.0.16` (056-057, federation owns the cut), and `0.0.17` (058 and 080-082). The final card in this column is the `0.1.0` release itself (cleanup, verification, alpha → beta cut-over). Cards in NNN order = planned ship order; dependency and parallelism notes live on each card.
 
 <a id="pluggable_field_conversion_registry"></a>
 ### [TODO-ALPHA-056-0.0.16 - Pluggable field-conversion registry](KANBAN.html#pluggable_field_conversion_registry)
@@ -491,7 +492,7 @@ Created 2026-08-29 from the DIV-033 discussion: turn the field-conversion escape
 
 #### Card references
 
-- Related: This registry decides how much of the GIS card a consumer-side recipe can cover. -> `BACKLOG-STABLE-078-1.1.0` - GIS / GeoDjango field-type support (geo scalars)
+- Related: This registry decides how much of the GIS card a consumer-side recipe can cover. -> `BACKLOG-STABLE-079-1.1.0` - GIS / GeoDjango field-type support (geo scalars)
 - Related: The doc-debt card documents the new registry surface from the `0.0.17` line; the `0.0.16` release state is owned by the federation card's cut. -> `TODO-ALPHA-058-0.0.17` - Alpha documentation-debt discharge
 - Dependency: The parity-gap card's `GeneratedField` entry lands in the converter table this card migrates onto the registry; sequenced behind it. -> `WIP-ALPHA-052-0.0.15` - Upstream parity-gap closure
 - Related: The file-column read-side `Meta.exclude` row is pinned before this card's bundle migration un-shares that path from the scalar case, so the migration is measured against it. -> `DONE-037-0.0.11` - Upload scalar and file / image field mapping
@@ -549,7 +550,7 @@ Maintainer decision 2026-08-29 on the parity register's federation cut blocker: 
 
 - Dependency: Slice 1's public-seam audit runs against the import-linter boundary contracts this card lands. -> `TODO-ALPHA-055-0.0.15` - Boundary hardening and system-wide DRY squeeze
 - Related: The satellite pattern this card follows - with the inverse dependency posture: debug has no core dependency, federation requires one. -> `TODO-ALPHA-053-0.0.15` - Extract DjangoDebugExtension into the standalone django-strawberry-debug package
-- Related: Owes the federation note in the strawberry-graphql-django guide: upstream's federation subpackage maps to django-strawberry-federation. -> `TODO-BETA-073-0.1.8` - Migration and adoption guides
+- Related: Owes the federation note in the strawberry-graphql-django guide: upstream's federation subpackage maps to django-strawberry-federation. -> `TODO-BETA-074-0.1.8` - Migration and adoption guides
 - Related: The parity claim's federation carve-out cites this card's satellite package. -> `TODO-ALPHA-059-0.1.0` - Beta release (cleanup, verification, alpha → beta)
 
 <a id="alpha_documentation_debt_discharge"></a>
@@ -605,8 +606,8 @@ Documentation-consistency debt accumulated across the alpha line, split off the 
 - `docs/GLOSSARY.md`'s `DjangoConnectionField` entry documents the already-sliced-`QuerySet` `GraphQLError`: a consumer `resolver=` returning an already-sliced `QuerySet` is rejected before visibility runs, on offset and keyset connections alike, by `django_strawberry_framework/connection.py::_guard_source_not_pre_sliced`, and the entry names the recourse (return an unsliced `QuerySet` or a `Manager`).
 - The shipped keyset-cursor feature has its documentation homes without a spec of its own: `docs/SPECS/spec-030-connection_field-0_0_9.md` owns its contract in the `Keyset cursors` section, `docs/GLOSSARY.md` carries a `## Meta.cursor_field` heading, and `CHANGELOG.md` `[0.0.14]` records it. The surface: `cursor_field` sits in `django_strawberry_framework/types/base.py::ALLOWED_META_KEYS`, is validated at class creation by `django_strawberry_framework/types/base.py::_validate_cursor_field` and at finalization, and runs through `django_strawberry_framework/keyset.py`.
 - `docs/SPECS/appx/spec-012-version_release_alignment-0_0_4-rationale.md` claimed `docs/README.md`'s two milestone rows cite board cards `052` and `067` through reference-style links. Measured 2026-08-25: `docs/README.md` cited NO card number at all - neither its `0.1.0` row nor its `1.0.0` row carried a card reference in any form. Both digits were wrong and so was the claim's subject, which is why this is the ONE site the 2026-08-25 card-renumber sweep left deliberately unshifted: moving `052` to `053` would have produced a differently-false sentence while implying the claim had been verified. Neither half stands today: the rationale no longer states the claim and `docs/README.md` carries no milestone rows, so neither file holds a sentence left to repair.
-- `docs/SPECS/spec-060-graph_substrate-0_1_1.md` #"### Decision 10 — joint cut at" had a heading its own in-file links could not reach: the heading punctuates as "joint cut at `0.1.1`: release state" (colon) while both links to it spelled the slug `...-at-011--release-state-...` (the double hyphen a spaced em dash produces). Measured 2026-08-25 while re-syncing heading/anchor pairs through the card renumber. REPAIRED 2026-08-29 in the spec-stem rename sweep by moving the LINK side to match the heading, because the sweep changed the heading numeral and would otherwise have left the pair broken in a second way; the sibling `spec-062-search_fields-0_1_2.md` Decision 10 pair was repaired the same way. The general fix is still owed: this card scopes the spec-consistency checker, and `spec-062`'s Decision 11 heading/link pair (5 links) is the same defect, still open.
-- Bare card numerals that were ALREADY stale before the insert-at-052 renumber, so the renumber's +1 does not repair them - each needs a read against its live referent (a +6 after the 2026-08-29 board inserts), not a shift. Measured 2026-08-25, eight sites in two surfaces the renumber deliberately left alone because a numeral wrong in BOTH numberings is a separate defect. (a) Board DB, `Card.planning_note` - a column no renumber has ever swept, on `TODO-BETA-062-0.1.2` (`card-054-owned completion bookkeeping`, `Spec-054: Decision 7`) and `TODO-BETA-063-0.1.2` (`card 054's Meta.search_fields surface`, `card 054's spec text`, `glossary promotion out of card 054's intermediate status`); every one names the SEARCH card, which was 054 only before the 2026-08-08 graph-substrate insert and is 062 today. (b) Board DB, `CardItem` text on `TODO-BETA-063-0.1.2` - scope items and one `definition_of_done` item reading `Card 054 deliberately ships only unprefixed OR-of-icontains search`, `Card 054 ships Meta.search_fields to main`, and `its card-054 intermediate status`, all three the same search-card referent. (c) Two spec-body label/target mismatches the renumber preserved verbatim rather than half-correcting: the FieldSet spec (today `docs/SPECS/spec-061-fieldset-0_1_1.md`) rendered the link text `spec-055` on its [`Meta.search_fields`](docs/GLOSSARY.md#metasearch_fields) row over a target resolving to the search-fields spec, and the search-fields spec (today `docs/SPECS/spec-062-search_fields-0_1_2.md`) paired `spec-054` with `TODO-BETA-058-0.1.1` for the same `FieldSet` referent - DISCHARGED 2026-08-29 by the spec-stem rename sweep, which set each link text from its ref-id target and repointed the pair onto `spec-059`/`spec-060`; parts (a) and (b) remain open - a spec stem and a card id one apart, so exactly one of the pair is wrong. Verify each referent before editing: a blanket +1 over this population would make (a) and (b) wrong in a new direction.
+- `docs/SPECS/spec-060-graph_substrate-0_1_1.md` #"### Decision 10 — joint cut at" had a heading its own in-file links could not reach: the heading punctuates as "joint cut at `0.1.1`: release state" (colon) while both links to it spelled the slug `...-at-011--release-state-...` (the double hyphen a spaced em dash produces). Measured 2026-08-25 while re-syncing heading/anchor pairs through the card renumber. REPAIRED 2026-08-29 in the spec-stem rename sweep by moving the LINK side to match the heading, because the sweep changed the heading numeral and would otherwise have left the pair broken in a second way; the sibling `spec-063-search_fields-0_1_2.md` Decision 10 pair was repaired the same way. The general fix is still owed: this card scopes the spec-consistency checker, and `spec-063`'s Decision 11 heading/link pair (5 links) is the same defect, still open.
+- Bare card numerals that were ALREADY stale before the insert-at-052 renumber, so the renumber's +1 does not repair them - each needs a read against its live referent (a +6 after the 2026-08-29 board inserts), not a shift. Measured 2026-08-25, eight sites in two surfaces the renumber deliberately left alone because a numeral wrong in BOTH numberings is a separate defect. (a) Board DB, `Card.planning_note` - a column no renumber has ever swept, on `TODO-BETA-063-0.1.2` (`card-054-owned completion bookkeeping`, `Spec-054: Decision 7`) and `TODO-BETA-064-0.1.2` (`card 054's Meta.search_fields surface`, `card 054's spec text`, `glossary promotion out of card 054's intermediate status`); every one names the SEARCH card, which was 054 only before the 2026-08-08 graph-substrate insert and is 063 today. (b) Board DB, `CardItem` text on `TODO-BETA-064-0.1.2` - scope items and one `definition_of_done` item reading `Card 054 deliberately ships only unprefixed OR-of-icontains search`, `Card 054 ships Meta.search_fields to main`, and `its card-054 intermediate status`, all three the same search-card referent. (c) Two spec-body label/target mismatches the renumber preserved verbatim rather than half-correcting: the FieldSet spec (today `docs/SPECS/spec-061-fieldset-0_1_1.md`) rendered the link text `spec-055` on its [`Meta.search_fields`](docs/GLOSSARY.md#metasearch_fields) row over a target resolving to the search-fields spec, and the search-fields spec (today `docs/SPECS/spec-063-search_fields-0_1_2.md`) paired `spec-054` with `TODO-BETA-058-0.1.1` for the same `FieldSet` referent - DISCHARGED 2026-08-29 by the spec-stem rename sweep, which set each link text from its ref-id target and repointed the pair onto `spec-059`/`spec-060`; parts (a) and (b) remain open - a spec stem and a card id one apart, so exactly one of the pair is wrong. Verify each referent before editing: a blanket +1 over this population would make (a) and (b) wrong in a new direction.
 - Every `Decision N` reference in `tests/test_relay_connection.py` names its spec (`spec-032` or `spec-033`), so none falls back on the module docstring's `spec-032`.
 - `scripts/check_citations.py` resolves `spec-<NNN> Decision <N>` (also `spec-<NNN>-<stem>` and `Decisions`, wrapped or not) in the gated corpus against the `Decision <N>` headings of the spec found by number, and fails the run when the heading is missing. Pinned by `tests/test_check_citations.py::test_a_spec_decision_citation_must_name_a_decision_heading`. The gate catches only a citation to a non-existent Decision: it does not see an ordinal inside a Decision's item list, a citation by heading text, or a citation to a Decision that exists but does not state the claim. The durable instrument for those is the spec-side convention in `spec-033` Decision 6's introduction, where a citation naming the arm by content carries its own claim.
 - `docs/TREE.md` describes every post-ship optimizer module (`join_taxonomy`, `lateral_fetch`, `nested_fetch`, `nested_planner`, `predicates`, `selections`, `single_parent_fetch`) and `keyset.py` / `utils/connections.py` beside them, rendered by `scripts/build_tree_md.py` from each module's docstring; a docstring edit plus a regenerate is the only way the tail changes.
@@ -631,7 +632,7 @@ Documentation-consistency debt accumulated across the alpha line, split off the 
 - The 2026-09-01 census found twelve live-source `(line NNN)` self-citations and two `cookbook line(s)` sites with no owning card, because this card's line-number-citation item explicitly routes them to "a live-code batch, not a documentation pass" and no batch had named them at the time. Measured 2026-09-01 by the spec-035 residual cycle over the 433-file `.py` corpus with a per-file `re.sub(r"\s+", " ", text)` flatten (the only instrument that survives both a wrap and a `#` comment-continuation): `grep -rnoE '\(lines? [0-9]+' --include='*.py'` returns **9 in `tests/types/test_resolvers.py`** (`:1797, :1802, :1808, :1817, :1828, :1908, :1915, :1920, :1931`) and **3 in `tests/test_exceptions.py`** (`:459, :464, :481`), plus the cookbook references in `tests/orders/test_sets.py::test_orderset_meta_fields_list_form` and `tests/orders/test_factories.py::test_factory_skips_related_order_with_none_target`. The order set test prose now describes the declared field order and scalar entries. The factory test prose replaced its cookbook line citation with a description of building the root input with a placeholder. The live-source self-citations cite a package source file's own line numbers, which the `AGENTS.md` source-refs rule wants as `path::Symbol` or `#"substring"`, and they are actively rotting: `types/resolvers.py` has moved under at least three of them. **Routing rule, not a sweep:** each site folds into whichever `TODO-ALPHA-055-0.0.15` WP batch legitimately opens its file, and only the residue no batch opens belongs to this card - the same boundary this card's spec-016 source-refs item already draws. Precedent for the fix shape: the spec-035 residual cycle closed one citation of exactly this class in `tests/types/test_resolvers.py` (`git show 8c05f7fc:docs/builder/bld-035-final.md` D12) because that cycle already owned the file, replacing the line number with a `path::Symbol` `#"substring"` pair and proving the anchor resolves exactly once - do that, never a bare `path:NN` to `path::Symbol` mechanical rewrite, since three of these targets have moved and the symbol must be re-read against the live body first.
 
   Closed 2026-12-27: the census in this item, rerun over 706 first-party `.py` files, finds none of the twelve self-citations and neither cookbook site. The `(line NNN)` strings left in `tests/test_typing_delta.py` and `tests/test_count_queries.py` are program output those tests assert.
-- The `0.0.14` mutation write hardening (the completion-spanning transaction, the `DjangoSchema` requirement, `Meta.select_for_update`'s lock semantics, single-write-alias pinning, the retryable `conflict` envelope, the immutable authorized-pk snapshot, the phased alias guard, the strict-`bool` authorization contract and the point-in-time authorization rule) gets its owning spec on TODO-ALPHA-080-0.0.17. `spec-036`'s corrected Decisions 8, 10 and 15 stay the boundary of what `spec-036` claims.
+- The `0.0.14` mutation write hardening (the completion-spanning transaction, the `DjangoSchema` requirement, `Meta.select_for_update`'s lock semantics, single-write-alias pinning, the retryable `conflict` envelope, the immutable authorized-pk snapshot, the phased alias guard, the strict-`bool` authorization contract and the point-in-time authorization rule) gets its owning spec on TODO-ALPHA-081-0.0.17. `spec-036`'s corrected Decisions 8, 10 and 15 stay the boundary of what `spec-036` claims.
 - **A failed generated mutation field nulls the whole response, hiding earlier fields that already committed.** Generated mutation payloads are non-null (`CreateItemPayload!`), so an error on a top-level generated mutation field - a completion failure, or a window whose connection was closed inside it (`django_strawberry_framework/schema.py::DjangoMutationExecutionContext._run_window`) - propagates to the `Mutation` root and the response carries `data: null`, although each serial field before it committed its own transaction. This is spec-correct non-null propagation, stated in `docs/README.md`'s `DjangoSchema` paragraph; the only fix is nullable generated payloads, a public-schema change for every consumer. Decide it with the owning spec for the `0.0.14` write hardening (the item above). Measured 2026-09-25.
 - `scripts/check_source_rules.py::staged_anchor_entries` fails any `TODO(spec-<NNN> ...)` anchor in first-party source whose spec has no card on the board or whose card is `Done`, so a staged anchor cannot outlive the spec that staged it.
 - `docs/GLOSSARY.md`'s [`FieldError` envelope](docs/GLOSSARY.md#fielderror-envelope) entry describes the 2-member shape and never mentions `FieldError.codes` or `FieldError.path`, the two additive client-ergonomics members shipped at `0.0.13`. They are the whole point of the envelope for a client that wants to branch without parsing localized human text or the dotted `field` string, so their absence from the glossary is an ABSENT-surface gap rather than a wording nit. Edit via the DB and re-render, never by hand. Measured 2026-09-01 by the spec-036 residual cycle.
@@ -663,14 +664,14 @@ Documentation-consistency debt accumulated across the alpha line, split off the 
 
 #### Open question
 
-- Answered: `scripts/archive_spec.py` gets its own card, TODO-ALPHA-081-0.0.17, which scopes the three rewrite directions, the link-definition group relocation, the `SpecDoc` sync and a `--check` mode.
+- Answered: `scripts/archive_spec.py` gets its own card, TODO-ALPHA-082-0.0.17, which scopes the three rewrite directions, the link-definition group relocation, the `SpecDoc` sync and a `--check` mode.
 
 #### Card references
 
 - Dependency: This card lands on the `0.0.17` line after the `0.0.16` cut, owns the `0.0.17` cut, and documents the registry surface. -> `TODO-ALPHA-056-0.0.16` - Pluggable field-conversion registry
 - Dependency: This card lands on the `0.0.17` line after the `0.0.16` cut; the federation `[federation]` extra and carve-out citation land before it. -> `TODO-ALPHA-057-0.0.16` - Apollo Federation as the standalone django-strawberry-federation package
-- Related: Takes over this card's write-hardening owning-spec item. -> `TODO-ALPHA-080-0.0.17` - Owning spec for the mutation write pipeline (transaction, locks, write alias, authorization)
-- Related: Takes over this card's `scripts/archive_spec.py` open question. -> `TODO-ALPHA-081-0.0.17` - `scripts/archive_spec.py`: mechanize the spec and build-plan archive sweep
+- Related: Takes over this card's write-hardening owning-spec item. -> `TODO-ALPHA-081-0.0.17` - Owning spec for the mutation write pipeline (transaction, locks, write alias, authorization)
+- Related: Takes over this card's `scripts/archive_spec.py` open question. -> `TODO-ALPHA-082-0.0.17` - `scripts/archive_spec.py`: mechanize the spec and build-plan archive sweep
 
 <a id="beta_release_cleanup_verification_alpha_beta"></a>
 ### [TODO-ALPHA-059-0.1.0 - Beta release (cleanup, verification, alpha → beta)](KANBAN.html#beta_release_cleanup_verification_alpha_beta)
@@ -743,7 +744,7 @@ Documentation-consistency debt accumulated across the alpha line, split off the 
 - Dependency: The alpha documentation-debt card discharges before the 0.1.0 cut. -> `TODO-ALPHA-058-0.0.17` - Alpha documentation-debt discharge
 
 <a id="owning_spec_for_the_nested_connection_fetch_strategy_seam"></a>
-### [TODO-ALPHA-079-0.0.17 - Owning spec for the nested-connection fetch-strategy seam](KANBAN.html#owning_spec_for_the_nested_connection_fetch_strategy_seam)
+### [TODO-ALPHA-080-0.0.17 - Owning spec for the nested-connection fetch-strategy seam](KANBAN.html#owning_spec_for_the_nested_connection_fetch_strategy_seam)
 
 - Priority: Medium
 - Status: To Do
@@ -752,7 +753,7 @@ Documentation-consistency debt accumulated across the alpha line, split off the 
 
 #### Planning note
 
-Goal: author one spec, through docs/SPECS/NEXT.md, whose subject is the pluggable nested-connection fetch-strategy seam. Today no spec owns it: its contracts are restated inside spec-033 Decision 4, spec-070 Decision 9 and the strategy-extension BACKLOG entries, so those documents describe a surface nothing defines. This card opens that spec; it does not change runtime behavior.
+Goal: author one spec, through docs/SPECS/NEXT.md, whose subject is the pluggable nested-connection fetch-strategy seam. Today no spec owns it: its contracts are restated inside spec-033 Decision 4, spec-071 Decision 9 and the strategy-extension BACKLOG entries, so those documents describe a surface nothing defines. This card opens that spec; it does not change runtime behavior.
 
 #### Dependencies
 
@@ -765,13 +766,13 @@ Goal: author one spec, through docs/SPECS/NEXT.md, whose subject is the pluggabl
 - Take over from spec-033 Decision 4: the strategy roster (windowed, lateral, auto) and auto's choice by the nested queryset's effective alias; the single-parent fast path; the invariant that every backend lands rows under the same package-reserved `to_attr` consumed by the same resolver probe; the single-column `parent_link_field` refusal of the correlated strategies and lateral's downgrade to the windowed body on a non-local or raw order term; `django_strawberry_framework/optimizer/nested_fetch.py::unwindowable_child_queryset_reason` as one strategy-independent gate; and partitioning through the join taxonomy.
 - Take over from spec-033 Decision 6 the refusal arm for a window the active strategy refused for every response key, and the hint-precedence paragraph for the strategy hint.
 - Resolve spec-033 Decision 11's "Public surface: none" against the released acceptance of consumer-authored `NestedConnectionStrategy` instances, and own the module list for the four seam modules.
-- Take over from spec-070 Decision 9 the strategy-interface contract: every strategy, built-in or BACKLOG candidate, consumes the sidecar normalization and the row-identity proof gate; spec-070 keeps the pipeline and cites this spec for the interface.
+- Take over from spec-071 Decision 9 the strategy-interface contract: every strategy, built-in or BACKLOG candidate, consumes the sidecar normalization and the row-identity proof gate; spec-071 keeps the pipeline and cites this spec for the interface.
 - Take over the strategy-extension rules restated by the BACKLOG entries `sqlite_correlated_json_nested_fetch`, `mti_aware_lateral_nested_fetch` and `backward_nested_keyset_pagination`: each extends this one seam and preserves its nested contracts rather than adding a parallel path.
 
 #### Definition of done
 
 - [ ] One spec under docs/SPECS has the fetch-strategy seam as its subject and states the contracts listed in Scope.
-- [ ] spec-033 Decision 4, Decision 6 and Decision 11 and spec-070 Decision 9 cite the new spec instead of restating the strategy contracts.
+- [ ] spec-033 Decision 4, Decision 6 and Decision 11 and spec-071 Decision 9 cite the new spec instead of restating the strategy contracts.
 - [ ] The BACKLOG strategy-extension entries point at the new spec as the owner of the interface they extend.
 - [ ] The GLOSSARY strategy paragraph and its terms-CSV row cite the new spec.
 - [ ] The public-versus-internal status of `NestedConnectionStrategy` is decided and matches the released notes.
@@ -780,7 +781,7 @@ Goal: author one spec, through docs/SPECS/NEXT.md, whose subject is the pluggabl
 #### Files likely touched
 
 - A new spec under docs/SPECS, numbered through docs/SPECS/NEXT.md.
-- docs/SPECS/spec-033-connection_optimizer-0_0_9.md and docs/SPECS/spec-070-structural_templates-0_1_6.md (citations replace restatements).
+- docs/SPECS/spec-033-connection_optimizer-0_0_9.md and docs/SPECS/spec-071-structural_templates-0_1_6.md (citations replace restatements).
 - BACKLOG.md, docs/GLOSSARY.md and the glossary terms CSV.
 
 #### Why it matters
@@ -798,11 +799,11 @@ Goal: author one spec, through docs/SPECS/NEXT.md, whose subject is the pluggabl
 #### Card references
 
 - Dependency: The seam and its strategy contracts were introduced under spec-033; the new spec takes them over and spec-033 then cites it. -> `DONE-033-0.0.9` - Connection-aware optimizer planning
-- Related: spec-070 Decision 9 (strategies consume the sidecar pipeline) is a constraint on this seam; the strategy-interface half moves onto this card's spec. -> `TODO-BETA-070-0.1.6` - Structural optimization templates and nested sidecar batching
+- Related: spec-071 Decision 9 (strategies consume the sidecar pipeline) is a constraint on this seam; the strategy-interface half moves onto this card's spec. -> `TODO-BETA-071-0.1.6` - Structural optimization templates and nested sidecar batching
 - Related: Sibling Alpha documentation-debt card for surfaces without an owning spec. -> `TODO-ALPHA-058-0.0.17` - Alpha documentation-debt discharge
 
 <a id="owning_spec_for_the_mutation_write_pipeline_transaction_locks_write_alias_authorization"></a>
-### [TODO-ALPHA-080-0.0.17 - Owning spec for the mutation write pipeline (transaction, locks, write alias, authorization)](KANBAN.html#owning_spec_for_the_mutation_write_pipeline_transaction_locks_write_alias_authorization)
+### [TODO-ALPHA-081-0.0.17 - Owning spec for the mutation write pipeline (transaction, locks, write alias, authorization)](KANBAN.html#owning_spec_for_the_mutation_write_pipeline_transaction_locks_write_alias_authorization)
 
 - Priority: Medium
 - Status: To Do
@@ -864,10 +865,10 @@ Goal: author one spec, through docs/SPECS/NEXT.md, whose subject is the shared w
 - Related: spec-040 Decision 5 restates the strict-bool authorization result contract the auth mutations share; it cites this card's spec instead. -> `DONE-040-0.0.13` - Auth mutations (login / logout / register)
 - Related: spec-047 Decision 9 describes the completion-spanning rollback the execution deadline relies on; that account moves onto this card's spec. -> `DONE-047-0.0.14` - Execution resource policy: central budget object + value-cardinality walker
 - Related: Its write-hardening item tracks this missing owning spec, and its nullable-payload item is decided with it. -> `TODO-ALPHA-058-0.0.17` - Alpha documentation-debt discharge
-- Related: Sibling owning-spec card for another shipped surface that no spec defines. -> `TODO-ALPHA-079-0.0.17` - Owning spec for the nested-connection fetch-strategy seam
+- Related: Sibling owning-spec card for another shipped surface that no spec defines. -> `TODO-ALPHA-080-0.0.17` - Owning spec for the nested-connection fetch-strategy seam
 
 <a id="scriptsarchive_specpy_mechanize_the_spec_and_build_plan_archive_sweep"></a>
-### [TODO-ALPHA-081-0.0.17 - `scripts/archive_spec.py`: mechanize the spec and build-plan archive sweep](KANBAN.html#scriptsarchive_specpy_mechanize_the_spec_and_build_plan_archive_sweep)
+### [TODO-ALPHA-082-0.0.17 - `scripts/archive_spec.py`: mechanize the spec and build-plan archive sweep](KANBAN.html#scriptsarchive_specpy_mechanize_the_spec_and_build_plan_archive_sweep)
 
 - Priority: Medium
 - Status: To Do
@@ -923,7 +924,7 @@ Goal: replace the hand-run archive procedure in docs/SPECS/NEXT.md Step 8 (and i
 
 ## To Do - Beta (1.0.0)
 
-Cards that complete the django-graphene-filters Layer-3 richness on top of parity (`fields_class`, `aggregate_class`, `search_fields`, plus pre-stable cleanup). Each card targets its own `0.1.x` patch within the road to **1.0.0**. The final card in this column is the `1.0.0` release itself (API freeze, cleanup, verification, beta → stable cut-over). Cards in NNN order = planned ship order.
+Cards that complete the django-graphene-filters Layer-3 richness on top of parity (`fields_class`, `aggregate_class`, `search_fields`), the declared row visibility `GOAL.md` is written in, and pre-stable cleanup. Each card targets its own `0.1.x` patch within the road to **1.0.0**. The final card in this column is the `1.0.0` release itself (API freeze, cleanup, verification, beta → stable cut-over). Cards in NNN order = planned ship order.
 
 <a id="graph_substrate_shared_graph_policy_and_dependency_planning"></a>
 ### [TODO-BETA-060-0.1.1 - Graph substrate: shared graph policy and dependency planning](KANBAN.html#graph_substrate_shared_graph_policy_and_dependency_planning)
@@ -944,7 +945,7 @@ Cards that complete the django-graphene-filters Layer-3 richness on top of parit
 
 #### Planning note
 
-The first of two graph foundation cards — the framework-internal graph-planning vocabulary (`GraphPathPlan`, `PredicatePlan`, `EdgeScope`, `FieldDependencyPlan`, `RowIdentityProof`) plus the operation-scoped dependency memo, extracted into one shared `django_strawberry_framework/graph/` package boundary **before** [`FieldSet`](docs/GLOSSARY.md#fieldset) (TODO-BETA-061-0.1.1), search (TODO-BETA-062-0.1.2), and [`AggregateSet`](docs/GLOSSARY.md#aggregateset) (TODO-BETA-064-0.1.3) freeze three private versions of the same machinery. Driven by a production audit of a five-root, graph-shaped schedule calendar; the general case is any multi-root dashboard whose roots traverse overlapping relation paths under per-viewer visibility. The consumer surface stays Meta-declared (`Meta.edge_scopes`; sidecar `Set` classes) — never stacked decorators, never a parallel imperative registration API; the plan objects themselves are internal vocabulary, not shipped API. The second foundation card (structural optimization templates + nested sidecar batching) is deliberately not this card.
+The first of two graph foundation cards — the framework-internal graph-planning vocabulary (`GraphPathPlan`, `PredicatePlan`, `EdgeScope`, `FieldDependencyPlan`, `RowIdentityProof`) plus the operation-scoped dependency memo, extracted into one shared `django_strawberry_framework/graph/` package boundary **before** [`FieldSet`](docs/GLOSSARY.md#fieldset) (TODO-BETA-061-0.1.1), search (TODO-BETA-063-0.1.2), and [`AggregateSet`](docs/GLOSSARY.md#aggregateset) (TODO-BETA-065-0.1.3) freeze three private versions of the same machinery. Driven by a production audit of a five-root, graph-shaped schedule calendar; the general case is any multi-root dashboard whose roots traverse overlapping relation paths under per-viewer visibility. The consumer surface stays Meta-declared (`Meta.edge_scopes`; sidecar `Set` classes) — never stacked decorators, never a parallel imperative registration API; the plan objects themselves are internal vocabulary, not shipped API. The second foundation card (structural optimization templates + nested sidecar batching) is deliberately not this card.
 
 #### Dependencies
 
@@ -972,11 +973,11 @@ The first of two graph foundation cards — the framework-internal graph-plannin
 
 #### Architectural posture
 
-- **Amendment obligation** — per the spec's Decision 1, TODO-BETA-061-0.1.1, TODO-BETA-062-0.1.2, TODO-BETA-064-0.1.3, TODO-BETA-071-0.1.6, and TODO-BETA-074-0.1.8 must be amended to consume the substrate rather than reimplement it, and the amendments must land on those cards before any of them starts — not at this card's Slice 5. `RowIdentityProof` ships as metadata only; the enforcement gate belongs to the sibling structural-templates / nested-sidecar-batching card (TODO-BETA-070-0.1.6).
+- **Amendment obligation** — per the spec's Decision 1, TODO-BETA-061-0.1.1, TODO-BETA-063-0.1.2, TODO-BETA-065-0.1.3, TODO-BETA-072-0.1.6, and TODO-BETA-075-0.1.8 must be amended to consume the substrate rather than reimplement it, and the amendments must land on those cards before any of them starts — not at this card's Slice 5. `RowIdentityProof` ships as metadata only; the enforcement gate belongs to the sibling structural-templates / nested-sidecar-batching card (TODO-BETA-071-0.1.6).
 
 #### Why it matters
 
-- Five planned Layer 3 surfaces — `FieldSet` (TODO-BETA-061-0.1.1), search (TODO-BETA-062-0.1.2), aggregation (TODO-BETA-064-0.1.3), explain (TODO-BETA-071-0.1.6), and the adversarial suite (TODO-BETA-074-0.1.8) — each need path classification, row-preserving predicate composition, edge-scoped child visibility, or field-dependency vocabulary; without one substrate each ships a private twin and the divergent abstractions freeze at the `1.0.0` API surface.
+- Five planned Layer 3 surfaces — `FieldSet` (TODO-BETA-061-0.1.1), search (TODO-BETA-063-0.1.2), aggregation (TODO-BETA-065-0.1.3), explain (TODO-BETA-072-0.1.6), and the adversarial suite (TODO-BETA-075-0.1.8) — each need path classification, row-preserving predicate composition, edge-scoped child visibility, or field-dependency vocabulary; without one substrate each ships a private twin and the divergent abstractions freeze at the `1.0.0` API surface.
 - Row multiplication through to-many joins silently corrupts consumer permission filters today: a to-many hop inside an outer `Q` multiplies rows, and the audited production case hits it on every root. `PredicatePlan` makes correlated, row-preserving composition a public, refuse-on-misuse API.
 - Query growth for every shipped shape is bounded by selection, never by parent row count: `queries(1 parent) == queries(100 parents)`.
 - An operation-scoped dependency memo makes cross-root shared computation (viewer grants, audience sets) single-compute per request, with and without the optimizer extension.
@@ -993,11 +994,12 @@ The first of two graph foundation cards — the framework-internal graph-plannin
 
 - Dependency: The boundary/DRY squeeze freezes optimizer subsystem boundaries; the `graph/` package must sit below them, and Slice 3's predicate relocation composes with the post-squeeze tree. -> `TODO-ALPHA-055-0.0.15` - Boundary hardening and system-wide DRY squeeze
 - Related: Amendment obligation: `FieldSet` normalizes `Meta.depends_on` into `FieldDependencyPlan` and consumes the substrate's field-dependency vocabulary instead of a private map shape. -> `TODO-BETA-061-0.1.1` - `FieldSet` declarative field-level behavior (`Meta.fields_class`)
-- Related: Amendment obligation: search path planning moves onto `GraphPathPlan` / `GraphPathPlanSet` (path classification + arm grouping); `LOOKUP_PREFIXES` rejection and permission dispatch stay card-local. -> `TODO-BETA-062-0.1.2` - `Meta.search_fields` support
-- Related: Amendment obligation: related / permissioned aggregation consumes `EdgeScope` for child visibility instead of a private child-visibility hook. -> `TODO-BETA-064-0.1.3` - Aggregation subsystem
-- Related: Amendment obligation: explain reads the substrate's plan objects (and the sibling card's operation plan map) rather than reconstructing plan state. -> `TODO-BETA-071-0.1.6` - Optimizer explain mode
-- Related: Amendment obligation: the adversarial suite gains graph-substrate targets (memo isolation, predicate compilation, edge-scope fail-closed paths). -> `TODO-BETA-074-0.1.8` - Adversarial non-live test suite
-- Related: The sibling foundation card: owns reproductions R1, R7, R8, and R10, the row-identity enforcement gate, and the structural/bound split this card's plan objects prepare. -> `TODO-BETA-070-0.1.6` - Structural optimization templates and nested sidecar batching
+- Related: Amendment obligation: search path planning moves onto `GraphPathPlan` / `GraphPathPlanSet` (path classification + arm grouping); `LOOKUP_PREFIXES` rejection and permission dispatch stay card-local. -> `TODO-BETA-063-0.1.2` - `Meta.search_fields` support
+- Related: Amendment obligation: related / permissioned aggregation consumes `EdgeScope` for child visibility instead of a private child-visibility hook. -> `TODO-BETA-065-0.1.3` - Aggregation subsystem
+- Related: Amendment obligation: explain reads the substrate's plan objects (and the sibling card's operation plan map) rather than reconstructing plan state. -> `TODO-BETA-072-0.1.6` - Optimizer explain mode
+- Related: Amendment obligation: the adversarial suite gains graph-substrate targets (memo isolation, predicate compilation, edge-scope fail-closed paths). -> `TODO-BETA-075-0.1.8` - Adversarial non-live test suite
+- Related: The sibling foundation card: owns reproductions R1, R7, R8, and R10, the row-identity enforcement gate, and the structural/bound split this card's plan objects prepare. -> `TODO-BETA-071-0.1.6` - Structural optimization templates and nested sidecar batching
+- Related: Consumer: declared row visibility keeps a rule's actor values in the operation memo and compiles its relation terms through `PredicatePlan`. -> `TODO-BETA-062-0.1.2` - Declared row visibility (`Rule`, `visibility`)
 
 <a id="fieldset_declarative_field_level_behavior_metafields_class"></a>
 ### [TODO-BETA-061-0.1.1 - `FieldSet` declarative field-level behavior (`Meta.fields_class`)](KANBAN.html#fieldset_declarative_field_level_behavior_metafields_class)
@@ -1038,7 +1040,7 @@ Strawberry port of django-graphene-filters' `AdvancedFieldSet` — the declarati
 - [ ] Implement `django_strawberry_framework/fieldset/` (package, mirroring the `filters/` shape) with `base.py` (FieldSet class + metaclass), `factories.py` (resolver-binding factory), and a per-fieldset finalizer hook in `types/finalizer.py` phase 2.5.
 - [ ] `FieldSet` accepts `class Meta: model = Foo` plus an optional `depends_on`; field declarations are method-based (`resolve_<field>`, `check_<field>_permission`) plus class-level computed-field annotations. No `Meta.fields` on the FieldSet itself — the owning `DjangoType.Meta.fields` is the single source of truth for the model-field surface.
 - [ ] Optimizer `Meta.depends_on` contract: when a `resolve_<field>` reads model columns besides the field it resolves, the FieldSet declares them via `Meta.depends_on`; the optimizer adds the selected fields' declared columns to the `only_fields` projection.
-- [ ] Promote `Meta.fields_class` from `DEFERRED_META_KEYS` to `ALLOWED_META_KEYS` only when the resolver-binding pipeline applies end-to-end; this card owns the promotion (spec-061 Decision 8), and the table-driven binder generalization is owned by the aggregation card (`TODO-BETA-064-0.1.3`).
+- [ ] Promote `Meta.fields_class` from `DEFERRED_META_KEYS` to `ALLOWED_META_KEYS` only when the resolver-binding pipeline applies end-to-end; this card owns the promotion (spec-061 Decision 8), and the table-driven binder generalization is owned by the aggregation card (`TODO-BETA-065-0.1.3`).
 - [ ] Tests under `tests/fieldset/` mirror the source one-to-one. Live HTTP coverage under `examples/fakeshop/test_query/` exercises tiered visibility (staff vs perm-holder vs authenticated vs anonymous), redaction (non-staff sees `is_private = False`), denial (anonymous raises on `updated_date`), and a computed field (`display_name` resolves only for authenticated users).
 - [ ] Composability tests: `FieldSet` + [`FilterSet`](docs/GLOSSARY.md#filterset) (a field with a `check_<field>_permission` gate is still filterable by an authorized user); `FieldSet` + [`OrderSet`](docs/GLOSSARY.md#orderset) (same for ordering); `FieldSet` + `apply_cascade_permissions` (cascade narrows first, then field gates run — no existence leak).
 
@@ -1046,14 +1048,14 @@ Strawberry port of django-graphene-filters' `AdvancedFieldSet` — the declarati
 
 - `DjangoTypeDefinition.fields_class` is the forward-reserved slot the collection phase will populate.
 - `Meta.fields_class` moves out of `DEFERRED_META_KEYS` only when the field-level permission / custom-resolver / computed-field machinery is applied end-to-end (no custom Strawberry field class is required for it; spec-061 Decision 11 pins resolver wrapping as the mechanism that carries the gate).
-- Phase-2.5 finalizer wiring is a direct `_bind_fieldsets()` in `types/finalizer.py` (spec-061 Decision 4), called beside `django_strawberry_framework/filters/finalizer.py::filterset_binder` and `django_strawberry_framework/orders/finalizer.py::orderset_binder`. It shares their owner skeleton, `django_strawberry_framework/types/finalizer.py::_bind_set_owner_common`, and binds each `Meta.fields_class` to its owning `DjangoTypeDefinition` so resolvers and gates are wired before schema construction. It does not run through `django_strawberry_framework/types/finalizer.py::_bind_sidecar_sets`, whose later passes build input types this family does not have; TODO-BETA-064-0.1.3 records what folding the binders further would take.
+- Phase-2.5 finalizer wiring is a direct `_bind_fieldsets()` in `types/finalizer.py` (spec-061 Decision 4), called beside `django_strawberry_framework/filters/finalizer.py::filterset_binder` and `django_strawberry_framework/orders/finalizer.py::orderset_binder`. It shares their owner skeleton, `django_strawberry_framework/types/finalizer.py::_bind_set_owner_common`, and binds each `Meta.fields_class` to its owning `DjangoTypeDefinition` so resolvers and gates are wired before schema construction. It does not run through `django_strawberry_framework/types/finalizer.py::_bind_sidecar_sets`, whose later passes build input types this family does not have; TODO-BETA-065-0.1.3 records what folding the binders further would take.
 - Per-field resolver attachment: the existing `_attach_generated_resolvers` skips `consumer_assigned_relation_fields` for a relation and `consumer_authored_fields` for a file column so consumer-authored fields are not clobbered; FieldSet-bound `resolve_<field>` extends that skip-set so the FieldSet's resolver wins over the auto-generated scalar resolver.
 - Custom Strawberry field class — django-graphene-filters' `AdvancedFieldSet` works with a custom field type that carries the `check_<field>_permission` gate at resolve time. That question is settled without one: spec-061 pins **resolver wrapping** as the mechanism (Decision 11 — the wrapper captures the generated resolver and delegates to it as the cascade's step 3), upstream-parity and zero-config with zero overhead on unmanaged fields. Mapping the gate onto Strawberry's `strawberry.field(permission_classes=...)` is likewise rejected: `BasePermission.has_permission(source, info, **kwargs)` is class-per-policy with a fixed message contract, cannot host the gate-then-override cascade ordering, and would synthesize a permission class per managed field for no consumer benefit; a custom `DjangoModelField` field class is unnecessary machinery for the same reason.
 - Slot realized in `DONE-034-0.0.10`: `DjangoTypeDefinition.fields_class` is now declared as an inert `type | None = None` sidecar (spec-034 Decision 2 — the structural mirror of the shipped `filterset_class` / `orderset_class` slots). It has no populator yet and stays `None`; `Meta.fields_class` remains in `DEFERRED_META_KEYS` (still rejected at validation). This card's `_bind_fieldsets` is what populates the slot and promotes the key end-to-end.
 
 #### Architectural posture
 
-- Non-goal — node-level sentinel redaction. The upstream `django_graphene_filters/object_type.py::AdvancedDjangoObjectType.get_node` / `_make_sentinel` (`is_redacted=True`) masks a hidden non-null FK target in place instead of dropping the row. The package deliberately did **not** adopt this tier (spec-034 Decision 6 chose row-exclusion), and `FieldSet` does **not** revive it. The redaction taxonomy is two-tier: relation/row visibility = queryset narrowing (`apply_cascade_permissions`, which is why the fakeshop `view_<model>` hooks cascade rather than keep a row with a sentinel FK), field visibility = `FieldSet` (redact value / deny). There is no third node-sentinel tier — `FieldSet` redaction runs only on fields of rows that already survived the cascade; it never masks a relation target to keep an otherwise-hidden row visible. It is now tracked as an explicit, opt-in tier — `TODO-BETA-066-0.1.4` (`Meta.redaction_mode`) — for consumers who explicitly want strict django-graphene-filters node-sentinel parity; it stays opt-in (not the default) because it conflicts with the row-narrowing model.
+- Non-goal — node-level sentinel redaction. The upstream `django_graphene_filters/object_type.py::AdvancedDjangoObjectType.get_node` / `_make_sentinel` (`is_redacted=True`) masks a hidden non-null FK target in place instead of dropping the row. The package deliberately did **not** adopt this tier (spec-034 Decision 6 chose row-exclusion), and `FieldSet` does **not** revive it. The redaction taxonomy is two-tier: relation/row visibility = queryset narrowing (`apply_cascade_permissions`, which is why the fakeshop `view_<model>` hooks cascade rather than keep a row with a sentinel FK), field visibility = `FieldSet` (redact value / deny). There is no third node-sentinel tier — `FieldSet` redaction runs only on fields of rows that already survived the cascade; it never masks a relation target to keep an otherwise-hidden row visible. It is now tracked as an explicit, opt-in tier — `TODO-BETA-067-0.1.4` (`Meta.redaction_mode`) — for consumers who explicitly want strict django-graphene-filters node-sentinel parity; it stays opt-in (not the default) because it conflicts with the row-narrowing model.
 
 #### Why it matters
 
@@ -1074,18 +1076,95 @@ Strawberry port of django-graphene-filters' `AdvancedFieldSet` — the declarati
 
 - Dependency: `DjangoConnectionField` (`DONE-030-0.0.9`) - `FieldSet` composes on top of the shipped connection-field surface. -> `DONE-030-0.0.9` - `DjangoConnectionField` (Relay connection field)
 - Related: `DONE-034-0.0.10` - Permissions subsystem
-- Related: The table-driven Meta-key binder generalization this card's `_bind_fieldsets` would otherwise hard-code a third helper for is owned by the aggregation card (absorbed from the retired promotion card). -> `TODO-BETA-064-0.1.3` - Aggregation subsystem
-- Related: `TODO-BETA-066-0.1.4` - Opt-in node-sentinel redaction tier (`Meta.redaction_mode`)
+- Related: The table-driven Meta-key binder generalization this card's `_bind_fieldsets` would otherwise hard-code a third helper for is owned by the aggregation card (absorbed from the retired promotion card). -> `TODO-BETA-065-0.1.3` - Aggregation subsystem
+- Related: `TODO-BETA-067-0.1.4` - Opt-in node-sentinel redaction tier (`Meta.redaction_mode`)
 - Dependency: Amendment source: the graph substrate ships the shared planning vocabulary this card must consume instead of reimplementing (spec-060 Decision 1 — the amendment lands at the substrate card's creation, not at its Slice 5). -> `TODO-BETA-060-0.1.1` - Graph substrate: shared graph policy and dependency planning
 
+<a id="declared_row_visibility_rule_visibility"></a>
+### [TODO-BETA-062-0.1.2 - Declared row visibility (`Rule`, `visibility`)](KANBAN.html#declared_row_visibility_rule_visibility)
+
+- Priority: High
+- Status: To Do
+- Relative size: L
+- Labels: `layer-3`, `permissions`, `public-api`, `security`
+
+#### Predicted files
+
+- [`django_strawberry_framework/permissions.py`](django_strawberry_framework/permissions.py)
+- `django_strawberry_framework/rules/` (planned)
+- [`django_strawberry_framework/schema.py`](django_strawberry_framework/schema.py)
+- [`django_strawberry_framework/types/base.py`](django_strawberry_framework/types/base.py)
+- [`django_strawberry_framework/types/definition.py`](django_strawberry_framework/types/definition.py)
+- [`django_strawberry_framework/utils/querysets.py`](django_strawberry_framework/utils/querysets.py)
+- [`examples/fakeshop/test_query/`](examples/fakeshop/test_query/)
+- `tests/rules/` (planned)
+
+#### Planning note
+
+Who may see a row is declared once, beside the column it reads, and every read and write path follows it. A model (or an abstract mixin) carries `visibility = (Public,)`, the schema carries the actor-only rules, and `get_queryset` stays as the escape hatch. `GOAL.md`'s `astronomy` app is written this way and has to run as written at `1.0.0`. Seated after the graph substrate, whose operation memo and row-preserving predicates it consumes, and ahead of search, aggregation, sentinel redaction and the structural templates, which all depend on which types can hide rows.
+
+#### Dependencies
+
+- `DONE-034-0.0.10` - Permissions subsystem
+- `TODO-BETA-060-0.1.1` - Graph substrate: shared graph policy and dependency planning
+
+#### Scope
+
+- Rule language in `django_strawberry_framework.rules`: `Rule(name, expression)` over `Field("<column>")` and `Actor("<attribute>")` terms, compiled to `Q`. An opaque callable or a permission string is not a rule value; a rule the language cannot express is written as `get_queryset`.
+- Row rules on the model: `visibility` is a tuple of `Rule` objects on a model or an abstract mixin, and reaches every model that inherits it. `Meta.visibility` on a [`DjangoType`](docs/GLOSSARY.md#djangotype) adds rules for that type alone.
+- Actor-only rules on the schema: `DjangoSchema(visibility=[...], restrictions=[...])`. `restrictions` hold for every type and are evaluated first, `visibility` holds the bypasses (ORed), then the model's and type's rules apply (ANDed).
+- Enforcement in front of the consumer hook: declared rules narrow the queryset before `get_queryset` runs, so an override that never calls `super()` cannot drop one. Lists, connections, node lookups, nested relations, filter and order branches, and the row a mutation locates all follow them.
+- One verdict for "can this type hide rows", answered for the executing schema, in place of the per-class `django_strawberry_framework/types/base.py::DjangoType.has_custom_get_queryset` reads. A schema restriction reaches a relation target that declares no rule of its own.
+- Default forward cascade: a type that bears a rule hides a row whose forward foreign key or one-to-one points at a hidden row, through `django_strawberry_framework/permissions.py::apply_cascade_permissions`. A cycle of such edges is refused at finalization, not on each request.
+- Relation terms compile through the substrate's row-preserving predicates over each hop's visible rows; a rule never multiplies rows and never adds `DISTINCT`.
+- The rule's structure is frozen at finalization; its actor values are read for each request through the substrate's operation memo and stored in no cross-request object (`docs/SPECS/spec-060-graph_substrate-0_1_1.md` Decision 3).
+
+#### Definition of done
+
+- [ ] Add `docs/SPECS/spec-062-declared_visibility-0_1_2.md`.
+- [ ] The `models.py` of `GOAL.md`'s `astronomy` app and the `visibility=` argument of its `schema.py` run as written, with no `get_queryset` on either type.
+- [ ] Each rule is validated term by term when it is declared or finalized: an unknown column, an unknown actor attribute and an unsupported term each raise [`ConfigurationError`](docs/GLOSSARY.md#configurationerror) naming the rule. A context with no resolvable request raises and never reads as anonymous.
+- [ ] Live tests in `examples/fakeshop/test_query/` show one declaration holding on the root list, connection (`totalCount` included), node lookup, nested relation, filter and order paths and on update and delete, for staff, signed-in and anonymous users, sync and async.
+- [ ] Live tests show that a hidden related row answers as an absent one, that a schema restriction reaches a relation target with no rule, and that two schemas over the same types each apply their own.
+- [ ] Statement counts stay equal for 1 and 100 parents on a nested selection over rule-bearing types.
+- [ ] `docs/GLOSSARY.md` gains the entries for the rule symbols, `docs/README.md` the consumer section, and `TODAY.md` drops the two adaptations it lists for them.
+- [ ] Version triplet, `CHANGELOG.md` and release prose untouched: the `0.1.2` release state is owned by the full-text search card's joint cut.
+
+#### Architectural posture
+
+- Non-goal: field permissions. They belong to the [`FieldSet`](docs/GLOSSARY.md#fieldset) card, and the declarative field rules stay in `BACKLOG.md` (`declarative_row_and_field_permissions`).
+- Non-goal: cascading over to-many edges. The substrate's `EdgeScope` narrows those lists.
+- Non-goal: masking a hidden row. The sentinel redaction card owns that opt-in.
+
+#### Why it matters
+
+- `GOAL.md` makes the `astronomy` app the acceptance test for the project, and its models declare `visibility`. No other card builds it.
+- A visibility rule written by hand in each type's `get_queryset` is easy to forget on one of them, and the forgotten one shows hidden rows.
+
+#### Dependencies
+
+- Graph substrate: the operation memo holds a rule's actor values, and `PredicatePlan` compiles its relation terms.
+- Permissions subsystem: the forward cascade a rule-bearing type runs by default.
+
+#### Open question
+
+- Which actor comparisons ship: ownership (`owner_id` equal to the user's key) and membership (a team among the user's teams) are the two commonest rules, and `GOAL.md`'s app needs neither.
+- How a type opts out of the default cascade.
+- The names `restrictions` and "bypass" already mean other things in the search spec; settle them in the glossary before they become public.
+
+#### Card references
+
+- Dependency: Graph substrate: the operation memo holds a rule's actor values, and `PredicatePlan` compiles its relation terms. -> `TODO-BETA-060-0.1.1` - Graph substrate: shared graph policy and dependency planning
+- Dependency: Permissions subsystem: the forward cascade a rule-bearing type runs by default. -> `DONE-034-0.0.10` - Permissions subsystem
+
 <a id="metasearch_fields_support"></a>
-### [TODO-BETA-062-0.1.2 - `Meta.search_fields` support](KANBAN.html#metasearch_fields_support)
+### [TODO-BETA-063-0.1.2 - `Meta.search_fields` support](KANBAN.html#metasearch_fields_support)
 
 - Priority: High
 - Status: To Do
 - Relative size: M
 - Labels: `connections`, `filters`, `public-api`, `search`
-- Spec: [spec-062-search_fields-0_1_2.md](docs/SPECS/spec-062-search_fields-0_1_2.md)
+- Spec: [spec-063-search_fields-0_1_2.md](docs/SPECS/spec-063-search_fields-0_1_2.md)
 
 #### Predicted files
 
@@ -1120,6 +1199,7 @@ Coverage-gap audit (2026-07-31): a cross-check of the spec against the to-many s
 - `DONE-027-0.0.8` - Filtering subsystem
 - `DONE-030-0.0.9` - `DjangoConnectionField` (Relay connection field)
 - `TODO-BETA-060-0.1.1` - Graph substrate: shared graph policy and dependency planning
+- `TODO-BETA-062-0.1.2` - Declared row visibility (`Rule`, `visibility`)
 
 #### Scope
 
@@ -1133,10 +1213,10 @@ Coverage-gap audit (2026-07-31): a cross-check of the spec against the to-many s
 
 #### Definition of done
 
-- [ ] `docs/SPECS/spec-062-search_fields-0_1_2.md` is the card's spec of record (written).
+- [ ] `docs/SPECS/spec-063-search_fields-0_1_2.md` is the card's spec of record (written).
 - [ ] Search support lives in `django_strawberry_framework/filters/search.py`, and `django_strawberry_framework/connection.py::_connection_arguments` synthesizes the `search:` argument from the `Meta` declaration, as it does `filter:` and `orderBy:`.
 - [ ] Single `search: String` argument surfaces on `DjangoConnectionField` consumers and produces an OR'd `icontains` queryset filter across every declared field path, compiled row-preserving: direct paths as plain Q predicates, relation paths as their chain's correlated EXISTS through related_rows_exist over each hop's visible rows; no search-driven `.distinct()`; root `alias_map` free of membership joins; `totalCount` counts the row-preserving queryset directly.
-- [ ] Promote `Meta.search_fields` from `DEFERRED_META_KEYS` to `ALLOWED_META_KEYS` only when the pipeline applies it end-to-end; this card owns the promotion, and the table-driven binder generalization is owned by the aggregation card (`TODO-BETA-064-0.1.3`).
+- [ ] Promote `Meta.search_fields` from `DEFERRED_META_KEYS` to `ALLOWED_META_KEYS` only when the pipeline applies it end-to-end; this card owns the promotion, and the table-driven binder generalization is owned by the aggregation card (`TODO-BETA-065-0.1.3`).
 - [ ] Tests under `tests/filters/test_search_fields.py` covering single-field, relation-path, and combined-with-filterset cases.
 - [ ] Live HTTP coverage under `examples/fakeshop/test_query/` exercising a search across at least one relation path. Includes the library to-many proof: GenreType search over allLibraryGenresConnection (one genre, two matching books -> one edge, totalCount == 1, EXISTS in the emitted SQL, no search-driven SELECT DISTINCT).
 - [ ] SQL-shape regression tests pin the row-preserving compilation: root query `alias_map` excludes membership/child tables, `query.distinct is False`, an EXISTS per relational arm (to-one and to-many) and none for a direct-only declaration, and the `totalCount` SQL has no distinct-wrapper subquery.
@@ -1161,7 +1241,7 @@ Coverage-gap audit (2026-07-31): a cross-check of the spec against the to-many s
 #### Why it matters
 
 - `Meta.search_fields` is one of the five django-graphene-filters Layer-3 Meta keys explicitly listed in [`GOAL.md`][goal] alongside `filterset_class`, `orderset_class`, `aggregate_class`, and `fields_class`. Without it the package cannot claim full DGF parity at 1.0.0.
-- Currently `search_fields` is in `DEFERRED_META_KEYS` and rejected at validation time. The fakeshop products schema stages four commented `search_fields` tuples awaiting this card's activation slice; `TODO-BETA-068-0.1.5` (Fakeshop GraphQL schema activation) is now scoped to the `node` / `nodes` entry points plus the `totalCount` opt-in and no longer gates them.
+- Currently `search_fields` is in `DEFERRED_META_KEYS` and rejected at validation time. The fakeshop products schema stages four commented `search_fields` tuples awaiting this card's activation slice; `TODO-BETA-069-0.1.5` (Fakeshop GraphQL schema activation) is now scoped to the `node` / `nodes` entry points plus the `totalCount` opt-in and no longer gates them.
 
 #### Dependencies
 
@@ -1171,14 +1251,15 @@ Coverage-gap audit (2026-07-31): a cross-check of the spec against the to-many s
 #### Card references
 
 - Dependency: `DONE-027-0.0.8` (Filtering) and `DONE-030-0.0.9` (DjangoConnectionField) have shipped. -> `DONE-027-0.0.8` - Filtering subsystem
-- Related: Promote `Meta.search_fields` from `DEFERRED_META_KEYS` to `ALLOWED_META_KEYS` only when the pipeline applies it end-to-end; this card owns the promotion, and the table-driven binder generalization is owned by `TODO-BETA-064-0.1.3`. -> `TODO-BETA-064-0.1.3` - Aggregation subsystem
+- Related: Promote `Meta.search_fields` from `DEFERRED_META_KEYS` to `ALLOWED_META_KEYS` only when the pipeline applies it end-to-end; this card owns the promotion, and the table-driven binder generalization is owned by `TODO-BETA-065-0.1.3`. -> `TODO-BETA-065-0.1.3` - Aggregation subsystem
 - Dependency: `DONE-027-0.0.8` (Filtering) and `DONE-030-0.0.9` (DjangoConnectionField) have shipped. -> `DONE-030-0.0.9` - `DjangoConnectionField` (Relay connection field)
-- Related: Currently `search_fields` is in `DEFERRED_META_KEYS` and rejected at validation time. The fakeshop products schema stages four commented `search_fields` tuples awaiting this card's activation slice; `TODO-BETA-068-0.1.5` (Fakeshop GraphQL schema activation) is now scoped to the `node` / `nodes` entry points plus the `totalCount` opt-in and no longer gates them. -> `TODO-BETA-068-0.1.5` - Fakeshop GraphQL schema activation
+- Related: Currently `search_fields` is in `DEFERRED_META_KEYS` and rejected at validation time. The fakeshop products schema stages four commented `search_fields` tuples awaiting this card's activation slice; `TODO-BETA-069-0.1.5` (Fakeshop GraphQL schema activation) is now scoped to the `node` / `nodes` entry points plus the `totalCount` opt-in and no longer gates them. -> `TODO-BETA-069-0.1.5` - Fakeshop GraphQL schema activation
 - Related: a single `search: String` argument fanning out as an OR'd `icontains` across declared field paths; reuses `DONE-027-0.0.8`'s visible-row restriction and permission gates. Spec + tests + live HTTP + Meta-key promotion. -> `DONE-027-0.0.8` - Filtering subsystem
 - Dependency: Amendment source: the graph substrate ships the shared planning vocabulary this card must consume instead of reimplementing (spec-060 Decision 1 — the amendment lands at the substrate card's creation, not at its Slice 5). -> `TODO-BETA-060-0.1.1` - Graph substrate: shared graph policy and dependency planning
+- Dependency: Search matches through related rows only where the hop shows them, and a declared rule hides rows as a hook does. -> `TODO-BETA-062-0.1.2` - Declared row visibility (`Rule`, `visibility`)
 
 <a id="postgres_full_text_search_filter_primitives"></a>
-### [TODO-BETA-063-0.1.2 - Postgres full-text search filter primitives](KANBAN.html#postgres_full_text_search_filter_primitives)
+### [TODO-BETA-064-0.1.2 - Postgres full-text search filter primitives](KANBAN.html#postgres_full_text_search_filter_primitives)
 
 - Priority: Medium
 - Status: To Do
@@ -1194,14 +1275,14 @@ Coverage-gap audit (2026-07-31): a cross-check of the spec against the to-many s
 
 #### Planning note
 
-Strawberry analogue of django-graphene-filters' Postgres full-text search family. The cookbook ships `AnnotatedFilter` (base) plus `SearchQueryFilter`, `SearchRankFilter`, and `TrigramFilter` in `django_graphene_filters/filters.py`, with matching `SearchQueryFilterInputType` / `SearchRankFilterInputType` / `TrigramFilterInputType` input shapes in `django_graphene_filters/input_types.py`. These add Postgres-only `searchQuery` / `searchRank` / `trigram` filter inputs to FilterSets on Postgres-backed models, layered on `django.contrib.postgres.search`. Distinct from [`Meta.search_fields`](docs/GLOSSARY.md#metasearch_fields) (basic OR'd `icontains`); this is the ranked / weighted / similarity full-text surface. Planned; gated on `TODO-BETA-062-0.1.2` (basic search lands first) and shares `DONE-027-0.0.8`'s filter-argument-factory machinery.
+Strawberry analogue of django-graphene-filters' Postgres full-text search family. The cookbook ships `AnnotatedFilter` (base) plus `SearchQueryFilter`, `SearchRankFilter`, and `TrigramFilter` in `django_graphene_filters/filters.py`, with matching `SearchQueryFilterInputType` / `SearchRankFilterInputType` / `TrigramFilterInputType` input shapes in `django_graphene_filters/input_types.py`. These add Postgres-only `searchQuery` / `searchRank` / `trigram` filter inputs to FilterSets on Postgres-backed models, layered on `django.contrib.postgres.search`. Distinct from [`Meta.search_fields`](docs/GLOSSARY.md#metasearch_fields) (basic OR'd `icontains`); this is the ranked / weighted / similarity full-text surface. Planned; gated on `TODO-BETA-063-0.1.2` (basic search lands first) and shares `DONE-027-0.0.8`'s filter-argument-factory machinery.
 
 Coverage-gap audit (2026-07-31): this card also owns the JOINT 0.1.2 release cut for the `Meta.search_fields` card's surface -- the version triplet, the CHANGELOG entry (explicit maintainer grant required), README / docs README shipped-surface wording, GOAL/TODAY release status, and the glossary promotion out of the search-fields card's intermediate status. That ownership previously lived only in the search-fields card's spec text, so it was invisible from this card; it is now a scope + definition-of-done bullet. Same audit: this card's spec bullet named the pre-convention `docs/spec-pg_full_text_search.md`; it now names the AGENTS.md spec-<NNN>-<topic>-<version> path.
 
 #### Dependencies
 
 - `DONE-027-0.0.8` - Filtering subsystem
-- `TODO-BETA-062-0.1.2` - `Meta.search_fields` support
+- `TODO-BETA-063-0.1.2` - `Meta.search_fields` support
 
 #### Scope
 
@@ -1212,17 +1293,17 @@ Coverage-gap audit (2026-07-31): this card also owns the JOINT 0.1.2 release cut
 - `TrigramFilter`: `pg_trgm` `TrigramSimilarity` / `TrigramWordSimilarity` with a `kind` selector and a similarity threshold.
 - Postgres-only: degrade with a clear [`ConfigurationError`](docs/GLOSSARY.md#configurationerror) (or skip the filter) on non-Postgres backends; never emit a malformed query on SQLite.
 - Prefix-shortcut operators are owned by this card. Card 054 deliberately ships only unprefixed OR-of-`icontains` search and rejects declarations beginning with `^`, `=`, `@`, or `$`. This card decides which shortcuts enter the ported surface and must pin a clear fail-closed non-Postgres contract for `@`; none of the four is considered shipped by card 054.
-- Joint `0.1.2` release cut is owned by this card. The `Meta.search_fields` card ships that key to `main` but deliberately touches no release-state artifact, so this card carries them for BOTH cards: the `0.1.2` version triplet, the CHANGELOG entry (which needs the maintainer's explicit grant per AGENTS.md), README / docs README shipped-surface wording, GOAL/TODAY release status, and the promotion of the `Meta.search_fields` glossary entry from "implemented on main; release pending the joint 0.1.2 cut" to shipped.
+- Joint `0.1.2` release cut is owned by this card. The declared row visibility and `Meta.search_fields` cards ship to `main` but deliberately touch no release-state artifact, so this card carries them for all three cards: the `0.1.2` version triplet, the CHANGELOG entry (which needs the maintainer's explicit grant per AGENTS.md), README / docs README shipped-surface wording, GOAL/TODAY release status, and the promotion of the `Meta.search_fields` glossary entry from "implemented on main; release pending the joint 0.1.2 cut" to shipped.
 
 #### Definition of done
 
-- [ ] Add `docs/SPECS/spec-063-pg_full_text_search-0_1_2.md`.
+- [ ] Add `docs/SPECS/spec-064-pg_full_text_search-0_1_2.md`.
 - [ ] `AnnotatedFilter` + `SearchQueryFilter` / `SearchRankFilter` / `TrigramFilter` ship in `django_strawberry_framework/filters/` and reuse the shared DRF-style Meta surface + argument-factory machinery from `DONE-027-0.0.8`.
 - [ ] Paired input types (`SearchQueryFilterInputType` / `SearchRankFilterInputType` / `TrigramFilterInputType`) generate with stable class-derived names.
 - [ ] Backend guard: a clear typed error on non-Postgres backends rather than a malformed query.
 - [ ] Tests under `tests/filters/test_pg_full_text.py` covering each filter, the weight/config options, and the non-Postgres guard.
 - [ ] Live HTTP coverage under `examples/fakeshop/test_query/` against a Postgres-backed model (gated on a Postgres test backend; skipped under the default SQLite run).
-- [ ] The joint `0.1.2` cut ships for both cards: the `0.1.2` version triplet is bumped, the CHANGELOG entry is written under the maintainer's explicit grant, README / docs README shipped-surface wording and GOAL/TODAY release status are moved for `Meta.search_fields` AND this card's full-text surface, and the `Meta.search_fields` glossary entry is promoted from its search-fields-card intermediate status to shipped.
+- [ ] The joint `0.1.2` cut ships for all three cards: the `0.1.2` version triplet is bumped, the CHANGELOG entry is written under the maintainer's explicit grant, README / docs README shipped-surface wording and GOAL/TODAY release status are moved for declared row visibility, `Meta.search_fields` and this card's full-text surface, and the `Meta.search_fields` glossary entry is promoted from its search-fields-card intermediate status to shipped.
 
 #### Files likely touched
 
@@ -1238,22 +1319,22 @@ Coverage-gap audit (2026-07-31): this card also owns the JOINT 0.1.2 release cut
 #### Why it matters
 
 - The Postgres full-text family is part of django-graphene-filters' shipped filter surface; recreating it is in scope for cookbook parity (`GOAL.md` "Working reference").
-- `Meta.search_fields` (`TODO-BETA-062-0.1.2`) only covers OR'd `icontains`; ranked / weighted / similarity search is a distinct capability the cookbook ships and basic search does not.
+- `Meta.search_fields` (`TODO-BETA-063-0.1.2`) only covers OR'd `icontains`; ranked / weighted / similarity search is a distinct capability the cookbook ships and basic search does not.
 
 #### Dependencies
 
-- `TODO-BETA-062-0.1.2` (`Meta.search_fields`) -- basic search lands first; this is the advanced full-text surface.
+- `TODO-BETA-063-0.1.2` (`Meta.search_fields`) -- basic search lands first; this is the advanced full-text surface.
 - `DONE-027-0.0.8` (Filtering subsystem) -- the filter-argument-factory machinery is shared.
 
 #### Card references
 
-- Dependency: `TODO-BETA-062-0.1.2` (`Meta.search_fields`) -- basic search lands first; this is the advanced full-text surface. -> `TODO-BETA-062-0.1.2` - `Meta.search_fields` support
-- Related: `Meta.search_fields` (`TODO-BETA-062-0.1.2`) only covers OR'd `icontains`; ranked / weighted / similarity search is a distinct capability the cookbook ships and basic search does not. -> `TODO-BETA-062-0.1.2` - `Meta.search_fields` support
+- Dependency: `TODO-BETA-063-0.1.2` (`Meta.search_fields`) -- basic search lands first; this is the advanced full-text surface. -> `TODO-BETA-063-0.1.2` - `Meta.search_fields` support
+- Related: `Meta.search_fields` (`TODO-BETA-063-0.1.2`) only covers OR'd `icontains`; ranked / weighted / similarity search is a distinct capability the cookbook ships and basic search does not. -> `TODO-BETA-063-0.1.2` - `Meta.search_fields` support
 - Dependency: `DONE-027-0.0.8` (Filtering subsystem) -- the filter-argument-factory machinery is shared. -> `DONE-027-0.0.8` - Filtering subsystem
 - Related: The only cookbook filter-surface gap found in the 0.0.7 DRY-cycle kwarg-parity audit; every other `django_graphene_filters` filter primitive is already shipped in `DONE-027-0.0.8`. -> `DONE-027-0.0.8` - Filtering subsystem
 
 <a id="aggregation_subsystem"></a>
-### [TODO-BETA-064-0.1.3 - Aggregation subsystem](KANBAN.html#aggregation_subsystem)
+### [TODO-BETA-065-0.1.3 - Aggregation subsystem](KANBAN.html#aggregation_subsystem)
 
 - Priority: Medium-high
 - Status: To Do
@@ -1272,6 +1353,7 @@ Strawberry port of django-graphene-filters' `AdvancedAggregateSet` — declarati
 #### Dependencies
 
 - `TODO-BETA-060-0.1.1` - Graph substrate: shared graph policy and dependency planning
+- `TODO-BETA-062-0.1.2` - Declared row visibility (`Rule`, `visibility`)
 
 #### Scope
 
@@ -1299,7 +1381,7 @@ Strawberry port of django-graphene-filters' `AdvancedAggregateSet` — declarati
 - [ ] Decide result type naming and grouping semantics.
 - [ ] Validate generated queryset aggregation paths.
 - [ ] Keep aggregation declarations composable with filters, ordering, and connection field behavior.
-- [ ] Add `docs/SPECS/spec-064-aggregates-0_1_3.md` covering: `AggregateSet` / `RelatedAggregate` class shape; the `count`/`min`/`max`/`mode`/`uniques` built-in stat surface; `Meta.custom_stats` + `compute_<field>_<statname>` contract; per-stat `check_<field>_<statname>_permission` gating; `get_child_queryset` cascade hook; sync/async `compute` / `acompute` split; selection-set-aware computation; output-type emission and the `aggregates.outputs` namespace.
+- [ ] Add `docs/SPECS/spec-065-aggregates-0_1_3.md` covering: `AggregateSet` / `RelatedAggregate` class shape; the `count`/`min`/`max`/`mode`/`uniques` built-in stat surface; `Meta.custom_stats` + `compute_<field>_<statname>` contract; per-stat `check_<field>_<statname>_permission` gating; `get_child_queryset` cascade hook; sync/async `compute` / `acompute` split; selection-set-aware computation; output-type emission and the `aggregates.outputs` namespace.
 - [ ] Live HTTP coverage in `examples/fakeshop/test_query/` exercises a real cookbook-shaped aggregate: a parent type with `RelatedAggregate` traversal, a custom stat, a per-stat permission gate, and a selection-set test confirming only the selected stats are computed.
 - [ ] Composability with the shipped sidecars: filter narrows first → order is a no-op for aggregate output → aggregate computes against the filtered + cascade-permissioned queryset. Pinned by a single test that exercises all three at once.
 
@@ -1319,12 +1401,13 @@ Strawberry port of django-graphene-filters' `AdvancedAggregateSet` — declarati
 
 #### Card references
 
-- Related: full subsystem, parallel to Ordering: reuses `DONE-027-0.0.8`'s six-layer architecture but emits `strawberry.type` output types (not input) and adds the sync/async `compute` / `acompute` split. New `aggregates/` subpackage + `docs/SPECS/spec-064-aggregates-0_1_3.md` + tests. -> `DONE-027-0.0.8` - Filtering subsystem
+- Related: full subsystem, parallel to Ordering: reuses `DONE-027-0.0.8`'s six-layer architecture but emits `strawberry.type` output types (not input) and adds the sync/async `compute` / `acompute` split. New `aggregates/` subpackage + `docs/SPECS/spec-065-aggregates-0_1_3.md` + tests. -> `DONE-027-0.0.8` - Filtering subsystem
 - Related: `DONE-034-0.0.10` - Permissions subsystem
 - Dependency: Amendment source: the graph substrate ships the shared planning vocabulary this card must consume instead of reimplementing (spec-060 Decision 1 — the amendment lands at the substrate card's creation, not at its Slice 5). -> `TODO-BETA-060-0.1.1` - Graph substrate: shared graph policy and dependency planning
+- Dependency: A child row a declared rule hides must not contribute to a count or an aggregate. -> `TODO-BETA-062-0.1.2` - Declared row visibility (`Rule`, `visibility`)
 
 <a id="mutation_idempotency_keys"></a>
-### [TODO-BETA-065-0.1.3 - Mutation idempotency keys](KANBAN.html#mutation_idempotency_keys)
+### [TODO-BETA-066-0.1.3 - Mutation idempotency keys](KANBAN.html#mutation_idempotency_keys)
 
 - Priority: High
 - Status: To Do
@@ -1389,7 +1472,7 @@ Promoted from BACKLOG.md item 23 as a Beta differentiator after the core mutatio
 - Dependency: Builds on the core DjangoMutation lifecycle and generated input envelope from DONE-036-0.0.11. -> `DONE-036-0.0.11` - Mutations + auto-generated Input types
 
 <a id="opt_in_node_sentinel_redaction_tier_metaredaction_mode"></a>
-### [TODO-BETA-066-0.1.4 - Opt-in node-sentinel redaction tier (`Meta.redaction_mode`)](KANBAN.html#opt_in_node_sentinel_redaction_tier_metaredaction_mode)
+### [TODO-BETA-067-0.1.4 - Opt-in node-sentinel redaction tier (`Meta.redaction_mode`)](KANBAN.html#opt_in_node_sentinel_redaction_tier_metaredaction_mode)
 
 - Priority: Medium
 - Parity: ⚛️ graphene-django (Required)
@@ -1410,6 +1493,7 @@ Strawberry port of django-graphene-filters' node-level sentinel redaction — th
 
 - `DONE-032-0.0.9` - Full Relay story (Node + Connection + Root + validation)
 - `DONE-034-0.0.10` - Permissions subsystem
+- `TODO-BETA-062-0.1.2` - Declared row visibility (`Rule`, `visibility`)
 
 #### Scope
 
@@ -1422,7 +1506,7 @@ Strawberry port of django-graphene-filters' node-level sentinel redaction — th
 
 #### Definition of done
 
-- [ ] Add `docs/SPECS/spec-066-node_sentinel-0_1_4.md` covering the `Meta.redaction_mode` switch, sentinel-chain semantics, the `isRedacted` SDL contract, the `get_node` override, and reconciliation with `apply_cascade_permissions`; state the existence-leak trade-off and why the tier is opt-in.
+- [ ] Add `docs/SPECS/spec-067-node_sentinel-0_1_4.md` covering the `Meta.redaction_mode` switch, sentinel-chain semantics, the `isRedacted` SDL contract, the `get_node` override, and reconciliation with `apply_cascade_permissions`; state the existence-leak trade-off and why the tier is opt-in.
 - [ ] Implement the sentinel-row factory and node-resolution hook (extending the `permissions/` surface) plus the `isRedacted` field and `Meta.redaction_mode` wiring on `DjangoType`.
 - [ ] `Meta.redaction_mode` defaults to `"exclude"`; all existing schemas and tests stay unchanged under the default. The `"sentinel"` machinery is wired only when the mode is set.
 - [ ] Tests mirror the source one-to-one; live HTTP coverage exercises a hidden non-null FK target resolving to a `pk=0` sentinel with `isRedacted = true`, a normal row reading `isRedacted = false`, and `get_node` on a hidden id returning the sentinel in `"sentinel"` mode vs `null` in `"exclude"` mode.
@@ -1452,9 +1536,10 @@ Strawberry port of django-graphene-filters' node-level sentinel redaction — th
 - Dependency: `DONE-034-0.0.10` (Permissions subsystem) — extends the `apply_cascade_permissions` / `get_queryset` cascade; this tier reconciles sentinels with cascade narrowing. -> `DONE-034-0.0.10` - Permissions subsystem
 - Dependency: `DONE-032-0.0.9` (Full Relay story) — overrides the shipped `get_node` node-resolution seam. -> `DONE-032-0.0.9` - Full Relay story (Node + Connection + Root + validation)
 - Related: Amends the `FieldSet` node-sentinel Non-goal note (`TODO-BETA-061-0.1.1`) — this card is the realized opt-in tier that note defers to. -> `TODO-BETA-061-0.1.1` - `FieldSet` declarative field-level behavior (`Meta.fields_class`)
+- Dependency: Sentinel mode masks the relation targets a declared rule hides, as it does those a hook hides. -> `TODO-BETA-062-0.1.2` - Declared row visibility (`Rule`, `visibility`)
 
 <a id="stable_choice_enum_naming_override"></a>
-### [TODO-BETA-067-0.1.4 - Stable choice enum naming override](KANBAN.html#stable_choice_enum_naming_override)
+### [TODO-BETA-068-0.1.4 - Stable choice enum naming override](KANBAN.html#stable_choice_enum_naming_override)
 
 - Priority: Low-medium
 - Status: To Do
@@ -1503,7 +1588,7 @@ Strawberry port of django-graphene-filters' node-level sentinel redaction — th
 - Dependency: The parity-gap card lands the `django-choices-field` enum-reuse behaviour whose naming surface and cache contract this card stabilizes. -> `WIP-ALPHA-052-0.0.15` - Upstream parity-gap closure
 
 <a id="fakeshop_graphql_schema_activation"></a>
-### [TODO-BETA-068-0.1.5 - Fakeshop GraphQL schema activation](KANBAN.html#fakeshop_graphql_schema_activation)
+### [TODO-BETA-069-0.1.5 - Fakeshop GraphQL schema activation](KANBAN.html#fakeshop_graphql_schema_activation)
 
 - Priority: Medium
 - Status: To Do
@@ -1534,10 +1619,10 @@ The product-catalog root schema is already live: four [`DjangoConnectionField`](
 #### Card references
 
 - Dependency: The product-catalog root schema is already live; the remaining node / nodes entry points and totalCount opt-in build on the shipped Relay story (`DONE-032-0.0.9`). -> `DONE-032-0.0.9` - Full Relay story (Node + Connection + Root + validation)
-- Related: Historical gate, retyped related: the recut scope (node / nodes + totalCount) does not depend on the Meta-key promotion work, which the aggregation card absorbed at the 2026-08-29 board review. -> `TODO-BETA-064-0.1.3` - Aggregation subsystem
+- Related: Historical gate, retyped related: the recut scope (node / nodes + totalCount) does not depend on the Meta-key promotion work, which the aggregation card absorbed at the 2026-08-29 board review. -> `TODO-BETA-065-0.1.3` - Aggregation subsystem
 
 <a id="product_catalog_layer_3_http_graphql_tests"></a>
-### [TODO-BETA-069-0.1.5 - Product-catalog Layer 3 HTTP GraphQL tests](KANBAN.html#product_catalog_layer_3_http_graphql_tests)
+### [TODO-BETA-070-0.1.5 - Product-catalog Layer 3 HTTP GraphQL tests](KANBAN.html#product_catalog_layer_3_http_graphql_tests)
 
 - Priority: Medium
 - Status: To Do
@@ -1546,8 +1631,8 @@ The product-catalog root schema is already live: four [`DjangoConnectionField`](
 
 #### Dependencies
 
-- `TODO-BETA-064-0.1.3` - Aggregation subsystem
-- `TODO-BETA-068-0.1.5` - Fakeshop GraphQL schema activation
+- `TODO-BETA-065-0.1.3` - Aggregation subsystem
+- `TODO-BETA-069-0.1.5` - Fakeshop GraphQL schema activation
 
 #### Scope
 
@@ -1570,21 +1655,21 @@ The product-catalog root schema is already live: four [`DjangoConnectionField`](
 
 #### Open question
 
-- Does the redundant `view_<model>` branch in the four fakeshop permission hooks stay? Each hook's `elif user and user.has_perm("products.view_<model>")` arm evaluates to the same expression as the fall-through it precedes, so it cannot change the result and costs a permission-table read per request per type. It is **spec-conformant** - `spec-034` Slice 4 and Decision 6's consumer-recipe divergence both demand it - so collapsing it is a contract change, not a cleanup. Paths: **(a)** keep it and record in the spec *why* a redundant branch is deliberate, **(b)** collapse each hook and add a spec sentence saying the grant is deliberately not a branch, or **(c)** give the branch different behaviour, which reverses Decision 6's recorded divergence and belongs to `TODO-BETA-066-0.1.4` rather than here. **A collapse is now safe to attempt**: the spec-034 residual cycle's R3 landed parametrized staff rows in `examples/fakeshop/test_query/test_products_api.py` that assert the `view_<model>` actor explicitly for all four models, so a mistake in the collapse fails loudly. Recorded 2026-08-28 (R1c finding M1, escalated as contract-level).
+- Does the redundant `view_<model>` branch in the four fakeshop permission hooks stay? Each hook's `elif user and user.has_perm("products.view_<model>")` arm evaluates to the same expression as the fall-through it precedes, so it cannot change the result and costs a permission-table read per request per type. It is **spec-conformant** - `spec-034` Slice 4 and Decision 6's consumer-recipe divergence both demand it - so collapsing it is a contract change, not a cleanup. Paths: **(a)** keep it and record in the spec *why* a redundant branch is deliberate, **(b)** collapse each hook and add a spec sentence saying the grant is deliberately not a branch, or **(c)** give the branch different behaviour, which reverses Decision 6's recorded divergence and belongs to `TODO-BETA-067-0.1.4` rather than here. **A collapse is now safe to attempt**: the spec-034 residual cycle's R3 landed parametrized staff rows in `examples/fakeshop/test_query/test_products_api.py` that assert the `view_<model>` actor explicitly for all four models, so a mistake in the collapse fails loudly. Recorded 2026-08-28 (R1c finding M1, escalated as contract-level).
 
 #### Card references
 
-- Dependency: Depends on the activated product-catalog schema; these HTTP tests exercise the surface that card wires. -> `TODO-BETA-068-0.1.5` - Fakeshop GraphQL schema activation
-- Dependency: The acceptance sweep lands after the Layer-3 trio so it sees every activated Layer-3 surface; the aggregation card is the last of the trio. -> `TODO-BETA-064-0.1.3` - Aggregation subsystem
+- Dependency: Depends on the activated product-catalog schema; these HTTP tests exercise the surface that card wires. -> `TODO-BETA-069-0.1.5` - Fakeshop GraphQL schema activation
+- Dependency: The acceptance sweep lands after the Layer-3 trio so it sees every activated Layer-3 surface; the aggregation card is the last of the trio. -> `TODO-BETA-065-0.1.3` - Aggregation subsystem
 
 <a id="structural_optimization_templates_and_nested_sidecar_batching"></a>
-### [TODO-BETA-070-0.1.6 - Structural optimization templates and nested sidecar batching](KANBAN.html#structural_optimization_templates_and_nested_sidecar_batching)
+### [TODO-BETA-071-0.1.6 - Structural optimization templates and nested sidecar batching](KANBAN.html#structural_optimization_templates_and_nested_sidecar_batching)
 
 - Priority: High
 - Status: To Do
 - Relative size: L
 - Labels: `internal`, `optimizer`, `performance`, `query-planning`
-- Spec: [spec-070-structural_templates-0_1_6.md](docs/SPECS/spec-070-structural_templates-0_1_6.md)
+- Spec: [spec-071-structural_templates-0_1_6.md](docs/SPECS/spec-071-structural_templates-0_1_6.md)
 
 #### Predicted files
 
@@ -1595,11 +1680,12 @@ The product-catalog root schema is already live: four [`DjangoConnectionField`](
 
 #### Planning note
 
-The second of two graph foundation cards, sibling to the graph substrate (TODO-BETA-060-0.1.1). Where the substrate ships the shared planning vocabulary, this card ships the optimizer architecture that consumes it — four pillars: (1) the structural/bound plan split (`StructuralOptimizationTemplate` cacheable across requests, `BoundOptimizationPlan` request-local, `OptimizationPlan` produced by binding); (2) root-subtree structural cache keys replacing whole-operation AST keys; (3) nested sidecar batching — filtered/ordered/search-bearing nested connections stop executing per parent; (4) the operation plan map replacing last-wins introspection, plus `RowIdentityProof` enforcement at the window gate. Seated immediately ahead of explain (TODO-BETA-071-0.1.6), which renders the plan map and shares the `0.1.6` joint cut. No new consumer surface — every object is internal optimizer vocabulary; the observable contract is query counts, cache behavior, explain completeness, and strict-mode errors.
+The second of two graph foundation cards, sibling to the graph substrate (TODO-BETA-060-0.1.1). Where the substrate ships the shared planning vocabulary, this card ships the optimizer architecture that consumes it — four pillars: (1) the structural/bound plan split (`StructuralOptimizationTemplate` cacheable across requests, `BoundOptimizationPlan` request-local, `OptimizationPlan` produced by binding); (2) root-subtree structural cache keys replacing whole-operation AST keys; (3) nested sidecar batching — filtered/ordered/search-bearing nested connections stop executing per parent; (4) the operation plan map replacing last-wins introspection, plus `RowIdentityProof` enforcement at the window gate. Seated immediately ahead of explain (TODO-BETA-072-0.1.6), which renders the plan map and shares the `0.1.6` joint cut. No new consumer surface — every object is internal optimizer vocabulary; the observable contract is query counts, cache behavior, explain completeness, and strict-mode errors.
 
 #### Dependencies
 
 - `TODO-BETA-060-0.1.1` - Graph substrate: shared graph policy and dependency planning
+- `TODO-BETA-062-0.1.2` - Declared row visibility (`Rule`, `visibility`)
 
 #### Scope
 
@@ -1623,7 +1709,7 @@ The second of two graph foundation cards, sibling to the graph substrate (TODO-B
 
 #### Architectural posture
 
-- **Amendment obligations recorded at this card's creation** — explain (TODO-BETA-071-0.1.6) consumes the operation plan map and retires the legacy `DST_OPTIMIZER_PLAN` key; the adversarial suite (TODO-BETA-074-0.1.8) gains template-store, binding-boundary, and proof-gate targets. This card changes the introspection data, not its readers — the legacy key stays last-wins until explain rewires.
+- **Amendment obligations recorded at this card's creation** — explain (TODO-BETA-072-0.1.6) consumes the operation plan map and retires the legacy `DST_OPTIMIZER_PLAN` key; the adversarial suite (TODO-BETA-075-0.1.8) gains template-store, binding-boundary, and proof-gate targets. This card changes the introspection data, not its readers — the legacy key stays last-wins until explain rewires.
 - No request value — user, tenant, queryset, database alias, or argument value — is storable in any structural object (the substrate card's posture, extended verbatim); enforced structurally and tested adversarially. Pluggable nested-fetch strategies must consume the sidecar normalization and the `RowIdentityProof` gate — a strategy that self-certifies child row identity would reopen the window-safety hole in a new backend. The framework never injects `DISTINCT` to launder an unproven shape.
 
 #### Why it matters
@@ -1640,12 +1726,13 @@ The second of two graph foundation cards, sibling to the graph substrate (TODO-B
 #### Card references
 
 - Dependency: Gated on the substrate landing first: `EdgeScope` supplies the visibility-scoped child base the sidecar pipeline normalizes, `RowIdentityProof` is the vocabulary the window gate enforces, `FieldDependencyPlan` feeds the template's dependency graph, and the operation memo is the request-local tier the binding reuses. -> `TODO-BETA-060-0.1.1` - Graph substrate: shared graph policy and dependency planning
-- Related: Amendment obligation: explain renders the operation plan map (every root exactly once, shared dependencies with hit counts, redacted scope values) and retires the legacy last-wins `DST_OPTIMIZER_PLAN` context key. -> `TODO-BETA-071-0.1.6` - Optimizer explain mode
-- Related: Amendment obligation: the adversarial suite gains structural-template targets (template-store keying/under-keying, the structural/bound binding boundary, proof-gate refusal paths, sidecar cache isolation). -> `TODO-BETA-074-0.1.8` - Adversarial non-live test suite
-- Related: Owns the fetch-strategy seam whose strategy interface this card's sidecar pipeline cites. -> `TODO-ALPHA-079-0.0.17` - Owning spec for the nested-connection fetch-strategy seam
+- Related: Amendment obligation: explain renders the operation plan map (every root exactly once, shared dependencies with hit counts, redacted scope values) and retires the legacy last-wins `DST_OPTIMIZER_PLAN` context key. -> `TODO-BETA-072-0.1.6` - Optimizer explain mode
+- Related: Amendment obligation: the adversarial suite gains structural-template targets (template-store keying/under-keying, the structural/bound binding boundary, proof-gate refusal paths, sidecar cache isolation). -> `TODO-BETA-075-0.1.8` - Adversarial non-live test suite
+- Related: Owns the fetch-strategy seam whose strategy interface this card's sidecar pipeline cites. -> `TODO-ALPHA-080-0.0.17` - Owning spec for the nested-connection fetch-strategy seam
+- Dependency: The visibility binding slot reads the verdict this card ships, and the R1 and R10 visibility arms need a declared rule and a schema restriction to test. -> `TODO-BETA-062-0.1.2` - Declared row visibility (`Rule`, `visibility`)
 
 <a id="optimizer_explain_mode"></a>
-### [TODO-BETA-071-0.1.6 - Optimizer explain mode](KANBAN.html#optimizer_explain_mode)
+### [TODO-BETA-072-0.1.6 - Optimizer explain mode](KANBAN.html#optimizer_explain_mode)
 
 - Priority: High
 - Status: To Do
@@ -1665,7 +1752,7 @@ Promoted from BACKLOG.md item 7 as a pre-1.0 differentiator: expose the optimize
 
 #### Dependencies
 
-- `TODO-BETA-070-0.1.6` - Structural optimization templates and nested sidecar batching
+- `TODO-BETA-071-0.1.6` - Structural optimization templates and nested sidecar batching
 
 #### Scope
 
@@ -1674,7 +1761,7 @@ Promoted from BACKLOG.md item 7 as a pre-1.0 differentiator: expose the optimize
 - Include the ORM planning facts developers need to debug performance: `select_related`, `prefetch_related` / `Prefetch` chains, [`only()` projection](docs/GLOSSARY.md#only-projection), optimizer hints, FK-id elisions, and strictness decisions where available.
 - Provide a request-level activation surface such as a header or context flag; keep explain output off by default.
 - Guarantee explain mode is observational only: enabling it must not change SQL planning, resolver behavior, GraphQL data shape, or query results.
-- **Consume-the-substrate amendment** (TODO-BETA-060-0.1.1, TODO-BETA-070-0.1.6): render the operation plan map instead of the single last-wins `info.context.dst_optimizer_plan`, and retire that legacy context key once this card lands (the sibling card publishes the map alongside it precisely so this card owns the cutover). Each entry exposes root field / type / model, structural template fingerprint and cache hit or miss, request binding identity without secret values, select / prefetch / computed dependencies, direct and correlated predicate branches, contextual edge scopes, nested strategy and sidecar plan, row-identity proof, fallback reasons, estimated query families, strictness keys, database alias, and whether total count and page share a statement. Shared operation dependencies appear once with redacted keys and hit / miss counts; the map stays complete and deterministic under any async completion order.
+- **Consume-the-substrate amendment** (TODO-BETA-060-0.1.1, TODO-BETA-071-0.1.6): render the operation plan map instead of the single last-wins `info.context.dst_optimizer_plan`, and retire that legacy context key once this card lands (the sibling card publishes the map alongside it precisely so this card owns the cutover). Each entry exposes root field / type / model, structural template fingerprint and cache hit or miss, request binding identity without secret values, select / prefetch / computed dependencies, direct and correlated predicate branches, contextual edge scopes, nested strategy and sidecar plan, row-identity proof, fallback reasons, estimated query families, strictness keys, database alias, and whether total count and page share a statement. Shared operation dependencies appear once with redacted keys and hit / miss counts; the map stays complete and deterministic under any async completion order.
 - **Visibility bindings in the plan map:** each rendered plan-map entry includes a "visibility bindings" field fed by the structural-template sibling card's visibility binding slots: per slot and per root base queryset, which hook or declared rule bound, at which site, whether a bypass or a restriction decided the verdict, which cascade edges ran, and hit counts, with actor values redacted; visibility explain is a row kind of this payload and never a second response extension.
 
 #### Definition of done
@@ -1706,10 +1793,11 @@ Promoted from BACKLOG.md item 7 as a pre-1.0 differentiator: expose the optimize
 #### Card references
 
 - Related: Amendment source: the graph substrate ships the shared planning vocabulary this card must consume instead of reimplementing (spec-060 Decision 1 — the amendment lands at the substrate card's creation, not at its Slice 5). -> `TODO-BETA-060-0.1.1` - Graph substrate: shared graph policy and dependency planning
-- Dependency: Amendment source: the sibling foundation card ships the structural/bound plan split, the operation plan map, and the row-identity enforcement gate this card consumes. -> `TODO-BETA-070-0.1.6` - Structural optimization templates and nested sidecar batching
+- Dependency: Amendment source: the sibling foundation card ships the structural/bound plan split, the operation plan map, and the row-identity enforcement gate this card consumes. -> `TODO-BETA-071-0.1.6` - Structural optimization templates and nested sidecar batching
+- Related: Explain names the declared rule, bypass or restriction that decided a row set. -> `TODO-BETA-062-0.1.2` - Declared row visibility (`Rule`, `visibility`)
 
 <a id="configurable_filterlogic_key_namespace_filter_keyand_keyor_keynot_key"></a>
-### [TODO-BETA-072-0.1.7 - Configurable filter/logic key namespace (`FILTER_KEY`/`AND_KEY`/`OR_KEY`/`NOT_KEY`)](KANBAN.html#configurable_filterlogic_key_namespace_filter_keyand_keyor_keynot_key)
+### [TODO-BETA-073-0.1.7 - Configurable filter/logic key namespace (`FILTER_KEY`/`AND_KEY`/`OR_KEY`/`NOT_KEY`)](KANBAN.html#configurable_filterlogic_key_namespace_filter_keyand_keyor_keynot_key)
 
 - Priority: Low
 - Parity: ⚛️ graphene-django (Required)
@@ -1773,7 +1861,7 @@ Promoted from BACKLOG.md as the remaining django-graphene-filters configuration-
 - Dependency: `DONE-030-0.0.9` (`DjangoConnectionField`) — owns the `filter` argument (`CONNECTION_FILTER_KWARG`) that `FILTER_KEY` renames. -> `DONE-030-0.0.9` - `DjangoConnectionField` (Relay connection field)
 
 <a id="migration_and_adoption_guides"></a>
-### [TODO-BETA-073-0.1.8 - Migration and adoption guides](KANBAN.html#migration_and_adoption_guides)
+### [TODO-BETA-074-0.1.8 - Migration and adoption guides](KANBAN.html#migration_and_adoption_guides)
 
 - Priority: Medium
 - Status: To Do
@@ -1782,7 +1870,7 @@ Promoted from BACKLOG.md as the remaining django-graphene-filters configuration-
 
 #### Dependencies
 
-- `TODO-BETA-072-0.1.7` - Configurable filter/logic key namespace (`FILTER_KEY`/`AND_KEY`/`OR_KEY`/`NOT_KEY`)
+- `TODO-BETA-073-0.1.7` - Configurable filter/logic key namespace (`FILTER_KEY`/`AND_KEY`/`OR_KEY`/`NOT_KEY`)
 
 #### Scope
 
@@ -1820,10 +1908,10 @@ Promoted from BACKLOG.md as the remaining django-graphene-filters configuration-
 
 #### Card references
 
-- Dependency: The final configurable filter/logic key namespace (`TODO-BETA-072-0.1.7`) must ship first so both migration guides describe the released public surface. -> `TODO-BETA-072-0.1.7` - Configurable filter/logic key namespace (`FILTER_KEY`/`AND_KEY`/`OR_KEY`/`NOT_KEY`)
+- Dependency: The final configurable filter/logic key namespace (`TODO-BETA-073-0.1.7`) must ship first so both migration guides describe the released public surface. -> `TODO-BETA-073-0.1.7` - Configurable filter/logic key namespace (`FILTER_KEY`/`AND_KEY`/`OR_KEY`/`NOT_KEY`)
 
 <a id="adversarial_non_live_test_suite"></a>
-### [TODO-BETA-074-0.1.8 - Adversarial non-live test suite](KANBAN.html#adversarial_non_live_test_suite)
+### [TODO-BETA-075-0.1.8 - Adversarial non-live test suite](KANBAN.html#adversarial_non_live_test_suite)
 
 - Priority: Medium-high
 - Status: To Do
@@ -1837,15 +1925,15 @@ Promoted from BACKLOG.md as the remaining django-graphene-filters configuration-
 
 #### Dependencies
 
-- `TODO-BETA-070-0.1.6` - Structural optimization templates and nested sidecar batching
-- `TODO-BETA-072-0.1.7` - Configurable filter/logic key namespace (`FILTER_KEY`/`AND_KEY`/`OR_KEY`/`NOT_KEY`)
+- `TODO-BETA-071-0.1.6` - Structural optimization templates and nested sidecar batching
+- `TODO-BETA-073-0.1.7` - Configurable filter/logic key namespace (`FILTER_KEY`/`AND_KEY`/`OR_KEY`/`NOT_KEY`)
 
 #### Scope
 
 - Hostile wire values: bad-base64 / wrong-`type_name` GlobalIDs, oversized `in` lists, unicode / emoji / null bytes, `strawberry.UNSET` / `None` across every operator-bag slot.
 - Add a row distinguishing `consumers.py::_attempt_close`'s `ABANDONED` record from `settle`'s cancel-and-await. The two boundaries are currently jointly pinned - the same pair of rows fails for either mutation - so neither is independently proven.
 - Re-anchor failability manifest entry 6 onto the middleware-ordering audit's decision expression rather than its initialization line, if the manifest is ever re-derived. Anchoring an aggregate inside the guard under test is the trap: one measured attempt reported four rows rather than zero, which would have passed the acceptance rule while measuring a third of its boundary. A zero gets graded; a plausible count gets graded by nobody.
-- **Consume-the-substrate amendment** (TODO-BETA-060-0.1.1, TODO-BETA-070-0.1.6): add graph-substrate and structural-template attack targets — five-root operations; related-row existence leaks; selected-child leakage past a visible parent; same-related-row authorization false positives; custom-visibility outer fan-out; duplicate child rows under windows; whole-operation cache fragmentation; operation-memo scope isolation (viewer, tenant, database alias, cancellation); async plan-map ordering; structural-template under-keying (a referenced directive or pagination slot missing from the fingerprint must fail closed to a walk, never to a wrong reuse); the structural/bound binding boundary (no request value constructible into a structural object); proof-gate refusal paths; and snapshot consistency in the PostgreSQL tier.
+- **Consume-the-substrate amendment** (TODO-BETA-060-0.1.1, TODO-BETA-071-0.1.6): add graph-substrate and structural-template attack targets — five-root operations; related-row existence leaks; selected-child leakage past a visible parent; same-related-row authorization false positives; custom-visibility outer fan-out; duplicate child rows under windows; whole-operation cache fragmentation; operation-memo scope isolation (viewer, tenant, database alias, cancellation); async plan-map ordering; structural-template under-keying (a referenced directive or pagination slot missing from the fingerprint must fail closed to a walk, never to a wrong reuse); the structural/bound binding boundary (no request value constructible into a structural object); proof-gate refusal paths; and snapshot consistency in the PostgreSQL tier.
 - `tests/types/test_definition_order.py::test_filterset_class_resolves_across_module_boundary`'s module eviction is weaker than its comment claims. The row pops two fixture modules from `sys.modules` and re-imports them with `from tests.types.fixtures import branch_module, shelf_module`, under a comment asserting the pop makes the next import re-execute the module. Measured by the spec-010 residual cycle (2026-08-15): it does not - the parent package's still-set attribute satisfies the `from ... import`, so the stale module object comes back and `sys.modules` is never repopulated. The row passes today only because nothing imports those fixture modules first, a latent order dependence of exactly the class invisible below a full parallel run. The fix is one `importlib.import_module` per module plus a corrected comment - the same substitution that cycle's builder was forced into for its own rows, which is how the weakness was found.
 - `tests/types/test_definition_order.py::test_annotation_only_relation_override_keeps_generated_resolver` does NOT pin the collection-phase consumer-authored short-circuit - never cite it as though it does. Measured twice in the spec-010 residual cycle, by the builder's and the reviewer's failability runs independently: with the relation branch of the short-circuit in `types/base.py::_build_annotations` deleted, every assertion in that row still passes, because the synthesized placeholder resolves back to the same class and the row's `consumer_*` set assertions read state computed in `__init_subclass__` rather than in `_build_annotations`. The short-circuit is pinned instead by the four override-shape rows that cycle landed in the same file. If a discriminating assertion is ever wanted, it must observe `_build_annotations`' own effect (pending-relation suppression), not the resolved schema, which is identical either way.
 - `examples/fakeshop/test_query/test_multi_db.py::test_planned_prefetch_child_cascade_subquery_follows_a_routed_parent_onto_its_shard` (`FAKESHOP_SHARDED`-gated) pins the alias of a `Prefetch` child built under an active cascade. `django_strawberry_framework/permissions.py::apply_cascade_permissions` seeds every edge base on the root queryset's explicit alias, so under an unrouted root the cascade subqueries follow the outer query onto the parent's shard; `tests/test_permissions.py::test_unrouted_root_composes_unrouted_subqueries` and `tests/test_permissions.py::test_routed_hook_return_under_unrouted_root_fails_closed` pin the alias rule at the package tier.
@@ -1870,12 +1958,13 @@ Promoted from BACKLOG.md as the remaining django-graphene-filters configuration-
 #### Card references
 
 - Related: Root `tests/` historically mixed genuinely-unreachable-from-live cases with some that merely duplicated coverage already earned by the live `test_query/` suites (a first prune of redundant filter unit tests landed alongside `DONE-027-0.0.8`). -> `DONE-027-0.0.8` - Filtering subsystem
-- Dependency: The final configurable filter/logic key namespace (`TODO-BETA-072-0.1.7`) must ship first so the adversarial suite exercises the released public surface before the stable gate. -> `TODO-BETA-072-0.1.7` - Configurable filter/logic key namespace (`FILTER_KEY`/`AND_KEY`/`OR_KEY`/`NOT_KEY`)
+- Dependency: The final configurable filter/logic key namespace (`TODO-BETA-073-0.1.7`) must ship first so the adversarial suite exercises the released public surface before the stable gate. -> `TODO-BETA-073-0.1.7` - Configurable filter/logic key namespace (`FILTER_KEY`/`AND_KEY`/`OR_KEY`/`NOT_KEY`)
 - Related: Amendment source: the graph substrate ships the shared planning vocabulary this card must consume instead of reimplementing (spec-060 Decision 1 — the amendment lands at the substrate card's creation, not at its Slice 5). -> `TODO-BETA-060-0.1.1` - Graph substrate: shared graph policy and dependency planning
-- Dependency: Amendment source: the sibling foundation card ships the structural/bound plan split, the operation plan map, and the row-identity enforcement gate this card consumes. -> `TODO-BETA-070-0.1.6` - Structural optimization templates and nested sidecar batching
+- Dependency: Amendment source: the sibling foundation card ships the structural/bound plan split, the operation plan map, and the row-identity enforcement gate this card consumes. -> `TODO-BETA-071-0.1.6` - Structural optimization templates and nested sidecar batching
+- Related: A rule that a read path skips is an attack target of the adversarial suite. -> `TODO-BETA-062-0.1.2` - Declared row visibility (`Rule`, `visibility`)
 
 <a id="stable_release_api_freeze_cleanup_verification_beta_stable"></a>
-### [TODO-STABLE-075-1.0.0 - Stable release (API freeze, cleanup, verification, beta → stable)](KANBAN.html#stable_release_api_freeze_cleanup_verification_beta_stable)
+### [TODO-STABLE-076-1.0.0 - Stable release (API freeze, cleanup, verification, beta → stable)](KANBAN.html#stable_release_api_freeze_cleanup_verification_beta_stable)
 
 - Priority: Critical
 - Status: To Do
@@ -1893,11 +1982,11 @@ planned; this is the final card in the Beta queue and gates the beta → stable 
 
 #### Dependencies
 
-- `TODO-BETA-074-0.1.8` - Adversarial non-live test suite
+- `TODO-BETA-075-0.1.8` - Adversarial non-live test suite
 
 #### Definition of done
 
-- [ ] Every other Beta card (`TODO-BETA-060-0.1.1` through `TODO-BETA-074-0.1.8`) is in `DONE`.
+- [ ] Every other Beta card (`TODO-BETA-060-0.1.1` through `TODO-BETA-075-0.1.8`) is in `DONE`.
 - [ ] API surface audit: top-level `__all__` confirmed stable; every public symbol documented; no `# experimental` markers in shipped code; no `_private` symbols accidentally referenced from docs.
 - [ ] SemVer policy committed in CHANGELOG header: every release after `1.0.0` follows MAJOR / MINOR / PATCH rules strictly; pre-`0.1.0` deprecation shims removed entirely.
 - [ ] Full async + sync coverage matrix validated; no `sync_to_async` workarounds remain on any resolver path.
@@ -1924,12 +2013,12 @@ planned; this is the final card in the Beta queue and gates the beta → stable 
 
 #### Card references
 
-- Related: Every other Beta card (`TODO-BETA-060-0.1.1` through `TODO-BETA-074-0.1.8`) is in `DONE`. -> `TODO-BETA-060-0.1.1` - Graph substrate: shared graph policy and dependency planning
-- Related: Every other Beta card (`TODO-BETA-060-0.1.1` through `TODO-BETA-074-0.1.8`) is in `DONE`. -> `TODO-BETA-074-0.1.8` - Adversarial non-live test suite
-- Dependency: The final Beta card discharges before the `1.0.0` cut - the dependency edge replaces prose, mirroring the beta release card's edge on the doc-debt card. -> `TODO-BETA-074-0.1.8` - Adversarial non-live test suite
+- Related: Every other Beta card (`TODO-BETA-060-0.1.1` through `TODO-BETA-075-0.1.8`) is in `DONE`. -> `TODO-BETA-060-0.1.1` - Graph substrate: shared graph policy and dependency planning
+- Related: Every other Beta card (`TODO-BETA-060-0.1.1` through `TODO-BETA-075-0.1.8`) is in `DONE`. -> `TODO-BETA-075-0.1.8` - Adversarial non-live test suite
+- Dependency: The final Beta card discharges before the `1.0.0` cut - the dependency edge replaces prose, mirroring the beta release card's edge on the doc-debt card. -> `TODO-BETA-075-0.1.8` - Adversarial non-live test suite
 
 <a id="dynamic_schemas_from_datatype_specs_synthetic_unmanaged_models"></a>
-### [TODO-STABLE-076-1.1.0 - Dynamic schemas from dataType specs (synthetic unmanaged models)](KANBAN.html#dynamic_schemas_from_datatype_specs_synthetic_unmanaged_models)
+### [TODO-STABLE-077-1.1.0 - Dynamic schemas from dataType specs (synthetic unmanaged models)](KANBAN.html#dynamic_schemas_from_datatype_specs_synthetic_unmanaged_models)
 
 - Priority: Low-medium
 - Status: To Do
@@ -1973,10 +2062,10 @@ Created 2026-08-29 from the DIV-033 discussion. Post-1.0 greenfield: neither gra
 #### Card references
 
 - Dependency: Spec field entries resolve through the registry; the registry's callable-converter shape must be settled first. -> `TODO-ALPHA-056-0.0.16` - Pluggable field-conversion registry
-- Related: Same DIV-033 discussion; a geo-bearing external table would exercise both cards. -> `BACKLOG-STABLE-078-1.1.0` - GIS / GeoDjango field-type support (geo scalars)
+- Related: Same DIV-033 discussion; a geo-bearing external table would exercise both cards. -> `BACKLOG-STABLE-079-1.1.0` - GIS / GeoDjango field-type support (geo scalars)
 
 <a id="optimizer_planned_nodeid_and_nodesids_roots"></a>
-### [TODO-BETA-082-0.1.6 - Optimizer-planned `node(id:)` and `nodes(ids:)` roots](KANBAN.html#optimizer_planned_nodeid_and_nodesids_roots)
+### [TODO-BETA-083-0.1.6 - Optimizer-planned `node(id:)` and `nodes(ids:)` roots](KANBAN.html#optimizer_planned_nodeid_and_nodesids_roots)
 
 - Priority: High
 - Parity: 🍓 strawberry-graphql-django (Required)
@@ -2027,7 +2116,7 @@ The root refetch fields return model rows the optimizer never plans, so every ne
 
 #### Card references
 
-- Related: Splits structural plans from request bindings; the refetch plan follows whichever shape is on main when this card starts. -> `TODO-BETA-070-0.1.6` - Structural optimization templates and nested sidecar batching
+- Related: Splits structural plans from request bindings; the refetch plan follows whichever shape is on main when this card starts. -> `TODO-BETA-071-0.1.6` - Structural optimization templates and nested sidecar batching
 - Related: Holds the deferred fragment-narrowing design this card implements. -> `DONE-035-0.0.10` - Optimizer robustness hardening (upstream-comparison guards)
 
 ## Done
@@ -2127,7 +2216,7 @@ Under `StrawberryConfig(auto_camel_case=False)` or a custom `NameConverter`, out
 - Dependency: Filtering subsystem: `LOOKUP_NAME_MAP` and the logic keys this card unpins. -> `DONE-027-0.0.8` - Filtering subsystem
 - Dependency: Ordering subsystem: the order input fields this card unpins. -> `DONE-028-0.0.8` - Ordering subsystem
 - Dependency: `DjangoListField` argument surface: list arguments already follow the naming config; this card brings the inputs in line. -> `DONE-050-0.0.15` - `DjangoListField` argument surface: `offset` / `limit` and `orderBy`
-- Related: Configurable filter/logic key namespace: the logic keys this card leaves as Python-keyword escapes (`and`, `or`, `not`) become configurable there, on top of the per-schema naming this card shipped. -> `TODO-BETA-072-0.1.7` - Configurable filter/logic key namespace (`FILTER_KEY`/`AND_KEY`/`OR_KEY`/`NOT_KEY`)
+- Related: Configurable filter/logic key namespace: the logic keys this card leaves as Python-keyword escapes (`and`, `or`, `not`) become configurable there, on top of the per-schema naming this card shipped. -> `TODO-BETA-073-0.1.7` - Configurable filter/logic key namespace (`FILTER_KEY`/`AND_KEY`/`OR_KEY`/`NOT_KEY`)
 
 <a id="djangolistfield_argument_surface_offset_limit_and_orderby"></a>
 ### [DONE-050-0.0.15 - `DjangoListField` argument surface: `offset` / `limit` and `orderBy`](KANBAN.html#djangolistfield_argument_surface_offset_limit_and_orderby)
@@ -2175,7 +2264,7 @@ Promoted from the 0.1.0 parity register's largest unaccounted finding (offset/li
 
 - Related: Shares the `0.0.15` line; both are pre-beta parity work, this card lands first. -> `WIP-ALPHA-052-0.0.15` - Upstream parity-gap closure
 - Related: Its archived-spec deferral sweep names spec-028's orphaned orderBy integration; adjudicated: carded here. -> `TODO-ALPHA-058-0.0.17` - Alpha documentation-debt discharge
-- Related: Owes the offset-mapping migration note: upstream offset surfaces map to this card's `DjangoListField` arguments; nested offset pagination maps to nested connections. -> `TODO-BETA-073-0.1.8` - Migration and adoption guides
+- Related: Owes the offset-mapping migration note: upstream offset surfaces map to this card's `DjangoListField` arguments; nested offset pagination maps to nested connections. -> `TODO-BETA-074-0.1.8` - Migration and adoption guides
 - Related: The parity claim's offset/limit cut blocker is closed by this card. -> `TODO-ALPHA-059-0.1.0` - Beta release (cleanup, verification, alpha → beta)
 
 <a id="dependency_and_ci_hardening_refresh_django_locks_add_audit_automation_least_privilege_ci"></a>
@@ -2628,12 +2717,12 @@ Security-audit remediation program, card 1 of 4. Amends spec-041 (channels_route
 - [x] Implement `django_strawberry_framework/routers.py` exposing [`DjangoGraphQLProtocolRouter`](docs/GLOSSARY.md#djangographqlprotocolrouter).
 - [x] `channels` is a soft dependency: top-level package import must not fail if `channels` is not installed. The helper wraps `channels` imports lazily and raises `ImportError` with an install hint when it is actually called.
 - [x] Tests under `tests/test_routers.py` exercise both the channels-present and channels-absent paths.
-- [x] Migration guide (`TODO-BETA-073-0.1.8`) gains a one-row entry in its "symbol equivalents" table mapping `AuthGraphQLProtocolTypeRouter` → `DjangoGraphQLProtocolRouter`, so the symbol rename is documented in one canonical location.
+- [x] Migration guide (`TODO-BETA-074-0.1.8`) gains a one-row entry in its "symbol equivalents" table mapping `AuthGraphQLProtocolTypeRouter` → `DjangoGraphQLProtocolRouter`, so the symbol rename is documented in one canonical location.
 
 #### Architectural posture
 
 - The router helper uses a **distinctly-ours symbol name**, `DjangoGraphQLProtocolRouter`, so the module is unambiguously ours and does not impersonate the upstream API. This respects the [`GOAL.md`][goal] non-goal "a thin wrapper around `strawberry-graphql-django`".
-- Migration ergonomics are preserved by the upstream-equivalent mapping in the migration guide (`TODO-BETA-073-0.1.8`), not by copying the symbol name. A migrant changes the import (`from strawberry_django.routers import AuthGraphQLProtocolTypeRouter` → `from django_strawberry_framework.routers import DjangoGraphQLProtocolRouter`) and passes the Django ASGI application the router requires (`django_application=get_asgi_application()`, called at the normal point in `asgi.py`; spec-046 Decision 3).
+- Migration ergonomics are preserved by the upstream-equivalent mapping in the migration guide (`TODO-BETA-074-0.1.8`), not by copying the symbol name. A migrant changes the import (`from strawberry_django.routers import AuthGraphQLProtocolTypeRouter` → `from django_strawberry_framework.routers import DjangoGraphQLProtocolRouter`) and passes the Django ASGI application the router requires (`django_application=get_asgi_application()`, called at the normal point in `asgi.py`; spec-046 Decision 3).
 
 #### Why it matters
 
@@ -2643,7 +2732,7 @@ Security-audit remediation program, card 1 of 4. Amends spec-041 (channels_route
 
 #### Card references
 
-- Related: Migration guide (`TODO-BETA-073-0.1.8`) gains a one-row entry in its "symbol equivalents" table mapping `AuthGraphQLProtocolTypeRouter` → `DjangoGraphQLProtocolRouter`, so the symbol rename is documented in one canonical location. -> `TODO-BETA-073-0.1.8` - Migration and adoption guides
+- Related: Migration guide (`TODO-BETA-074-0.1.8`) gains a one-row entry in its "symbol equivalents" table mapping `AuthGraphQLProtocolTypeRouter` → `DjangoGraphQLProtocolRouter`, so the symbol rename is documented in one canonical location. -> `TODO-BETA-074-0.1.8` - Migration and adoption guides
 
 <a id="auth_mutations_login_logout_register"></a>
 ### [DONE-040-0.0.13 - Auth mutations (login / logout / register)](KANBAN.html#auth_mutations_login_logout_register)
@@ -3111,7 +3200,7 @@ blocked on `DONE-030-0.0.9` ([`DjangoConnectionField`](docs/GLOSSARY.md#djangoco
 - [x] Permission-aware Node lookup: `node(id:)` returns `null` for hidden rows; no existence leak via error timing.
 - [x] Six schema-validation diagnostics from Goal 6 raise [`ConfigurationError`](docs/GLOSSARY.md#configurationerror) with the documented messages.
 - [x] `django_strawberry_framework.testing.relay` module exposes `global_id_for(type_cls, id, *, schema=None)` and `decode_global_id(gid, *, schema=None)`.
-- [x] The fakeshop `library` HTTP test suite gains Relay-shaped queries (refetch, paginated connection, cursor round-trip, `totalCount`). Fakeshop `products` activation lights up the full Relay surface as part of `TODO-BETA-068-0.1.5`.
+- [x] The fakeshop `library` HTTP test suite gains Relay-shaped queries (refetch, paginated connection, cursor round-trip, `totalCount`). Fakeshop `products` activation lights up the full Relay surface as part of `TODO-BETA-069-0.1.5`.
 - [x] 100% coverage across the new code paths; tests pin both happy paths and every validation failure.
 
 #### Files likely touched
@@ -3136,11 +3225,11 @@ blocked on `DONE-030-0.0.9` ([`DjangoConnectionField`](docs/GLOSSARY.md#djangoco
 - Dependency: blocked on `DONE-030-0.0.9` (`DjangoConnectionField`). When the connection field lands, this card unblocks and ships in the same release. The post-`1.0.0` "Relay magic" differentiators (model-move / model-rename GlobalID aliases, polymorphic connections, refetchable containers) live separately in [`BACKLOG.md`][backlog] item 39 — they extend this story rather than block it. -> `DONE-030-0.0.9` - `DjangoConnectionField` (Relay connection field)
 - Related: `filter: <FilterSet class>InputType` — generated from [`Meta.filterset_class`](docs/GLOSSARY.md#metafilterset_class) (composes with `DONE-027-0.0.8`) -> `DONE-027-0.0.8` - Filtering subsystem
 - Related: `orderBy: [<OrderSet class>InputType!]` — generated from [`Meta.orderset_class`](docs/GLOSSARY.md#metaorderset_class) (composes with `DONE-028-0.0.8`) -> `DONE-028-0.0.8` - Ordering subsystem
-- Related: `search: String` — generated from [`Meta.search_fields`](docs/GLOSSARY.md#metasearch_fields) (composes with `TODO-BETA-062-0.1.2` — note: search is `1.0.0` scope, ships after `0.1.0`; until then, search arg is absent) -> `TODO-BETA-062-0.1.2` - `Meta.search_fields` support
+- Related: `search: String` — generated from [`Meta.search_fields`](docs/GLOSSARY.md#metasearch_fields) (composes with `TODO-BETA-063-0.1.2` — note: search is `1.0.0` scope, ships after `0.1.0`; until then, search arg is absent) -> `TODO-BETA-063-0.1.2` - `Meta.search_fields` support
 - Related: `DONE-030-0.0.9` (`DjangoConnectionField`) — **hard dependency**; this card unblocks when DONE-030-0.0.9 lands. -> `DONE-030-0.0.9` - `DjangoConnectionField` (Relay connection field)
 - Related: `DONE-033-0.0.9` (Connection-aware optimizer planning) — ships in parallel; the Node entry points and the relation-as-Connection upgrade both rely on the walker recognizing `edges { node { ... } }`. -> `DONE-033-0.0.9` - Connection-aware optimizer planning
 - Related: `DONE-034-0.0.10` (Permissions subsystem) — soft dependency; the Node entry points respect `get_queryset` immediately and integrate with declared permissions when DONE-034-0.0.10 lands. -> `DONE-034-0.0.10` - Permissions subsystem
-- Related: The fakeshop `library` HTTP test suite gains Relay-shaped queries (refetch, paginated connection, cursor round-trip, `totalCount`). Fakeshop `products` activation lights up the full Relay surface as part of `TODO-BETA-068-0.1.5`. -> `TODO-BETA-068-0.1.5` - Fakeshop GraphQL schema activation
+- Related: The fakeshop `library` HTTP test suite gains Relay-shaped queries (refetch, paginated connection, cursor round-trip, `totalCount`). Fakeshop `products` activation lights up the full Relay surface as part of `TODO-BETA-069-0.1.5`. -> `TODO-BETA-069-0.1.5` - Fakeshop GraphQL schema activation
 
 <a id="django_model_based_globalid_encoding"></a>
 ### [DONE-031-0.0.9 - Django-model-based GlobalID encoding](KANBAN.html#django_model_based_globalid_encoding)
@@ -3235,7 +3324,7 @@ Promoted from BACKLOG.md item 40 and slotted after [`DjangoConnectionField`](doc
 
 #### Planning note
 
-Strawberry analogue of `django-graphene-filters`' `AdvancedDjangoFilterConnectionField`. Wires the shipped Layer-3 sidecars into a Relay-shaped connection: accepts `filter:` from [`Meta.filterset_class`](docs/GLOSSARY.md#metafilterset_class) (`DONE-027-0.0.8`), `orderBy:` from [`Meta.orderset_class`](docs/GLOSSARY.md#metaorderset_class) (`DONE-028-0.0.8`), plus `first`/`after`/`last`/`before` cursor pagination and opt-in `totalCount`. The `search:` arg activates when `TODO-BETA-062-0.1.2` lands; [`FieldSet`](docs/GLOSSARY.md#fieldset) field-level behavior is layered in by `TODO-BETA-061-0.1.1`. Central read-side primitive — every Layer-3 argument composes through this field.
+Strawberry analogue of `django-graphene-filters`' `AdvancedDjangoFilterConnectionField`. Wires the shipped Layer-3 sidecars into a Relay-shaped connection: accepts `filter:` from [`Meta.filterset_class`](docs/GLOSSARY.md#metafilterset_class) (`DONE-027-0.0.8`), `orderBy:` from [`Meta.orderset_class`](docs/GLOSSARY.md#metaorderset_class) (`DONE-028-0.0.8`), plus `first`/`after`/`last`/`before` cursor pagination and opt-in `totalCount`. The `search:` arg activates when `TODO-BETA-063-0.1.2` lands; [`FieldSet`](docs/GLOSSARY.md#fieldset) field-level behavior is layered in by `TODO-BETA-061-0.1.1`. Central read-side primitive — every Layer-3 argument composes through this field.
 
 #### Dependencies
 
@@ -3288,7 +3377,7 @@ Strawberry analogue of `django-graphene-filters`' `AdvancedDjangoFilterConnectio
 - Dependency: `OrderSet` (`DONE-028-0.0.8`) -> `DONE-028-0.0.8` - Ordering subsystem
 - Related: once filters/orders are stable. FieldSet integration is deferred to `TODO-BETA-061-0.1.1` — `DjangoConnectionField` ships against the Layer-2 surface in 0.0.9 and gains field-level behavior when FieldSet lands. -> `TODO-BETA-061-0.1.1` - `FieldSet` declarative field-level behavior (`Meta.fields_class`)
 - Dependency: `DjangoType` consumer-DX cleanup pass (`DONE-029-0.0.9`) - schema-construction examples are current before `DjangoConnectionField` becomes the new consumer pattern. -> `DONE-029-0.0.9` - `DjangoType` consumer-DX cleanup pass
-- Related: `TODO-BETA-062-0.1.2` - `Meta.search_fields` support
+- Related: `TODO-BETA-063-0.1.2` - `Meta.search_fields` support
 
 <a id="djangotype_consumer_dx_cleanup_pass"></a>
 ### [DONE-029-0.0.9 - `DjangoType` consumer-DX cleanup pass](KANBAN.html#djangotype_consumer_dx_cleanup_pass)

@@ -12,7 +12,7 @@ two specs' test plans:
 
 - [`spec-060`][spec-060] (card `TODO-BETA-060-0.1.1`) — the graph substrate:
   reproductions R2–R6 and R9.
-- [`spec-070`][spec-070] (card `TODO-BETA-070-0.1.6`) — structural templates
+- [`spec-071`][spec-071] (card `TODO-BETA-071-0.1.6`) — structural templates
   and nested sidecar batching: reproductions R1, R7, R8, R10, plus the R3
   filtered-connection arm `spec-060` pins as characterized-only.
 
@@ -332,7 +332,7 @@ evidence.
 
 <!-- docs/SPECS/ -->
 [spec-060]: SPECS/spec-060-graph_substrate-0_1_1.md
-[spec-070]: SPECS/spec-070-structural_templates-0_1_6.md
+[spec-071]: SPECS/spec-071-structural_templates-0_1_6.md
 
 <!-- docs/builder/ -->
 
