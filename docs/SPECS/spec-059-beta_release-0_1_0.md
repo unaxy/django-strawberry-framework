@@ -217,6 +217,8 @@ is a distinct gate.
         `tests/base/test_init.py::test_version` (which compares the installed
         metadata with that literal and needs no edit), and the GLOSSARY
         package-version row.
+  - [ ] A dispatched run of `django.yml` (full matrix) and one of `postgres.yml`,
+        both green on the commit to be tagged.
   - [ ] `uv build` artifact smoke; the maintainer pushes the `v0.1.0` tag
         and approves the `pypi` environment run of `publish.yml`
         ([Decision 8](#decision-8--the-maintainer-tags-ci-publishes-through-trusted-publishing));

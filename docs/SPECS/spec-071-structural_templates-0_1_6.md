@@ -373,7 +373,9 @@ never holds a hook's result (card `060` Decision 4).
 
 The bind stage is synchronous on both executors, as the walk is today: a
 relation whose target has an `async def` hook is refused with
-`SyncMisuseError` when it is planned.
+`SyncMisuseError` when it is planned. A nested connection with a sidecar
+argument over such a target is not planned: it stays per parent, where the
+asynchronous executor awaits the hook, as it does today (Decision 7).
 
 ### Decision 5 — Response paths rebase at bind time; strictness keys publish after attachment
 
@@ -433,8 +435,8 @@ One normalization per argument-distinct nested response key:
 A filter run once over every parent's children is not always the filter run
 for each parent. A `method=` filter may keep the newest row, or slice, and one
 run would then answer for a single parent. So a set whose active input reaches
-a `method=`, or that overrides `filter`, `filter_queryset` or `qs`, stays per
-parent, and the plan map and strictness report it; the rest batch.
+a `method=` or a `Filter` subclass with a `filter()` of its own, or that
+overrides `filter`, `filter_queryset` or `qs`, stays per parent, and the plan map and strictness report it; the rest batch.
 
 A refusal keeps the place it has today. A gate or an invalid input that
 refuses a batched filter is an error at each parent's connection field, and no
@@ -467,7 +469,9 @@ KNOWN_MULTIPLYING
 Plain model base querysets, `select_related`, framework correlated `EXISTS`,
 and framework parent-PK subqueries stay proven. A consumer hook's queryset is
 graded by the joins Django recorded on it: a join that
-`utils/relations.py`'s classifier calls to-many is unproven, and nothing else
+`utils/relations.py`'s classifier calls to-many is unproven, unless the query
+groups by columns of the row's own model, its key among them, which makes the joined
+rows one again (`annotate(n=Count("notes")).filter(n__gte=2)`), and nothing else
 is, so an ordinary hook (a column filter, a to-one filter,
 `apply_cascade_permissions`) keeps the window it has today. Consumer `DISTINCT` stays
 unwindowable under the existing semantic contract. Strict mode refuses to
@@ -528,9 +532,9 @@ interleavings a real query cannot produce.
 | R1 | Five-root structural cache isolation | Each root produces one plan-map entry; a selection or argument change invalidates only its own subtree; aliasing a root needs no new template; a repeat request hits every template; rebased paths are correct under aliases |
 | R1 (visibility slot) | Binding-slot presence and hook `Info` | A target with no `get_queryset` override that a declared rule or schema restriction filters carries a binding slot and binds per request; two schemas that disagree on whether a target filters rows key distinct templates; the hook receives the resolver's Strawberry `Info`, whose `schema` is the executing `DjangoSchema` |
 | R3 (filtered arm) | Filtered nested connection batching | The per-parent fallback counts pinned as *characterized* by card `060` become asserted equalities: query count identical for 1 and 100 parents with a `filter:` argument |
-| R7 | Ordered nested connection batching | Parent count does not change child query count; per-parent windows and `totalCount`; cursors replay; argument-divergent aliases batch separately, also on one row reached twice by a one-to-one way back; a `method=` filter that keeps one row per parent stays per parent; a denied nested filter is an error at each parent's field and none with no parents; strictness reports no planned edge on fallback; the plan map reports the sidecar normalization and strategy |
+| R7 | Ordered nested connection batching | Parent count does not change child query count; per-parent windows and `totalCount`; cursors replay; argument-divergent aliases batch separately, also on one row reached twice by a one-to-one way back; a `method=` filter that keeps one row per parent stays per parent, and so does a `Filter` subclass whose `filter()` does; an `async def` target hook answers under `filter:` and `orderBy:`; a denied nested filter is an error at each parent's field and none with no parents; strictness reports no planned edge on fallback; the plan map reports the sidecar normalization and strategy |
 | R8 | Row-identity window gate | Strict targets raise a targeted unproven-row-identity error on the multiplying-join shape; non-strict targets fall back visibly; no automatic `DISTINCT`; correlated `EXISTS` restores a proven window plan; duplicate child identities never enter row numbering or partition counts |
-| R8 (bound proof) | Proof carried through the binding slot | One template binds a base queryset, a `graph.apply`-filtered queryset, and `none()` across three requests, and the proof each bound result carries reaches the window decision; `graph.apply`-compiled hook output windows in strict mode; so do a plain-column, a to-one and a cascading hook, with equal counts at both parent sizes; a hook that joins a to-many relation grades unproven |
+| R8 (bound proof) | Proof carried through the binding slot | One template binds a base queryset, a `graph.apply`-filtered queryset, and `none()` across three requests, and the proof each bound result carries reaches the window decision; `graph.apply`-compiled hook output windows in strict mode; so do a plain-column, a to-one and a cascading hook, with equal counts at both parent sizes; a hook that joins a to-many relation grades unproven, and one that counts it (`GROUP BY` on the row's key) windows in strict mode with equal counts at both parent sizes |
 | R10 | Operation plan-map completeness | Every root appears exactly once regardless of async completion order; shared dependencies appear once with one compute and N-1 hits; fallback reasons attach to the right response key; scope values are redacted |
 | R10 (visibility bindings) | Visibility bindings in the plan map | Each binding slot and each root base queryset reports which declared rule or hook bound, at which site, whether a bypass or a restriction decided the verdict, and which cascade edges ran, with hit counts; hook calls from root resolvers and the cascade appear although they run outside the walk; actor values are redacted |
 

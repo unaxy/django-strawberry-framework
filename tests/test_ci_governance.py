@@ -69,7 +69,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # change under a pin that still reads the same.
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 IMAGE_REFERENCE = re.compile(
-    r"\b(postgres|ghcr\.io/[\w./-]+)(:[\w.-]+|@sha256:[0-9a-f]{64})",
+    r"\b(?:postgres|ghcr\.io/[\w./-]+)(:[\w.-]+|@sha256:[0-9a-f]{64})"
+    r"|\b(?:image|container):\s*[\"']?(?:(?:[\w.-]+/)*postgres|ghcr\.io/[\w./-]+)[\"']?\s*$",
+    re.MULTILINE,
 )
 
 # Local composite actions (``./.github/actions/...``) are part of this repository
@@ -255,17 +257,23 @@ def test_checkout_steps_do_not_persist_credentials(path: Path) -> None:
     )
 
 
-def _workflow_image_references(path: Path) -> list[re.Match[str]]:
-    executable = "\n".join(
-        line.split("#", 1)[0] for line in path.read_text(encoding="utf-8").splitlines()
-    )
+def _image_references(workflow: str) -> list[re.Match[str]]:
+    executable = "\n".join(line.split("#", 1)[0] for line in workflow.splitlines())
     return list(IMAGE_REFERENCE.finditer(executable))
+
+
+def _unpinned_images(workflow: str) -> list[str]:
+    return [
+        match.group(0).strip()
+        for match in _image_references(workflow)
+        if not (match.group(1) or "").startswith("@sha256:")
+    ]
 
 
 def test_workflow_container_images_are_present() -> None:
     """At least one workflow file contains a container image reference."""
-    total_images = sum(len(_workflow_image_references(path)) for path in WORKFLOW_PATHS)
-    assert total_images > 0
+    texts = [path.read_text(encoding="utf-8") for path in WORKFLOW_PATHS]
+    assert any(_image_references(text) for text in texts)
 
 
 @pytest.mark.parametrize("path", WORKFLOW_PATHS, ids=WORKFLOW_IDS)
@@ -278,12 +286,23 @@ def test_container_images_are_pinned_by_digest(path: Path) -> None:
     alike -- with comments stripped first, so prose naming a tag is not mistaken
     for a reference that actually starts a container.
     """
-    tagged = [
-        match.group(0)
-        for match in _workflow_image_references(path)
-        if not match.group(2).startswith("@sha256:")
-    ]
-    assert tagged == [], f"{path.name}: images {tagged!r} are tag-pinned; pin each by @sha256:"
+    unpinned = _unpinned_images(path.read_text(encoding="utf-8"))
+    assert unpinned == [], f"{path.name}: images {unpinned!r} are not pinned by @sha256:"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "image: postgres",
+        "image: 'docker.io/library/postgres'",
+        "container: ghcr.io/a/b",
+        "image: postgres:16",
+        "run: docker run ghcr.io/a/b:latest",
+    ],
+)
+def test_an_image_without_a_digest_is_unpinned(line: str) -> None:
+    """A name with no tag is ``latest``, as mutable as a tag."""
+    assert len(_unpinned_images(f"services:\n  db:\n    {line}  # the database\n")) == 1
 
 
 def test_dependabot_covers_python_and_github_actions() -> None:

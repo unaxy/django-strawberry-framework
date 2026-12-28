@@ -555,8 +555,9 @@ from django_strawberry_framework import graph
 
 
 # 1. Operation-scoped dependency memo (any resolver/hook with info access).
-#    scope_key pre-bakes the viewer identity and database alias via
-#    request_from_info; consumers extend the tuple with their own dimensions.
+#    scope_key holds the viewer identity (via request_from_info) and the
+#    alias the queryset names, if it names one; consumers extend the tuple
+#    with their own dimensions.
 audience = graph.get_or_compute(
     info,
     key=(
@@ -741,8 +742,9 @@ Contract lines, each pinned and tested:
   (`utils/_queryset_private.py::queryset_db`, `None` while the router
   decides), re-reading the viewer at every call rather than once per
   operation. A planned child is unrouted until Django fetches it, so its key
-  says `None` and does not name the database its rows come from: a value that
-  depends on that database takes the parent's alias into its key.
+  says `None` and does not name the database its rows come from. Nothing the hook of a
+  planned child receives names it, so a value that depends on that database is
+  not memoized there.
 - **Immutable values only** — frozen dataclasses and primitive ID sets,
   never evaluated querysets or model instances (request-, transaction-,
   router-, and snapshot-sensitive).
@@ -772,7 +774,7 @@ feature must not depend on an opt-in extension.
 
 Every correlated branch — `related(path, Q)` and
 `same_related_row(path, conditions)` — compiles **target-side** through
-`utils/predicates.py::related_rows_exist` (relocated from
+`utils/predicates.py::related_rows_exist` (its `using` widened to `str | None`, relocated from
 `optimizer/predicates.py` in Slice 3, which keeps a re-export shim —
 Decision 2): the restriction every declared `RelatedFilter` branch and
 every walked flat filter leaf's hops, one over a `FilteredRelation` alias
@@ -1129,7 +1131,6 @@ No path may fail open:
   scopes would otherwise serve the first one's rows to both. The second edge
   re-reads, one query for each parent row, as two target types over one
   relation do today. The
-
   generated resolver for an edge-scoped relation takes that gate whatever
   its target declares, so an unplanned cache falls through to the scoped
   query path (target visibility + edge scope). Ordinary (unscoped)
@@ -1220,9 +1221,10 @@ unproven shape — the strict-mode error, the non-strict fallback, the
 never-inject-`DISTINCT` rule — lands with the nested-batching work in the
 sibling card, which consumes this vocabulary. A framework shape is proven by
 construction. A consumer hook's queryset is graded by the joins Django
-recorded on it: only a join the relation classifier calls to-many is unproven,
+recorded on it: only a join the relation classifier calls to-many, in a query
+that does not group by the row's key, is unproven (card 071 Decision 8 owns the rule),
 so a column filter, a to-one filter and a cascade stay windowable as they are
-today (card 071 Decision 8). An unproven shape stays unproven unless a
+today. An unproven shape stays unproven unless a
 validated assertion contract is added (an open question, see `Risks and open
 questions`). **Rejected:**
 shipping the gate here without the sidecar-normalization machinery that
@@ -1357,7 +1359,9 @@ ownership partition applies.
   double-compute.
 - **Memo keys must include the database alias** wherever the value derives
   from data ([Multi-database cooperation][glossary-multi-database-cooperation]);
-  `graph.scope_key` pre-bakes it, and the R2 tests pin it.
+  `graph.scope_key` holds the alias the queryset names. A planned child names none
+  (Decision 3), so a value read for its database is not memoized. The R2 tests pin
+  both.
 - **Rolled-back authorization state must not publish.** A factory running
   inside `utils/write_transaction.py::authorization_phase` (or any
   force-rolled-back transaction) computes against state that will not
@@ -1458,8 +1462,9 @@ raise paths, and interleavings a real query cannot produce.
   across five counter-backed root hooks; second request recomputes;
   different user / database alias never shares; the no-extension schema
   degrades to per-call compute; a subscription resolver recomputes per
-  event; a mutation whose write hides a row lists that row neither in its own
-  payload nor in the next field's. Package — async single-flight under a yielding factory; sync
+  event; a mutation whose write hides a row lists that row through a relation neither
+  in its own payload nor in the next field's (the written row itself is
+  returned, `spec-036-mutations-0_0_11.md`). Package — async single-flight under a yielding factory; sync
   caller bypasses a pending async entry without publishing; cancelled
   waiter leaves the shared computation running; cancelled owner wakes an
   *already-parked* waiter, which re-elects and retries;
@@ -1482,8 +1487,9 @@ raise paths, and interleavings a real query cannot produce.
   connections per parent by design, and parent-count-independent filtered
   batching is the sibling sidecar card's acceptance surface
   (`TODO-BETA-071-0.1.6`, [spec][spec-071]), so its per-parent counts are
-  characterized, not required equal. The other R3 arms — hidden children
-  not qualifying search, not contributing to counts/aggregates — are
+  characterized, not required equal. The other R3 arms — children the
+  target's `get_queryset` hides not qualifying search (an edge scope is not read
+  there, card 063 Decision 13), not contributing to counts/aggregates — are
   deferred to cards 063/065 and recorded in those cards'
   consume-the-substrate amendments.
 - **R4 — same-related-row (package SQL-shape, Slice 3; live result

@@ -1287,9 +1287,7 @@ Mechanism:
 - A type with **no** `filterset_class` has no gates; its search is gated
   by visibility alone. That is not a bypass — no permission surface
   exists to bypass — and is documented plainly.
-- A `FieldSet` that redacts a column (card 061 Decision 9) does not take it out
-  of search: a declared path matches the stored value. Leave a redacted column
-  out of `search_fields`, or gate its path. An edge scope (card 060 Decision 7)
+- Leave a column a `FieldSet` redacts out of `search_fields`, or gate its path. An edge scope (card 060 Decision 7)
   is not read either: search reads each hop's `get_queryset`.
 - Gates are request-scoped predicates, not queryset transforms; the gate
   pass itself does no queryset work. If a consumer gate touches the

@@ -625,8 +625,9 @@ sweeps (and future maintainer-agents) do not re-flag them:
   intentional).
 - `sets_mixins.py::collect_related_declarations`'s own tombstone rule
   (stronger than upstream; replacement would regress).
-- The three `__`-path walkers of `utils/relations.py`
-  (`utils/relations.py::classify_path`'s docstring names the other two): on one
+- The three `__`-path walkers (`utils/relations.py::classify_path`,
+  `optimizer/plans.py::_select_path_missing_connectors`,
+  `utils/querysets.py::_prefetch_relation_target_or_none`): on one
   path the first raises where the second answers the related model and the
   third answers `None`, so a shared one would change two of them.
 - The two choice-enum caches (registry `(model, field)`-keyed vs
@@ -763,8 +764,7 @@ symbol before closing each item): `ActiveInputPermissionMixin`
 (`utils/write_transaction.py` / `mutations/resolvers.py`),
 `schema_config_from_info` (`utils/typing.py`), `assert_relay_pagination_bound`
 (`utils/connections.py`), `declared_cursor_state_for_definition` (`keyset.py`),
-`slot_child_selections` (`optimizer/selections.py`), `iter_relation_path`
-(`utils/relations.py`), the budgeted-walk primitive (`utils/`),
+`slot_child_selections` (`optimizer/selections.py`), the budgeted-walk primitive (`utils/`),
 `make_input_namespace` + `make_set_input_namespace` (`utils/inputs.py`), `bind_write_declarations`
 (`write_mixins.py`), `require_subclass` (`write_mixins.py`).
 

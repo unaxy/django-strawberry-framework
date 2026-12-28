@@ -1277,7 +1277,8 @@ check runs rather than about how long anything takes.
   request, not on an operation.
 - **An HTTP batch is not one request here.** With Strawberry's `batching_config` set, each
   operation of the batch has its own budget and its own deadline, so `max_operations` multiplies
-  both. Without that setting a batch is answered `400`.
+  the budget. The synchronous view runs the operations one after another, so their deadlines
+  add up; the asynchronous view runs them side by side. Without that setting a batch is answered `400`.
 - **The example project keeps both relation shapes live**: `CategoryType.items`,
   `ItemType.entries` and `BookType.genres` / `GenreType.books` are explicit `"both"`
   opt-ins so the bounded raw-list surface stays covered, while `CategoryType.properties` is

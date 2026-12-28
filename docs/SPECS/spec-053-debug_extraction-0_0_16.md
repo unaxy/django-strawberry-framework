@@ -93,6 +93,11 @@ Each top-level item maps to one commit / PR (Slice 1's commits land in the
 new repository; Slices 2–3 land here).
 
 - [ ] **Slice 1 — `django-strawberry-debug` exists and is published**
+  - [ ] First, in this repository: `schema.py::DjangoSchema.create_extensions_runner`
+        accepts any extension that offers the operation-state contract, and
+        `extensions/operation_state.py::_OperationBoundExtension` becomes one
+        user of it ([Risks](#risks-and-open-questions)). `0.1.0` of the new
+        package waits for it.
   - [ ] New repository (`unaxy/django-strawberry-debug`): `pyproject.toml`
         (name `django-strawberry-debug`, version `0.1.0`, deps
         `Django>=5.2.20` + `strawberry-graphql>=0.316.0` with the
@@ -128,7 +133,8 @@ new repository; Slices 2–3 land here).
         dev group gains the same pin so the suite tests the present-path.
   - [ ] Absence test on the `sys.modules[name] = None` sentinel shape
         (`tests/_soft_dependency.py`); one live-tier re-export +
-        optimizer-composability proof retained; the rest of
+        optimizer-composability proof retained, with the bracket-release
+        tests and the shared-entry test; the rest of
         `examples/fakeshop/test_query/test_debug_extension_api.py` and its
         [probe URLconf][glossary-probe-urlconf] scaffold retire with the
         moved suite ([Decision 5](#decision-5--test-relocation-package-tier-moves-live-tier-shrinks-to-the-seam)).
@@ -546,13 +552,18 @@ Sequencing inside the card is strict: Slice 2 must not land until Slice 1's
 - **New repo (Slice 1)**: the moved package-tier suite green on the
   self-contained harness across the CI matrix; the suite IS the proof the
   move preserved behavior ([Decision 3](#decision-3--the-package-import-seams-are-the-only-code-changes)).
+- **This repo, before Slice 1 publishes**: over `DjangoSchema`, an extension that
+  offers the three methods and does not derive from the framework's base, one entry
+  shared by a nested operation, a refused document and a stream: each operation
+  answers its own state, and every state is closed.
 - **This repo (Slice 2)**:
   - absence: sentinel-shape test — attribute access raises the
     install-hint error; module import stays innocent.
   - presence (live tier): one request over the probe schema with both
     extensions; asserts the `debug` key, a
     [Debug SQL row][glossary-debug-sql-row] from the optimized plan, and
-    the import path `django_strawberry_framework.extensions`.
+    the import path `django_strawberry_framework.extensions`. The bracket-release
+    tests and the shared-entry test run through the re-export.
   - the full suite green under `fail_under = 100` after the deletion
     (run only in GitHub Actions, per `AGENTS.md`).
 - **Extras**: an isolated-venv install (never the shared `.venv`) of
@@ -581,9 +592,15 @@ Sequencing inside the card is strict: Slice 2 must not land until Slice 1's
   runner recognises its own base class only, so on a `DjangoSchema` a refused
   document would leave the debug cursor on, and one shared entry would publish
   another operation's exception or lose its `debug` key. So the runner accepts
-  any extension that offers two methods, one that builds an operation's state
-  and one that closes it, and the framework's own base is one user of that
-  contract. The contract ships here before `0.1.0` of the new package is
+  any extension that offers three methods: one that builds an operation's state,
+  one that binds a state where the extension's hooks read it and returns the undo,
+  and one that closes it. The binding is a method of its own because the runner
+  repeats it: at result collection, which on the synchronous path comes after the
+  close, and at every resume of a stream. An extension that offers only the other
+  two answers one operation with a nested operation's payload, or with no `debug`
+  key. The methods are found by name on a consumer's object, so the names are
+  distinctive and written in the glossary. The framework's own base is one user of
+  that contract. The contract ships here before `0.1.0` of the new package is
   published. How the new package carries its half (a vendored base, or its own)
   stays Slice 1's choice.
 - **Two-repo release choreography**: the framework's `[debug]` pin and the
@@ -612,6 +629,9 @@ Sequencing inside the card is strict: Slice 2 must not land until Slice 1's
 
 ## Definition of done
 
+- [ ] This repo, first: `DjangoSchema`'s runner takes the operation-state contract
+      from an extension that does not derive from the framework's base, and the
+      three method names are in the glossary.
 - [ ] `django-strawberry-debug 0.1.0` on PyPI: verbatim-moved `debug.py`
       (package-import seams changed only), moved suite green on its
       own harness, CI matrix
@@ -619,8 +639,9 @@ Sequencing inside the card is strict: Slice 2 must not land until Slice 1's
 - [ ] This repo: `extensions/debug.py` and `tests/extensions/test_debug.py`
       deleted; `extensions/__init__.py` carries the guarded lazy re-export
       beside its eager hard-dep re-exports;
-      `[debug]` extra + dev-group pin added; absence sentinel test + one
-      live seam/composability test in place; probe scaffold slimmed; the
+      `[debug]` extra + dev-group pin added; absence sentinel test, one
+      live seam/composability test, the bracket-release tests and the
+      shared-entry test in place; probe scaffold slimmed; the
       multi-db SQL-capture proof and the live error-policy composability row
       green through the seam.
 - [ ] `pip install django-strawberry-framework[debug]` resolves in an
