@@ -2299,7 +2299,7 @@ def test_sync_batch_refetch_refuses_an_async_consumer_resolve_nodes() -> None:
 
 
 def _batch_override_type(
-    rows: Callable[[list[str]], list[Category | None]],
+    rows: Callable[[list[str]], list[Category | None] | None],
     *,
     flavor: str,
     single: Category | None = None,
@@ -2318,7 +2318,7 @@ def _batch_override_type(
             info: strawberry.Info[object, object],
             node_ids: Iterable[str],
             required: bool = False,
-        ) -> list[Category | None]:
+        ) -> list[Category | None] | None:
             del info, required
             return rows(list(node_ids))
 
@@ -2331,7 +2331,7 @@ def _batch_override_type(
             info: strawberry.Info[object, object],
             node_ids: Iterable[str],
             required: bool = False,
-        ) -> list[Category | None]:
+        ) -> list[Category | None] | None:
             del info, required
             return rows(list(node_ids))
 
@@ -2381,6 +2381,46 @@ async def _post_with(
     ("flavor", "executor"),
     [("sync", "sync"), ("sync", "async"), ("async", "async")],
 )
+@pytest.mark.parametrize("batch", [False, True], ids=["node", "nodes"])
+async def test_a_refetch_names_a_consumer_batch_that_returns_nothing(
+    *,
+    batch: bool,
+    flavor: str,
+    executor: str,
+) -> None:
+    """A ``resolve_nodes`` override with no ``return`` is named at ``node`` and ``nodes`` alike."""
+    await sync_to_async(services.seed_data)(1)
+    row = await Category.objects.order_by("pk").afirst()
+    assert row is not None
+    node_type = _batch_override_type(lambda _ids: None, flavor=flavor)
+    schema = await sync_to_async(_schema_with)(
+        "refetched",
+        list[node_type | None] if batch else node_type | None,
+        DjangoNodesField(node_type) if batch else DjangoNodeField(node_type),
+        expose_errors=True,
+    )
+    argument = "ids: [$id]" if batch else "id: $id"
+    payload = await _post_with(
+        executor,
+        schema,
+        f"query ($id: ID!) {{ refetched({argument}) {{ name }} }}",
+        {"id": global_id_for(node_type, saved_pk(row))},
+    )
+    assert payload["data"] == (None if batch else {"refetched": None}), payload
+    assert len(json_list(payload, "errors")) == 1
+    assert json_at(payload, "errors", 0, "path") == ["refetched"]
+    assert json_str(payload, "errors", 0, "message") == (
+        "CategoryNode.resolve_nodes returned a non-iterable NoneType; "
+        "a resolve_nodes override must return a list input-ordered and 1:1 with node_ids "
+        "(None for missing) - the _resolve_nodes_default / _order_nodes shape."
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("flavor", "executor"),
+    [("sync", "sync"), ("sync", "async"), ("async", "async")],
+)
 @pytest.mark.parametrize("returned", [0, 2])
 async def test_node_refetch_names_a_wrong_length_consumer_batch(
     flavor: str,
@@ -2394,7 +2434,7 @@ async def test_node_refetch_names_a_wrong_length_consumer_batch(
     await sync_to_async(services.seed_data)(1)
     row = await Category.objects.order_by("pk").afirst()
     assert row is not None
-    node_type = _batch_override_type(lambda _ids: [None] * returned, flavor=flavor)
+    node_type = _batch_override_type(lambda _ids: [None for _ in range(returned)], flavor=flavor)
     schema = await sync_to_async(_schema_with)(
         "category",
         node_type | None,

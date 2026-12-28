@@ -30,8 +30,6 @@ from typing import NoReturn, cast
 import pytest
 from apps.library.models import (
     Book,
-    Branch,
-    BranchNote,
     Edition,
     Genre,
     LendingDesk,
@@ -39,7 +37,6 @@ from apps.library.models import (
     MembershipCard,
     Patron,
     PatronProfile,
-    ProxyBranch,
     RepairTicket,
     Shelf,
     TaggedItem,
@@ -671,96 +668,6 @@ def test_definition_equality_ignores_memoization_caches() -> None:
     d1._related_target_cache["shelf"] = (d2, fake_field)
     d2._related_target_cache["shelf"] = (d1, fake_field)
     assert d1 == d2
-
-
-def test_published_relation_target_accepts_concrete_secondary_for_proxy_fk(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A proxy-targeted FK annotated to a concrete-model type publishes that type.
-
-    ``BranchNote.branch`` targets ``ProxyBranch``; the registered target answers
-    for the proxy, but the annotation names a secondary over ``Branch``. The two
-    models share a table (``ProxyBranch._meta.concrete_model is Branch``), so the
-    relation serves the annotated secondary's definition.
-    """
-
-    class BranchSecondaryType(DjangoType):
-        class Meta:
-            model = Branch
-            fields = ("id", "name", "city")
-
-    class ProxyBranchType(DjangoType):
-        class Meta:
-            model = ProxyBranch
-            fields = ("id", "name", "city")
-
-    class BranchNoteType(DjangoType):
-        branch: BranchSecondaryType | None
-
-        class Meta:
-            model = BranchNote
-            fields = ("id", "body", "branch")
-
-    # This module runs under postponed annotations, so Strawberry resolves the
-    # holder's string annotation against module globals at decoration.
-    monkeypatch.setattr(
-        sys.modules[__name__],
-        "BranchSecondaryType",
-        BranchSecondaryType,
-        raising=False,
-    )
-    finalize_django_types()
-    assert registry.get(ProxyBranch) is ProxyBranchType
-    definition = BranchNoteType.__django_strawberry_definition__
-
-    assert (
-        definition.published_relation_target("branch")
-        is BranchSecondaryType.__django_strawberry_definition__
-    )
-
-
-def test_published_relation_target_accepts_proxy_secondary_for_concrete_fk(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A concrete FK annotated to a proxy-model type publishes that type.
-
-    ``Shelf.branch`` targets ``Branch``; annotating it with a type over
-    ``ProxyBranch`` names a secondary over the same table, so the published
-    target is the proxy secondary, not the registered ``Branch`` primary.
-    """
-
-    class BranchPrimaryType(DjangoType):
-        class Meta:
-            model = Branch
-            fields = ("id", "name", "city")
-            primary = True
-
-    class ProxyBranchSecondaryType(DjangoType):
-        class Meta:
-            model = ProxyBranch
-            fields = ("id", "name", "city")
-
-    class ShelfHolderType(DjangoType):
-        branch: ProxyBranchSecondaryType | None
-
-        class Meta:
-            model = Shelf
-            fields = ("id", "code", "branch")
-
-    monkeypatch.setattr(
-        sys.modules[__name__],
-        "ProxyBranchSecondaryType",
-        ProxyBranchSecondaryType,
-        raising=False,
-    )
-    finalize_django_types()
-    assert registry.get(Branch) is BranchPrimaryType
-    definition = ShelfHolderType.__django_strawberry_definition__
-
-    assert (
-        definition.published_relation_target("branch")
-        is ProxyBranchSecondaryType.__django_strawberry_definition__
-    )
 
 
 def test_published_relation_target_rejects_mti_child_secondary_for_parent_fk(

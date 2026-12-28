@@ -2032,8 +2032,8 @@ def _refuse_widget_reading_other_keys(
     so the value binds whole and the filter is accepted. A filter whose form field
     builds nothing unbound (``_declared_form_field``) is not read here, nor a
     model-choice filter (django-filter's ``QuerySetRequestMixin``) whose ``queryset`` is
-    ``filters/base.py::model_choice_model`` reads it: a callable one is called
-    with the request, which the schema build has none of, and an unset one builds no field
+    callable or unset, as ``filters/base.py::model_choice_model`` reads it: a callable one
+    is called with the request, which the schema build has none of, and an unset one builds no field
     (its set refuses it when it publishes, ``filters/base.py::refuse_querysetless_choice``,
     unless consumer code supplies one per request, and the model-choice arm refuses one
     whose ``field_name`` names no relation).

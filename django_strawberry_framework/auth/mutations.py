@@ -945,8 +945,8 @@ def _logout_resolve_body(holder_cls: _AuthHolderMeta, info: Info[object, object]
     teardown, and an already-anonymous logout returns ``{ok: false, errors: []}``
     after still flushing any residual session data (idempotent teardown with an
     observational result). A Channels WebSocket cannot reach the sync body (the
-    router's WS consumer is async), but is routed through the same bridge for
-    completeness.
+    router's WS consumer is async), but is routed through the same ``async_to_sync``
+    bridge as a Channels HTTP scope for completeness.
     """
     request, transport, payload_cls = _logout_prologue(holder_cls, info)
     # ``sessions.classify_transport`` returns ``DJANGO_HTTP`` only for an ``HttpRequest``

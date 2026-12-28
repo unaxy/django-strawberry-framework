@@ -183,12 +183,9 @@ def _nearer_type_accepts(row: models.Model, model: type[models.Model], info: obj
     an object one, which has one candidate and completes any subclass row as it.
     Nearer is earlier in the row class's MRO, which orders two concrete parents
     too. A nearer type is asked its own ``is_type_of``, so one a refetch route or
-    a consumer-declared predicate turns away hides no farther type. A nearer type
-    holding no predicate (a consumer-declared ``is_type_of = None``, Strawberry's
-    unset spelling) accepts no model row, as Strawberry's own fallback answers
-    for it. No type leaves a row at an interface declaring Strawberry's
-    ``resolve_type``: that method names the type, and graphql-core then asks the
-    named type alone.
+    a consumer-declared predicate turns away hides no farther type. No type
+    leaves a row at an interface declaring Strawberry's ``resolve_type``: that
+    method names the type, and graphql-core then asks the named type alone.
     """
     position = get_named_type(require_instance(read_attr(info, "return_type"), GraphQLType))
     if not is_abstract_type(position) or (
@@ -201,9 +198,7 @@ def _nearer_type_accepts(row: models.Model, model: type[models.Model], info: obj
     return any(
         candidate in published
         and node_type_returned_by(schema, position, published[candidate])
-        and (candidate_definition := get_object_definition(candidate, strict=True))
-        and read_attr(candidate_definition, "is_type_of", None) is not None
-        and call_method(candidate_definition, "is_type_of", row, info)
+        and call_method(get_object_definition(candidate, strict=True), "is_type_of", row, info)
         for nearer in lineage[: lineage.index(model)]
         for candidate in registry.types_for(nearer)
     )
@@ -248,14 +243,9 @@ def route_is_type_of(type_cls: type[DjangoType], definition: StrawberryObjectDef
     object position asks its own type's), so while ``info.path`` is the path
     ``route_refetched_row`` stored, every type but the routed one answers
     ``False``. The routed type, and every type at any other position, answers
-    its own predicate. A consumer-declared ``is_type_of = None`` holds no
-    predicate (Strawberry's unset spelling): the definition is left untouched
-    so the converter keeps its unset semantics instead of a wrapper calling
-    ``None`` on every row.
+    its own predicate.
     """
     predicate = type_cls.is_type_of
-    if predicate is None:
-        return
 
     def is_type_of(obj: object, info: object) -> bool:
         route = read_attr(obj, _REFETCH_ROUTE, None)
@@ -669,7 +659,7 @@ def _registered_node_definition(origin: object) -> DjangoTypeDefinition | None:
     return definition
 
 
-def _published_type_name_table(schema: object) -> dict[type, str]:
+def _published_type_name_table(schema: Schema) -> dict[type, str]:
     """Return ``schema``'s ``{DjangoType: published name}`` table.
 
     Reads the schema converter's type map: the name a client of this schema sees
@@ -680,12 +670,6 @@ def _published_type_name_table(schema: object) -> dict[type, str]:
     argument's wire name. Built on first use and memoized for the schema's
     lifetime; every entry that is not a ``DjangoType`` object type is skipped.
     """
-    if not isinstance(schema, Schema):
-        # A non-``Schema`` probe (the ``schema=`` of the public testing helpers is
-        # consumer-supplied) publishes nothing: answer the empty table unmemoized
-        # (a weak key cannot be taken for most probes) and let each caller refuse
-        # with its own typed ``ConfigurationError``.
-        return {}
     memoized = _published_type_names.get(schema)
     if memoized is not None:
         return memoized
@@ -712,7 +696,7 @@ def published_node_type_name(schema: Schema, type_cls: type[object]) -> str | No
     return published if issubclass(type_cls, relay.Node) else None
 
 
-def node_definition_for_published_name(schema: object, name: str) -> DjangoTypeDefinition:
+def node_definition_for_published_name(schema: Schema, name: str) -> DjangoTypeDefinition:
     """Return the Relay-Node ``DjangoTypeDefinition`` a type-name slot names in ``schema``.
 
     The reverse half of the ``type``-strategy naming authority, and the
@@ -747,11 +731,6 @@ def node_definition_for_published_name(schema: object, name: str) -> DjangoTypeD
             publishes under another name.
 
     """
-    if not isinstance(schema, Schema):
-        raise ConfigurationError(
-            f"decode_global_id: schema= must be a strawberry Schema, got "
-            f"{introspection.kind(schema)}; pass the schema whose emitted id you are decoding.",
-        )
     published = schema.get_type_by_name(name)
     if published is None:
         definition = registry.definition_for_graphql_name(name)

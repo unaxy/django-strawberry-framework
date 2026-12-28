@@ -1680,8 +1680,8 @@ Progress: 0 done, 337 to do.
 - [ ] 1253. CHANGELOG entry (breaking where such a declaration was accepted): these mistakes raise a
   `ConfigurationError` that names the declaration, where they failed with another library's error, failed on a request
   or built a wrong schema: a serializer mutation over an abstract model; a serializer-only field whose converter gives
-  no annotation; a file field with `source="pk"`; a relation field the runtime serializer drops; a choice entry that is
-  a mapping or a set; empty `choices` on an `ArrayField` or `HStoreField`; a manager or list as the queryset of an
+  no annotation; a file field with `source="pk"`; a relation field the runtime serializer drops;
+  empty `choices` on an `ArrayField` or `HStoreField`; a manager or list as the queryset of an
   `OptimizerHint.prefetch`; a `resolve_nodes` that returns no iterable; a WebSocket consumer class whose `as_asgi` returns
   no application; and a `RelatedFilter(None)` placeholder with no `queryset=` when a filter form is built
 - [ ] 1254. CHANGELOG entry: the documents say that the debug toolbar middleware skips an introspection operation only
