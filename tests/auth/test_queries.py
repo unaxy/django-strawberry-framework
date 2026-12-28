@@ -1,19 +1,10 @@
 """Current-user query tests for alias binding, permission gates, and sync/async resolution.
 
-The ``current_user`` residue a live fakeshop request cannot drive: the
-``CurrentUserAlias`` namespace lifecycle (the ``make_input_namespace`` trio +
-its pre-bind ``register_subsystem_clear`` row), the surface-keyed
-current-user-only bind (its no-``UserType`` arm + no orphan payloads), the
-one-declaration conflict error, the sync/async dispatch counting, the
-mapping-context request shape, the Channels adapter's absent user, the
-bare-string ``directives`` rejection, the gated-anonymous ``GraphQLError`` and
-its exact denial string, and the async lazy-user forcing inside the one
-``sync_to_async`` boundary. The live ``me`` behavior (authenticated /
-anonymous / no-``AuthenticationMiddleware`` / planted actors read as anonymous
-or raising to the error policy / hide-everyone ``get_queryset`` skip /
-``me: UserType`` SDL / unplanned relation under ``strictness="raise"``) is
-earned in
-``examples/fakeshop/test_query/test_auth_api.py``.
+These tests hold what no request to fakeshop's own ``/graphql/`` can show about
+``current_user``. That schema declares ``me`` ungated, so a permission-gated ``me`` is here
+too. What ``me`` answers over HTTP, at that endpoint and at test mounts beside it, is in
+``examples/fakeshop/test_query/test_auth_api.py``, and its Channels round trips are in
+``tests/auth/test_mutations.py``.
 """
 
 from __future__ import annotations
@@ -203,29 +194,11 @@ async def test_async_me_dispatch_awaits_the_bridged_async_body_exactly_once(
 
 
 @pytest.mark.django_db
-def test_me_accepts_a_regular_mapping_context_with_a_django_request() -> None:
-    """A direct ``Schema.execute`` mapping context carries its Django request to ``me``."""
-    create_users(1)
-    schema = _me_schema()
-    user = User.objects.get(username="regular_1")
-    user.username = "mapping_me"
-    user.set_password("pw-9x-strong")
-    user.save(update_fields=["username", "password"])
-
-    result = schema.execute_sync(_ME_Q, context_value={"request": _session_request(user)})
-
-    assert result.errors is None, result.errors
-    assert result.data is not None
-    assert result.data["me"] == {"username": "mapping_me"}
-
-
-@pytest.mark.django_db
 def test_me_is_null_when_a_channels_adapter_carries_no_user() -> None:
     """A Channels adapter with no user is anonymous -> ``null``, never a ``'NoneType'`` crash.
 
-    ``request.user`` is ``None`` for a Strawberry-Channels
-    ``ChannelsRequestAdapter`` whose scope carries no
-    ``AuthMiddlewareStack``-populated user (spec-041's supported adapter shape;
+    ``request.user`` is ``None`` for a Strawberry-Channels ``ChannelsRequestAdapter``
+    whose scope carries no user (spec-041's supported adapter shape;
     ``tests/utils/test_permissions.py`` pins ``.user`` -> ``None`` there);
     fakeshop mounts no Channels consumer. The HTTP arms (no
     ``AuthenticationMiddleware``, and every actor a consumer middleware plants) live in
@@ -233,8 +206,6 @@ def test_me_is_null_when_a_channels_adapter_carries_no_user() -> None:
     """
     schema = _me_schema()
 
-    # The Channels adapter shape: a mapping context whose scope has no ``user`` key,
-    # so ``ChannelsRequestAdapter.user`` returns ``None``.
     channels = schema.execute_sync(
         _ME_Q,
         context_value=_channels_context({"type": "websocket"}),
@@ -278,13 +249,12 @@ def test_gated_me_denies_the_anonymous_caller_with_the_exact_pinned_string() -> 
 
 @pytest.mark.django_db(transaction=True)
 async def test_async_gated_me_forces_the_lazy_user_inside_the_one_sync_boundary() -> None:
-    """The gate's ``instance=request.user`` forces the ``SimpleLazyObject`` in-boundary.
+    """An unloaded lazy ``request.user`` loads inside the one sync boundary and reaches the gate.
 
-    The spec-040 Decision 10 async gate: computing the gate argument forces the lazy
-    user (a sync ORM touch that would raise ``SynchronousOnlyOperation`` outside
-    a sync context); because the whole gate-then-return body runs inside the ONE
-    ``sync_to_async(thread_sensitive=True)`` worker, the forced load succeeds and
-    the recorded gate ``instance`` is the real user row.
+    Computing the gate's ``instance`` loads this user, a sync ORM read that would raise
+    ``SynchronousOnlyOperation`` on the event loop. The whole body runs in the one
+    ``sync_to_async`` worker (spec-040 Decision 10), so the load succeeds and the gate
+    receives the signed-in user.
     """
     await sync_to_async(create_users)(1)
     seen: dict[str, object] = {}

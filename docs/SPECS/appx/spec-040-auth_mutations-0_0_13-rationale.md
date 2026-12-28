@@ -194,7 +194,7 @@ so it is uniform across the three actor-returning surfaces.
   error, and the nullable contract is the package's read posture.
 - **Run the type's `get_queryset` over a `pk=user.pk` queryset.** Rejected: hides the
   actor from themselves under directory-shaped visibility hooks, and spends a query to
-  re-fetch a row the transport's middleware already loaded.
+  read the actor's own row a second time.
 - **A `viewer`-style wrapper type.** Rejected: there is nothing to carry beyond the
   user, and a consumer composes a wrapper trivially.
 

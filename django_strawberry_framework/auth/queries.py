@@ -6,7 +6,8 @@ authenticated, ``null`` otherwise - typed as the consumer's primary user
 (spec-040 Decision 7). The resolver performs NO queryset work: no
 ``get_queryset`` re-run (a directory-shaped visibility hook must not make ``me``
 return ``null`` for a logged-in user - the actor-not-lookup rule) and no
-re-fetch (the middleware already loaded the row, lazily).
+re-fetch. The actor is the request's own user object; if nothing has loaded that
+user yet, reading its ``is_authenticated`` does.
 
 The ``CurrentUserAlias`` module global is an EMIT artifact owned by a
 ``make_input_namespace`` trio (the blessed parked-global lifecycle, never a
@@ -57,10 +58,6 @@ CURRENT_USER_ALIAS_NAME = "CurrentUserAlias"
 # unbound until ``materialize_current_user_alias`` pins the resolved user primary here.
 CurrentUserAlias: type[DjangoType]
 
-# The alias-namespace lifecycle trio: ``materialize_current_user_alias``
-# pins the resolved user primary as this module's ``CurrentUserAlias`` global via
-# the blessed ``materialize_generated_input_class`` parked-global path;
-# ``clear_current_user_alias_namespace`` empties the ledger.
 materialize_current_user_alias: Callable[[str, type[DjangoType]], None]
 clear_current_user_alias_namespace: Callable[[], None]
 (
@@ -73,12 +70,6 @@ clear_current_user_alias_namespace: Callable[[], None]
     owner="auth.current_user_alias",
 )
 
-# The alias namespace is a genuine EMIT ledger, so its clear is a canonical
-# PRE-BIND row (spec-040 Decision 9): the finalizer's pre-bind reset (and
-# ``TypeRegistry.clear()``) drain it before ``bind_auth_mutations()`` re-pins the
-# alias. The auth declaration ledger, by contrast, registers a full-clear-only
-# callback. This optional owner registers only when the auth subsystem is loaded.
-
 
 def _current_user_resolve_body(
     holder_cls: _AuthHolderMeta,
@@ -86,10 +77,11 @@ def _current_user_resolve_body(
 ) -> _User | None:
     """Return the session actor (or ``None``) after the permission gate (Decision 7).
 
-    The gate runs FIRST - its ``instance`` argument is the authenticated request
-    user or ``None``, computed here (forcing the lazy ``SimpleLazyObject`` - on
-    the async path this body already runs inside the one ``sync_to_async``
-    boundary, so the forced ORM touch never raises ``SynchronousOnlyOperation``).
+    The actor is read before the gate, whose ``instance`` argument it is: the
+    authenticated request user or ``None``. That read loads a user nothing has loaded
+    yet, even for a caller the gate then denies; an error that escapes it propagates
+    and the gate never runs. On the async path the whole body runs inside the one
+    ``sync_to_async`` boundary, so the load never raises ``SynchronousOnlyOperation``.
     A denial is a top-level ``GraphQLError``; only after the gate passes does the
     nullable-return rule apply (allowed-but-anonymous -> ``null``, never an
     error). The AllowAny default gates nothing; a consumer who wants ``me`` to
@@ -97,10 +89,8 @@ def _current_user_resolve_body(
     denies the anonymous caller with the ``GraphQLError`` instead of ``null``.
     """
     request = request_from_info(info, family_label=_AUTH_FAMILY_LABEL)
-    # The Channels adapter returns ``None`` when its scope has no auth middleware;
-    # a bare HttpRequest without AuthenticationMiddleware has no ``user`` attribute.
-    # Both are anonymous under this field's nullable-return contract - owned by
-    # ``_authenticated_actor_or_none`` (shared with ``logout``'s ``ok`` capture).
+    # ``_authenticated_actor_or_none`` decides who is anonymous, for this field and for
+    # ``logout``'s ``ok``.
     actor = _authenticated_actor_or_none(request)
     resolvers.authorize_or_raise(holder_cls, info, "current_user", None, instance=actor)
     return actor
@@ -130,14 +120,10 @@ def current_user(
         "CurrentUser",
         permission_classes,
         sync_body=_current_user_resolve_body,
-        # The async body bridges to ``sync_body`` through the ONE shared sync boundary
-        # (spec-040 Decision 10): request resolution, the permission gate (whose
-        # ``instance=request.user`` forces the ``SimpleLazyObject``, a sync ORM touch)
-        # and the actor read all run inside it.
+        # The async body is the whole sync body in ONE ``sync_to_async`` call (spec-040
+        # Decision 10), so neither the actor read nor the gate runs on the event loop.
         async_body=sync_to_async(_current_user_resolve_body),
         arguments=[],
-        # ``_lazy_ref`` builds an ``Annotated[...]`` typing alias, whose ``__or__``
-        # builds the ``Optional`` at runtime.
         return_annotation=optional_annotation(
             _lazy_ref(CURRENT_USER_ALIAS_NAME, AUTH_QUERIES_MODULE_PATH),
         ),

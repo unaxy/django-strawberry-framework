@@ -23,11 +23,13 @@ def sync_boundary_spy(monkeypatch: pytest.MonkeyPatch) -> list[Callable[..., obj
     Both ``login`` / ``logout`` and ``current_user`` ride the same
     ``_make_auth_field`` dispatch seam and cross this ONE shared
     ``sync_to_async`` worker - ``current_user`` through its bridged async body,
-    ``login`` / ``logout`` through their native async bodies. Counting the bridge's
-    invocations counts how many times an async body was awaited (and so proves
-    which path resolved the field). ``current_user`` builds its bridge when the
-    field is declared and the native bodies build theirs per call, so the patch is
-    observed by every field declared after the fixture runs.
+    ``login`` / ``logout`` through their native async bodies. An async body makes one
+    call, except that ``login`` / ``logout`` make none for a request they cannot resolve
+    or classify, and ``_undo_login_in_worker`` adds one each time it runs. Otherwise the
+    count is how many async bodies ran, and so proves which path resolved the field.
+    ``current_user`` builds its bridge when the field is declared and the native bodies
+    build theirs per call, so the patch is observed by every field declared after the
+    fixture runs.
     """
     calls: list[Callable[..., object]] = []
 

@@ -701,7 +701,7 @@ Consumer-visible behavior:
 | `logout` with no authenticated session | `ok: false`, empty `errors` (not an error — idempotent logout) |
 | `login` over a Channels WebSocket, any session engine | top-level `GraphQLError` ([`ConfigurationError`][glossary-configurationerror]) refusing before authentication — never the failed-login envelope ([Decision 11](#decision-11--transport-contract-classify-first-refuse-a-transport-that-cannot-honour-the-surface-truthfully)) |
 | `logout` over a Channels WebSocket on the signed-cookie session engine | top-level `GraphQLError` ([`ConfigurationError`][glossary-configurationerror]) refusing before any session mutation ([Decision 11](#decision-11--transport-contract-classify-first-refuse-a-transport-that-cannot-honour-the-surface-truthfully)) |
-| `login` or `logout` with no session on the path (no `SessionMiddleware` / `AuthMiddlewareStack`) | top-level `GraphQLError` ([`ConfigurationError`][glossary-configurationerror]) naming the missing middleware, raised by the prologue's session pre-check before any credential or session work ([Decision 11](#decision-11--transport-contract-classify-first-refuse-a-transport-that-cannot-honour-the-surface-truthfully) / [Edge cases](#edge-cases-and-constraints)). `register` / `me` are unaffected — the actor is simply anonymous |
+| `login` or `logout` with no session on the path (no `SessionMiddleware` / `AuthMiddlewareStack`) | top-level `GraphQLError` ([`ConfigurationError`][glossary-configurationerror]) naming the missing middleware, raised by the prologue's session pre-check before any credential or session work ([Decision 11](#decision-11--transport-contract-classify-first-refuse-a-transport-that-cannot-honour-the-surface-truthfully) / [Edge cases](#edge-cases-and-constraints)). `register` / `me` are unaffected — neither needs a session |
 | Anonymous `me` | `null` (never an error — the nullable-by-contract read posture) |
 | A `permission_classes` denial on any auth field | top-level `GraphQLError` (the standing write-auth contract — authorization failures are not envelope entries) |
 | Malformed input (missing argument, wrong type) | standard GraphQL validation error (never reaches the resolver) |
@@ -1295,9 +1295,10 @@ is the query resolver, not `run_write_pipeline_sync`**. It accepts
 `permission_classes=` through the same
 module-internal permission holder
 ([Decision 5](#decision-5--login--logout-session-mutations-on-the-frozen-envelope-anonymous-allowed-by-design)),
-and its resolver runs `authorize_or_raise(holder_cls, info, "current_user", data=None,
-instance=<the request user, or None when anonymous>)` **first** — a denial is a
-top-level `GraphQLError` (authorization is not the same axis as the anonymous read).
+and its resolver reads the actor, then runs `authorize_or_raise(holder_cls, info,
+"current_user", data=None, instance=<the request user, or None when anonymous>)` — a
+denial is a top-level `GraphQLError` (authorization is not the same axis as the
+anonymous read).
 Only after the gate passes does the nullable-return rule apply: an authenticated
 actor is returned, an anonymous request resolves to `null`. So the two axes are
 distinct — `permission_classes` denial → `GraphQLError`; allowed-but-anonymous →
@@ -1351,10 +1352,9 @@ into the `mutations.inputs` namespace
 ([Decision 9](#decision-9--bind-lifecycle-a-declaration-ledger--bind_auth_mutations-at-phase-25--registered-clear-rows)).
 The resolver performs **no queryset work**: no
 [`get_queryset`][glossary-get_queryset-visibility-hook] re-run, no re-fetch — the
-returned object is the actor the transport's own middleware already loaded
-(`request.user` under `AuthenticationMiddleware`, the scope's user under
-`AuthMiddlewareStack`, reached through the one shared request resolver), lazily; the
-resolver's `is_authenticated` access forces it, the upstream trick.
+returned object is the request's own user (`request.user`, or the scope's user on a
+Channels scope, reached through the one shared request resolver). If nothing has loaded
+that user yet, the resolver's `is_authenticated` read does, the upstream trick.
 So the actor carries nothing `UserType.get_queryset` annotates, and a `UserType` field
 that reads such an annotation raises `AttributeError` under `me` and under `login`. Add
 the annotation on the user model's default manager as well as in the hook: Django's
@@ -1576,16 +1576,17 @@ resolution, the boundary discipline the `036` async pipeline pins (one
 boundary, not per-step hops); on a Channels scope the sync prologue rides that one
 boundary and `channels.auth`'s establishment / teardown is then awaited natively
 ([Decision 11](#decision-11--transport-contract-classify-first-refuse-a-transport-that-cannot-honour-the-surface-truthfully)).
-`current_user`'s async path forces the lazy
-`request.user` inside the boundary (upstream's "access an attribute to force
+`current_user`'s async path reads the request's user inside the boundary, so a user
+nothing has loaded yet loads there (upstream's "access an attribute to force
 loading in async contexts" note — the `SynchronousOnlyOperation` guard).
 **The permission gate runs inside the same boundary on the async path**, not before
 it: `authorize_or_raise` → `check_permission` is synchronous,
-a consumer `has_permission` may touch `request.user` (a `SimpleLazyObject` whose
-attribute access triggers a sync ORM query), and — decisively for `current_user` —
-the gate's own `instance=request.user` argument forces that lazy object as it is
-*computed*, so evaluating the gate outside the boundary would raise
-`SynchronousOnlyOperation`. The async body therefore runs the whole gate-then-sync-work
+a consumer `has_permission` may touch `request.user` (under `AuthenticationMiddleware`
+a `SimpleLazyObject` whose first attribute access can run sync ORM queries), and —
+decisively for `current_user` — the gate's own `instance=request.user` argument forces
+that lazy object as it is *computed*, so evaluating the gate outside the boundary would
+raise `SynchronousOnlyOperation` whenever that load reads the database.
+The async body therefore runs the whole gate-then-sync-work
 block (on a Django request, the gate and the session work; on a Channels scope, the
 gate-through-`authenticate` prologue) in one sync helper run via
 `await sync_to_async(helper)(...)`. **Every auth async body calls asgiref's
@@ -1681,7 +1682,7 @@ no branch of its own
 | Channels HTTP scope | supported | supported | supported |
 | Channels WebSocket, server-side session engine | refused before authentication | supported | supported |
 | Channels WebSocket, signed-cookie session engine | refused before authentication | refused before any session mutation | supported |
-| No session middleware on the path | refused | refused | supported — the actor is simply anonymous |
+| No session middleware on the path | refused | refused | supported — neither needs a session; `me` answers from the request's user, whatever put it there |
 
 **Each refusal is a refusal, not a gap.** The surface declines where it cannot tell the
 truth, and the reason is what makes the rejection the correct behavior rather than
@@ -2078,9 +2079,9 @@ so each carries a source comment at its site.
   for the count invariant,
   [Decision 11](#decision-11--transport-contract-classify-first-refuse-a-transport-that-cannot-honour-the-surface-truthfully)
   for the per-transport split); the invariant this edge case pins is the count and the
-  gate's placement, not the call site. `current_user` forces the lazy user inside the
-  boundary — including computing the gate's `instance=request.user` argument (no
-  `SynchronousOnlyOperation` leaks); an `async def` `has_permission` raises
+  gate's placement, not the call site. `current_user` reads the request's user inside the
+  boundary, to compute the gate's `instance` argument (no `SynchronousOnlyOperation`
+  leaks); an `async def` `has_permission` raises
   [`SyncMisuseError`][glossary-syncmisuseerror] even inside that sync worker — never a
   silent allow.
 - **The register payload under visibility.** The post-save re-fetch is by pk

@@ -145,7 +145,7 @@ class ChannelsRequestAdapter:
 
     @property
     def user(self) -> object:
-        """The scope's ``user`` (``AuthMiddlewareStack``-populated); ``None`` when absent."""
+        """The scope's ``user``, whatever put it there; ``None`` when absent."""
         return self._scope.get("user")
 
     @property

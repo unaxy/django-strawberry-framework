@@ -9,9 +9,10 @@ Decision 6) makes a second, permission-gated variant of the same fixed-payload
 field unreachable in the single aggregated ``config.schema``, so ALL
 permission-gate coverage lives in ``tests/auth/`` on isolated throwaway schemas
 (the documented placement exception for genuinely-unreachable-live behavior).
-Async colour of login/register uses a ``/graphql-async/`` mount in this module,
-and a ``/graphql-async-request-context/`` mount whose ``get_context`` returns the
-request itself (or ``{"request": request}``). A ``/graphql-async-actor/`` mount and
+Async colour of login/register uses a ``/graphql-async/`` mount in this module.
+A ``/graphql-async-request-context/`` mount and its sync twin
+``/graphql-request-context/`` have a ``get_context`` that returns the request itself
+(or ``{"request": request}``). A ``/graphql-async-actor/`` mount and
 its sync twin ``/graphql-actor/`` await ``request.auser()`` before the operation and
 report, as response headers, the actor ``request.user`` and ``request.auser()`` answer
 once it is over; ``OwnAsyncAccessorMiddleware`` gives the request a project's own
@@ -1310,21 +1311,37 @@ def _holder_or_shipped_schema() -> strawberry.Schema:
     return _CURRENT["schema"] or config_schema.schema
 
 
-class _RequestContextView(AsyncDjangoGraphQLView[object, object]):
-    """The async view with ``get_context`` handing resolvers the request itself.
+def _request_context(request: HttpRequest) -> object:
+    """Return the request itself, or ``{"request": request}`` under ``X-Context-Shape: mapping``."""
+    return {"request": request} if request.headers["X-Context-Shape"] == "mapping" else request
 
-    ``X-Context-Shape: mapping`` wraps it as ``{"request": request}`` instead.
-    """
+
+class _RequestContextView(AsyncDjangoGraphQLView[object, object]):
+    """The async view with ``get_context`` handing resolvers ``_request_context``."""
 
     @override
     async def get_context(self, request: HttpRequest, response: HttpResponse) -> object:
         del response
-        return {"request": request} if request.headers["X-Context-Shape"] == "mapping" else request
+        return _request_context(request)
+
+
+class _SyncRequestContextView(DjangoGraphQLView[object, object]):
+    """The sync twin of ``_RequestContextView``."""
+
+    @override
+    def get_context(self, request: HttpRequest, response: HttpResponse) -> object:
+        del response
+        return _request_context(request)
 
 
 @wraps(_RequestContextView.as_view())
 async def _request_context_graphql_view(request: HttpRequest) -> HttpResponseBase:
     return await _RequestContextView.as_view(schema=config_schema.schema)(request)
+
+
+@wraps(_SyncRequestContextView.as_view())
+def _sync_request_context_graphql_view(request: HttpRequest) -> HttpResponseBase:
+    return _SyncRequestContextView.as_view(schema=config_schema.schema)(request)
 
 
 @wraps(_async_shipped_graphql_view)
@@ -1361,6 +1378,7 @@ def _sync_actor_reporting_graphql_view(request: HttpRequest) -> HttpResponseBase
 urlpatterns = [
     path("graphql-async/", _async_shipped_graphql_view),
     path("graphql-async-request-context/", _request_context_graphql_view),
+    path("graphql-request-context/", _sync_request_context_graphql_view),
     path("graphql-async-actor/", _actor_reporting_graphql_view),
     path("graphql-actor/", _sync_actor_reporting_graphql_view),
     path("graphql-test/", _holder_graphql_view),
@@ -1571,8 +1589,37 @@ async def test_async_login_and_logout_round_trip_the_session() -> None:
     assert json_at(after_logout, "data", "me") is None
 
 
+#: The two contexts the request-context mounts hand resolvers.
+_CONTEXT_SHAPES = pytest.mark.parametrize("context_shape", ["request", "mapping"])
+
+
+@pytest.mark.django_db
+@_CONTEXT_SHAPES
+def test_sync_request_context_logs_in_and_out_on_the_django_session(context_shape: str) -> None:
+    """The sync view serves login, ``me`` and logout over a context that is the request.
+
+    A ``{"request": request}`` context answers alike: ``me`` is the user ``login`` signed in,
+    and ``null`` once ``logout`` has ended the session.
+    """
+    create_users(1)
+    client = Client(headers={"X-Context-Shape": context_shape})
+    url = "/graphql-request-context/"
+    with override_settings(ROOT_URLCONF=__name__):
+        login = _graphql_data(
+            _LOGIN,
+            client=client,
+            variables={"u": "staff_1", "p": TEST_USER_PASSWORD},
+            url=url,
+        )
+        assert json_at(login, "login", "node", "username") == "staff_1"
+        assert _graphql_data(_ME, client=client, url=url)["me"] == {"username": "staff_1"}
+        logout = _graphql_data(_LOGOUT, client=client, url=url)
+        assert logout["logout"] == {"ok": True, "errors": []}
+        assert _graphql_data(_ME, client=client, url=url)["me"] is None
+
+
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("context_shape", ["request", "mapping"])
+@_CONTEXT_SHAPES
 async def test_async_request_context_logs_in_and_out_on_the_django_session(
     context_shape: str,
 ) -> None:
