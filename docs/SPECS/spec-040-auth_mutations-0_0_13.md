@@ -138,12 +138,12 @@ vocabulary used throughout the spec:
   [`DjangoType`][glossary-djangotype] — the payload / return type for `login`,
   `register`, and `current_user` resolves the user model's **primary**
   [`DjangoType`][glossary-djangotype] through the registry primary lookup, exactly as
-  the write flavors do; a schema that declares an auth field without registering one
-  is a bind-time [`ConfigurationError`][glossary-configurationerror]
+  the write flavors do; a schema that declares one of the three with no user type
+  registered is a bind-time [`ConfigurationError`][glossary-configurationerror]
   ([Decision 8](#decision-8--the-user-models-primary-djangotype-is-required-validated-at-bind)).
 - [`ConfigurationError`][glossary-configurationerror] /
   [`SyncMisuseError`][glossary-syncmisuseerror] — the validation / misuse exceptions
-  the auth surface raises: `ConfigurationError` at bind (no registered primary
+  the auth surface raises: `ConfigurationError` at bind (no registered
   [`DjangoType`][glossary-djangotype] for the user model), at declaration (an auth
   factory called after [`finalize_django_types`][glossary-finalize_django_types], a
   conflicting second declaration, a protected register field) and at request time
@@ -241,7 +241,7 @@ live-first mandate, so every consumer-reachable resolver line is covered by a re
         touch declarations, never reaches it
         ([Decision 9](#decision-9--bind-lifecycle-a-declaration-ledger--bind_auth_mutations-at-phase-25--registered-clear-rows)).
   - [ ] Bind validation: a declared `login` with no registered
-        primary [`DjangoType`][glossary-djangotype] for `get_user_model()` raises
+        [`DjangoType`][glossary-djangotype] for `get_user_model()` raises
         [`ConfigurationError`][glossary-configurationerror] naming the fix — fired
         from `bind_auth_mutations()` before `bind_mutations()` can raise the
         generic `_resolve_primary_type` message — and a **logout-only** schema
@@ -725,8 +725,8 @@ The auth surface is exactly the four-symbol session-auth surface over
 [`DjangoGraphQLProtocolRouter`][glossary-djangographqlprotocolrouter];
 which transports the four auth fields accept, and how each is rejected when it
 cannot honour the surface truthfully, is
-[Decision 11](#decision-11--transport-contract-classify-first-refuse-a-transport-that-cannot-honour-the-surface-truthfully)'s
-single statement. The surface does **not** ship token/JWT auth (no upstream analog; backlog
+[Decision 11](#decision-11--transport-contract-classify-first-refuse-a-transport-that-cannot-honour-the-surface-truthfully)'s.
+The surface does **not** ship token/JWT auth (no upstream analog; backlog
 material), password-change/reset flows (no upstream analog), or any new
 [`DjangoType`][glossary-djangotype] `Meta` key or [`conf.py`][conf] settings key —
 the auth surface composes purely from factories and the existing seams, so
@@ -819,9 +819,9 @@ credential or session work — is
 
 1. `request = request_from_info(info, family_label="AuthMutation")` — the shared
    request resolver every permission seam uses ([`utils/permissions.py`][utils-permissions]);
-   the `family_label` is a single module-level `_AUTH_FAMILY_LABEL` constant reused by
-   every auth surface, never a per-field string literal, so the resolution wording cannot
-   drift between fields (Helper-reuse D1).
+   the `family_label` is a single module-level `_AUTH_FAMILY_LABEL` constant the fixed
+   auth fields (`login`, `logout`, `current_user`) share, never a per-field string literal,
+   so the resolution wording cannot drift between them (Helper-reuse D1).
 2. Authorization: run the field's `permission_classes` through the shared
    `authorize_or_raise` gate via the permission carrier (named below). A denial is a
    top-level `GraphQLError` — identical to every write flavor.
@@ -839,8 +839,11 @@ credential or session work — is
    enumeration oracle of its own.
 4. `login`: `user = auth.authenticate(request, username=username,
    password=password)` — exactly one call, with no local user-model query (the
-   actor-not-lookup rule). `None` → the payload with `node: null` and ONE
-   `"__all__"`-keyed [`FieldError`][glossary-fielderror-envelope]
+   actor-not-lookup rule). `username` is passed as typed, and `ModelBackend` looks up that
+   text, while `register` stores the name as the user model's `clean()` leaves it
+   (NFKC-normalized by Django's `AbstractBaseUser`): a user who registers under a name
+   `clean()` changes logs in with the stored form. `None` → the payload with
+   `node: null` and ONE `"__all__"`-keyed [`FieldError`][glossary-fielderror-envelope]
    (`"Incorrect username/password"`) — built via the `field_error("", …)` empty-path
    leaf ctor ([`utils/errors.py`][utils-errors]), which normalizes the
    empty path to `NON_FIELD_ERROR_KEY`, **never** a hard-coded `"__all__"` string
@@ -1384,10 +1387,10 @@ surface-keyed bind): it resolves the user primary via
 [`registry.get`][registry]`(get_user_model())` — **the same getter
 `_resolve_primary_type` uses**, so "what counts as a registered primary" stays
 single-sited and only the raise *message* differs between the auth check and the generic
-mutation bind (Helper-reuse D16). It consults
-[`registry.types_for`][registry] only to split the no-registered-type message from the
-multiple-types-without-primary ambiguity message. If any of the three user-typed fields
-was declared while that lookup returns `None`,
+mutation bind (Helper-reuse D16). `None` from that lookup means no type is registered:
+several without a declared primary fail the finalizer's own audit first
+([`types/finalizer.py::_audit_primary_ambiguity`][types-finalizer]), whatever the schema
+declares. If any of the three user-typed fields was declared while the lookup returns `None`,
 finalization fails with a [`ConfigurationError`][glossary-configurationerror] naming
 the missing registration and the fix ("declare a DjangoType with
 Meta.model = get_user_model() (mark it Meta.primary = True if the model has
@@ -1624,13 +1627,14 @@ Rationale companion: [Decision 10][rationale-d10].
 
 ### Decision 11 — Transport contract: classify first, refuse a transport that cannot honour the surface truthfully
 
-The auth surface requires Django's session stack: `django.contrib.sessions` and
-`SessionMiddleware` on the GraphQL request path, `django.contrib.auth` in
-`INSTALLED_APPS`, and the actor loader for the transport in use —
-`AuthenticationMiddleware` on a Django request, `AuthMiddlewareStack` on a Channels
-scope. CSRF stays the transport's concern exactly as for every other mutation
-(the live suite runs `login` / `logout` under Django's real CSRF check); nothing
-auth-specific changes it.
+The auth surface requires `django.contrib.auth` in `INSTALLED_APPS`. `login` and `logout`
+also require a session on the request. `current_user` and `logout`'s `ok` read the
+request's user, and a request without one reads as anonymous. On a Django request
+`SessionMiddleware` supplies the session and `AuthenticationMiddleware` the user; on a
+Channels scope `AuthMiddlewareStack` supplies both.
+[Edge cases](#edge-cases-and-constraints) says what happens without them. CSRF stays the
+transport's concern exactly as for every other mutation (the live suite runs `login` /
+`logout` under Django's real CSRF check); nothing auth-specific changes it.
 
 **Every `login` / `logout` resolution opens with the same transport prologue**
 ([`auth/mutations.py::_transport_prologue`][auth-mutations]), whose three steps run
@@ -1674,7 +1678,8 @@ the ONE shared anonymity definition answers, so `me` works over a Channels scope
 no branch of its own
 ([Decision 7](#decision-7--current_user-returns-the-session-actor-nullable-and-does-not-re-run-get_queryset)).
 
-**Per-surface support.** One table, and the only place this is stated:
+**Per-surface support.** This table is the contract; every other statement of transport
+support, in this spec or in the docs, follows it:
 
 | Transport | `login` | `logout` | `register` / `current_user` |
 | --- | --- | --- | --- |
@@ -1889,8 +1894,8 @@ so each carries a source comment at its site.
   ([Decision 9](#decision-9--bind-lifecycle-a-declaration-ledger--bind_auth_mutations-at-phase-25--registered-clear-rows)).
 - [ ] **D16** — `bind_auth_mutations()` resolves the primary via
   [`registry.get`][registry]`(get_user_model())`, the same getter
-  `_resolve_primary_type` uses; `registry.types_for` is consulted only to split
-  no-type vs ambiguous-type messages
+  `_resolve_primary_type` uses, and asks the registry nothing else: several types
+  without a declared primary never reach it
   ([Decision 8](#decision-8--the-user-models-primary-djangotype-is-required-validated-at-bind)).
 - [ ] **D17 / P3** — **every auth async path calls asgiref's `sync_to_async` directly.**
   It reaches the thread-sensitive worker through `sync_to_async(fn)(...)` on asgiref's
@@ -2049,7 +2054,7 @@ so each carries a source comment at its site.
   never as a constructed model attribute
   ([Decision 6](#decision-6--register_mutation-rides-djangomutation-a-narrow-create-over-get_user_model-with-password-hashing--not-a-fourth-flavor)).
 - **No registered user `DjangoType`.** Bind-time
-  [`ConfigurationError`][glossary-configurationerror] naming the missing primary
+  [`ConfigurationError`][glossary-configurationerror] naming the missing
   registration and the fix
   ([Decision 8](#decision-8--the-user-models-primary-djangotype-is-required-validated-at-bind));
   a logout-only schema is exempt.
@@ -2252,16 +2257,16 @@ schemas (below).
   cached class / holder, never raises ([Edge cases](#edge-cases-and-constraints));
   the frozen holder snapshot;
 - bind validation (surface-keyed, [Decision 9](#decision-9--bind-lifecycle-a-declaration-ledger--bind_auth_mutations-at-phase-25--registered-clear-rows)):
-  the no-primary-user-type
+  the no-user-type
   [`ConfigurationError`][glossary-configurationerror] (message names the fix),
   **fired from `bind_auth_mutations()` ahead of `bind_mutations()`** — a
   **logout-only** schema with no `UserType` **binds successfully**, materializing
   only `LogoutPayload` and never resolving the user primary, while login-only /
   register-only / current-user-only schemas with no `UserType` each raise their
   auth-specific arm (**the register-arm error pinned exactly and distinct from
-  login's** — never the generic `_resolve_primary_type` message); the ambiguous
-  multiple-types arm; no orphan sibling payloads for a partial schema; the
-  post-finalize factory raise;
+  login's** — never the generic `_resolve_primary_type` message); two user types with
+  no declared primary refused by the finalizer's audit, which names both; no orphan
+  sibling payloads for a partial schema; the post-finalize factory raise;
 - permission-gate coverage, the request-time rows each on an isolated throwaway schema,
   the registry cleared around every test by the shared
   `tests/conftest.py::isolate_global_registry` fixture — a gated auth field
@@ -2385,9 +2390,8 @@ register customization surface — are in the rationale companion under
 - **The Channels ASGI router itself** —
   [`DjangoGraphQLProtocolRouter`][glossary-djangographqlprotocolrouter]
   (`DONE-041-0.0.14`), which the auth module does not own. Which transports the
-  four auth fields accept, and how an unsupported one is rejected, is stated once in
-  [Decision 11](#decision-11--transport-contract-classify-first-refuse-a-transport-that-cannot-honour-the-surface-truthfully)
-  and nowhere else, this list included.
+  four auth fields accept, and how an unsupported one is rejected, is
+  [Decision 11](#decision-11--transport-contract-classify-first-refuse-a-transport-that-cannot-honour-the-surface-truthfully)'s.
 - **The ergonomic `TestClient` / `GraphQLTestCase` helpers** —
   [`TestClient`][glossary-testclient] / [`GraphQLTestCase`][glossary-graphqltestcase]
   (`DONE-043-0.0.14`); the live auth tests use the Django test client's session

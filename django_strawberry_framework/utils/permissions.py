@@ -150,7 +150,7 @@ class ChannelsRequestAdapter:
 
     @property
     def session(self) -> object:
-        """The scope's ``session`` (``SessionMiddleware``-populated); ``None`` when absent."""
+        """The scope's ``session``, whatever put it there; ``None`` when absent."""
         return self._scope.get("session")
 
     @cached_property

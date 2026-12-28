@@ -1661,6 +1661,9 @@ async def test_async_request_context_logs_in_and_out_on_the_django_session(
     logout_payload = await _post_async_shipped(_LOGOUT, client=client, context_shape=context_shape)
     assert "errors" not in logout_payload, logout_payload
     assert json_at(logout_payload, "data", "logout") == {"ok": True, "errors": []}
+    after_logout = await _post_async_shipped(_ME, client=client, context_shape=context_shape)
+    assert "errors" not in after_logout, after_logout
+    assert json_at(after_logout, "data", "me") is None
 
 
 #: The variables of every document the actor-reporting mounts serve; a server ignores the

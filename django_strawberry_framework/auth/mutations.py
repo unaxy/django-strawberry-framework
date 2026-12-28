@@ -197,8 +197,8 @@ _REGISTER_PROTECTED_FIELDS = frozenset(
 )
 
 # surface key -> the consumer-facing factory name the errors cite: every surface's
-# ``permission_classes`` and second-declaration errors, and the bind's missing or
-# ambiguous user type for the three user-typed ones (spec-040 Decision 8).
+# ``permission_classes`` and second-declaration errors, and the bind's missing user
+# type for the three user-typed ones (spec-040 Decision 8).
 _SURFACE_FACTORY_NAMES = {
     "login": "login_mutation()",
     "logout": "logout_mutation()",
@@ -446,12 +446,14 @@ def _authenticated_actor_or_none(request: object) -> _User | None:
     The ONE anonymity definition the session-auth surfaces share (spec-040
     Decision 5 / Decision 7): ``logout``'s ``ok`` and ``current_user``'s nullable
     return both derive from it. Anonymous: a request with no ``user`` attribute
-    (SessionMiddleware without AuthenticationMiddleware; ``getattr``'s default),
+    (nothing on the path sets one; ``getattr``'s default),
     or a user ``utils/sessions.py::is_authenticated_actor`` reads as anonymous.
     """
     user: object = getattr(request, "user", None)
-    # The auth middleware's ``user`` is the ``AUTH_USER_MODEL`` instance or
-    # ``AnonymousUser``; only the former reports itself authenticated.
+    # Django, Channels and this package put an ``AUTH_USER_MODEL`` instance or
+    # ``AnonymousUser`` on the request, as itself or in a lazy wrapper; of the two only the
+    # instance reports itself authenticated. An actor a project sets that reports itself
+    # authenticated is trusted to be such an instance.
     return cast("_User", user) if is_authenticated_actor(user) else None
 
 
@@ -826,7 +828,7 @@ def _logout_prologue(
        capability check - a signed-cookie-engine WebSocket logout is rejected here,
        BEFORE any teardown (``sessions.logout_supported``); a missing session
        middleware is the actionable ``"session"`` configuration error
-       (``sessions.require_session``) rather than a downstream ``AttributeError``;
+       (``sessions.require_session``);
     2. the permission gate (the model-less denial target reads the holder
        ``__name__`` - the pinned ``"Not authorized to logout Session."`` string);
     3. resolve the ``{ ok, errors }`` payload class without mutating the session.
@@ -1358,18 +1360,12 @@ def bind_auth_mutations() -> None:
         # Resolved through ``registry.get`` - the SAME getter ``_resolve_primary_type`` uses, so
         # "what counts as a registered primary" stays single-sited (spec-040 Decision 8) - and
         # BEFORE ``bind_mutations()``, so the register rider's generic message can never
-        # pre-empt this actionable one; ``registry.types_for`` only splits "none registered"
-        # from "several, no declared primary".
+        # pre-empt this actionable one. ``None`` means no type is registered: several without a
+        # declared primary fail ``types/finalizer.py::_audit_primary_ambiguity`` first.
         user_model = get_user_model()
         primary = registry.get(user_model)
         if primary is None:
             factories = " / ".join(_SURFACE_FACTORY_NAMES[surface] for surface in user_typed)
-            if registry.types_for(user_model):
-                raise ConfigurationError(
-                    f"auth {factories} declared, but the user model {user_model.__name__} has "
-                    "multiple registered DjangoTypes and no declared primary; set "
-                    "Meta.primary = True on one of them so the auth user type is unambiguous.",
-                )
             raise ConfigurationError(
                 f"auth {factories} declared with no registered DjangoType for the user model "
                 f"{user_model.__name__}; declare a DjangoType with Meta.model = get_user_model() "

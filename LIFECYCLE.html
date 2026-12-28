@@ -469,10 +469,10 @@ const LIFECYCLE_DATA = {
       },
       shared: [
         { title: "Auth surface declared at schema build",
-          detail: "login_mutation() / logout_mutation() / register_mutation() / current_user() are opt-in factories (no package-root export). All four default to an empty permission_classes list, which allows any caller — the documented inversion of the write family's deny-by-default. Session transport only.",
+          detail: "login_mutation() / logout_mutation() / register_mutation() / current_user() are opt-in factories (no package-root export). All four default to an empty permission_classes list, which allows any caller — the documented inversion of the write family's deny-by-default. Session auth only, no tokens.",
           module: "django_strawberry_framework/auth/" },
-        { title: "Per-call transport prologue",
-          detail: "Resolve the request (Django HttpRequest or Channels scope adapter) and classify the transport; unsupported transports are rejected before any credential or session work.",
+        { title: "Per-call transport prologue (login and logout)",
+          detail: "Both resolve the request (Django HttpRequest or Channels scope adapter) and classify the transport; an unsupported transport or a missing session is refused before the permission gate and any credential or session work. register and current_user run no prologue: they work on every transport, with or without a session.",
           module: "auth/mutations.py::_transport_prologue",
           errors: ["ConfigurationError — WebSocket login / signed-cookie-WS logout unsupported", "ConfigurationError — SessionMiddleware missing"] },
         { title: "Which flow?", kind: "fork",

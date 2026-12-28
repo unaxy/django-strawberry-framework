@@ -699,7 +699,7 @@ def test_register_only_schema_without_user_type_raises_the_register_arm_error() 
 
 
 def test_ambiguous_user_primary_raises_the_set_meta_primary_message() -> None:
-    """Two user types with no declared primary split onto the ambiguity message."""
+    """Two user types with no declared primary fail the finalizer's audit, which names both."""
 
     class UserA(DjangoType):
         class Meta:
@@ -714,12 +714,10 @@ def test_ambiguous_user_primary_raises_the_set_meta_primary_message() -> None:
     del UserA, UserB
     login_mutation()
     with pytest.raises(ConfigurationError) as excinfo:
-        bind_auth_mutations()
-    assert str(excinfo.value) == (
-        "auth login_mutation() declared, but the user model User has multiple registered "
-        "DjangoTypes and no declared primary; set Meta.primary = True on one of them so the "
-        "auth user type is unambiguous."
-    )
+        finalize_django_types()
+    message = str(excinfo.value)
+    assert "User: UserA, UserB" in message
+    assert "Declare Meta.primary = True" in message
 
 
 def test_current_user_bind_refuses_a_primary_that_is_not_a_djangotype(
