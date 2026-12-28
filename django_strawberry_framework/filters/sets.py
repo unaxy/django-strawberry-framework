@@ -3443,49 +3443,29 @@ class FilterSet(
         subclass ``__init__`` has read ``self.filters`` (which copies every
         filter): an unnamed copy (``_unnamed_copies``) is never a field.
         """
+        self._install_flat_comparisons()
         if not self.is_bound or (self._filters_settled and not self._unnamed_copies):
             form_class = super().get_form_class()
-            overrides = self._flat_comparison_fields()
-            if overrides:
-                form_class = type(
-                    f"{introspection.kind(self)}ComparisonForm",
-                    (form_class,),
-                    overrides,
-                )
         else:
             copied = self._copied_filters
             names = (
                 copied if self._filters_settled else (n for n in self._copy_source if n in copied)
             )
-            overrides = self._flat_comparison_fields()
             fields = OrderedDict(
-                (name, overrides.get(name) or copied[name].field)
-                for name in names
-                if name not in self._unnamed_copies
+                (name, copied[name].field) for name in names if name not in self._unnamed_copies
             )
             form_class = type(f"{introspection.kind(self)}Form", (self._meta.form,), fields)
-        bindings = self._form_bindings
-        if bindings is not None and any(
-            value.pending_json is not None for value in bindings.values.values()
-        ):
-            # A consumer form override may instantiate this class directly. Keep
-            # pending presentation on the same widget reader before that happens.
-            form_class = bound_filter_form_class(form_class, bindings)
-        return form_class
+        # A consumer form override may instantiate this class directly, under its own prefix.
+        return bound_filter_form_class(form_class, self._form_bindings)
 
-    def _flat_comparison_fields(self) -> dict[str, forms.Field]:
+    def _install_flat_comparisons(self) -> None:
         """Install missing comparison cleaners from the actual final source, if cached."""
-        fields: dict[str, forms.Field] = {}
         if self._flat_hop_visibility is None:
-            return fields
+            return
         for name in self._flat_form_names:
             filter_instance = self._filter_named(name)
-            if not isinstance(filter_instance, (ArrayFilter, ListFilter, RangeFilter)):
-                continue
-            owned = filter_instance.field
-            if self._install_source_comparison(filter_instance, owned):
-                fields[name] = owned
-        return fields
+            if isinstance(filter_instance, (ArrayFilter, ListFilter, RangeFilter)):
+                _ = self._install_source_comparison(filter_instance, filter_instance.field)
 
     def _refresh_materialized_form_comparisons(self) -> None:
         """Install a newly visible inner cleaner on the actual already-built form field.

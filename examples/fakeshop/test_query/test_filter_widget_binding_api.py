@@ -1512,3 +1512,34 @@ def test_a_date_filter_on_a_select_date_widget_filters_by_the_date_sent() -> Non
     assert payload == {
         "data": {"venues": {"edges": [{"node": {"name": "early"}}]}},
     }, payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("form_prefix", [None, "search"], ids=["no-prefix", "own-prefix"])
+def test_a_form_override_over_a_form_class_with_its_own_prefix_filters_by_the_value_sent(
+    form_prefix: str | None,
+) -> None:
+    """A set building ``form`` from ``get_form_class`` reads the value under the form's own prefix."""
+    _branches()
+
+    class PrefixedForm(forms.Form):
+        prefix = form_prefix
+
+    class OwnFormFilter(FilterSet):
+        name = django_filters.CharFilter()
+
+        class Meta:
+            model = models.Branch
+            fields = []
+            form = PrefixedForm
+
+        @property
+        @override
+        def form(self) -> forms.Form:
+            if not hasattr(self, "_own_form"):
+                self._own_form = self.get_form_class()(self.data, prefix=self.form_prefix)
+            return self._own_form
+
+    payload = _post(_schema(OwnFormFilter), {"name": {"exact": "Beta"}})
+
+    assert payload == _expected(["Beta"]), payload
