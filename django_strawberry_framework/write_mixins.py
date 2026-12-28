@@ -12,17 +12,17 @@ own allowed keys. The shared machinery covers:
   composes (``COMMON_WRITE_META_KEYS`` / ``MODEL_BACKED_WRITE_META_KEYS``,
   ``normalize_meta_field_selection``, the ``require_*`` gates, ``_validate_permission_classes``,
   ``validate_select_for_update``, ``model_backed_permission_and_lock``);
-- the validated ``Meta`` snapshot every flavor stashes
-  (``_ValidatedMutationMeta``) and its readers (``backing_model_of`` /
-  ``own_backing_class`` / ``resolve_meta_model`` /
-  ``resolve_backed_model_or_raise``);
+- the validated ``Meta`` snapshot (``_ValidatedMutationMeta``) and the read of its
+  model (``backing_model_of``);
+- the reads of a form or serializer flavor's backing class and that class's model
+  (``own_backing_class`` / ``resolve_meta_model`` / ``resolve_backed_model_or_raise``);
 - the declaration-ledger factory and the ``Meta``-validating metaclass
   (``make_declaration_registry`` / ``DjangoMutationMetaclass``);
-- the resolver-entry dispatch the ``resolve_*`` seams share (``dispatch_resolver_entry``);
+- the resolver-entry dispatch the ``resolve_sync`` seams share (``dispatch_resolver_entry``);
 - the input build / stash helpers and the phase-2.5 drain
   (``build_and_stash_input`` / ``bind_write_declarations``).
 
-The ``Meta``-key typo guard each ``_validate_meta`` opens with
+The ``Meta``-key typo guard each ``_validate_meta`` runs
 (``utils/inputs.py::reject_unknown_meta_keys``) is not here: the set
 metaclasses run it too, so it lives in the module both families import.
 """
@@ -32,8 +32,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from importlib import import_module
 from typing import TYPE_CHECKING, Generic, TypeVar
-
-from typing_extensions import override
 
 from .exceptions import ConfigurationError
 from .mutations.inputs import build_payload_type, materialize_mutation_input_class
@@ -72,9 +70,8 @@ if TYPE_CHECKING:
     from .types.base import DjangoType
     from .utils.inputs import InputFieldSpec
 
-    # A shape-build cache key, and the per-flavor stash value a build answers
+    # The per-flavor stash value a build answers
     # beside its input class (the form's ``field_specs`` list, the serializer shape).
-    _KeyT = TypeVar("_KeyT")
     _PayloadT = TypeVar("_PayloadT")
     # The class ``require_subclass`` gates against.
     _ExpectedT = TypeVar("_ExpectedT")
@@ -133,7 +130,8 @@ def normalize_meta_field_selection(
     input keeps the declared ``fields`` order (the serializer's), which refuses a set;
     exclusions always accept unordered collections. Materializing the
     declaration consumes one-shot iterables once.
-    The serializer bind narrows the stored tuples through the shared helper.
+    Each flavor's bind narrows the stored tuples again
+    (``utils/inputs.py::resolve_effective_fields``).
     Callers check field existence, mutual exclusion, and an empty effective set.
     """
     fields, exclude = (introspection.mro_attr(meta, name) for name in ("fields", "exclude"))
@@ -221,16 +219,16 @@ def require_subclass(
 
 
 def require_model_class(name: str, model: object, *, base_label: str) -> type[models.Model]:
-    """Return ``model`` if it is a Django model class, else raise.
+    """Return ``model`` if it is a Django model class, else raise ``ConfigurationError``.
 
-    The class-creation type-gate ``DjangoMutation._validate_meta`` runs after
-    resolving ``Meta.model``. ModelForm / serializer ``_validate_meta``
-    override the whole matrix and would otherwise skip this gate, so a
-    non-model ``Meta.model`` would snapshot and crash at bind. One helper
-    keeps the fail-loud on every model-backed flavor. ``base_label`` names
-    the offending base so the model flavor's pinned
-    ``DjangoMutation {name} resolved model must be a Django model class``
-    message stays byte-identical.
+    The type-gate the model-backed flavors share:
+    ``DjangoMutation._validate_meta`` runs it on the model it resolves, the ModelForm and
+    serializer flavors run it through ``resolve_backed_model_or_raise``, and
+    ``rest_framework/inputs.py::serializer_model`` runs it on the ``Meta.model`` of any
+    serializer it reads, a nested one included. Past the gate no caller holds a string or an
+    instance, whose use as a model could raise a raw ``AttributeError`` or ``TypeError``. The
+    message opens with ``base_label`` and ``name``: the flavor's base and the mutation, or,
+    from ``serializer_model``, ``Serializer`` and the serializer class.
     """
     if is_model_class(model):
         return model
@@ -256,10 +254,12 @@ def own_backing_class(cls: type[object], key: str) -> object:
 
     The no-argument discovery hooks (``get_form_fields`` / ``get_serializer_for_schema``)
     run inside ``_validate_meta``, before the metaclass stamps ``_mutation_meta``, where
-    only the live declaration exists; every later call reads the frozen snapshot, so a
-    post-declaration ``Meta`` edit cannot drift the shape. The snapshot is read from the
-    class's own namespace, never up the MRO, where a subclass still validating would find
-    its parent's. A class neither arm answers for raises ``ConfigurationError``.
+    only the live declaration exists; every later call on that class reads the frozen
+    snapshot, so a post-declaration ``Meta`` edit cannot drift the shape. The snapshot is
+    read from the class's own namespace, never up the MRO, where a subclass still
+    validating would find its parent's. A subclass that only inherits its ``Meta`` holds
+    no snapshot, so it reads the live declaration; no ledger binds it. A class neither arm
+    answers for raises ``ConfigurationError``.
     """
     meta = optional_instance(class_namespace(cls).get("_mutation_meta"), _ValidatedMutationMeta)
     backing = (
@@ -273,7 +273,7 @@ def own_backing_class(cls: type[object], key: str) -> object:
 
 
 def resolve_meta_model(meta: type[object], *, key: str, meta_attr: str) -> object:
-    """Resolve a backing class's ``Meta.model`` via the shared three-getattr chain.
+    """Resolve a backing class's ``Meta.model`` through its three static reads.
 
     The ``meta.<key> -> backing.<meta_attr> -> backing_meta.model`` chain (each link a
     ``introspection.mro_attr`` read) both flavors' ``_resolve_model`` overrides walk, differing only
@@ -326,9 +326,10 @@ def dispatch_resolver_entry(
 ) -> object:
     """Call the flavor's resolver entry ``module_path.entry_name`` with the seam's arguments.
 
-    The entry is imported by name at resolve time to break the import cycle between a
-    flavor's ``sets`` and ``resolvers`` modules; its signature is the seam's
-    (``(cls, info, *, data[, id])``).
+    The entry is imported by name at resolve time: loading the model or form
+    ``resolvers`` module from its ``sets`` module would close an import cycle. The
+    serializer flavor has no such cycle and shares the dispatch. The entry's signature is
+    the seam's (``(cls, info, *, data[, id])``).
     """
     entry = require(read_attr(import_module(module_path), entry_name), callable)
     return entry(cls, info, **kwargs)
@@ -357,9 +358,9 @@ class DeclarationRegistry(Generic[_DeclarationT]):
 def make_declaration_registry(label: str) -> DeclarationRegistry[_DeclarationT]:
     """Build a fresh declaration registry + its ``(register, clear, iter)`` callables.
 
-    The Decision-13 shared-mechanics factory: given a human ``label``
-    (``"DjangoMutation"`` / ``"DjangoFormMutation"``), create a private
-    ``list[type]`` and return callables bound over it -
+    The shared-mechanics factory of spec-038 Decision 13: given a human ``label``
+    (``"DjangoMutation"`` / ``"DjangoFormMutation"`` / ``"AuthMutation"``), create a
+    private list and return callables bound over it -
 
     - ``register`` records a class for the phase-2.5 bind, idempotent by identity
       (the same class object registered twice is recorded once) and rejecting a
@@ -371,11 +372,11 @@ def make_declaration_registry(label: str) -> DeclarationRegistry[_DeclarationT]:
       hook) so a fresh finalize starts empty.
     - ``iter_`` returns every recorded declaration in registration order.
 
-    The model flavor and the plain-form flavor (``forms/sets.py``) each instantiate
-    this over their OWN list, so the dedup / reject / clear logic is single-sourced
-    while the two ledgers stay disjoint (different ``bind_*`` bodies, different
-    ``registry.clear()`` rows - the over-consolidation trap spec-038 Decision 13
-    names is avoided by keeping the storage separate).
+    The model flavor (``mutations/sets.py``), the plain-form flavor (``forms/sets.py``)
+    and the auth surfaces (``auth/mutations.py``) each instantiate this over their OWN
+    list, so the dedup / reject / clear logic is single-sourced while the ledgers stay
+    separate: each has its own ``bind_*`` entry point and its own ``registry.clear()``
+    row.
     """
     store: list[_DeclarationT] = []
 
@@ -402,12 +403,15 @@ def make_declaration_registry(label: str) -> DeclarationRegistry[_DeclarationT]:
 class DjangoMutationMetaclass(type):
     """The metaclass that validates ``Meta`` and registers the concrete subclass.
 
-    The Decision-13 twin of ``make_declaration_registry``. ``__new__``:
+    The class-creation half of the lifecycle ``make_declaration_registry`` records.
+    ``__new__``:
 
     - builds the class via ``super().__new__``;
-    - refuses a class whose bases carry two ``_register_declaration`` hooks (both families);
-    - skips when ``attrs`` has no nested ``Meta`` (the abstract / intermediate
-      base guard the set metaclasses rely on);
+    - refuses a class whose MRO, its own body included, holds two different
+      ``_register_declaration`` hooks: a mutation has one declaration family;
+    - stops there when the class body declares no ``Meta``: an abstract or
+      intermediate base, a subclass that only inherits its ``Meta``, or an auth
+      permission holder, whose body carries its snapshot ready-made;
     - else runs ``new_class._validate_meta(meta)``, stashes ``_mutation_meta``,
       and calls ``new_class._register_declaration(new_class)``.
 
@@ -416,18 +420,6 @@ class DjangoMutationMetaclass(type):
     ``DjangoModelFormMutation`` inherit it) and ``DjangoFormMutation`` through its
     own ledger's ``register``. FilterSet / OrderSet metaclasses collect related
     declarations and are a different contract.
-
-    The metaclass also SEALS the class head: once a concrete subclass's validated
-    snapshot is stashed, a later ``cls._mutation_meta = ...`` statement (or ``del``)
-    through the metaclass's own ``__setattr__`` / ``__delattr__`` raises
-    ``ConfigurationError``. A ``has_permission`` hook receives the mutation class, so a
-    plain attribute statement inside the hook could otherwise replace the validated
-    record wholesale (an attacker-chosen namespace holding the empty allow-any posture)
-    and authorize every later request - the same persistent cross-request bypass class
-    the frozen snapshot closes. The creation-time write in ``__new__`` is the one
-    honored write; ordinary reassignment or deletion afterwards is refused. Unrelated
-    class attributes (the bind's ``_primary_type`` / ``_input_class`` /
-    ``_payload_type_name`` outputs) are unaffected.
     """
 
     if TYPE_CHECKING:
@@ -458,38 +450,11 @@ class DjangoMutationMetaclass(type):
         meta = attrs.get("Meta")
         if meta is None:
             return new_class
-        # Through the metaclass's own ``__setattr__``, as a plain attribute statement runs.
+        # A plain ``new_class._mutation_meta = ...`` spelled as the call it makes: each base
+        # declares the slot itself, so the metaclass has no annotation for it.
         type(new_class).__setattr__(new_class, "_mutation_meta", new_class._validate_meta(meta))
         new_class._register_declaration(new_class)
         return new_class
-
-    @override
-    def __setattr__(cls, name: str, value: object) -> None:
-        """Refuse reassigning the validated ``Meta`` snapshot on a mutation class.
-
-        The metaclass stashes ``_mutation_meta`` exactly once at class
-        creation; a post-creation rebind of that head would swap the
-        mutation's per-request authorization source for a hook-chosen record
-        (the persistent bypass class ``_ValidatedMutationMeta``'s seal closes
-        at the slot level). The write at class creation is honored; a later
-        assignment through this ``__setattr__`` raises typed ``ConfigurationError``.
-        """
-        if name == "_mutation_meta" and "_mutation_meta" in vars(cls):
-            raise ConfigurationError(
-                f"{cls.__name__}._mutation_meta is sealed and cannot be rebound; the "
-                "validated authorization snapshot is captured once at class creation.",
-            )
-        super().__setattr__(name, value)
-
-    @override
-    def __delattr__(cls, name: str) -> None:
-        """Refuse deleting the validated ``Meta`` snapshot off a mutation class."""
-        if name == "_mutation_meta" and "_mutation_meta" in vars(cls):
-            raise ConfigurationError(
-                f"{cls.__name__}._mutation_meta is sealed and cannot be deleted; the "
-                "validated authorization snapshot is captured once at class creation.",
-            )
-        super().__delattr__(name)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -512,7 +477,7 @@ class _ValidatedMutationMeta:
     permission_classes: tuple[WritePermissionClass, ...]
     input_class: type[WithStrawberryObjectDefinition] | None = None
     partial_input_class: type[WithStrawberryObjectDefinition] | None = None
-    # The form flavors' ``Meta.form_class``; the model flavor leaves it ``None``.
+    # The form flavors' ``Meta.form_class``; the model and serializer flavors leave it ``None``.
     form_class: FormClass | None = None
     # The serializer flavor's ``Meta.serializer_class``; the model and form flavors leave it
     # ``None``.
@@ -544,15 +509,15 @@ def _validate_permission_classes(
     unset_default: tuple[WritePermissionClass, ...] = (DjangoModelPermission,),
     model_less: bool = False,
 ) -> tuple[WritePermissionClass, ...]:
-    """Validate + normalize a write surface's ``permission_classes`` at class creation.
+    """Validate + normalize a write surface's ``permission_classes`` at its declaration.
 
     ``site`` opens every message and names where the value was declared: a
     ``Meta`` key on a declared class (``"DjangoFormMutation Submit.Meta.permission_classes"``)
     or an auth factory's keyword (``"login_mutation() permission_classes"``).
 
-    An invalid ``permission_classes`` entry is rejected at
-    class-creation, not deferred to a request-time ``TypeError`` /
-    ``AttributeError`` inside ``DjangoMutation.check_permission`` (which does
+    An invalid ``permission_classes`` entry is rejected when the class is created or
+    the auth factory called, not deferred to a request-time ``TypeError`` /
+    ``AttributeError`` inside the authorization walk (which does
     ``permission_class().has_permission(...)``). A ``SimpleLazyObject`` whole value is
     judged as the object it stands for (``utils/lazy.py::unwrap_lazy_object``). So:
 
@@ -561,7 +526,8 @@ def _validate_permission_classes(
       ``DjangoFormMutation`` passes ``unset_default=(DenyAll,)`` so an unset
       ``permission_classes`` denies rather than crashing in the model-permission
       default (spec-038 Decision 11 - there is no safe model-permission default
-      without a model).
+      without a model), and the auth factories pass ``unset_default=()``, the allow-any
+      posture (spec-040 Decision 5).
     - a bare text atom (``utils/_narrowing.py::is_text_atom``: a ``str``, a
       bytes-like value, or a lazy translation ``Promise`` - a single name; every
       ``Promise`` counts, so a ``lazy(..., list)`` value too) or a bare class
@@ -570,7 +536,7 @@ def _validate_permission_classes(
     - any other value whose class defines no ``__iter__`` (a ``__getitem__``-only
       object included) -> ``ConfigurationError``.
     - each entry must be a **class exposing a callable ``has_permission``** (the
-      shape ``check_permission`` instantiates + calls); an instance, a non-class
+      shape the walk instantiates + calls); an instance, a non-class
       value, or a class without ``has_permission`` -> ``ConfigurationError``
       naming the offending entry.
     - ``model_less=True`` (the plain ``DjangoFormMutation`` and the model-less
@@ -586,14 +552,11 @@ def _validate_permission_classes(
       (the base hook raises for a signed-in caller), or any gate reading the
       mutation's model.
 
-    Returns the normalized IMMUTABLE tuple the snapshot stores, so the live
-    authorization walk (``mutations/permissions.py::run_permission_classes``)
-    can never be lengthened or emptied mid-request by a ``has_permission`` hook
-    that mutates the class's list (a cleared live list short-circuits the walk
-    to "all allowed" - an authorization bypass - and the emptied list would
-    persist on the class, authorizing every later request). An explicit ``[]``
-    is preserved as the documented allow-any opt-out for BOTH flavors (stored
-    as the empty tuple).
+    Returns the normalized tuple the snapshot stores. The authorization walk
+    (``mutations/permissions.py::run_permission_classes``) reads that tuple, never the
+    list the declaration passed, so emptying or extending the list afterwards changes no
+    request. An explicit ``[]`` is stored as the empty tuple, the documented way to allow
+    any caller on every surface.
     """
     target = unwrap_lazy_object(value)
     if target is None:
@@ -631,10 +594,6 @@ def _validate_permission_classes(
                 "default, or set [] to allow any.",
             )
         validated.append(entry)
-    # The validated snapshot is stored IMMUTABLE: a mutable list reachable from
-    # the mutation class could be emptied or reordered by a ``has_permission``
-    # hook (which receives the mutation class), turning deny-closed into the
-    # allow-any posture for every later request. The walk reads this snapshot.
     return tuple(validated)
 
 
@@ -675,12 +634,10 @@ def model_backed_permission_and_lock(
 ) -> tuple[tuple[WritePermissionClass, ...], bool]:
     """Return ``(permission_classes, select_for_update)`` for a model-backed write flavor.
 
-    Every model-backed ``_validate_meta`` (model / ModelForm) pairs the
+    Every model-backed ``_validate_meta`` (model / ModelForm / serializer) pairs the
     ``DjangoModelPermission`` default with the ``FOR UPDATE`` lock validator.
     The model-less plain form does NOT call this (DenyAll default, no row to
-    lock, plus the ``model_less`` model-permission reject). The serializer flavor
-    interleaves other Meta keys between the lock and the permission walk, so
-    it keeps calling the two primitives in that order rather than this pair.
+    lock, plus the ``model_less`` model-permission reject).
     """
     permission_classes = _validate_permission_classes(
         f"{flavor} {name}.Meta.permission_classes",
@@ -724,7 +681,6 @@ if TYPE_CHECKING:
 
 def bind_write_declarations(
     *,
-    cache: dict[_KeyT, _PayloadT],
     iterate: Callable[[], tuple[_BoundDeclaration[_ObjectTypeT], ...]],
     resolve_object_type: Callable[
         [_BoundDeclaration[_ObjectTypeT], _ValidatedMutationMeta],
@@ -742,28 +698,28 @@ def bind_write_declarations(
 
     Per registered class: resolve the payload's object type, route the input
     materialization through the ``build_input`` seam (spec-038 Decision 13 - the
-    model flavor rebuilds the model-column input, the form / serializer flavors
-    build their own), build and materialize the payload, and stash the three slots
-    ``DjangoMutationField`` reads after finalize (``_primary_type`` / ``_input_class``
-    / ``_payload_type_name``). A model-backed payload carries ``payload_object_slot``;
-    a model-less one is the pinned ``{ ok errors }`` shape. Payload classes ride the
+    model flavor builds the model-column input, the form / serializer flavors
+    their own), build and materialize the payload, and stash the bind's three
+    outputs: ``_primary_type`` and ``_payload_type_name``, which the resolver
+    pipeline reads, and ``_input_class``. ``DjangoMutationField`` reads none of them;
+    it names its input and payload by lazy reference, from the declaration alone.
+    A model-backed payload carries ``payload_object_slot``; a model-less one is the
+    pinned ``{ ok errors }`` shape. Payload classes ride the
     ``materialize_mutation_input_class`` ledger the model-column inputs use. Auth's
     login/logout holders use a fixed payload *name* and stash no ``_input_class``,
     so they stay local.
 
-    ``resolve_object_type`` is the ONLY per-ledger divergence: the model-backed
+    Each ledger passes its own ``iterate`` and ``resolve_object_type``: the model-backed
     drain resolves the primary ``DjangoType`` (raising for no-primary /
     ambiguous), the model-less drain answers ``None`` (which selects the pinned
     ``{ ok errors }`` payload and keeps ``_primary_type`` ``None``). Every
     flavor's ``build_input`` carries the same ``(meta, primary_type)`` signature
     so this one call reaches all of them.
 
-    The supplied build cache is cleared once at the start of this drain.
-    Each flavor's builder can reuse identical input shapes during the pass.
-    ``finalize_django_types`` calls the registered model, form, and serializer
-    namespace resets before the bind sequence.
+    ``finalize_django_types`` empties every loaded flavor's shape-build cache and input
+    ledger (their ``before_bind`` rows) before the bind sequence, so a shape's class is
+    reused only within one pass, and each pass, a retry included, builds its own inputs.
     """
-    cache.clear()
     for mutation_cls in iterate():
         meta = mutation_cls._mutation_meta
         object_type = resolve_object_type(mutation_cls, meta)

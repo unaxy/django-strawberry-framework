@@ -47,7 +47,7 @@ if TYPE_CHECKING:
 
     from django_strawberry_framework.types.base import DjangoType
 
-    from .mutations import _SealedAuthHolderMeta
+    from .mutations import _AuthHolderMeta
 
 AUTH_QUERIES_MODULE_PATH = "django_strawberry_framework.auth.queries"
 
@@ -84,7 +84,7 @@ clear_current_user_alias_namespace: Callable[[], None]
 
 
 def _current_user_resolve_body(
-    holder_cls: _SealedAuthHolderMeta,
+    holder_cls: _AuthHolderMeta,
     info: Info[object, object],
 ) -> _User | None:
     """Return the session actor (or ``None``) after the permission gate (Decision 7).

@@ -974,9 +974,9 @@ def finalize_django_types() -> None:
     # ``mutations.inputs``.
     #
     # Run the registered generated-state resets once before the bind sequence. The
-    # phase filter selects emitted namespaces and per-pass caches, including the
-    # serializer and form build caches ``bind_mutations()`` reads. The binders
-    # share namespace ledgers across the sequence, so the reset precedes both.
+    # phase filter selects the emit ledgers and per-pass state, including the
+    # model, form and serializer shape-build caches the write binds read. The binders
+    # share namespace ledgers across the sequence, so the reset precedes them all.
     # A retry replaces the parked module globals as it republishes generated types.
     # Declaration registries survive the reset.
     from django_strawberry_framework.mutations.sets import bind_mutations  # noqa: PLC0415 - import cycle

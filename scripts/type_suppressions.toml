@@ -180,10 +180,8 @@
 "tests/_postgresql_stand_in.py::StoringOperations.adapt_timefield_value" = { reportIncompatibleMethodOverride = 1 }
 "tests/auth/test_mutations.py::_channels_router" = { reportArgumentType = 2, reportCallIssue = 2, reportUnknownArgumentType = 2 }
 "tests/auth/test_mutations.py::_privilege_required_user.PrivilegeRequiredUser" = { reportAssignmentType = 1 }
-"tests/auth/test_mutations.py::test_auth_permission_holder_head_is_sealed" = { reportAttributeAccessIssue = 1 }
 "tests/auth/test_mutations.py::test_derive_register_fields_rejects_unknown_names_via_editable_input_fields" = { reportArgumentType = 1 }
 "tests/auth/test_mutations.py::test_gate_introspecting_the_mutation_object_raises_on_the_model_less_fields.ModelIntrospectingGate.has_permission" = { reportAttributeAccessIssue = 1, reportUnknownMemberType = 1 }
-"tests/auth/test_mutations.py::test_sealed_holder_rebind_message_names_the_holder" = { reportAttributeAccessIssue = 1 }
 "tests/auth/test_mutations.py::test_the_logout_teardown_holds_both_locks_in_the_documented_order.observing_logout" = { reportArgumentType = 1 }
 "tests/auth/test_queries.py::test_async_gated_me_forces_the_lazy_user_inside_the_one_sync_boundary" = { reportAttributeAccessIssue = 1 }
 "tests/extensions/test_debug.py::_as_connection" = { reportReturnType = 1 }
@@ -350,7 +348,6 @@
 "tests/test_views.py::_multipart_request" = { reportAttributeAccessIssue = 1 }
 "tests/test_views.py::test_the_async_view_evaluates_the_lazy_actor_off_the_loop_without_auser" = { reportAttributeAccessIssue = 1 }
 "tests/test_workspace.py::test_runs_started_during_the_first_sync_reuse_its_copy_and_every_edit_since" = { cast = 2 }
-"tests/test_write_mixins.py::test_whole_record_swap_and_deletion_on_a_real_mutation_class_are_sealed" = { reportAttributeAccessIssue = 1 }
 "tests/testing/test_client.py::test_export_surface_is_the_testing_root_not_the_package_root" = { reportAny = 1 }
 "tests/testing/test_wrap.py::test_safe_wrap_connection_method_keeps_type_error_boundary_for_hostile_repr" = { reportArgumentType = 1 }
 "tests/testing/test_wrap.py::test_safe_wrap_connection_method_raises_on_non_callable_wrapper" = { reportArgumentType = 1 }

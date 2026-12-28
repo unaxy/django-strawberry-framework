@@ -60,6 +60,7 @@ from django_strawberry_framework.write_mixins import (
     MODEL_BACKED_WRITE_META_KEYS,
     _ValidatedMutationMeta,
     build_and_stash_input,
+    model_backed_permission_and_lock,
     normalize_meta_field_selection,
     own_backing_class,
     require_backing_class,
@@ -67,10 +68,6 @@ from django_strawberry_framework.write_mixins import (
     require_subclass,
     resolve_backed_model_or_raise,
     resolve_meta_model,
-    validate_select_for_update,
-)
-from django_strawberry_framework.write_mixins import (
-    _validate_permission_classes as _validate_mutation_permission_classes,
 )
 
 from .inputs import (
@@ -400,9 +397,10 @@ class SerializerMutation(DjangoMutation):
           a bare string, duplicate names, unknown names, or an empty effective field set
           raises ``ConfigurationError``.
 
-        ``permission_classes`` is validated + normalized by the shared
-        ``_validate_permission_classes`` (the ``DjangoModelPermission`` default when
-        unset - the spec-036 ``DjangoMutation`` write-auth seam, spec-039 Decision 11).
+        ``permission_classes`` + ``select_for_update`` are validated by the shared
+        ``model_backed_permission_and_lock``: the ``DjangoModelPermission`` default when
+        unset (the spec-036 ``DjangoMutation`` write-auth seam, spec-039 Decision 11), and
+        the ``FOR UPDATE`` lock.
         The snapshot stores the serializer class, resolved model, and normalized selector
         tuples so a one-shot selector survives finalization. The mutation's
         ``Meta.optional_fields`` is normalized and checked against the effective field names.
@@ -544,12 +542,6 @@ class SerializerMutation(DjangoMutation):
                     "Meta.nested_fields instead (the serializer's write method owns the nested "
                     "write), or inject its leaf fields individually.",
                 )
-        # ``Meta.select_for_update``:
-        # validated by the shared model-backed-flavor validator - default TRUE (locked writes are the
-        # safe posture; an explicit ``False`` opts into weaker concurrency), applied as
-        # a base-manager ``FOR UPDATE`` constrained by the visibility pk subquery on the
-        # locate and every relation-target check.
-        select_for_update = validate_select_for_update("SerializerMutation", name, meta)
         # ``Meta.nested_fields``: the explicit opt-in for nested serializer writes.
         # Validated at class creation - each key must name a nested serializer field the schema
         # map exposes, and the serializer MUST override the operation's write method (create /
@@ -578,9 +570,10 @@ class SerializerMutation(DjangoMutation):
             nested_path=(serializer_class,),
         )
 
-        permission_classes = _validate_mutation_permission_classes(
-            f"SerializerMutation {name}.Meta.permission_classes",
-            introspection.mro_attr(meta, "permission_classes"),
+        permission_classes, select_for_update = model_backed_permission_and_lock(
+            name,
+            meta,
+            flavor="SerializerMutation",
         )
 
         return _ValidatedMutationMeta(

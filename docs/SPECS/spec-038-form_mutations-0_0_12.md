@@ -2445,7 +2445,7 @@ hangs off the single [`finalize_django_types()`][glossary-finalize_django_types]
 
 **The two ledgers stay separate; the registry *mechanics* are shared.** The
 `DjangoMutation` registry and the plain-form registry are two independent ledgers —
-different declaration namespaces with different `bind_*` bodies and different
+different declaration namespaces with different `bind_*` entry points and different
 `registry.clear()` rows, so merging the *storage* would be over-DRY. The mechanics
 (identity-dedup append, post-`mark_finalized()` reject, `.clear()`, ordered `tuple(...)`
 snapshot) are single-sourced in

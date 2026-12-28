@@ -131,10 +131,9 @@ def test_meta_without_model_raises() -> None:
 def test_meta_model_string_raises_at_class_creation() -> None:
     """A string ``Meta.model`` raises ``ConfigurationError`` at class creation.
 
-    Before the gate, ``Meta.model = "Item"`` snapshotted successfully and the
-    phase-2.5 bind crashed with ``AttributeError: 'str' object has no attribute
-    '__name__'``. Mirror ``DjangoType``'s ``Meta.model must be a Django model
-    class`` posture so a typo'd / lazy string never reaches finalize.
+    The refusal names the mutation, where the first use of the string as a model would
+    raise a raw ``AttributeError``. ``DjangoType`` refuses a string ``Meta.model`` at class
+    creation too.
     """
     with pytest.raises(ConfigurationError, match="must be a Django model class"):
 
@@ -777,7 +776,7 @@ def test_bind_is_retry_idempotent_after_fixable_later_phase_failure() -> None:
     ``finalize_django_types()`` documents recover-in-place: fix the offending
     cause and call again, no ``registry.clear()`` required. But phase 2.5 binds
     mutations (materializing ``ItemInput`` into the ledger) BEFORE the later phases
-    that can fail. A bind that cleared only ``_shape_build_cache`` would leave the
+    that can fail. A reset that emptied only ``_shape_build_cache`` would leave the
     ledger populated with run-1's class object, so run-2 would rebuild a fresh
     ``ItemInput`` and hit a spurious distinct-class collision in
     ``materialize_generated_input_class`` - masking the original, fixed error.
@@ -805,6 +804,56 @@ def test_bind_is_retry_idempotent_after_fixable_later_phase_failure() -> None:
     assert registry.is_finalized() is True
     assert "ItemInput" in _materialized_names
     assert CreateItem._input_class is _materialized_names["ItemInput"]
+
+
+def test_model_retry_after_failed_bind_rebuilds_its_input() -> None:
+    """A retry after a failed bind builds the model input against the repaired registry.
+
+    The pass fails inside ``bind_mutations()`` on a mutation whose model has no primary
+    ``DjangoType``, after ``CreateItem`` typed ``category_id`` by ``Category``'s raw
+    primary key. Registering a Relay primary for ``Category`` repairs the pass in place,
+    and the retry types the relation id as ``ID``, the type a single clean finalize
+    publishes.
+    """
+
+    class ItemT(DjangoType, relay.Node):
+        class Meta:
+            model = product_models.Item
+            fields = ("id", "name")
+            primary = True
+
+    class CreateItem(DjangoMutation):
+        class Meta:
+            model = product_models.Item
+            operation = "create"
+            fields = ("name", "category")
+
+    class CreateCategory(DjangoMutation):
+        class Meta:
+            model = product_models.Category
+            operation = "create"
+            fields = ("name",)
+
+    with pytest.raises(ConfigurationError, match="Category, which has no registered DjangoType"):
+        finalize_django_types()
+    failed_pass_input = CreateItem._input_class
+    assert failed_pass_input is not None
+    assert failed_pass_input.__annotations__["category_id"] is int
+
+    class CategoryT(DjangoType, relay.Node):
+        class Meta:
+            model = product_models.Category
+            fields = ("id", "name")
+            primary = True
+
+    finalize_django_types()
+
+    assert registry.is_finalized() is True
+    retried_input = CreateItem._input_class
+    assert retried_input is not None
+    assert retried_input.__annotations__["category_id"] is strawberry.ID
+    assert CreateCategory._primary_type is CategoryT
+    assert CreateItem._primary_type is ItemT
 
 
 def test_bind_merges_consumer_input_class_with_generated_remainder() -> None:

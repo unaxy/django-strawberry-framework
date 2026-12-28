@@ -395,9 +395,9 @@ bind that materializes the auth payloads.
   `TypeRegistry.clear()` replays **every** registered row through
   `iter_subsystem_clears()`; the [`types/finalizer.py`][types-finalizer] pre-bind
   reset block replays only the `before_bind=True` subset
-  ([`types/finalizer.py::finalize_django_types`][types-finalizer] #"phase filter selects emitted namespaces and per-pass caches").
+  ([`types/finalizer.py::finalize_django_types`][types-finalizer] #"phase filter selects the emit ledgers and per-pass state").
   So the `before_bind=True` rows are the **pre-bind emit ledgers** and the
-  per-pass state reset with them (the form and serializer shape-build caches, the
+  per-pass state reset with them (the model, form and serializer shape-build caches, the
   generated type-name scopes), and the declaration registries are **full-clear-only**
   rows ([`mutations/sets.py`][mutations-sets] #"register_subsystem_clear(clear_mutation_registry",
   [`forms/sets.py`][forms-sets] #"register_subsystem_clear(clear_form_mutation_registry").
@@ -912,11 +912,9 @@ the only per-field inputs are the pinned `operation` string and the pinned holde
 slot is minted `None` and assigned at bind — the user primary is unresolved at
 class-body time
 ([Decision 9](#decision-9--bind-lifecycle-a-declaration-ledger--bind_auth_mutations-at-phase-25--registered-clear-rows)) —
-and the model-less `logout` holder keeps it `None`. **Both halves of the holder's
-authorization state are fixed at synthesis**: the snapshot is a frozen dataclass,
-whose attribute rebinding and deletion raise `dataclasses.FrozenInstanceError`, and
-the holder class refuses rebinding or deleting its `_mutation_meta` head with a
-[`ConfigurationError`][glossary-configurationerror]. The factory's resolver then calls
+and the model-less `logout` holder keeps it `None`. **The holder's snapshot is
+immutable**: a frozen dataclass, whose attribute rebinding and deletion raise
+`dataclasses.FrozenInstanceError`. The factory's resolver then calls
 `authorize_or_raise(holder_cls, info, operation, data, instance=instance)` before the
 session work, so the iteration, the `GraphQLError` denial, and the async-hook
 [`SyncMisuseError`][glossary-syncmisuseerror] guard (`reject_async_in_sync_context`
@@ -1484,7 +1482,7 @@ reset loop runs first, then `bind_auth_mutations()`, then `bind_mutations()`, th
    drains the `before_bind=True` [`register_subsystem_clear`][registry] rows — which
    are, by that flag's own contract, the **emit / input-namespace ledgers and
    per-pass caches only, never the declaration registries**
-   ([`types/finalizer.py::finalize_django_types`][types-finalizer] #"phase filter selects emitted namespaces and per-pass caches").
+   ([`types/finalizer.py::finalize_django_types`][types-finalizer] #"phase filter selects the emit ledgers and per-pass state").
    This is why the auth **declaration** ledger must NOT carry `before_bind=True`
    (below) — draining it here would erase the consumer's class-body-time
    declarations before the auth bind that runs next could read them.
@@ -2240,7 +2238,7 @@ schemas (below).
   repeat call
   differing solely in `description` / `deprecation_reason` / `directives` returns the
   cached class / holder, never raises ([Edge cases](#edge-cases-and-constraints));
-  the frozen holder snapshot and sealed holder `_mutation_meta` head;
+  the frozen holder snapshot;
 - bind validation (surface-keyed, [Decision 9](#decision-9--bind-lifecycle-a-declaration-ledger--bind_auth_mutations-at-phase-25--registered-clear-rows)):
   the no-primary-user-type
   [`ConfigurationError`][glossary-configurationerror] (message names the fix),
@@ -2418,7 +2416,7 @@ The completion contract.
    the auth **declaration** ledger cleared by a full-clear-only
    [`register_subsystem_clear`][registry] row beside `clear_mutation_registry` /
    `clear_form_mutation_registry` (no `before_bind` — [Decision 9](#decision-9--bind-lifecycle-a-declaration-ledger--bind_auth_mutations-at-phase-25--registered-clear-rows)),
-   the sealed login / logout permission holders (pinned `__name__`s `Login` / `Session`)
+   the login / logout permission holders (pinned `__name__`s `Login` / `Session`)
    reusing `authorize_or_raise` / `check_permission` by call, the **surface-keyed**
    user-model primary-type bind validation (the login arm's auth-specific message; the
    logout-only exemption binding with no user type and resolving no primary)

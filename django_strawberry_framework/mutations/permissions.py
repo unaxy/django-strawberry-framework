@@ -197,8 +197,8 @@ class DjangoModelPermission:
 
         ``mutation`` is the ``DjangoMutation`` subclass. The checked model is the
         one the class validated at declaration (``write_mixins.py::backing_model_of``
-        over its sealed ``_mutation_meta``), the model every write-side read of the
-        pipeline uses; the form / serializer flavors resolve it through their
+        over its frozen ``_mutation_meta`` snapshot), the model every write-side read
+        of the pipeline uses; the form / serializer flavors resolve it through their
         ``_resolve_model`` override at class creation, so they authorize through
         the same default. ``data`` and ``instance`` are accepted for the spec
         signature (an object-level subclass can inspect them); the default

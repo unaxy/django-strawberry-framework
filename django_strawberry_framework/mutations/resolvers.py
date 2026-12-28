@@ -239,7 +239,7 @@ if TYPE_CHECKING:
     from strawberry.schema import Schema
     from strawberry.types import Info
 
-    from django_strawberry_framework.auth.mutations import _SealedAuthHolderMeta
+    from django_strawberry_framework.auth.mutations import _AuthHolderMeta
     from django_strawberry_framework.forms.sets import DjangoFormMutation
     from django_strawberry_framework.types.base import DjangoType
     from django_strawberry_framework.utils.errors import ErrorKeyMap
@@ -253,8 +253,8 @@ if TYPE_CHECKING:
     # A class ``authorize_or_raise`` / ``payload_cls_for`` receives: every
     # write-mutation declaration, plus the auth surfaces' synthesized permission
     # holders (zero-arg-constructible classes carrying ``check_permission`` and the
-    # bind outputs, typed as ``_SealedAuthHolderMeta``).
-    _AuthorizedClass: TypeAlias = WriteMutationClass | _SealedAuthHolderMeta
+    # bind outputs, typed as ``_AuthHolderMeta``).
+    _AuthorizedClass: TypeAlias = WriteMutationClass | _AuthHolderMeta
 
     class _GeneratedPayload(Protocol):
         """An instance of a bind-materialized ``<Name>Payload`` class.

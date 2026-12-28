@@ -251,13 +251,12 @@ class _AuthMutationMetaSnapshot:
 
 
 # The metaclass of a synthesized auth permission holder. At runtime it IS
-# ``DjangoMutationMetaclass``, whose class-head seal refuses reassignment of
-# ``_mutation_meta``; the type-checking-only subclass declares the attributes the
-# synthesis stashes on every holder (``_primary_type`` / ``_payload_type_name`` are
+# ``DjangoMutationMetaclass``; the type-checking-only subclass declares the attributes
+# the synthesis stashes on every holder (``_primary_type`` / ``_payload_type_name`` are
 # rebound at bind), so the runtime metaclass body records no annotations.
 if TYPE_CHECKING:
 
-    class _SealedAuthHolderMeta(DjangoMutationMetaclass):
+    class _AuthHolderMeta(DjangoMutationMetaclass):
         """The holder class attributes, as a type checker sees them."""
 
         _mutation_meta: _AuthMutationMetaSnapshot
@@ -267,17 +266,17 @@ if TYPE_CHECKING:
 
     # One auth-ledger declaration: a fixed surface's permission holder or the
     # ``register`` rider.
-    _AuthDeclaration: TypeAlias = _SealedAuthHolderMeta | type[DjangoMutation]
-    _AuthDeclarationT = TypeVar("_AuthDeclarationT", _SealedAuthHolderMeta, type[DjangoMutation])
+    _AuthDeclaration: TypeAlias = _AuthHolderMeta | type[DjangoMutation]
+    _AuthDeclarationT = TypeVar("_AuthDeclarationT", _AuthHolderMeta, type[DjangoMutation])
 else:
-    _SealedAuthHolderMeta = DjangoMutationMetaclass
+    _AuthHolderMeta = DjangoMutationMetaclass
 
 
 def _make_permission_holder(
     operation: str,
     holder_name: str,
     permission_classes: tuple[type[object], ...],
-) -> _SealedAuthHolderMeta:
+) -> _AuthHolderMeta:
     """Synthesize the module-internal permission holder for one fixed auth surface.
 
     The ONE holder-synthesis site the three fixed factories share (spec-040 Decision 5):
@@ -299,7 +298,7 @@ def _make_permission_holder(
     ``model_less=True`` for these surfaces); any other gate reading the model
     raises per request.
     """
-    return _SealedAuthHolderMeta(
+    return _AuthHolderMeta(
         holder_name,
         (),
         {
@@ -390,7 +389,7 @@ def _declare_fixed_auth_surface(
     surface: str,
     holder_name: str,
     permission_classes: Iterable[type[object]] | None,
-) -> _SealedAuthHolderMeta:
+) -> _AuthHolderMeta:
     """Record (or re-record) one fixed auth surface; return its permission holder.
 
     The shared fixed-field declaration path ``login_mutation`` /
@@ -526,7 +525,7 @@ def _login_result_payload(
 
 
 def _login_authenticate(
-    holder_cls: _SealedAuthHolderMeta,
+    holder_cls: _AuthHolderMeta,
     info: Info[object, object],
     username: str,
     password: str,
@@ -691,7 +690,7 @@ async def _channels_http_login_establish(
 
 
 def _login_resolve_body(
-    holder_cls: _SealedAuthHolderMeta,
+    holder_cls: _AuthHolderMeta,
     info: Info[object, object],
     *,
     username: str,
@@ -733,7 +732,7 @@ def _login_resolve_body(
 
 
 async def _login_resolve_body_async(
-    holder_cls: _SealedAuthHolderMeta,
+    holder_cls: _AuthHolderMeta,
     info: Info[object, object],
     *,
     username: str,
@@ -775,7 +774,7 @@ async def _login_resolve_body_async(
 
 
 def _logout_prologue(
-    holder_cls: _SealedAuthHolderMeta,
+    holder_cls: _AuthHolderMeta,
     info: Info[object, object],
 ) -> tuple[object, sessions.Transport, type[_GeneratedPayload]]:
     """Run the all-sync logout prologue: classify, capability, missing-session, gate, payload class.
@@ -893,7 +892,7 @@ async def _channels_logout(
             return payload
 
 
-def _logout_resolve_body(holder_cls: _SealedAuthHolderMeta, info: Info[object, object]) -> object:
+def _logout_resolve_body(holder_cls: _AuthHolderMeta, info: Info[object, object]) -> object:
     """Run the native SYNC logout body: prologue, then the transport critical section.
 
     ``ok`` is ``true`` only when an authenticated actor existed under the lock before
@@ -932,7 +931,7 @@ def _logout_resolve_body(holder_cls: _SealedAuthHolderMeta, info: Info[object, o
 
 
 async def _logout_resolve_body_async(
-    holder_cls: _SealedAuthHolderMeta,
+    holder_cls: _AuthHolderMeta,
     info: Info[object, object],
 ) -> object:
     """Run the native ASYNC logout body: bridge Django HTTP, await Channels natively.

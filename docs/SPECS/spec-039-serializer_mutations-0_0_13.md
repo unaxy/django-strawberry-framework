@@ -359,7 +359,7 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     duplicates, unknown names, empty effective set →
     `ConfigurationError`, through the one shared
     `utils/inputs.py::normalize_field_name_sequence(..., flavor="SerializerMutation")`
-    every flavor calls).
+    every flavor uses).
   - [ ] Package coverage: [`tests/rest_framework/test_converter.py`][test-rest-framework]
     — each supported serializer-field class → its annotation + required-ness; the
     `PrimaryKeyRelatedField` / `ManyRelatedField` id mapping (Relay-`GlobalID` vs raw
@@ -531,14 +531,16 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     (`tests/test_write_mixins.py::test_every_flavor_without_a_registered_primary_type_fails_finalize`), and the model-flavor
     seam defaults.
   - [ ] **DRY / reuse** ([Cross-flavor reuse and DRY obligations](#cross-flavor-reuse-and-dry-obligations)):
-    `_validate_meta` reuses `write_mixins.py::_validate_permission_classes`, the shared
-    non-delete ops set (`mutations/operations.py::NON_DELETE_WRITE_OPERATIONS`, which
+    `_validate_meta` reuses `write_mixins.py::model_backed_permission_and_lock` (the
+    `permission_classes` and `select_for_update` checks every model-backed flavor shares),
+    the shared non-delete ops set (`mutations/operations.py::NON_DELETE_WRITE_OPERATIONS`, which
     both flavors pass to `write_mixins.py::require_operation`), and the shared
     `reject_unknown_meta_keys(name, meta, allowed)` typo-guard called with
     `_ALLOWED_SERIALIZER_META_KEYS`, then returns a `_ValidatedMutationMeta`; the
-    field-sequence call is
-    `utils/inputs.py::normalize_field_name_sequence(..., flavor="SerializerMutation")`
-    **directly** — the one entry point all three flavors call, with no per-flavor
+    `Meta.fields` / `Meta.exclude` pair goes through the shared
+    `write_mixins.py::normalize_meta_field_selection(..., flavor="SerializerMutation")`
+    every flavor calls, and `Meta.optional_fields` / `Meta.injected_fields` through the
+    `utils/inputs.py::normalize_field_name_sequence` under it, with no per-flavor
     re-binding wrapper anywhere (the required keyword-only `flavor` arg exists
     for exactly this); `build_input` rides the shared `build_and_stash_input` core
     (materialize-then-stash) — but its per-shape dedupe is keyed on the
@@ -553,8 +555,7 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     The serializer-specific `_validate_meta` logic is the `serializer_class`
     is-a-`ModelSerializer` (+ resolvable `Meta.model`) check, `optional_fields` normalization,
     `Meta.injected_fields` (normalize, then guard against the writable basis and against a name
-    still present in the generated input), `Meta.select_for_update` through the shared
-    `validate_select_for_update`, `Meta.nested_fields` including the
+    still present in the generated input), `Meta.nested_fields` including the
     `create()` / `update()`-override requirement, validation of the
     `get_serializer_for_schema()` field map, and the recursive writable-`source`
     ownership walk.
@@ -1310,13 +1311,14 @@ Rationale companion — this Decision's justification and its three rejected alt
 Because this base overrides the **exact** seam set `DjangoModelFormMutation` uses, its
 `_validate_meta` and `build_input` overrides ride shared sites rather than copying the
 form cluster:
-`_validate_meta` reuses `write_mixins.py::_validate_permission_classes`, the shared
+`_validate_meta` reuses `write_mixins.py::model_backed_permission_and_lock` (the
+`permission_classes` and `select_for_update` checks), the shared
 field-sequence normalize, the shared non-delete ops set, and returns a
 `_ValidatedMutationMeta`; the `declared - allowed` typo-guard is the shared
 `reject_unknown_meta_keys(name, meta, allowed)` called with the serializer's own
-`_ALLOWED_SERIALIZER_META_KEYS`, and the field-sequence call is
-`normalize_field_name_sequence(..., flavor="SerializerMutation")` **directly** — the one
-entry point all three flavors call, with no per-flavor re-binding wrapper; the
+`_ALLOWED_SERIALIZER_META_KEYS`, and the `Meta.fields` / `Meta.exclude` pair goes through
+the shared `normalize_meta_field_selection(..., flavor="SerializerMutation")` every
+flavor calls, with no per-flavor re-binding wrapper; the
 build/stash seam rides the shared `build_and_stash_input` core, but its
 descriptor-keyed per-shape dedupe —
 the `SerializerInputShape` is only knowable AFTER the build — is a post-build lookup-or-store
@@ -1332,8 +1334,7 @@ DRF-absent build needs no import-guarded clear.
 The serializer-specific `_validate_meta` logic is the `serializer_class`
 is-a-`ModelSerializer` (+ resolvable `Meta.model`) check, `optional_fields` normalization,
 `Meta.injected_fields` (normalize, then guard against the writable basis and against a name
-still present in the generated input), `Meta.select_for_update` through the shared
-`validate_select_for_update`, `Meta.nested_fields` including the
+still present in the generated input), `Meta.nested_fields` including the
 `create()` / `update()`-override requirement, validation of the
 `get_serializer_for_schema()` field map, and the recursive writable-`source`
 ownership walk.
@@ -2674,8 +2675,9 @@ binding list of those homes; each is pinned into its Decision and its Slice DoD 
 and the per-module import manifest at the end is the DoD-checkable "DRY contract."
 
 Field-sequence normalization has one home,
-`utils/inputs.py::normalize_field_name_sequence(..., flavor=…)`, which every flavor calls
-directly; the leaf-error constructor
+`utils/inputs.py::normalize_field_name_sequence(..., flavor=…)`, which every flavor reaches
+through `write_mixins.py::normalize_meta_field_selection` for its `Meta.fields` /
+`Meta.exclude` pair; the leaf-error constructor
 `utils/errors.py::field_error(path, messages, *, codes=None)` is the shared base case both
 flatteners call, alongside the `utils/errors.py::NON_FIELD_ERROR_KEY` sentinel; and
 [`registry.py`][registry]`::register_subsystem_clear` is the one clear-registration seam.
@@ -2766,13 +2768,13 @@ held by the identity ratchet where a symbol is shared:
   `relation_field_error`, `null_field_error`, and `join_error_path`.
   ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--serializererrors--save--optimizer-re-fetch--payload) step 5.)
 - **`_validate_meta` reuses the base sub-validators.** It calls
-  `write_mixins.py::_validate_permission_classes`, the non-delete ops check, and the
+  `write_mixins.py::model_backed_permission_and_lock`, the non-delete ops check, and the
   field-sequence normalize, then returns a `_ValidatedMutationMeta`. All three flavors
   normalize their field sequence through the one
   `utils/inputs.py::normalize_field_name_sequence(..., flavor=…)` entry point. The
   serializer-specific validation is the `serializer_class` is-a-`ModelSerializer`
   (+ resolvable `Meta.model`) check plus the `optional_fields` / `injected_fields` /
-  `select_for_update` / `nested_fields` / schema-field-map /
+  `nested_fields` / schema-field-map /
   writable-`source` work
   [Decision 6](#decision-6--base-class-strategy-serializermutation-rides-the-djangomutation-base-modelserializer-driven)
   enumerates. ([Decision 6](#decision-6--base-class-strategy-serializermutation-rides-the-djangomutation-base-modelserializer-driven) / Slice 2.)
@@ -2793,7 +2795,10 @@ held by the identity ratchet where a symbol is shared:
   `injected_fields` / `nested_fields`, and **drops** `model` / `input_class` /
   `partial_input_class`). The serializer calls
   `utils/inputs.py::normalize_field_name_sequence(..., flavor="SerializerMutation")`
-  **directly**; there is exactly one normalizer. ([Decision 6](#decision-6--base-class-strategy-serializermutation-rides-the-djangomutation-base-modelserializer-driven) / Slice 2.)
+  itself for `Meta.optional_fields`, `Meta.injected_fields` and the selectors of a
+  `NestedSerializerConfig`, and reaches it through the shared
+  `write_mixins.py::normalize_meta_field_selection` for `Meta.fields` and `Meta.exclude`;
+  there is exactly one normalizer. ([Decision 6](#decision-6--base-class-strategy-serializermutation-rides-the-djangomutation-base-modelserializer-driven) / Slice 2.)
 
 ### Small reuses to pin; deliberately not applicable
 
@@ -2848,7 +2853,7 @@ the Slice-1 DRY bullet enumerates, and that one is executable
 | --- | --- | --- |
 | [`serializer_converter.py`][rf-converter] | `exceptions`, `registry`, `scalars`, `mutations/inputs.py`, `types/converters.py`, `utils/converters.py`, `utils/inputs.py`, `utils/relations.py`, `utils/typing.py`, `utils/introspection.py`, `utils/_narrowing.py`, `utils/_array_field.py`, `.accessors` | the shared fail-loud dispatch skeleton, the shared conversion base + field spec, the four input-kind constants, the read-side scalar / enum core (`convert_scalar`, `scalar_for_field`, `build_enum_from_choices`, `choice_enum_name`), the model-column relation classifiers (`model_column_write_kind`, `model_column_write_annotation`, `annotate_queryset_relation`), the [`Upload`][glossary-upload-scalar] scalar, `predicted_input_field_name`, the `register_subsystem_clear` seam |
 | [`inputs.py`][rf-inputs] | `exceptions`, `registry`, `mutations/inputs.py`, `utils/inputs.py`, `utils/relations.py`, `utils/introspection.py`, `utils/_narrowing.py`, `write_mixins.py`, `.accessors`, `.serializer_converter` | the input-namespace one-ledger trio, the shape-build lookup (`get_or_store_shape_build`), `build_strawberry_input_class`, `generated_input_type_name`, `iter_input_field_collisions`, `optional_input_field`, `resolve_effective_fields`, `normalize_field_name_sequence`, `pascalize_token`, `InputFieldSpec`, `predicted_input_field_name`, the `CREATE` / `PARTIAL` kinds, the `register_subsystem_clear` seam |
-| [`sets.py`][rf-sets] | `exceptions`, `mutations/inputs.py`, `mutations/operations.py`, `mutations/sets.py`, `utils/inputs.py`, `utils/introspection.py`, `utils/_narrowing.py`, `write_mixins.py`, `.inputs`, `.serializer_converter` | `DjangoMutation`, `_ValidatedMutationMeta`, `_validate_permission_classes`, `reject_unknown_meta_keys`, `MODEL_BACKED_WRITE_META_KEYS`, `NON_DELETE_OPERATION_INPUT_KIND`, `NON_DELETE_WRITE_OPERATIONS` + `require_operation`, `build_and_stash_input`, `normalize_meta_field_selection`, `own_backing_class`, `require_backing_class` / `require_subclass`, `resolve_backed_model_or_raise` (the no-model raise + `require_model_class`) / `resolve_meta_model`, `validate_select_for_update`, `normalize_field_name_sequence` |
+| [`sets.py`][rf-sets] | `exceptions`, `mutations/inputs.py`, `mutations/operations.py`, `mutations/sets.py`, `utils/inputs.py`, `utils/introspection.py`, `utils/_narrowing.py`, `write_mixins.py`, `.inputs`, `.serializer_converter` | `DjangoMutation`, `_ValidatedMutationMeta`, `model_backed_permission_and_lock`, `reject_unknown_meta_keys`, `MODEL_BACKED_WRITE_META_KEYS`, `NON_DELETE_OPERATION_INPUT_KIND`, `NON_DELETE_WRITE_OPERATIONS` + `require_operation`, `build_and_stash_input`, `normalize_meta_field_selection`, `own_backing_class`, `require_backing_class` / `require_subclass`, `resolve_backed_model_or_raise` (the no-model raise + `require_model_class`) / `resolve_meta_model`, `normalize_field_name_sequence` |
 | [`resolvers.py`][rf-resolvers] | `exceptions`, `mutations/resolvers.py`, `utils/errors.py`, `utils/inputs.py`, `utils/introspection.py`, `utils/_narrowing.py`, `utils/permissions.py`, `utils/querysets.py`, `utils/relations.py`, `utils/typing.py`, `utils/write_transaction.py`, `utils/write_values.py`, `write_mixins.py`, `.accessors`, `.hook_context`, `.inputs`, `.serializer_converter`, `.validator_guard` | the shared sync-pipeline skeleton `run_write_pipeline_sync` + `make_resolver_entry`, the shared decode primitives in `utils/write_values.py` — `decode_visible_relation`, `decode_visible_relation_ids`, `decode_provided_fields`, `decode_field_handlers`, `decoded_into` — the shared leaf-error constructors in `utils/errors.py`, the `NON_FIELD_ERROR_KEY` sentinel and `FieldError`, the write-transaction substrate (`require_write_pipeline`, `pipeline_write_phase`, `pin_write_queryset`, `base_locked_queryset`, `pks_match`, `make_cross_alias_save_guard`), `related_visibility_queryset`, `request_from_info` |
 | [`__init__.py`][rf-init] | `utils/imports.py` | the shared `require_optional_module` core behind the soft-import guard (Decision 12) |
 | [`hook_context.py`][rf-hook-context] | nothing | — (one frozen dataclass, no framework dependency) |
@@ -3694,8 +3699,9 @@ The completion contract.
    [`ConfigurationError`][glossary-configurationerror]) **and the rest of the shipped
    validator**: `Meta.injected_fields` (normalized, then guarded against the writable
    basis and against a name still present in the generated input),
-   `Meta.select_for_update` through the shared `validate_select_for_update`,
-   `Meta.nested_fields` including its `create()` / `update()`-override requirement,
+   `Meta.permission_classes` and `Meta.select_for_update` through the shared
+   `model_backed_permission_and_lock`, `Meta.nested_fields` including its `create()` /
+   `update()`-override requirement,
    validation of the `get_serializer_for_schema()` field map, and the recursive
    writable-`source` ownership walk
    ([Decision 6](#decision-6--base-class-strategy-serializermutation-rides-the-djangomutation-base-modelserializer-driven));

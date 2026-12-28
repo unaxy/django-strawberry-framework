@@ -3288,8 +3288,7 @@ def test_unopted_writable_nested_reports_opt_in_error_not_materialization() -> N
 
 
 # ---------------------------------------------------------------------------
-# Per-pass shape-build-cache clear (the serializer twin of the model / form
-# per-pass clears)
+# Nested inputs: built at the bind, their ``nested_fields`` opt-in checked at class creation
 # ---------------------------------------------------------------------------
 
 

@@ -7,9 +7,9 @@ primitives (``normalize_meta_field_selection``,
 ``_validate_permission_classes``, ``validate_select_for_update``,
 ``model_backed_permission_and_lock``), including their hostile-input reads; the
 declaration-ledger factory and the ``Meta``-validating metaclass; the frozen
-validated snapshot and the sealed ``_mutation_meta`` head; and the shared
-phase-2.5 drain (``bind_write_declarations``); and, once per flavor, the shared
-``Meta`` rules each flavor's own ``_validate_meta`` applies.
+validated snapshot; the shared phase-2.5 drain (``bind_write_declarations``);
+and, once per model-backed flavor, the shared ``Meta`` rules each flavor's own
+``_validate_meta`` applies.
 
 Class-creation and bind contracts a request cannot express: every row here
 raises or stashes at declaration / finalize time. The flavors' wire behavior is
@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Callable, Iterator
-from types import SimpleNamespace
 
 import pytest
 from apps.products import models as product_models
@@ -61,7 +60,6 @@ from django_strawberry_framework.write_mixins import (
     DeclarationRegistry,
     DjangoMutationMetaclass,
     _validate_permission_classes,
-    _ValidatedMutationMeta,
     backing_model_of,
     bind_write_declarations,
     make_declaration_registry,
@@ -87,7 +85,7 @@ pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 def _create_item_mutation() -> type[DjangoMutation]:
-    """A ``create`` ``DjangoMutation`` over the products ``Item`` model."""
+    """Return a ``create`` ``DjangoMutation`` over the products ``Item`` model."""
 
     class CreateItem(DjangoMutation):
         class Meta:
@@ -98,7 +96,7 @@ def _create_item_mutation() -> type[DjangoMutation]:
 
 
 def _meta_class(**attrs: object) -> type[object]:
-    """A ``Meta`` class carrying exactly ``attrs``, the shape ``_validate_meta`` reads."""
+    """Return a ``Meta`` class carrying ``attrs``, the shape ``_validate_meta`` reads."""
     return type("Meta", (), attrs)
 
 
@@ -183,8 +181,8 @@ def test_make_declaration_registry_dedupes_and_rejects_post_finalize() -> None:
 def test_mutation_metaclass_validates_registers_and_skips_abstract() -> None:
     """The metaclass single-sources validate-then-register over each base's register hook.
 
-    ``DjangoMutationMetaclass`` is the spec-038 Decision 13 twin of
-    ``make_declaration_registry``: over a probe register hook it still skips a
+    ``DjangoMutationMetaclass`` is the class-creation half of the lifecycle
+    ``make_declaration_registry`` records: over a probe register hook it skips a
     no-``Meta`` base, validates + registers a concrete subclass, and keeps ledgers
     disjoint when two bases supply different hooks.
     """
@@ -396,7 +394,6 @@ def test_bind_write_declarations_stashes_model_less_payload_and_slots() -> None:
             permission_classes = []
 
     bind_write_declarations(
-        cache={},
         iterate=lambda: (BindOutputsProbe,),
         resolve_object_type=lambda _cls, _meta: None,
     )
@@ -428,7 +425,7 @@ def test_model_and_plain_form_binds_ride_bind_write_declarations() -> None:
     assert "bind_write_declarations" in bind_mutations.__code__.co_names
     assert "bind_write_declarations" in bind_form_mutations.__code__.co_names
     assert bind_form_mutations.__globals__["bind_write_declarations"] is bind_write_declarations
-    # ... which is the single site stashing payload + slots.
+    # ... which builds the payload and stashes the slots for both ledgers.
     assert "build_payload_type" in bind_write_declarations.__code__.co_names
 
 
@@ -457,7 +454,7 @@ def test_require_model_class_hostile_repr_propagates() -> None:
 
 
 def test_validate_select_for_update_hostile_repr_propagates() -> None:
-    """The non-bool rejection renders the value through its own ``__repr__``; it propagates."""
+    """The rejection renders the value through its own ``__repr__``; what that raises propagates."""
     hostile = HostileRepr()
 
     class BadMeta:
@@ -646,40 +643,6 @@ def test_require_operation_reads_a_hostile_hash_operation_as_its_text() -> None:
     assert type(operation) is str
 
 
-def test_whole_record_swap_and_deletion_on_a_real_mutation_class_are_sealed() -> None:
-    """A mutation class's validated ``_mutation_meta`` head refuses reassignment and deletion.
-
-    The metaclass guard (``DjangoMutationMetaclass.__setattr__`` /
-    ``__delattr__``) refuses a post-creation rebind or deletion of
-    ``_mutation_meta`` through those methods: a ``has_permission`` hook receives
-    the mutation class, so an unguarded head would let one request replace the validated record
-    wholesale with a hook-chosen namespace (the empty allow-any posture) - the
-    persistent cross-request bypass the frozen snapshot closes at the field
-    level. Creation time is the one honored write, so the guards are unreachable
-    from a live request and are earned here at the unit tier. Related bind
-    outputs (``_primary_type`` etc.) are unaffected.
-    """
-    sealed = _create_item_mutation()
-    original = sealed._mutation_meta
-    hook_chosen = SimpleNamespace(permission_classes=())
-    with pytest.raises(ConfigurationError, match="sealed and cannot be rebound"):
-        # basedpyright: the hook-chosen namespace is the hostile rebind under test; the slot is
-        # typed as the validated record
-        sealed._mutation_meta = hook_chosen  # pyright: ignore[reportAttributeAccessIssue]
-    with pytest.raises(ConfigurationError, match="sealed and cannot be deleted"):
-        del sealed._mutation_meta
-    # The validated record survived both attempts, record identity included.
-    assert isinstance(sealed._mutation_meta, _ValidatedMutationMeta)
-    assert sealed._mutation_meta is original
-    assert sealed._mutation_meta.permission_classes == (DjangoModelPermission,)
-    # Unrelated class attributes (the bind's outputs) stay writable and deletable:
-    # the head seal narrows ONLY the ``_mutation_meta`` head.
-    sealed._primary_type = DjangoType
-    assert sealed._primary_type is DjangoType
-    del sealed._primary_type
-    assert "_primary_type" not in sealed.__dict__
-
-
 def _assign_empty_tuple(record: object, name: str) -> None:
     setattr(record, name, ())
 
@@ -735,12 +698,12 @@ def test_validated_mutation_meta_record_refuses_slot_writes_and_deletes(
 
 
 # ---------------------------------------------------------------------------
-# The shared Meta rules, pinned once per flavor's ``_validate_meta``
+# The shared Meta rules, pinned once per model-backed flavor's ``_validate_meta``
 # ---------------------------------------------------------------------------
 
 
 def _item_model_form_meta() -> dict[str, object]:
-    """The ``Meta`` keys backing a ``DjangoModelFormMutation`` over products ``Item``."""
+    """Return the ``Meta`` keys backing a ``DjangoModelFormMutation`` over products ``Item``."""
 
     class ItemModelForm(forms.ModelForm[product_models.Item]):
         class Meta:
@@ -751,7 +714,7 @@ def _item_model_form_meta() -> dict[str, object]:
 
 
 def _item_serializer_meta() -> dict[str, object]:
-    """The ``Meta`` keys backing a ``SerializerMutation`` over products ``Item``."""
+    """Return the ``Meta`` keys backing a ``SerializerMutation`` over products ``Item``."""
 
     class ItemSerializer(ModelSerializerBase[product_models.Item]):
         class Meta:
@@ -910,7 +873,7 @@ def test_every_flavor_gates_an_operation_inherited_from_a_base_meta(flavor: str)
 
 @pytest.mark.parametrize("flavor", _FLAVORS)
 def test_every_flavor_refuses_a_lazy_backing_class_without_evaluating_it(flavor: str) -> None:
-    """A lazy proxy forwards ``__class__``, so an ``isinstance`` check would run the factory."""
+    """A lazy proxy over the backing class is refused by its real type, its factory never run."""
     _, backing = _FLAVORS[flavor]
     ((key, backing_class),) = backing().items()
     calls: list[str] = []

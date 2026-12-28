@@ -117,15 +117,19 @@ _ALLOWED_MUTATION_META_KEYS: frozenset[str] = MODEL_BACKED_WRITE_META_KEYS | fro
 # distinct classes claiming the same name, including a generated and a
 # merged representation of the same shape.
 #
-# ``bind_mutations`` clears the build cache before draining declarations.
-# ``registry.clear()`` resets it as well. The emitted-name ledger is cleared
-# separately.
+# The finalizer's pre-bind reset (``before_bind=True``) empties the build cache, so a
+# class a failed pass built never reaches a retry; ``registry.clear()`` empties it too.
+# The emitted-name ledger is cleared by its own row.
 _shape_build_cache: dict[
     tuple[type[models.Model], str, frozenset[str], type[object] | None],
     type[object],
 ] = {}
 clear_mutation_shape_build_cache: Callable[[], None] = _shape_build_cache.clear
-register_subsystem_clear(clear_mutation_shape_build_cache, owner="mutations.shape_cache")
+register_subsystem_clear(
+    clear_mutation_shape_build_cache,
+    owner="mutations.shape_cache",
+    before_bind=True,
+)
 
 
 # The model-flavor declaration registry: every concrete ``DjangoMutation`` records
@@ -714,7 +718,6 @@ def bind_mutations() -> None:
     ``mutations.inputs`` before the schema is constructed.
     """
     bind_write_declarations(
-        cache=_shape_build_cache,
         iterate=iter_mutations,
         resolve_object_type=lambda mutation_cls, meta: _resolve_primary_type(
             mutation_cls,

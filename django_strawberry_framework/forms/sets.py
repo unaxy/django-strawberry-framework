@@ -991,11 +991,9 @@ def bind_form_mutations() -> None:
     The ``ModelForm`` flavor rides ``bind_mutations()`` (it is a
     ``DjangoMutation`` subclass), so it is NOT bound here - this drains only the
     model-less ledger. ``_form_shape_build_cache`` is the per-pass build cache both form
-    flavors share; the finalizer's pre-bind reset empties it before ``bind_mutations()``,
-    and the shared drain clears it again here.
+    flavors share; the finalizer's pre-bind reset empties it before ``bind_mutations()``.
     """
     bind_write_declarations(
-        cache=_form_shape_build_cache,
         iterate=iter_form_mutations,
         resolve_object_type=lambda _mutation_cls, _meta: None,
     )

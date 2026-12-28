@@ -26,7 +26,6 @@ import itertools
 import json
 import threading
 from collections.abc import Callable, Generator, Iterable, Iterator, MutableMapping
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, NoReturn, Protocol, runtime_checkable
 
 import channels.auth
@@ -88,7 +87,6 @@ from django_strawberry_framework.auth import (
 from django_strawberry_framework.auth import mutations as auth_mutations
 from django_strawberry_framework.auth.mutations import (
     _declared_auth_surface,
-    _make_permission_holder,
     _register_decode_step,
     _register_write_step,
     bind_auth_mutations,
@@ -182,7 +180,7 @@ def _unique_app_label() -> str:
     return f"test_auth_mutations__{next(_app_label_counter)}"
 
 
-def _declared_holder(surface: str) -> auth_mutations._SealedAuthHolderMeta:
+def _declared_holder(surface: str) -> auth_mutations._AuthHolderMeta:
     """The ledger's permission holder for a fixed auth ``surface`` (never the register rider)."""
     holder = _declared_auth_surface(surface)
     assert holder is not None
@@ -529,36 +527,6 @@ def test_auth_permission_holder_snapshot_is_frozen() -> None:
     assert snapshot.permission_classes == ()
 
 
-def test_auth_permission_holder_head_is_sealed() -> None:
-    """A synthesized holder's ``_mutation_meta`` head refuses reassignment and deletion.
-
-    The holder rides the write-flavor metaclass guard (``DjangoMutationMetaclass``): a
-    ``has_permission`` hook receives the holder, so an unguarded head would let
-    one request swap the fixed surface's validated record for a hook-chosen
-    namespace - the persistent cross-request bypass class. Synthesis is the one
-    honored write; rebinding and deletion raise ``ConfigurationError``.
-    """
-    logout_mutation()
-    holder = _declared_holder("logout")
-    original = holder._mutation_meta
-    with pytest.raises(ConfigurationError, match="sealed and cannot be rebound"):
-        # basedpyright: the rebind of the sealed head is the rejected operation under test; the
-        # holder declares an _AuthMutationMetaSnapshot there
-        holder._mutation_meta = SimpleNamespace(permission_classes=())  # pyright: ignore[reportAttributeAccessIssue]
-    with pytest.raises(ConfigurationError, match="sealed and cannot be deleted"):
-        del holder._mutation_meta
-    # The synthesized snapshot survived both attempts, record identity included.
-    assert isinstance(holder._mutation_meta, auth_mutations._AuthMutationMetaSnapshot)
-    assert holder._mutation_meta is original
-    assert holder._mutation_meta.permission_classes == ()
-    # Unrelated class attributes stay writable and deletable: only the
-    # ``_mutation_meta`` head is sealed.
-    holder._primary_type = None
-    assert holder._primary_type is None
-    del holder._primary_type
-    assert "_primary_type" not in holder.__dict__
-
-
 def test_registry_clear_does_not_import_the_auth_subsystem() -> None:
     """``registry.clear()`` in an auth-free process never imports ``auth.mutations``.
 
@@ -734,19 +702,6 @@ def test_current_user_bind_refuses_a_primary_that_is_not_a_djangotype(
     monkeypatch.setattr(registry, "get", not_a_type)
     with pytest.raises(TypeError, match="expected the type the source guarantees, got object"):
         bind_auth_mutations()
-
-
-def test_sealed_holder_rebind_message_names_the_holder() -> None:
-    """A rebind of a holder's sealed ``_mutation_meta`` names the holder class."""
-    holder = _make_permission_holder("login", "Login", ())
-    with pytest.raises(ConfigurationError) as excinfo:
-        # basedpyright: the rebind of the sealed head is the write under test; the holder
-        # declares ``_mutation_meta`` as the auth snapshot type
-        holder._mutation_meta = None  # pyright: ignore[reportAttributeAccessIssue]
-    assert str(excinfo.value) == (
-        "Login._mutation_meta is sealed and cannot be rebound; the validated "
-        "authorization snapshot is captured once at class creation."
-    )
 
 
 def test_logout_only_schema_binds_with_no_user_type_and_no_orphan_payloads() -> None:
