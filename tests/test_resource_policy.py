@@ -1835,6 +1835,25 @@ def test_a_related_manager_keeps_its_parent_filter_under_the_bound(
     assert all(row.category_id == category.pk for row in rows)
 
 
+async def test_a_passed_deadline_refuses_a_manager_before_its_queryset_is_asked_for() -> None:
+    """The awaited seam reads the clock first: a manager's ``get_queryset`` may query."""
+    asked: list[str] = []
+
+    class _RecordingManager(Manager[Category]):
+        @override
+        def get_queryset(self) -> QuerySet[Category]:
+            asked.append("get_queryset")
+            return super().get_queryset()
+
+    manager = _RecordingManager()
+    manager.model = Category
+    info = SimpleNamespace(context={DST_RESOURCE_DEADLINE: time.monotonic() - 1})
+
+    with pytest.raises(ResourceLimitExceeded):
+        _ = await bounded_rows_async(manager, info)
+    assert asked == []
+
+
 @pytest.mark.django_db(transaction=True)
 async def test_a_plain_manager_bounds_as_its_queryset_when_awaited(
     arm_resource_budget: Callable[[object, ResourcePolicy], None],

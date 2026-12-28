@@ -903,7 +903,8 @@ async def _windowed_rows_async(
     if not is_async_only_iterable(result):
         # A manager coerces through its queryset in a worker, never on the
         # event loop: its ``all()`` can query (the same reason every async
-        # resolver surface coerces there first).
+        # resolver surface coerces there first), so the clock is read before it.
+        check_deadline(info)
         result = await manager_queryset_async(result)
         return _windowed_rows(
             result,

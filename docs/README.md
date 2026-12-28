@@ -172,7 +172,7 @@ schema = DjangoSchema(
 schema = DjangoSchema(query=Query, config=strawberry_config(), error_policy={"enabled": False})
 ```
 
-The extension runs **first** in every operation's chain. Strawberry unwinds teardowns in reverse order, so your extensions can read `GraphQLError.original_error` before masking. On `execute` and `execute_sync`, Strawberry can turn a hook failure into a result after teardown. `DjangoSchema` applies the policy again at final return, leaving already masked errors alone.
+The extension runs **first** in every operation's chain. Strawberry unwinds teardowns in reverse order, so your extensions can read `GraphQLError.original_error` before masking. On `execute` and `execute_sync`, Strawberry can turn a hook failure into a result after teardown. `DjangoSchema` applies the policy again at final return, leaving already masked errors alone. An extension factory or class that raises a plain exception when an operation calls it is masked too.
 
 **Streams.** On WebSocket, `multipart-subscription` and `graphql-sse` transports, Strawberry calls `on_stream_result` for each frame it yields. The extension masks that frame in place before your frame hooks run. Each masked error has its own correlation ID.
 

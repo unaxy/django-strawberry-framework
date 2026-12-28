@@ -945,6 +945,13 @@ teardowns have finished. `schema.py::DjangoSchema._masked_return` applies the sa
 to the returned result. An already masked error has no `original_error`, so it keeps
 its identity and correlation id.
 
+Strawberry resolves the `extensions=` entries before that lifecycle starts, so a factory or
+class entry that raises there has no hook to fail in. With masking active,
+`schema.py::DjangoSchema.get_extensions` masks a plain exception raised there through
+`schema.py::DjangoSchema._masked_escape`, and `execute`, `execute_sync` and a stream each
+answer with that one result. A `GraphQLError`, or an exception under a pass-through policy,
+propagates to the caller as raised.
+
 For streams, `extensions/operation_state.py::_ResumedStream` forwards `asend`, `athrow`
 and `aclose` to the source. With masking active, if a plain exception escapes while
 producing the first frame, `schema.py::DjangoSchema._masked_escape` builds one

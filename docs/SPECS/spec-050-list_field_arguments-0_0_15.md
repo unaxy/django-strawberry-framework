@@ -1469,9 +1469,9 @@ shared instance on a raw schema is outside the isolation guarantee. See the
 
 `DjangoSchema.get_extensions` places whatever a factory resolves to between the schema's own two
 authorities, an enforcement extension included: application Python is trusted (Decision 19), so
-the schema's own authorities still bound and mask the request. A factory that raises, or returns
-something that is not an extension, is upstream's to answer. See the [rationale][rationale-d16]
-for the rejected refusal designs.
+the schema's own authorities still bound and mask the request. A factory that raises is
+answered under spec-048 Decision 11; one that returns something that is not an extension is
+upstream's to answer. See the [rationale][rationale-d16] for the rejected refusal designs.
 
 ### Decision 17 — the configuration code stays exported
 

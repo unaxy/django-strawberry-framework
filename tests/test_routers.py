@@ -5189,6 +5189,56 @@ async def test_a_hook_failure_before_the_first_frame_reaches_the_socket_masked(
     assert isinstance(records[0].exc_info[1], ValueError)
 
 
+def _failing_resolution_factory() -> SchemaExtension:
+    """An ``extensions=`` entry that raises when an operation resolves it."""
+    raise ValueError(_EVENT_SENSITIVE)
+
+
+@pytest.mark.parametrize("query", ["{ ping }", "subscription { tick }"], ids=["query", "tick"])
+@pytest.mark.parametrize(
+    ("subprotocol", "error_path"),
+    [
+        # graphql-transport-ws sends a list of errors, legacy graphql-ws one error object.
+        pytest.param(_TRANSPORT_WS, ("payload", 0), id=_TRANSPORT_WS),
+        pytest.param(_LEGACY_WS, ("payload",), id=_LEGACY_WS),
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+async def test_an_extension_resolution_failure_reaches_the_socket_masked(
+    subprotocol: str,
+    error_path: tuple[str | int, ...],
+    query: str,
+) -> None:
+    """An entry failing to resolve is one masked ``error`` frame, and the socket goes on.
+
+    Strawberry resolves the entries before the operation reads its document, so a query on
+    legacy ``graphql-ws`` gets this answer rather than that protocol's "queries are not
+    allowed". A second operation on the same socket is answered the same way under its own
+    correlation id.
+
+    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
+    sibling: ``examples/fakeshop/test_query/test_error_policy_api.py``.
+    """
+    router = _router(_masking_schema(extensions=[_failing_resolution_factory]))
+
+    async with _open_ws(router, subprotocol=subprotocol) as communicator:
+        messages = [await _ws_operation(communicator, query, op_id=op_id) for op_id in ("1", "2")]
+
+    assert [(message["type"], message["id"]) for message in messages] == [
+        ("error", "1"),
+        ("error", "2"),
+    ], messages
+    assert _EVENT_SENSITIVE not in json.dumps(messages), messages
+    errors = [json_object(message, *error_path) for message in messages]
+    assert [error["message"] for error in errors] == [DEFAULT_ERROR_POLICY.message] * 2, errors
+    correlation_ids = {
+        str(json_at(error, "extensions", DEFAULT_ERROR_POLICY.correlation_extension_key))
+        for error in errors
+    }
+    assert len(correlation_ids) == 2, correlation_ids
+    assert all(_CORRELATION_ID_PATTERN.fullmatch(value) for value in correlation_ids), errors
+
+
 @pytest.mark.django_db(transaction=True)
 async def test_a_delayed_query_revoked_after_admission_never_sends_its_response(
     monkeypatch: pytest.MonkeyPatch,
