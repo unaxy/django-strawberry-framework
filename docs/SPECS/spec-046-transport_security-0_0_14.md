@@ -207,11 +207,10 @@ Each top-level item maps to one commit / PR.
         The session store is resolved through
         `django_strawberry_framework/utils/sessions.py::session_store_class`, outside the
         structurally opt-in `auth` package ([`spec-040`][spec-040] Decision 3).
-  - [ ] `consumers.py::_StopAwareSchema` / `consumers.py::_stop_aware_results`, installed on
-        both protocol handler subclasses by `consumers.py::_install_stop_aware_schema`: the
-        package owns the generator upstream's `schema.subscribe` / `schema.stream` returns,
-        so a revoked operation's result loop **ends** rather than being cancelled, and its
-        inner source is closed in the wrapper's own `finally`
+  - [ ] Both protocol handler subclasses override two operation hooks: `run_operation` /
+        `handle_async_results` does not start an operation whose connection was revoked after its
+        admission, and `send_message` / `send_data_message` ends an operation whose result the
+        revocation refused, closing its source
         ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
         "How a revoked operation stops").
   - [ ] `consumers.py::_ConnectionRevocation` on `consumer._revocation`: the five-state
@@ -432,13 +431,12 @@ The Django, Channels and Strawberry behavior this design rests on:
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam));
   the package implements no message loop, no subprotocol negotiation, and no frame
   serialization; the `handle` overrides contain an escape from upstream's own message loop
-  rather than replacing it. It owns exactly **one** piece of an operation's lifecycle: the
-  stop-aware result source
+  rather than replacing it. It owns exactly **one** piece of an operation's lifecycle: its
+  end after a revocation
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
-  "How a revoked operation stops") wraps the generator upstream's own `schema.subscribe` /
-  `schema.stream` returns, so that a revoked operation can end and its generator can be
-  closed. It produces no result of its own: every value is the real schema's, masked per
-  event by the production error policy ([`spec-048`][spec-048] Decision 11).
+  "How a revoked operation stops"). It produces no result of its own: every value is the
+  schema's, masked per event by the production error policy ([`spec-048`][spec-048]
+  Decision 11).
 - **A second Host-validation implementation, or a second `ALLOWED_HOSTS` matcher.**
   [Decision 19](#decision-19--a-django-backed-websocket-host-boundary-beside-channels-origin-check)'s
   WebSocket Host boundary adapts the ASGI handshake and then calls Django's public
@@ -1372,11 +1370,10 @@ not a per-operation seam. The per-operation **admission** entries are
 those at two subclasses whose admission hook is three lines each: await one shared package
 function, return without admitting the operation if it refused, otherwise delegate with
 `super()`. The revalidation logic is single-sited in that function;
-the per-protocol subclasses carry no revalidation logic of their own. Each also carries an `__init__` that
-delegates with `super()` and then calls one shared installer for the stop-aware result source
+the per-protocol subclasses carry no revalidation logic of their own. Each also overrides the
+two operation hooks that keep a revoked operation from starting or going on
 ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
-"How a revoked operation stops") — the same single-siting rule, and the reason a mechanism
-that has to serve both protocols is spelled once rather than twice.
+"How a revoked operation stops").
 
 Admission is only **half** the boundary. An admitted subscription iterates its result
 source inside one task and never
@@ -1703,10 +1700,11 @@ would price keep-alives as authorization events.
 
 **Delegation is not unconditional, and the condition is the connection's state rather than the
 frame's type: once revocation is DECIDED the adapter's `send_json` writes no further frame to
-this socket**, delegated frames included. That arm is not tidiness. Ending a revoked operation's result
-loop *normally* — which is what the stop-aware result source below does — means upstream
-proceeds to its own end-of-operation frame (`run_operation`'s `complete` on
-`graphql-transport-ws`, `handle_async_results`' on legacy `graphql-ws`), which is not
+this socket**, delegated frames included. That arm is not tidiness. A revoked legacy
+`graphql-ws` operation's result loop ends *normally*, so upstream proceeds to its own
+end-of-operation frame (`handle_async_results`' `complete`), and so does an operation of either
+protocol past its last result when the revocation is decided (`run_operation`'s `complete` on
+`graphql-transport-ws`). That frame is not
 information-bearing and would otherwise be delegated straight through and committed **after**
 the `4403`: a control frame arriving on a socket this package says it terminated, which is the
 connection contract the revocation close exists to provide. It is also not merely untidy on a
@@ -1753,8 +1751,8 @@ an operation the connection is not running is a no-op through upstream's own
 **One failure response, at both checkpoints.** On failed validation the package publishes the
 connection's revocation decision, suppresses the pending frame, closes the whole socket with
 one documented connection-level code and a non-disclosing reason (`4403` / `"Forbidden"`, the
-[Error shapes](#error-shapes) row), ends the revoked operation's own result loop through the
-package-owned stop-aware result source below, and lets upstream's existing disconnect /
+[Error shapes](#error-shapes) row), ends the revoked operation from its own send as described
+below, and lets upstream's existing disconnect /
 shutdown path cancel and await every remaining registered operation —
 `BaseGraphQLTransportWSHandler.shutdown` and, on the legacy protocol,
 `BaseGraphQLWSHandler.cleanup` /
@@ -1765,32 +1763,35 @@ settling the one close attempt it owns (`consumers.py::build_revalidating_consum
 `GraphQLWebSocketConsumer.disconnect`, which runs *after* `super()`). `scope["user"]` is
 **never** downgraded to anonymous.
 
-**How a revoked operation stops: a package-owned result source, and deliberately not
-cancellation.** A revoked operation must stop even when every value it would produce next is
-*already available*, and that is the requirement that decides the mechanism. The package
-substitutes one per-connection wrapper onto each protocol handler's own `self.schema`
-(`consumers.py::_StopAwareSchema`, installed by
-`consumers.py::_install_stop_aware_schema`); the wrapper's `subscribe` and `stream` delegate to
-the real schema and return `consumers.py::_stop_aware_results`, a generator that consults the
-connection's revocation state **before each pull** and simply **returns** once the connection
-is revoked. Each value it yields was already masked inside the engine by the production error
-policy ([`spec-048`][spec-048] Decision 11). Upstream's `async for result in result_source`
-loop (`run_operation` on `graphql-transport-ws`, `handle_async_results` on legacy
-`graphql-ws`) therefore ends
-**normally**, at its own next iteration, with no cancellation anywhere in the mechanism, and
-the wrapper `aclose()`s the inner source in its own `finally` — so the subscription
-generator's own `finally` runs deterministically *at the revocation* rather than whenever the
-interpreter's asyncgen finalizer reaches it. Both upstream handlers close only the source they
-were handed — legacy `cleanup_operation` closes whatever it registered, and
-`graphql-transport-ws` wraps its loop in `aclosing` — and that source is this wrapper, so
-closing it is what closes the real generator underneath. Reading the state before the pull
-rather than after it is what makes the residue bounded and deterministic: **the suppressed frame's own value is
-the last one the resolver is ever asked for.** The read takes no lease, because the state is
-a latch and a stale `False` costs exactly one further value — which the outbound checkpoint
-then refuses under the lease like any other frame — whereas taking the lease there would
-serialize a connection's result *production* behind its own sends.
+**How a revoked operation stops: it ends itself at its own refused frame.** A revoked operation
+must stop even when every value it would produce next is *already available*, and that is the
+requirement that decides the mechanism. The outbound checkpoint refuses the frame inside the
+operation's own send, so each protocol handler subclass overrides the method upstream sends a
+result through and, once it returns on a revoked connection, ends the operation there:
 
-**Why cancellation cannot do this job**, stated because it is the plausible alternative.
+- `graphql-transport-ws`: `send_message` raises `asyncio.CancelledError` after a `next`. Only an
+  operation's own task sends `next`, so the raise unwinds that task alone, and upstream's
+  `aclosing` around the result source closes it. The task finishes cancelled, which upstream
+  does not log, and its entry stays in `handler.operations` until `shutdown` drops it.
+- Legacy `graphql-ws`: `send_data_message` closes the operation's source, taken from
+  `handler.subscriptions`, so upstream's `async for` ends as it does for an exhausted source.
+  Raising there would leave the source suspended, because upstream's loop does not close it.
+
+Neither needs a suspension point. The subscription generator's own `finally` runs *at the
+revocation*, in the operation's own task, rather than whenever the interpreter's asyncgen
+finalizer reaches it, and **the suppressed frame's own value is the last one the resolver is ever
+asked for.** The state read takes no lease, because the state is a latch and a stale `False` costs
+exactly one further value, which the outbound checkpoint then refuses under the lease like any
+other frame.
+
+**An operation revoked before its first step does not start.** Admission creates the operation's
+task and returns, and a sibling checkpoint can decide the revocation before that task runs. Its
+frame would be refused, but a mutation's writes would already be done, so `run_operation` and
+`handle_async_results` read the state first and return without delegating
+(`tests/test_routers.py::test_an_operation_revoked_between_its_admission_and_its_first_step_never_starts`).
+
+**Why requesting a cancellation cannot do this job**, stated because it is the plausible
+alternative.
 `asyncio.Task.cancel()` on the *running* task only **requests** cancellation; the request is
 consumed when the task is next rescheduled, which needs an await that actually yields to the
 event loop. Once the close is done the suppressed-frame path has none: an uncontended
@@ -1799,25 +1800,19 @@ session read, a completed close returns immediately, and an immediate-yield gene
 over its next value without suspending either. A cancellation requested from there is never
 delivered, so the operation keeps producing values the gate keeps suppressing. Nothing is
 disclosed — the frames stay suppressed — but nothing else on the loop runs, so on either
-protocol the socket's teardown cannot begin until the values run out. Termination is
-therefore the mechanism, and beyond the wait for the close the outbound checkpoint adds **no
+protocol the socket's teardown cannot begin until the values run out. The operation therefore
+ends from inside its own task, and beyond the wait for the close the outbound checkpoint adds **no
 suspension point of its own**.
 
-**The substitution is narrow, and transparent by the only measure that matters.** Only the
-two handler subclasses' `self.schema` is replaced, never the consumer's: upstream's
-`AsyncBaseHTTPView.run` reads the *consumer's* `self.schema`, passes it to the handler as an
-ordinary keyword, and never sees the wrapper. Across the supported range the two handler
-modules read exactly two attributes off the schema they are handed — `subscribe` (legacy
-`graphql-ws`) and `stream` (`graphql-transport-ws`, for **every** operation type) — and
-perform no `isinstance` or `type` test on it. The wrapper defines exactly those two and
-forwards nothing (`__slots__`, no `__getattr__`), so a third name upstream starts reading is
-an `AttributeError` rather than an unstoppable bypass. `stream` also carries queries
-and mutations, so those operations pass through the same seam; the real schema still builds
-every execution context, which is why `info.schema` and every extension see the real object.
-One path arrives at the outbound gate with no operation of the package's to end at all — the
-protocols' subscription-limit `error` frame, which both handlers emit from the connection's
-own message-loop task — and it needs no carve-out, because nothing is cancelled: the close
-alone is the whole rejection there.
+**The four hooks are proven before anything derives from them.** The factory refuses, with a
+`ConfigurationError`, a Strawberry whose handlers lack one of them
+(`consumers.py::_declares_hooks`). A release that kept them and sent its results another way
+would leave a revoked operation running with every frame still refused, and
+`tests/test_routers.py::test_a_revoked_operation_stops_when_its_every_later_result_is_already_available`
+fails on it on both protocols. The schema is upstream's to call, untouched. One path arrives at the
+outbound gate with no operation to end at all — the protocols' subscription-limit `error` frame,
+which both handlers emit from the connection's own message-loop task — and it needs no carve-out,
+because an `error` ends nothing: the close alone is the whole rejection there.
 
 **The close is a state machine, not a flag** (`consumers.py::_ConnectionRevocation`, one
 instance per connection on `consumer._revocation`). Three facts have to stay separable — that
@@ -1846,7 +1841,7 @@ The five states, and everything that follows from them:
   attempt is still in flight.
 
 `decide()` is **synchronous and runs before any await**, which is what lets every checkpoint —
-and the stop-aware result source — refuse on the published decision **read-free**, at no
+and every operation's end — act on the published decision **read-free**, at no
 session-read cost, however many frames a client pipelines behind the close. The close attempt
 is a task the **connection** owns (`asyncio.create_task`), awaited through `asyncio.shield`,
 and both halves of that are required: a plain `await` on a task installs it as the awaiter's
@@ -2486,13 +2481,10 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   expiry, session reload, actor write-back) otherwise, and answers every refusal through
   `consumers.py::_revoke_connection`
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)).
-  The two handler subclasses carry two further hooks each: a `handle` that contains a
+  The two handler subclasses carry three further hooks each: a `handle` that contains a
   message-loop escape through one shared guard
-  (`consumers.py::_contain_message_loop_failure`), and an `__init__` that delegates with
-  `super()` and then calls **one** shared installer
-  (`consumers.py::_install_stop_aware_schema`) — so the stop-aware result source, like the
-  revalidation, is single-sited and serves both protocols from one mechanism rather than
-  being spelled once per protocol
+  (`consumers.py::_contain_message_loop_failure`), and the two operation hooks that stop a
+  revoked operation, one before it starts and one at its refused result
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
   "How a revoked operation stops").
   The actor lease, the revocation state machine and the last-validated timestamp are all
@@ -2758,13 +2750,12 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   "Delegation is not unconditional").
 - **A revoked operation ends itself, and the ending is bounded.** The outbound checkpoint
   suppresses and revokes; it does not unwind the operation, and beyond the wait for the
-  close it adds no suspension point of its own. The operation's own result loop ends at its
-  next iteration through the stop-aware result source, the package closes the inner
-  generator so the subscription's `finally` runs at the revocation, and the resolver is
-  asked for no value after the suppressed one
+  close it adds no suspension point of its own. The operation ends at the send that was
+  refused, its source is closed so the subscription's `finally` runs at the revocation, and
+  the resolver is asked for no value after the suppressed one
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
-  "How a revoked operation stops"). Cancellation is deliberately not the mechanism: a
-  cancellation requested from a path that never yields to the event loop is never delivered,
+  "How a revoked operation stops"). Requesting a cancellation is deliberately not the
+  mechanism: one requested from a path that never yields to the event loop is never delivered,
   and while the operation runs on, no disconnect can begin on either protocol.
 - **A close that the transport refuses must not be recorded as a close that happened.** The
   revocation state machine keeps "decided", "in flight" and "completed" separate, and the
@@ -2844,11 +2835,11 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   request or from a stand-in that subclasses the production stream class. The adapter
   gate's delegated path needs a row per ungated frame type it must not validate **and** its
   post-decision twin, where the same types are dropped instead.
-  The revocation state machine and the stop-aware result source add arms of their own that no
+  The revocation state machine and the end of a revoked operation add arms of their own that no
   happy-path row reaches: the raised-attempt arm in both of its outcomes (a retry permitted,
   and the bound spent), the second checkpoint that awaits an attempt already in flight rather
   than starting one, the connection teardown that settles an attempt whose starting checkpoint
-  is gone, and the wrapper's revoked exit and its `StopAsyncIteration` exit. Each is reachable
+  is gone, and an operation revoked before its first step. Each is reachable
   from a real
   communicator-driven connection with a controlled adapter or a controlled subscription, so
   none of them wants a `pragma: no cover`.
@@ -3090,18 +3081,17 @@ package, communicator-driven, **once per protocol**):
     already available** (an immediate-yield generator, so nothing on the suppressed-frame path
     suspends), a revocation must still stop it: the resolver is asked for **no** value after
     the suppressed one, the subscription's own `finally` runs *at the revocation* rather than
-    at interpreter finalization, the operation's result loop ends **normally** — reaching
-    upstream's own end-of-operation `complete`, which the adapter then drops rather than
-    committing after the `4403`, and which no worker-task error accompanies — and the
+    at interpreter finalization, no worker-task error is logged, legacy `graphql-ws`'s own
+    end-of-operation `complete` is dropped by the adapter rather than committed after the
+    `4403`, and the
     connection's disconnect completes rather than hanging. Both protocols. The `complete` a
     valid session receives is asserted on both protocols by
     `tests/test_routers.py::_ws_operation`, over single-result operations rather than this
     fixture.
-40. The substitution is structural and narrow: the set of `self.schema.<name>` reads in the
-    **installed** upstream handler modules is derived from their source and must be contained in
-    the names the wrapper defines; every name the wrapper defines really intercepts; every other
-    public schema name is an `AttributeError` on the wrapper rather than a delegation; and
-    upstream performs no `isinstance` / `type` test on the schema it was handed.
+40. An operation revoked between its admission and its task's first step never starts: a mutation
+    on `graphql-transport-ws` and a subscription on both protocols record no side effect, and the
+    connection closes with the one `4403`. A Strawberry whose handler lacks `run_operation`,
+    `send_message`, `handle_async_results` or `send_data_message` builds no consumer class.
 41. The close is a state machine, not a boolean, proven on the failure arms a boolean hid: an
     adapter `close` that raises **once** leaves the connection revoked with the socket still up
     and information-bearing frames still refused, and the **next** checkpoint retries the close
@@ -3411,16 +3401,13 @@ Every generated doc is regenerated from its source, never hand-edited.
 - [ ] A multi-yield subscription revoked mid-flight delivers **no** further result, on both
       protocols, with a valid-session control that receives both results; no per-operation
       revoked-session error message exists.
-- [ ] A revoked operation is stopped by **termination**, not cancellation: the package owns the
-      generator upstream's `schema.subscribe` / `schema.stream` returns
-      (`consumers.py::_StopAwareSchema` / `consumers.py::_stop_aware_results`, installed on
-      both protocol handlers by `consumers.py::_install_stop_aware_schema`), consults the
-      revocation state before each pull, ends the result loop normally, and closes the inner
-      source in its own `finally` — proven on a subscription whose next value is already
-      available, where a cancellation request could never be delivered, and with the resolver
-      asked for no value after the suppressed one. The consumer's own `schema` is not
-      wrapped, and the wrapper covers every schema read the installed handler modules make
-      while refusing every other name.
+- [ ] A revoked operation ends from **inside its own task**, not by a requested cancellation: the
+      `send_message` / `send_data_message` overrides end it at its refused result and close its
+      source — proven on a subscription whose next value is already available, where a
+      cancellation request could never be delivered, and with the resolver asked for no value
+      after the suppressed one. One revoked between its admission and its first step never
+      starts, so its mutation does not run. A Strawberry whose handlers lack one of the four
+      hooks is refused when the consumer class is built.
 - [ ] The revocation close is a **state machine**, not a boolean
       (`consumers.py::_ConnectionRevocation`): "decided", "in flight" and "completed" stay
       separable; the decision is published synchronously so every checkpoint denies read-free;

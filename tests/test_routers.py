@@ -178,11 +178,6 @@ from django.utils.functional import SimpleLazyObject
 from strawberry.channels import GraphQLWSConsumer
 from strawberry.channels.handlers.ws_handler import ChannelsWebSocketAdapter
 from strawberry.extensions import SchemaExtension
-from strawberry.schema import BaseSchema
-from strawberry.subscriptions.protocols.graphql_transport_ws import (
-    handlers as transport_ws_handlers,
-)
-from strawberry.subscriptions.protocols.graphql_ws import handlers as legacy_ws_handlers
 from typing_extensions import override
 
 import django_strawberry_framework
@@ -202,7 +197,6 @@ from django_strawberry_framework.registry import registry
 from django_strawberry_framework.resource_policy import bounded_rows
 from django_strawberry_framework.utils import sessions as session_store_module
 from django_strawberry_framework.utils._narrowing import (
-    class_namespace,
     read_attr,
     require_class,
 )
@@ -718,14 +712,6 @@ class _ConsumerState:
         self._revocation = consumers_module._ConnectionRevocation()
         self.scope: dict[str, object] = {} if scope is None else scope
         self.revalidation_window = window
-
-
-class _UnreadRevocationOwner:
-    """A consumer whose revocation state a row must never read."""
-
-    @property
-    def _revocation(self) -> NoReturn:
-        raise AssertionError("the wrapper must not read the consumer's revocation")
 
 
 def _router(
@@ -4856,7 +4842,7 @@ async def test_a_running_subscription_cannot_emit_a_result_after_revocation(
     The three tail assertions are the rest of the contract. ``emitted`` proves the
     payload existed and was suppressed rather than never generated. ``finalized``
     proves the operation was unwound - the generator's ``finally`` ran, because the
-    stop-aware result source ended the loop and closed it - rather than left
+    refused frame ended the operation and closed its source - rather than left
     suspended for the interpreter's asyncgen finalizer. And the empty task set
     proves upstream's own disconnect / shutdown path finished the teardown: no
     operation task, no close attempt still in flight, no unawaited coroutine, no
@@ -5652,11 +5638,23 @@ async def test_control_frame_send_serializes_with_a_concurrent_revocation() -> N
         async def handle_subscribe(self, _message: object) -> None:
             return None
 
+        async def run_operation(self, _operation: object) -> None:
+            return None
+
+        async def send_message(self, _message: object) -> None:
+            return None
+
     class LegacyHandler:
         async def handle(self) -> None:
             return None
 
         async def handle_start(self, _message: object) -> None:
+            return None
+
+        async def handle_async_results(self, *_args: object) -> None:
+            return None
+
+        async def send_data_message(self, _result: object, _operation_id: str) -> None:
             return None
 
     class Adapter:
@@ -5909,6 +5907,74 @@ async def test_a_revoked_operation_stops_when_its_every_later_result_is_already_
     # Upstream's own teardown finished the siblings.
     assert sibling.finalized
     assert probe.reads == 3
+
+
+@pytest.mark.parametrize(
+    ("subprotocol", "operation"),
+    [
+        (_TRANSPORT_WS, "mutation { write }"),
+        (_TRANSPORT_WS, "subscription { write }"),
+        (_LEGACY_WS, "subscription { write }"),
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+async def test_an_operation_revoked_between_its_admission_and_its_first_step_never_starts(
+    subprotocol: str,
+    operation: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An admitted operation whose task has not run yet does nothing once revoked.
+
+    Admission creates the operation's task and returns; the task runs its first step
+    later, and a sibling checkpoint can decide the revocation in between. The outbound
+    checkpoint would refuse the operation's frame but not its writes, so it must not
+    start. The decision is queued on the loop during admission, which puts it after the
+    task's creation and before the task's first step. The next frame's admission is
+    refused, which commits the one ``4403``.
+
+    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
+    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
+    """
+    ran: list[str] = []
+
+    @strawberry.type
+    class _WriteMutation:
+        @strawberry.mutation
+        def write(self) -> str:
+            ran.append("mutation")
+            return "written"
+
+    @strawberry.type
+    class _WriteSubscription:
+        @strawberry.subscription
+        async def write(self) -> AsyncIterator[str]:
+            ran.append("subscription")
+            yield "written"
+
+    admit = consumers_module.revalidate_operation_actor
+    decided: list[bool] = []
+
+    async def admit_then_revoke(handler: consumers_module._HandlerShape) -> bool:
+        admitted = await admit(handler)
+        if admitted:
+            asyncio.get_running_loop().call_soon(handler.view._revocation.decide)
+        decided.append(admitted)
+        return admitted
+
+    monkeypatch.setattr(consumers_module, "revalidate_operation_actor", admit_then_revoke)
+    _user, cookie, _key = await _make_user_and_session(f"window_{subprotocol[:9]}")
+    schema = strawberry.Schema(Query, _WriteMutation, _WriteSubscription)
+
+    async with _open_ws(_router(schema), cookie=cookie, subprotocol=subprotocol) as communicator:
+        await _send_operation(communicator, operation, op_id="1")
+        await _send_operation(communicator, operation, op_id="2")
+        closed, frames = await _drain_until_close(communicator)
+
+    assert decided == [True, False]
+    assert ran == []
+    assert frames == [], frames
+    _assert_revoked_close(closed)
+    assert [task for task in asyncio.all_tasks() if task is not asyncio.current_task()] == []
 
 
 @pytest.mark.parametrize("subprotocol", [_TRANSPORT_WS, _LEGACY_WS])
@@ -6499,14 +6565,13 @@ async def test_a_revoked_operation_writes_nothing_after_the_revocation_close(
 ) -> None:
     """A revoked operation's ending puts nothing on the transport after the ``4403``.
 
-    A revoked operation's result loop ends NORMALLY - the stop-aware result source
-    returns rather than cancelling - so upstream carries straight on to its own
-    end-of-operation frame: ``run_operation``'s ``complete`` on
-    graphql-transport-ws, ``handle_async_results``' ``complete`` on legacy
-    graphql-ws. That frame is not information-bearing, so it takes the adapter's
-    delegated path, and without the revoked check on that path it is committed
-    AFTER the close - a control frame arriving on a socket the package says it
-    terminated.
+    A revoked legacy graphql-ws operation's result loop ends NORMALLY, on a closed
+    source, so upstream carries straight on to its own end-of-operation frame,
+    ``handle_async_results``' ``complete``; on either protocol an operation past its
+    last result does the same. That frame is not information-bearing, so it takes the
+    adapter's delegated path, and without the revoked check on that path it is
+    committed AFTER the close - a control frame arriving on a socket the package says
+    it terminated.
 
     Under this harness that is one extra output message. On a real server it is a
     write past the protocol's open state, which raises inside upstream's own
@@ -6656,103 +6721,6 @@ async def test_a_delegated_control_frame_is_suppressed_once_the_revocation_is_de
     assert close_probe.calls == [(_REVOKED_CLOSE_CODE, _REVOKED_CLOSE_REASON)]
     assert controller.emitted == ["delegated-refused-1"]
     assert probe.reads == 4
-
-
-def _upstream_handler_sources() -> list[str]:
-    """The source text of upstream's two WebSocket protocol handler modules.
-
-    Read off disk rather than described here, so the transparency row below judges
-    the INSTALLED upstream rather than a remembered one.
-    """
-    return [
-        Path(inspect.getfile(module)).read_text(encoding="utf-8")
-        for module in (transport_ws_handlers, legacy_ws_handlers)
-    ]
-
-
-def _wrapped_schema_reads() -> frozenset[str]:
-    """The result-source names ``_StopAwareSchema`` actually overrides.
-
-    Derived from the class rather than restated, so the row below compares upstream's
-    reads against what the wrapper really covers and cannot pass on a name that was
-    documented as covered but never defined.
-    """
-    return frozenset(
-        name
-        for name, value in class_namespace(consumers_module._StopAwareSchema).items()
-        if not name.startswith("_") and callable(value)
-    )
-
-
-def _public_schema_names() -> frozenset[str]:
-    """The public names ``BaseSchema`` declares, the contract a handler reads from."""
-    return frozenset(name for name in vars(BaseSchema) if not name.startswith("_"))
-
-
-def test_the_stop_aware_schema_covers_every_upstream_schema_read() -> None:
-    """The substituted schema covers every read upstream makes of it, from its source.
-
-    The stop protocol works by replacing the handler's own ``self.schema`` with a
-    per-connection wrapper, and a wrapper is only safe while everything upstream asks
-    of that object becomes stoppable. So the name set is DERIVED from the
-    installed handler modules rather than asserted from memory: every
-    ``self.schema.<name>`` must be one the wrapper defines - a call
-    whose result source has to become stoppable.
-
-    **The assertion is containment, not equality.** Pinning the exact pair of names
-    one release happens to read would fail on a release that reads only one of them,
-    which the wrapper already covers, while a NEW name is the failure that actually
-    matters: the wrapper forwards nothing, so a handler reading it fails instead of
-    running, and this row names the name before a connection does.
-
-    The second half is the ``isinstance`` question, which no attribute the wrapper
-    defines can answer for: a handler that type-tested the schema it was handed would
-    reject the wrapper outright, so the row proves upstream performs no such test.
-    Both halves would go stale silently without a row that re-reads the source.
-
-    Only the HANDLERS' schema is substituted, never the view's, so
-    ``AsyncBaseHTTPView.run`` is not part of the question: it reads the consumer's
-    own attribute, passes it to the handler as an ordinary keyword, and never sees
-    the wrapper.
-
-    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
-    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
-    """
-    sources = _upstream_handler_sources()
-    reads = {
-        match.group(1)
-        for source in sources
-        for match in re.finditer(r"self\.schema\.(\w+)", source)
-    }
-    type_tests = [
-        match.group(0)
-        for source in sources
-        for match in re.finditer(r"(isinstance|type)\(\s*(self\.)?schema\b", source)
-    ]
-    # A type test of the schema it was handed is one a wrapper cannot satisfy.
-    assert type_tests == []
-
-    wrapped = _wrapped_schema_reads()
-    assert reads, "no self.schema read found at all - the regex or the modules moved"
-    uncovered = sorted(reads - wrapped)
-    assert not uncovered, (
-        "upstream reaches an operation's results through a schema attribute "
-        f"_StopAwareSchema does not cover: {uncovered}."
-    )
-
-    wrapper = consumers_module._StopAwareSchema(SCHEMA, _UnreadRevocationOwner())
-    # Every name the wrapper claims is a name it really intercepts, whether or not
-    # the installed release reads it: a covered-but-delegating entry would be a
-    # silent bypass with a reassuring docstring.
-    assert [
-        name for name in sorted(wrapped) if getattr(wrapper, name) == getattr(SCHEMA, name)
-    ] == []
-    # Every other name of the schema contract is refused rather than delegated, so a
-    # new upstream read cannot reach the real schema around the seam: ``hasattr`` is
-    # ``False`` exactly when the read raises ``AttributeError``.
-    assert [
-        name for name in sorted(_public_schema_names() - wrapped) if hasattr(wrapper, name)
-    ] == []
 
 
 # ---------------------------------------------------------------------------

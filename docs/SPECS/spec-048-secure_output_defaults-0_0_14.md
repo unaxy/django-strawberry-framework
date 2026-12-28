@@ -1244,12 +1244,7 @@ exception's own text absent from the raw frame, and one server-side log record p
 carrying the original exception. Requiring two events is what separates per-delivery masking
 from a single pass over a final result. The control row on the same subscription with
 `error_policy={"enabled": False}` returns the resolver's own message, so the seam is the
-policy's and not a blanket rewrite. A transparency row re-derives, from the installed
-upstream handler modules, the set of names they read off the schema they were handed and
-proves every one is a wrapper-defined name (`subscribe`, `stream`), derived from the class
-rather than restated. The wrapper forwards no other name: reading any other public schema name
-off it is an `AttributeError`, so an unaudited NEW upstream dispatch name fails loudly instead
-of silently bypassing the stop protocol. These rows sit at the consumer tier rather than the live one because
+policy's and not a blanket rewrite. These rows sit at the consumer tier rather than the live one because
 `examples/fakeshop` has no subscription app and `django.test.Client` cannot reach a WebSocket;
 under the [live-first coverage mandate][glossary-live-first-coverage-mandate] that is a
 substitution, not a preference.

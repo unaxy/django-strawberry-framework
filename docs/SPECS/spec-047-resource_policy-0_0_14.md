@@ -1057,9 +1057,7 @@ broad-versus-narrow `except` asymmetry and must pin no private upstream symbol: 
 is `strawberry-graphql>=0.328.0` with no ceiling, and upstream has moved this seam between
 releases. Because the floor is open-ended, whether the asymmetry still holds has to be
 **re-measured across the whole range** rather than read off the installed wheel.
-[`spec-046`][spec-046]'s stop-aware result source likewise wraps both public names
-(`schema.subscribe`, `schema.stream`) rather than testing a version. *The measured version
-drift is in the [rationale][rationale].*
+*The measured version drift is in the [rationale][rationale].*
 
 Closing this means owning an error envelope for a transport whose lifecycle is upstream's, which
 is why [Decision 11](#decision-11--one-typed-rejection-and-no-per-transport-translation) states

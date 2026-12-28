@@ -22,15 +22,12 @@ never downgraded to anonymous. A same-connection ``logout`` is a revocation too 
 client that wants to keep working opens a new socket. ``_ConnectionRevocation`` holds the
 close's states.
 
-**A revoked operation is ended, not cancelled.** ``_StopAwareSchema`` replaces the protocol
-handler's own ``self.schema``, and its ``subscribe`` and ``stream`` return
-``_stop_aware_results``, a generator that returns once the connection is revoked, so
-upstream's result loop ends normally. ``asyncio.Task.cancel()`` cannot do this: it is
+**A revoked operation ends itself.** Its own refused frame ends it: ``graphql-transport-ws``
+leaves its result loop at ``send_message``, legacy ``graphql-ws`` closes the operation's source
+at ``send_data_message``. ``asyncio.Task.cancel()`` from outside cannot do this: it is
 delivered at an await that yields to the loop, and an operation whose next value is always
-ready has none. The two names are every schema read the supported handlers make; any other
-raises ``AttributeError`` instead of running unstoppable.
-``tests/test_routers.py::test_the_stop_aware_schema_covers_every_upstream_schema_read``
-re-derives that set from the installed Strawberry.
+ready has none. An operation admitted before the revocation whose task has not run yet never
+starts (``run_operation`` / ``handle_async_results``), so its mutation does not either.
 
 **One lease per connection, held through the send** (``utils/sessions.py::actor_lease``): it
 spans the validation or cache decision, the revoked transition and the send, and the auth
@@ -102,7 +99,6 @@ from .utils.sessions import (
     scope_key,
     session_store_class,
 )
-from .utils.typing import call_forwarded
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, MutableMapping
@@ -115,21 +111,17 @@ if TYPE_CHECKING:
         WebSocketScope,
     )
     from strawberry.channels import GraphQLWSConsumer
-    from strawberry.schema import BaseSchema
     from typing_extensions import TypeIs
 
-    class _RevocationOwner(Protocol):
-        """The consumer as the stop-aware result source reads it: its revocation state."""
-
-        @property
-        def _revocation(self) -> _ConnectionRevocation: ...
-
-    class _RevalidatedConsumer(_RevocationOwner, Protocol):
+    class _RevalidatedConsumer(Protocol):
         """The consumer as the revalidation decision reads it.
 
         ``scope`` is the connection's ASGI scope, a plain ``dict`` that Channels'
         middleware and the package both write to, hence the open value type.
         """
+
+        @property
+        def _revocation(self) -> _ConnectionRevocation: ...
 
         @property
         def scope(self) -> MutableMapping[str, object]: ...
@@ -160,36 +152,40 @@ if TYPE_CHECKING:
     # time and proves the hooks it overrides are there (``_declares_hooks``) before
     # deriving from it; these shapes are what that proof lets the checker assume.
     class _HandlerShape:
-        """An upstream protocol handler: its consumer, its socket, its schema and its loop."""
+        """An upstream protocol handler: its consumer, its socket and its loop."""
 
         view: _RevalidatedConsumer
         websocket: _GatedSocket
         connection_acknowledged: bool
 
-        def __init__(self, *args: object, **kwargs: object) -> None:
-            """Upstream's handler initializer, forwarded verbatim."""
-
-        @property
-        def schema(self) -> BaseSchema: ...
-
-        # basedpyright: the slot is read as upstream's schema and overwritten with the wrapper
-        @schema.setter
-        def schema(self, _value: _StopAwareSchema, /) -> None: ...  # pyright: ignore[reportPropertyTypeMismatch]
-
         async def handle(self) -> None:
             """Upstream's message loop."""
 
     class _TransportWSHandlerShape(_HandlerShape):
-        """The ``graphql-transport-ws`` handler's admission hook."""
+        """The ``graphql-transport-ws`` handler's admission, operation and send hooks."""
 
         async def handle_subscribe(self, _message: Mapping[str, object], /) -> None:
             """Upstream's ``subscribe`` frame handler (upstream passes the frame positionally)."""
 
+        async def run_operation(self, _operation: object, /) -> None:
+            """Run one admitted operation, as its own task."""
+
+        async def send_message(self, _message: Mapping[str, object], /) -> None:
+            """Send one protocol frame."""
+
     class _GraphQLWSHandlerShape(_HandlerShape):
-        """The legacy ``graphql-ws`` handler's admission hook."""
+        """The legacy ``graphql-ws`` handler's admission, operation and send hooks."""
+
+        subscriptions: MutableMapping[str, AsyncGenerator[object, None]]
 
         async def handle_start(self, _message: Mapping[str, object], /) -> None:
             """Upstream's ``start`` frame handler (upstream passes the frame positionally)."""
+
+        async def handle_async_results(self, *_args: object) -> None:
+            """Run one admitted operation, as its own task."""
+
+        async def send_data_message(self, _result: object, _operation_id: str, /) -> None:
+            """Send one result of an operation."""
 
     class WebSocketAdapterShape:
         """The WebSocket adapter a package consumer installs: its consumer, its sends, its close."""
@@ -419,8 +415,8 @@ class _ConnectionRevocation:
     def revoked(self) -> bool:
         """Whether this connection has been revoked, whatever its close has done.
 
-        The read-free denial every checkpoint - and the stop-aware result source -
-        consults. It is a latch in meaning: ``PERMITTED`` is never re-entered.
+        The read-free denial every checkpoint and every operation's end consults. It is
+        a latch in meaning: ``PERMITTED`` is never re-entered.
         """
         return self.state != _REVOCATION_PERMITTED
 
@@ -581,8 +577,8 @@ async def send_revalidated_operation_frame(
     authorization and the write. ``send`` is the adapter's own ``super().send_json``, so the
     delegation is upstream's serialize-and-write path, unchanged.
 
-    This function suppresses and revokes; it does NOT end the operation.
-    ``_stop_aware_results`` ends it, at its result loop's next iteration. The protocols'
+    This function suppresses and revokes; it does NOT end the operation. The protocol
+    handler's send override ends it, before its next value is asked for. The protocols'
     subscription-limit ``error`` frame has no operation to end: both handlers emit it from
     the connection's own message-loop task, and the close alone is the rejection there
     (spec-046 Decision 16).
@@ -708,93 +704,6 @@ async def _revoke_connection(websocket: _GatedSocket) -> None:
     revocation = websocket.ws_consumer._revocation
     revocation.decide()
     await revocation.close(websocket)
-
-
-async def _stop_aware_results(
-    source: AsyncGenerator[object, None],
-    consumer: _RevocationOwner,
-) -> AsyncGenerator[object, None]:
-    """Yield ``source``'s results until the connection is revoked, then end.
-
-    Upstream's result loops iterate whatever ``schema.subscribe`` / ``schema.stream``
-    handed back, so ending this generator ends them normally (spec-046 Decision 16). The
-    revocation state is read before each pull, so the suppressed frame's own value is the
-    last one the resolver is ever asked for. The read needs no lease: a stale ``False``
-    costs one more value, which the outbound checkpoint then refuses.
-
-    ``finally`` closes the inner source, which neither upstream handler does: each closes
-    only the source it was handed, which is this generator. The subscription's own
-    ``finally`` therefore runs at the revocation and not whenever the interpreter's
-    asyncgen finalizer reaches it.
-    """
-    try:
-        while not consumer._revocation.revoked:
-            try:
-                result = await anext(source)
-            except StopAsyncIteration:
-                return
-            yield result
-    finally:
-        await source.aclose()
-
-
-class _StopAwareSchema:
-    """One connection's schema, with subscription results made stoppable.
-
-    Installed on the two handler subclasses' own ``self.schema`` by
-    ``_install_stop_aware_schema``, never on the consumer's, so the substitution
-    reaches exactly the two upstream call sites that build an operation's result
-    source and nothing else. spec-046 Decision 16 has why the substitution is
-    transparent to upstream and invisible to execution itself.
-
-    BOTH result-source names are defined, because which one a handler reads depends
-    on its protocol. Nothing else is defined or forwarded (see the module docstring):
-    ``__slots__`` holds the two fields, so any other read - an upstream name this
-    wrapper does not cover, or a misspelled internal one - is an ``AttributeError``
-    rather than a delegation to the real schema.
-
-    The wrapper awaits the real schema method before returning the result generator.
-    Both methods forward the supplied arguments.
-    """
-
-    __slots__: tuple[str, ...] = ("_consumer", "_schema")
-
-    def __init__(self, schema: BaseSchema, consumer: _RevocationOwner) -> None:
-        self._schema: BaseSchema = schema
-        self._consumer: _RevocationOwner = consumer
-
-    async def subscribe(self, *args: object, **kwargs: object) -> AsyncGenerator[object, None]:
-        """Return the real schema's subscription results, wrapped so they can stop.
-
-        The seam the legacy ``graphql-ws`` handler reads. Forwarded verbatim, so
-        a parameter an uncapped Strawberry adds passes through.
-        """
-        return _stop_aware_results(
-            await call_forwarded(self._schema.subscribe, args, kwargs),
-            self._consumer,
-        )
-
-    async def stream(self, *args: object, **kwargs: object) -> AsyncGenerator[object, None]:
-        """Return the real schema's streamed results, wrapped so they can stop.
-
-        The seam ``graphql-transport-ws`` reads, for EVERY operation type rather
-        than subscriptions alone. Forwarded verbatim, as ``subscribe`` is.
-        """
-        return _stop_aware_results(
-            await call_forwarded(self._schema.stream, args, kwargs),
-            self._consumer,
-        )
-
-
-def _install_stop_aware_schema(handler: _HandlerShape) -> None:
-    """Give one protocol handler the connection's stop-aware schema.
-
-    Called by both handler subclasses after ``super().__init__`` has stored
-    upstream's ``schema=`` keyword, so the wrapper wraps whatever the view handed
-    over. ``handler.view`` IS the consumer under the Channels integration, which
-    is where the revocation state lives.
-    """
-    handler.schema = _StopAwareSchema(handler.schema, handler.view)
 
 
 async def _contain_message_loop_failure(
@@ -930,12 +839,28 @@ def _is_consumer_base(base: object) -> TypeIs[type[RevalidatingGraphQLWSConsumer
 
 def _is_transport_ws_handler_base(base: object) -> TypeIs[type[_TransportWSHandlerShape]]:
     """Whether ``base`` can be the ``graphql-transport-ws`` handler base (its hooks exist)."""
-    return _declares_hooks(base, ("handle", "handle_subscribe"))
+    return _declares_hooks(
+        base,
+        (
+            "handle",
+            "handle_subscribe",
+            "run_operation",
+            "send_message",
+        ),
+    )
 
 
 def _is_graphql_ws_handler_base(base: object) -> TypeIs[type[_GraphQLWSHandlerShape]]:
     """Whether ``base`` can be the legacy ``graphql-ws`` handler base (its hooks exist)."""
-    return _declares_hooks(base, ("handle", "handle_start"))
+    return _declares_hooks(
+        base,
+        (
+            "handle",
+            "handle_start",
+            "handle_async_results",
+            "send_data_message",
+        ),
+    )
 
 
 def _is_websocket_adapter_base(base: object) -> TypeIs[type[WebSocketAdapterShape]]:
@@ -985,11 +910,7 @@ def build_revalidating_consumer_class(
         )
 
     class _RevalidatingTransportWSHandler(transport_ws_handler_base):
-        """``graphql-transport-ws``: revalidated admission, stoppable results."""
-
-        def __init__(self, *args: object, **kwargs: object) -> None:
-            super().__init__(*args, **kwargs)
-            _install_stop_aware_schema(self)
+        """``graphql-transport-ws``: revalidated admission, operations a revocation ends."""
 
         # ``message`` is upstream's ``SubscribeMessage`` TypedDict; annotated as
         # the client-supplied mapping it is at run time, so the factory keeps
@@ -999,6 +920,23 @@ def build_revalidating_consumer_class(
             if not await revalidate_operation_actor(self):
                 return
             await super().handle_subscribe(message)
+
+        @override
+        async def run_operation(self, operation: object) -> None:
+            """Run the operation unless the connection was revoked since its admission."""
+            if not self.view._revocation.revoked:
+                await super().run_operation(operation)
+
+        @override
+        async def send_message(self, message: Mapping[str, object]) -> None:
+            """Send the frame, then end an operation whose result a revocation refused.
+
+            Only an operation's own task sends ``next``, so the raise unwinds that task
+            alone, through upstream's ``aclosing`` around the result source.
+            """
+            await super().send_message(message)
+            if message["type"] == "next" and self.view._revocation.revoked:
+                raise asyncio.CancelledError
 
         @override
         async def handle(self) -> None:
@@ -1015,11 +953,7 @@ def build_revalidating_consumer_class(
             await _contain_message_loop_failure(self, super().handle, "graphql-transport-ws")
 
     class _RevalidatingGraphQLWSHandler(graphql_ws_handler_base):
-        """Legacy ``graphql-ws``: revalidated admission, stoppable results."""
-
-        def __init__(self, *args: object, **kwargs: object) -> None:
-            super().__init__(*args, **kwargs)
-            _install_stop_aware_schema(self)
+        """Legacy ``graphql-ws``: revalidated admission, operations a revocation ends."""
 
         # ``message`` is upstream's ``StartMessage`` TypedDict; see above.
         @override
@@ -1027,6 +961,25 @@ def build_revalidating_consumer_class(
             if not await revalidate_operation_actor(self):
                 return
             await super().handle_start(message)
+
+        @override
+        async def handle_async_results(self, *args: object) -> None:
+            """Run the operation unless the connection was revoked since its admission."""
+            if not self.view._revocation.revoked:
+                await super().handle_async_results(*args)
+
+        @override
+        async def send_data_message(self, execution_result: object, operation_id: str) -> None:
+            """Send the result, then close the source of an operation a revocation refused.
+
+            Upstream's loop then ends as it does for an exhausted source. A client's
+            ``stop`` may already have taken the source, and closes it itself.
+            """
+            await super().send_data_message(execution_result, operation_id)
+            if self.view._revocation.revoked:
+                source = self.subscriptions.pop(operation_id, None)
+                if source is not None:
+                    await source.aclose()
 
         @override
         async def handle(self) -> None:
@@ -1058,8 +1011,8 @@ def build_revalidating_consumer_class(
             An information-bearing frame goes to the outbound checkpoint, which validates the
             connection's actor under its lease. Every other frame is upstream's own to write
             until this connection's revocation has been DECIDED. After that this method
-            writes nothing, the ``complete`` upstream sends when a revoked operation's result
-            loop ends included: it would otherwise follow the ``4403``.
+            writes nothing, the ``complete`` upstream sends when a revoked legacy operation's
+            result loop ends included: it would otherwise follow the ``4403``.
 
             The cut-off is the decision and not the committed close, because a close may
             never commit. Closes do not pass through this method and are not gated.
@@ -1083,7 +1036,7 @@ def build_revalidating_consumer_class(
         Three ``super()``-delegating hooks revalidate the actor: one per protocol for
         operation admission, and one on the shared adapter seam for outbound
         information-bearing frames. Strawberry owns negotiation, dispatch and operation
-        execution; the package adds message-loop containment, the stop-aware result sources,
+        execution; the package adds message-loop containment, the end of a revoked operation,
         the close settle on disconnect, the over-long-integer refusal in ``decode_json`` and
         the answer to upstream's Origin hook.
 

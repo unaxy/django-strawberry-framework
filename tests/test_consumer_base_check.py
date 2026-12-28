@@ -11,6 +11,10 @@ from __future__ import annotations
 
 import pytest
 from strawberry.channels import GraphQLWSConsumer
+from strawberry.subscriptions.protocols.graphql_transport_ws.handlers import (
+    BaseGraphQLTransportWSHandler,
+)
+from strawberry.subscriptions.protocols.graphql_ws.handlers import BaseGraphQLWSHandler
 
 from django_strawberry_framework import consumers as cmod
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -23,12 +27,24 @@ class _TransportHandler:
     async def handle_subscribe(self, _message: object) -> None:
         return None
 
+    async def run_operation(self, _operation: object) -> None:
+        return None
+
+    async def send_message(self, _message: object) -> None:
+        return None
+
 
 class _LegacyHandler:
     async def handle(self) -> None:
         return None
 
     async def handle_start(self, _message: object) -> None:
+        return None
+
+    async def handle_async_results(self, *_args: object) -> None:
+        return None
+
+    async def send_data_message(self, _result: object, _operation_id: str) -> None:
         return None
 
 
@@ -79,6 +95,27 @@ def test_base_whose_adapter_lacks_close_is_refused() -> None:
     with pytest.raises(ConfigurationError, match="is not a Strawberry Channels GraphQLWSConsumer"):
         # basedpyright: a plain stand-in whose adapter lacks a hook the factory checks
         cmod.build_revalidating_consumer_class(_Base)  # pyright: ignore[reportArgumentType]
+
+
+@pytest.mark.parametrize(
+    ("handler", "hook"),
+    [
+        (BaseGraphQLTransportWSHandler, "run_operation"),
+        (BaseGraphQLTransportWSHandler, "send_message"),
+        (BaseGraphQLWSHandler, "handle_async_results"),
+        (BaseGraphQLWSHandler, "send_data_message"),
+    ],
+)
+def test_base_whose_handler_lacks_a_hook_that_ends_a_revoked_operation_is_refused(
+    handler: type[object],
+    hook: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Strawberry without a hook the revocation relies on builds no consumer."""
+    monkeypatch.setattr(handler, hook, None)
+
+    with pytest.raises(ConfigurationError, match="is not a Strawberry Channels GraphQLWSConsumer"):
+        cmod.build_revalidating_consumer_class(GraphQLWSConsumer)
 
 
 def test_base_consumer_without_decode_json_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:

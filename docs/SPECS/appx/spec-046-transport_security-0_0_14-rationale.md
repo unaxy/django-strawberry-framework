@@ -376,8 +376,8 @@ Spec: [Decision 12][s65-d12].
 Spec: [Decision 13][s65-d13].
 
 **Why the active-operation revocation properties are separate rows.** The immediate-yield
-subscription a cancellation request could never stop, the structural narrowness of the
-stop-aware schema substitution, the close-attempt failure arms (a raised close retried once and
+subscription a cancellation request could never stop, the
+admitted operation that must not start, the close-attempt failure arms (a raised close retried once and
 then abandoned while information-bearing frames stay refused), and the close surviving the
 cancellation of whichever operation started it each get their own row rather than being folded
 into one "revocation works" row. Each fails on its own, so removing any one mechanism costs the
@@ -439,7 +439,7 @@ its result source inside one task and never returns through `handle_subscribe`.
   leaves a socket whose remaining operations are authorized by an actor that no longer exists,
   and the package would then owe a per-operation revocation ledger to keep them straight. This
   is a rejection of the *scope*, not the mechanism: the revoked operation does end — through
-  the stop-aware result source, which reads one **connection**-scoped latch and needs no
+  its own refused send, which reads one **connection**-scoped latch and needs no
   ledger — and the socket closes as well.
 - **Admission-only, with the S11 claim weakened to match.** Rejected: the stronger contract
   is achievable at this seam, with one derived adapter class and the connection's actor
@@ -461,7 +461,7 @@ its result source inside one task and never returns through `handle_subscribe`.
   a different value, so a record of the one that logged out would miss a socket opened with an
   earlier one, and HTTP would go on accepting the cookie the socket had been refused for.
 
-**Why the revoked operation ends by termination rather than cancellation.** Rejected:
+**Why the revoked operation ends itself rather than being cancelled.** Rejected:
 cancelling the running operation task. `Task.cancel()` on the *running* task sets a
 pending-cancellation request that is consumed only when the task is next rescheduled, which
 requires an await that actually yields to the loop — and once the close is done the
@@ -470,8 +470,8 @@ revoked short-circuit takes no session read, a completed close returns immediate
 generator whose next value is already available hands it over without yielding. For an
 immediate-yield subscription the request is never delivered, so the operation keeps producing
 values the gate keeps suppressing: nothing disclosed, but nothing else on the loop runs, so on
-either protocol no teardown can begin until the values run out. With termination, both
-protocols' result loops end normally and each sends its own `complete`.
+either protocol no teardown can begin until the values run out. Ending the operation from inside
+its own send needs no yield on either protocol.
 
 - **`await asyncio.sleep(0)` after `task.cancel()`,** to force the request to be delivered.
   It does stop the values. Rejected because it delivers the error in the wrong place: the
@@ -479,14 +479,17 @@ protocols' result loops end normally and each sends its own `complete`.
   wraps its loop in `aclosing`, closes the generator; legacy `graphql-ws` leaves it *suspended*
   until the interpreter's finalizer. It also converts the outbound checkpoint into a
   coroutine that yields to the loop while holding the connection's actor lease, on the hot
-  path, for what termination gives without it.
+  path, for what the operation's own send gives without it.
 - **Repeating `task.cancel()`** — once more, or in a loop. Rejected on mechanics: a repeated
   request cannot make a task yield. `cancel()` is a request, not a preemption.
-- **Closing the inner source from the checkpoint instead of from the wrapper.** Rejected: the
-  checkpoint does not have the source, and reaching it would mean reading a per-operation
-  registry off the handler — a second bookkeeping surface for a fact the generator already
-  knows. The wrapper's own `finally` is the one place that runs on every exit arm, including
-  the revoked one, upstream's normal end, and legacy's `cleanup_operation`.
+- **Closing the source from the checkpoint instead of from the handler.** Rejected: the
+  checkpoint is on the adapter, which carries every frame of the connection and does not have the
+  operation. The handler's own send method runs in the operation's task, where
+  `graphql-transport-ws` unwinds through upstream's `aclosing` and legacy `graphql-ws` keeps the
+  source in `subscriptions`.
+- **Wrapping the handler's schema so its result generators read the revocation state.** Rejected:
+  it stops the operation as well, at the cost of a second schema object that must cover every
+  schema read upstream makes, where the handlers' own send methods already mark each result.
 - **Relying on the interpreter's asyncgen finalizer.** Rejected: it runs at an unrelated
   moment, so a subscription's `finally` — where a consumer releases a broker subscription, a
   cursor, or a lock — would run after the socket had already gone. Closing it *at the
@@ -584,7 +587,7 @@ so every revoked subscription would end in a failed task.
   task has published the revocation decision. The delegated arm therefore reads the state and
   sends under the connection's actor lease, accepting that a ping or keep-alive can wait behind
   one session read or protected send — the head-of-line cost of the "no JSON frame after
-  revocation" invariant. (The stop-aware result source's read is lease-free: a stale `False` there costs one
+  revocation" invariant. (The read that ends an operation is lease-free: a stale `False` there costs one
   more value, which the outbound checkpoint then refuses under the lease.)
 - **Routing the close itself through the same gate.** Rejected as a category error: the close
   reaches the transport through the adapter's `close`, not through `send_json`, so it is

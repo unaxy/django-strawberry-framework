@@ -1341,8 +1341,8 @@ async def test_streaming_seam_publishes_the_payload_the_engine_reads() -> None:
     so the payload must be stashed at the executing hook's teardown. Without that
     stash a WS-served schema would publish no debug key while still paying the
     capture cost, and the same schema would diverge by transport.
-    The engine calls ``stream()``-as-coroutine (the shape the package's own
-    ``_StopAwareSchema`` wraps), so the probe here follows it exactly.
+    The WebSocket handlers call ``stream()``-as-coroutine, so the probe here follows
+    them exactly.
     """
     schema = strawberry.Schema(
         query=_BoomQuery,

@@ -23,7 +23,6 @@
 "django_strawberry_framework/consumers.py::RevalidatingGraphQLWSConsumer.graphql_transport_ws_handler_class" = { reportIncompatibleVariableOverride = 1 }
 "django_strawberry_framework/consumers.py::RevalidatingGraphQLWSConsumer.graphql_ws_handler_class" = { reportIncompatibleVariableOverride = 1 }
 "django_strawberry_framework/consumers.py::RevalidatingGraphQLWSConsumer.scope" = { reportIncompatibleVariableOverride = 1 }
-"django_strawberry_framework/consumers.py::_HandlerShape.schema" = { reportPropertyTypeMismatch = 1 }
 "django_strawberry_framework/consumers.py::_refreshed_actor" = { reportArgumentType = 1 }
 "django_strawberry_framework/extensions/operation_state.py::_OperationBoundExtension._new_operation_state" = { cast = 1 }
 "django_strawberry_framework/extensions/operation_state.py::_OperationBoundExtension._operation_state" = { cast = 1 }
