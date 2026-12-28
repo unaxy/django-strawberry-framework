@@ -1,53 +1,25 @@
 """Form-derived ``@strawberry.input`` generation substrate.
 
-Pure, finalizer-free machinery: given a Django ``Form`` / ``ModelForm`` class +
-an operation kind + the effective field set (after ``Meta.fields`` /
-``Meta.exclude``), it builds the ``<FormClass>Input`` (create) /
-``<FormClass>PartialInput`` (update) ``@strawberry.input`` classes from
-the default class-level fields or a mutation's validated hook basis.
-``sets.py`` owns the mutation bases and their finalization bind.
-``resolvers.py`` owns the bound form and request pipeline.
+Builds the ``<FormClass>Input`` (create, plain form) and ``<FormClass>PartialInput`` (update)
+classes from a form's declared fields (spec-038 Decision 7). Nothing here instantiates a form: the
+basis is the class-level ``base_fields``, or the mapping a mutation's ``get_form_fields()`` hook
+returns.
 
 Generated input classes MUST become real globals of this module because
 ``strawberry.lazy("django_strawberry_framework.forms.inputs")`` resolves through
-``module.__dict__`` (the same contract ``mutations/inputs.py`` /
-``orders/inputs.py`` rely on). ``materialize_form_input_class`` /
-``clear_form_input_namespace`` own that lifecycle.
+``module.__dict__``. ``materialize_form_input_class`` / ``clear_form_input_namespace`` own that
+lifecycle.
 
-Form-derived inputs follow these rules (spec-038 Decision 7):
+A ``ModelForm`` field with a backing column is typed by the column, through the converters the read
+``DjangoType`` uses, and must agree with its kind (``require_column_kind_agreement``). A field
+whose static choices admit fewer values than the column lists publishes an enum of its own
+(``_form_choice_narrowing``), and ``_input_typing_column`` decides which fields the form field
+types instead. The two key spaces (``forms.Field`` / ``models.Field``) stay strictly separate: the
+column is resolved first, then handed to the ``models.Field``-keyed converters.
 
-- The default basis reads ``form_class.base_fields`` without instantiating the
-  form, so even a form with required constructor arguments has a stable shape.
-  A mutation's ``get_form_fields()`` hook can supply a validated replacement basis.
-- Where a ``ModelForm`` field has a backing model column, the annotation routes
-  through ``model_column_write_annotation`` so the wire contract is symmetric
-  with the read ``DjangoType``, and the field's own kind must agree with the
-  column's, a built-in temporal field reading the column's temporal kind
-  (``require_column_kind_agreement``); a choice field whose static choices
-  admit fewer of a choice column's values than the column lists publishes a generated
-  enum of the admitted values instead (``_form_choice_narrowing``). A plain ``Form``
-  field with no column, and a field whose input shape disagrees with its column's (a
-  ``MultipleChoiceField`` over a single-value column that lists no choices, or a
-  built-in field reading a single value over an ``ArrayField``: ``_input_shape_disagrees``), use
-  ``converter.convert_form_field``, except a single-value
-  ``ChoiceField`` over an ``ArrayField`` whose ``base_field`` lists choices, which is
-  typed by that element column (``_input_typing_column``). So does a built-in single-value
-  field over a column holding JSON as given and listing no choices
-  (``_reads_one_value_of_held_json``: a ``CharField`` over a ``JSONField`` takes ``String``),
-  which reads the client's text.
-  The two key spaces (``forms.Field`` / ``models.Field``) stay strictly separate: the column is
-  resolved first, then handed to the ``models.Field``-keyed converters.
-- Shape identity is ``(form_class, operation_kind, frozenset(effective field
-  names), basis content projection)`` keyed on the FORM CLASS OBJECT (not its
-  ``__name__``; the projection is :func:`_form_basis_content_identity`); the canonical
-  ``<FormClass>Input`` / ``<FormClass>PartialInput`` name for the full shape and
-  a deterministic shape-derived name for a narrowing. Identical shapes dedupe;
-  two distinct shapes on one name raise ``ConfigurationError`` at finalization -
-  for free from the ``utils/inputs.py`` materialize ledger.
-
-The materialize / build / token-name mechanics are single-sited in
-``utils/inputs.py`` / ``mutations/inputs.py``; this module is a thin domain
-wrapper, in the spirit of ``mutations/inputs.py``.
+A shape is identified by the form CLASS OBJECT, the operation kind, the effective field names and
+the basis content (``_form_basis_content_identity``). Identical shapes share one class; two
+distinct shapes on one name raise ``ConfigurationError`` at finalization.
 """
 
 from __future__ import annotations
@@ -145,11 +117,8 @@ else:
 _MODEL_CHOICE_FIELD: type[_ModelChoiceFieldAny] = forms.ModelChoiceField
 
 # Module path the ``strawberry.lazy(...)`` marker references for the FORM input
-# namespace; pinned as a single constant so any forward-ref and
-# ``materialize_form_input_class`` stay in sync. A namespace distinct from
-# ``mutations.inputs`` so the model ``<Model>Input`` and the form
-# ``<FormClass>Input`` never share a module ``__dict__`` slot. Mirrors
-# ``mutations/inputs.py::INPUTS_MODULE_PATH``.
+# namespace. Distinct from ``mutations.inputs``, so the model ``<Model>Input`` and the
+# form ``<FormClass>Input`` never share a module ``__dict__`` slot.
 INPUTS_MODULE_PATH: str = "django_strawberry_framework.forms.inputs"
 
 # Plain ``DjangoFormMutation`` uses its own cache kind (spec-038 Decision 7).
@@ -172,14 +141,11 @@ clear_form_input_namespace = _clear_input_namespace
 def get_form_fields(form_class: FormClass) -> dict[str, forms.Field]:
     """Return the form's declared field dict from ``base_fields`` - NO instantiation.
 
-    ``base_fields`` is the class-level declared-fields dict Django's
-    ``DeclarativeFieldsMetaclass`` / ``ModelFormMetaclass`` populate at class
-    creation (for a ``ModelForm`` it already includes the model-derived fields).
-    Reading it needs no ``form_class()`` call, so a form whose ``__init__``
-    requires constructor kwargs (``user``, ``request``, a tenant) still has a
-    discoverable, request-independent stable field shape (spec-038 Decision 7). The overridable
-    ``get_form_fields(cls)`` classmethod on the base delegates here for its
-    default; this module ships the module-level discovery function only.
+    ``base_fields`` is the class-level dict Django's form metaclasses fill at class creation; a
+    ``ModelForm``'s holds its model-derived fields too. A form whose ``__init__`` requires
+    constructor kwargs therefore still has a stable, request-independent shape
+    (spec-038 Decision 7). The bases' overridable ``get_form_fields`` classmethod delegates here
+    for its default.
     """
     return dict(form_class.base_fields)
 
@@ -187,15 +153,12 @@ def get_form_fields(form_class: FormClass) -> dict[str, forms.Field]:
 def _form_field_basis(form_class: FormClass, form_fields: object = None) -> dict[str, forms.Field]:
     """Return the validated field basis used by every form-input operation.
 
-    ``form_fields`` is the optional stable mapping supplied by a mutation's
-    ``get_form_fields`` hook. Direct generator callers omit it and use the
-    form's class-level ``base_fields`` through ``get_form_fields``. Copying the
-    mapping keeps later narrowing/build passes from observing caller mutation,
-    while the hook remains responsible for returning a request-independent
-    field representation. A hook value that is no ``Mapping`` raises a typed
-    ``ConfigurationError``; the mapping is the consumer's and is copied untouched,
-    so whatever its ``keys()`` / ``__getitem__`` raise, a ``TypeError`` included,
-    propagates.
+    ``form_fields`` is the mapping a mutation's ``get_form_fields`` hook returned, which the hook
+    must keep request-independent; without it the form's ``base_fields`` are read. The copy keeps
+    later passes from observing a caller's mutation. A hook value that is no ``Mapping``, a name no
+    input attribute can take and a value that is no ``forms.Field`` raise ``ConfigurationError``.
+    The mapping is the consumer's and is copied untouched, so whatever its ``keys()`` /
+    ``__getitem__`` raise, a ``TypeError`` included, propagates.
     """
     source = get_form_fields(form_class) if form_fields is None else form_fields
     if not is_mapping(source):
@@ -258,23 +221,15 @@ def _form_basis_content_identity(
 ) -> tuple[tuple[str, type[forms.Field], str, bool, object, object], ...]:
     """Return a hashable projection of the hook basis that determines input content.
 
-    The per-shape build cache (``forms/sets.py::_cached_build_form_input``) keys
-    on the form class, operation kind, effective field set and this projection.
-    It records the name, declared field class, decode kind (a ``FileInput`` widget makes
-    any field an upload), effective requiredness, queryset model when present, and any
-    narrowing of column choices for each basis field.
-    A column-less relation's ID type uses the queryset model. A column-backed
-    relation uses the backing column's target.
+    The fourth component of the shape identity (spec-038 Decision 7). Hooks that return equal
+    content share one input class; different content builds a separate class, which the
+    materialization ledger refuses under a shared name. Each entry holds what a basis field gives
+    the input: its name, class, decode kind, effective requiredness, queryset model and narrowed
+    choice values.
 
-    Matching projected shapes reuse one input class even when separate hooks
-    supply the fields. Different projections build separately and the
-    materialization ledger rejects a shared generated name. The already-resolved
-    ``effective_field_names`` determine which choice refusals must escape the
-    projection before cache lookup. Excluded fields still contribute their basis
-    entries and their choice refusals project ``None``.
-
-    ``form_fields`` supplies the hook basis. ``None`` reads the class fields through
-    ``get_form_fields``. A malformed basis raises ``ConfigurationError``.
+    ``effective_field_names`` decides which choice refusals raise. One for a field the input emits
+    escapes here, before the cache lookup; an excluded field's projects ``None``. A malformed basis
+    raises ``ConfigurationError``.
     """
     basis = _form_field_basis(form_class, form_fields)
     # The backing column is resolved once per field and shared by the requiredness decision and
@@ -309,27 +264,14 @@ def resolve_effective_form_fields(
 ) -> dict[str, forms.Field]:
     """Return the effective ``{name: forms.Field}`` dict after ``fields`` / ``exclude``.
 
-    Checks the narrowing against the validated field basis (spec-038 Decision 7):
+    The shared ``utils/inputs.py::resolve_effective_fields`` over the validated basis: supplying
+    both selectors, a bare string, a duplicate, a name outside the basis and an empty result each
+    raise ``ConfigurationError``. The result is in basis order whichever selector narrows it.
 
-    - ``fields`` and ``exclude`` are mutually exclusive;
-    - each is normalized (bare-string / duplicate rejection);
-    - a name outside that basis raises ``ConfigurationError`` naming the unknown field;
-    - an empty effective set (``fields = ()``, an ``exclude`` dropping every
-      field, or a form with no fields) raises ``ConfigurationError`` through the shared
-      empty-input guard.
-
-    Returns the fields in basis order whichever selector narrows them
-    (``utils/inputs.py::in_basis_order``): ``fields`` selects, the basis orders.
-
-    For ``PARTIAL`` (update), omit fields backed by an editable row-key column,
-    including composite key members. Such a field can stay on the bound form
-    for validation against its initial. Create-shaped kinds and ``None`` keep
-    the row-key fields available for selection.
-
-    The narrowing spine + the pinned error wording are single-sited in
-    ``utils/inputs.py::resolve_effective_fields``, shared with the
-    serializer flavor. This wrapper supplies the validated form basis
-    and the form-flavor message knobs (the ``seq_flavor`` arg).
+    On an update (``PARTIAL``) a field backed by an editable row-key column, a composite key's
+    member included, is no input, and naming it in ``fields`` raises. It can stay on the bound
+    form, which validates it against its initial. Any other ``operation_kind``, ``None`` included,
+    keeps it.
     """
     basis = _form_field_basis(form_class, form_fields)
     return resolve_effective_fields(
@@ -369,26 +311,14 @@ def form_input_type_name(
 ) -> str:
     """Return the generated input-class name for a form shape (spec-038 Decision 7).
 
-    The canonical full shape takes the stable ``<FormClass>Input`` /
-    ``<FormClass>PartialInput`` name; a narrowed shape (``Meta.fields`` /
-    ``Meta.exclude``) takes a deterministic shape-derived name so two NARROWINGS
-    to the same effective set produce the same name (dedupe via the materialize
-    ledger) while a different shape produces a different name.
+    The un-narrowed shape takes ``<FormClass>Input`` (create, plain form) or
+    ``<FormClass>PartialInput`` (update); a narrowed one takes a deterministic name built from its
+    field names. Un-narrowed is read for the same operation, so an update input that drops only the
+    row key keeps the canonical name.
 
-    The shape identity is the 4-tuple ``(form_class, operation_kind,
-    frozenset(effective_field_names), _form_basis_content_identity(...))`` the
-    build cache keys on (``forms/sets.py::_cached_build_form_input``). The name
-    reads only the form class's ``__name__``, the operation kind and the field
-    sets, so two shapes that differ in basis content alone share a name and
-    collide loudly at the materialize ledger. Token concatenation,
-    full-vs-narrowed comparison, and the ``PartialInput`` / ``Input`` suffix ride
-    ``utils/inputs.py::name_set_input_type_name`` (the name-set owner shared
-    with model ``mutation_input_shape``). This wrapper supplies the
-    form-class base name and the create-vs-partial decision
-    (``operation_kind == PARTIAL``; a ``FORM`` sentinel is create-shaped). The
-    comparison basis is the un-narrowed shape of the same operation (``form_fields``
-    through ``resolve_effective_form_fields`` with no narrowing), so an update input
-    that drops only the row identity keeps the canonical name.
+    The name reads only the form class's ``__name__``, the operation kind and the field names. Two
+    shapes that differ in basis content alone share a name, as two form classes of one
+    ``__name__`` can, and collide loudly at the materialize ledger.
     """
     return name_set_input_type_name(
         form_class.__name__,
@@ -407,21 +337,11 @@ def form_input_type_name(
 def _model_column_for(form_class: FormClass, name: str) -> ConcreteField | None:
     """Return the backing model column for a ``ModelForm`` field ``name``, or ``None``.
 
-    A ``ModelForm`` exposes its model via ``_meta.model``; a field with a backing
-    forward column / M2M resolves through ``model._meta.get_field(name)``. A plain
-    ``Form`` (no ``_meta.model``), or a ``ModelForm`` extra field that declares no
-    model column (a ``confirm``, a captcha, or a field reusing the name of a
-    reverse relation, GenericForeignKey, or GenericRelation), yields ``None`` - the
-    caller routes it through the model-less ``convert_form_field`` table instead.
-    The two key spaces stay separate: only a resolved concrete ``models.Field``
-    ever reaches the read-side converters (spec-038 Decision 7).
-
-    ``get_field`` also resolves reverse relations (``ForeignObjectRel`` - e.g.
-    ``Category.items``), ``GenericForeignKey``, and ``GenericRelation``. Those
-    are NOT ModelForm column-backed fields: an extra form field that reuses those
-    names (e.g. ``items = forms.CharField()``) must stay on the model-less path.
-    Treating them as columns would mis-emit a relation id input (``itemsId``) or
-    crash on missing related models.
+    ``None`` for a plain ``Form``, and for a ``ModelForm`` field that stands for no model column
+    (``backing_column``): a ``confirm``, or one reusing the name of a reverse relation,
+    ``GenericForeignKey`` or ``GenericRelation``. ``get_field`` resolves those names too, and
+    treating one as a column would publish a relation id input or crash on a missing related model.
+    The caller types such a field through ``convert_form_field``.
     """
     # A ``ModelForm``'s ``_meta`` is its ``ModelFormOptions``, whose ``model`` is the
     # ``Meta.model`` class ``ModelFormMetaclass`` already read ``_meta`` from
@@ -549,22 +469,19 @@ def require_column_kind_agreement(
     """Refuse a declared field whose kind disagrees with the model column it is named after.
 
     The input types and decodes a column-backed field by the column's kind
-    (``model_column_write_kind``: a relation id, an ``Upload``, a scalar), and an update
-    cleans an omitted field from the row's stored value; the bound form reads the field by
-    its own kind (``converter.form_field_kind``): a relation field looks a key up in its
-    queryset, a file field (by class, or by a ``forms.FileInput`` widget) reads ``files``,
-    a scalar field reads ``data``. A field of another kind than its column fails or drops
-    every value the input carries or the row stores, or writes a value no relation decode
-    checked (a ``ModelChoiceField`` over a text column
-    stores the ``str()`` of any row its queryset holds, one the target's visibility query
-    hides included), so it is a ``ConfigurationError``. A scalar field over a relation
-    column agrees: the decode hands it the visible row's key, as an HTML form posts it,
-    and the form resolves the key itself (a ``clean_<field>`` returning the row).
-    A field of the column's kind must also read the column's value: a built-in temporal form
-    field over a temporal column whose value it cannot read is refused too
+    (``model_column_write_kind``), while the bound form reads it by its own
+    (``converter.form_field_kind``). A field of another kind fails or drops every value, or writes
+    one no relation decode checked: a ``ModelChoiceField`` over a text column stores the ``str()``
+    of any row its queryset holds, one the target's visibility query hides included. So it is a
+    ``ConfigurationError``.
+
+    A scalar field over a relation column agrees: the decode hands it the visible row's key, as an
+    HTML form posts it, and the form resolves the key itself (a ``clean_<field>`` returning the
+    row). A built-in temporal field must also read its column's value
     (``_require_temporal_reader``).
-    ``form_fields`` is the set the operation binds, as for ``require_readable_choice_keys``:
-    every declared field for an update, the input's own fields for a create.
+
+    ``form_fields`` is the set the operation binds: every declared field for an update, the input's
+    own fields for a create.
     """
     for name, field in _form_field_basis(form_class, form_fields).items():
         column = _model_column_for(form_class, name)
@@ -594,20 +511,16 @@ def _require_temporal_reader(
 ) -> None:
     """Refuse a built-in temporal form field over a temporal column whose value it cannot read.
 
-    The input carries a temporal column's value as the column's own Python type (a
-    ``Time`` argument decodes to a ``datetime.time``), and each of Django's temporal form
-    classes reads only the kind it parses: ``forms.DateField`` over a ``TimeField`` column
-    raises on every value (``BaseTemporalField.to_python`` calls ``strip()`` on the
-    ``time``), and ``forms.DateField`` over a ``DateTimeField`` column stores midnight,
-    dropping the time of day. ``forms.DateTimeField`` over a ``DateField`` column parses the
-    date but shifts it: it makes the date midnight in the current time zone and the column
-    stores that instant's date in the default zone, an earlier day under a current zone
-    ahead of the default (``_TEMPORAL_ZONE_SHIFTS``). A field reads the column's value when
-    its nearest built-in temporal class is one ``_TEMPORAL_COLUMN_FORM_CLASSES`` pairs with
-    the column, or when its class overrides ``to_python`` or ``clean`` to read the value
-    itself; any other is a ``ConfigurationError``. A form field of no temporal class (a
-    ``CharField`` reads the value's text), and a column of no paired class (a
-    ``DurationField``, whose input scalar a ``SCALAR_MAP`` entry decides), pass.
+    The input carries a temporal column's value as the column's own Python type, and each of
+    Django's temporal form classes reads only the kind it parses: ``forms.DateField`` raises on
+    every value of a ``TimeField`` column and drops the time of day of a ``DateTimeField``
+    column's, and ``forms.DateTimeField`` can store an earlier day in a ``DateField`` column
+    (``_TEMPORAL_COLUMN_FORM_CLASSES``).
+
+    A field passes when its nearest built-in temporal class is one that table pairs with the
+    column, or when its class overrides ``to_python`` or ``clean`` to read the value itself. So do
+    a form field of no temporal class (a ``CharField`` reads the value's text) and a column of no
+    paired class (a ``DurationField``, whose input scalar a ``SCALAR_MAP`` entry decides).
     """
     paired = introspection.mro_entry(_TEMPORAL_COLUMN_FORM_CLASSES, type(column))
     reader = next(
@@ -668,25 +581,20 @@ def require_class_choice_models(
 ) -> None:
     """Refuse a class-level model-choice field over a model its relation column never names.
 
-    The input decodes a column-backed relation field's ids against the column's related
-    model (``relation_target_model``), and the request refuses a bound model-choice field
-    whose queryset is over a model that is neither that target nor a subclass of it
-    (``forms/resolvers.py::_assert_bound_choice_agreement``). For a form that binds its
-    class-level fields as declared (``form_binds_class_fields``) built by the default
-    ``get_form``, the bound field is the class-level one, so such a field fails every
-    request that binds it and is a ``ConfigurationError`` at schema build instead. The
-    caller decides that the form is bound as declared; this reads the class-level field
-    (``base_fields``) the form binds, for each name of ``form_fields`` whose field is a
-    model-choice field, as the request does. A proxy or multi-table child of the target
-    agrees; a multi-table parent, a sibling proxy and a proxy target's concrete model do
-    not. A queryset-less class-level field is left to the form, and a model-choice field
-    over a column that is no relation to ``require_column_kind_agreement``.
-    ``form_fields`` is the set the operation binds: every declared field for an update, whose
-    bound form validates them all, and the input's own fields for a create, which pass
-    ``required_only`` so that only a field the input makes required
-    (``converter.form_field_required``, the rule that makes its argument non-null) is
-    refused. A create may omit an optional field, and then never binds it: such a field fails
+    The request refuses a bound model-choice field over a model that is neither its column's
+    related model nor a subclass of it (``forms/resolvers.py::_assert_bound_choice_agreement``).
+    Where the bound field is certain to be the class-level one, such a field would fail every
+    request that binds it, so it is a ``ConfigurationError`` at schema build. The caller decides
+    that it is certain (``form_binds_class_fields``, and a mutation that keeps the default
+    ``get_form``).
+
+    ``form_fields`` is the set the operation binds: every declared field for an update, whose bound
+    form validates them all, and the input's own fields for a create. A create passes
+    ``required_only``: it may omit an optional field and then never binds it, so such a field fails
     only the create that sends it, at request time.
+
+    A class-level field with no queryset is left to the form, and a model-choice field over a
+    column that is no relation to ``require_column_kind_agreement``.
     """
     class_fields = get_form_fields(form_class)
     for name, field in _form_field_basis(form_class, form_fields).items():
@@ -719,26 +627,17 @@ def require_readable_choice_keys(
 ) -> None:
     """Refuse a model-choice field whose ``to_field_name`` is not a unique column of its target.
 
-    A relation id names its row by primary key. The decode reads that row through the
-    target's visibility query and binds the value ``to_field_name`` reads off it
-    (the field's own ``ModelChoiceField.prepare_value``); an omitted relation's initial is the
-    same value read off the stored row. The bound form then resolves that value with
-    ``queryset.get(<to_field_name>=key)`` (a ``ModelMultipleChoiceField`` with
-    ``filter(<to_field_name>__in=keys)``), so the key must name the one row the decode
-    admitted. ``to_field_name`` must be unset, ``""``, ``"pk"``, or a concrete field of the
-    target, by name or attname, that is unique on its own: ``unique=True``, a one-field
-    ``unique_together`` entry, or a ``UniqueConstraint`` over that field alone with no
-    condition (Django's fields.E311 test for a ``ForeignKey.to_field``, extended to the
-    declarations the target inherits; E311 reads only the target's own). A lookup path, an
-    annotation, a property, a relation that is not a column, an unknown name, or a column
-    two rows may share is a ``ConfigurationError``: the single field's lookup would raise
-    ``MultipleObjectsReturned`` or resolve another row, and the multiple field would link
-    every row sharing the key, a row the target's visibility query hides included.
-    ``form_fields`` is the set the operation binds: the full declared basis for an update,
-    whose bound form validates every declared field, including those the input leaves
-    out, and the input's own fields for a create. A field whose target model is unknown at
-    build (no model column and no class-level queryset) is refused by its relation
-    annotation instead.
+    The decode binds the value ``to_field_name`` reads off the one row it admitted, and the bound
+    form looks that value up again, so the key must name that row alone: unset, ``""``, ``"pk"``,
+    or a concrete field of the target, by name or attname, that is unique on its own
+    (``_names_one_row``). Any other is a ``ConfigurationError``: a single field's lookup would
+    raise ``MultipleObjectsReturned`` or resolve another row, and a multiple field would link every
+    row sharing the key, one the target's visibility query hides included.
+
+    ``form_fields`` is the set the operation binds: every declared field for an update, whose bound
+    form validates them all, and the input's own fields for a create. A field whose target model is
+    unknown at build (no model column and no class-level queryset) is not checked here; the
+    relation annotation refuses one the input carries.
     """
     for name, field in _form_field_basis(form_class, form_fields).items():
         if not is_instance(field, _MODEL_CHOICE_FIELD):
@@ -787,24 +686,16 @@ def _form_admits_choice_value(
 def _input_shape_disagrees(field: forms.Field, column: ConcreteField) -> bool:
     """Return whether ``field`` reads its value in another shape than ``column`` stores it.
 
-    Two directions, each where the form itself turns its value into the stored one (a
-    ``clean_<field>``), so the input types the field as the form field reads it:
+    The form itself then turns its value into the stored one (a ``clean_<field>``), and the input
+    types the field as the form field reads it. Two directions:
 
-    - A ``MultipleChoiceField`` (``TypedMultipleChoiceField`` included) cleans to a list and
-      reads only a list or tuple, over a scalar column that is neither an ``ArrayField`` nor
-      a ``JSONField`` and lists no choices: the column stores one value (a ``clean_<field>``
-      joins the list). Over a column listing choices the field is refused instead
-      (``_form_choice_narrowing``); a relation or file column keeps its own kind.
-    - A built-in form field that reads a single value (``converter.form_field_reads_one_value``:
-      a ``ChoiceField``, a ``CharField``, an ``IntegerField``) over an ``ArrayField``: the
-      column stores a list (a ``clean_<field>`` wraps the value into one). A field reading
-      a list (``converter.form_field_reads_list``: ``SimpleArrayField``, the field
-      ``ArrayField.formfield`` builds, ``SplitArrayField``, ``MultipleChoiceField``,
-      ``JSONField``) reads the column's list, and a bare ``forms.Field`` or a consumer field
-      no registered class covers is typed by the column, as nothing states what it reads.
-
-    An update cleans such a field's omitted value from the form's initial
-    (``forms/resolvers.py::_disable_omitted``: Django cleans a disabled field's initial).
+    - A ``MultipleChoiceField``, which cleans to a list, over a scalar column that stores one
+      value: neither an ``ArrayField`` nor a ``JSONField``, and listing no choices. Over a column
+      listing choices the field is refused instead (``_form_choice_narrowing``).
+    - A built-in form field that reads a single value (``converter.form_field_reads_one_value``)
+      over an ``ArrayField``. A field reading a list reads the column's own, and a bare
+      ``forms.Field`` or a consumer field no registered class covers is typed by the column, as
+      nothing states what it reads.
     """
     if array_element_field(column) is not None:
         return form_field_reads_one_value(field)
@@ -819,21 +710,14 @@ def _input_shape_disagrees(field: forms.Field, column: ConcreteField) -> bool:
 def _reads_one_value_of_held_json(field: forms.Field, column: ConcreteField) -> bool:
     """Return whether ``field`` reads one value of its own kind over a column holding JSON as given.
 
-    A built-in form field that reads a single value (``converter.form_field_reads_one_value``:
-    a ``CharField``, a ``ChoiceField``, an ``IntegerField``, a ``BooleanField``, ...) over a
-    column listing no choices that stores each value as the kind it is handed
-    (``types/converters.py::holds_values_as_given``: a ``JSONField``). The field cleans the
-    text or number an HTML form posts, and the column stores what it cleans as given, so a
-    ``CharField`` handed a decoded JSON object stores its Python text (``"{'a': 1}"``) as a
-    JSON string and a ``BooleanField`` its truthiness: the input is typed by the form field,
-    so the form reads what the client sends as an HTML form posts it. A field reading a list
-    or any JSON value (``converter.form_field_reads_list``: a ``forms.JSONField``, a
-    ``MultipleChoiceField``) reads the column's value, and a bare ``forms.Field`` or a
-    consumer field no registered class covers passes it through or states nothing, so each
-    keeps the column's ``JSON``; a column converting what it is handed keeps its own type. A
-    ``JSONField`` listing choices is a choice column: a field over it keeps the column's read
-    enum (narrowed as any choice column's is, ``_form_choice_narrowing``), whose members
-    decode to the stored values, so only a ``JSONField`` listing no choices qualifies.
+    The column (``types/converters.py::holds_values_as_given``: a ``JSONField``) stores what the
+    field cleans as given, so a ``CharField`` handed a decoded JSON object would store its Python
+    text (``"{'a': 1}"``) as a JSON string, and a ``BooleanField`` its truthiness. Such a field is
+    therefore typed by the form field, and reads what the client sends as an HTML form posts it.
+
+    A field reading a list or any JSON value, and a bare ``forms.Field`` or a consumer field no
+    registered class covers, keep the column's ``JSON``. A ``JSONField`` listing choices does not
+    qualify: a field over it keeps the column's read enum, narrowed as any choice column's is.
     """
     return (
         form_field_reads_one_value(field) and holds_values_as_given(column) and not column.choices
@@ -843,14 +727,12 @@ def _reads_one_value_of_held_json(field: forms.Field, column: ConcreteField) -> 
 def _input_typing_column(field: forms.Field, column: ConcreteField | None) -> ConcreteField | None:
     """Return the column ``field``'s input is typed by, or ``None`` to type it by the form field.
 
-    The backing ``column`` itself, unless the field's input shape disagrees with it
-    (``_input_shape_disagrees``) or it reads one value of its own kind over a column holding
-    JSON as given (``_reads_one_value_of_held_json``): then ``None``
-    (``converter.convert_form_field`` types the field), except a single-value ``ChoiceField``
-    over an ``ArrayField`` whose ``base_field`` lists choices, whose one value is an element:
-    the ``base_field``, so the input is the element's read enum, the one the column's list
-    carries, narrowed by the form's choices as any choice column is
-    (``_form_choice_narrowing``).
+    The backing ``column`` itself, unless the field reads its value in another shape
+    (``_input_shape_disagrees``) or reads one value over a column holding JSON as given
+    (``_reads_one_value_of_held_json``): then ``converter.convert_form_field`` types the field. One
+    such field answers an element column: a single-value ``ChoiceField`` over an ``ArrayField``
+    whose ``base_field`` lists choices carries one element, so the ``base_field`` types it,
+    narrowed by the form's choices (``_form_choice_narrowing``).
     """
     if column is None:
         return None
@@ -877,14 +759,10 @@ def _advise_shape_disagreement(
 ) -> None:
     """Log one warning per field the build binds whose input shape disagrees with its column.
 
-    The build cannot see the value a bound form's ``clean_<field>`` returns, so it advises
-    instead of refusing. Each warning names the direction (a scalar input over a list
-    column, or a list input over a single-value column) and what the form must do to turn
-    the input into the column's value. An update's also names the initial: an update
-    validates every declared field and cleans an omitted one from the form's initial
-    (``forms/resolvers.py::_disable_omitted``), which a ``ModelForm``
-    reads off the row: the stored value, in the column's shape, which the field refuses
-    unless the form presents it in the field's.
+    The build cannot see the value a bound form's ``clean_<field>`` returns, so it advises instead
+    of refusing. An update's warning also names the initial: an omitted field cleans the form's
+    initial (``forms/resolvers.py::_disable_omitted``), which a ``ModelForm`` reads off the row in
+    the column's shape, so the form must present it in the field's.
     """
     for name, field in _form_field_basis(form_class, form_fields).items():
         column = _model_column_for(form_class, name)
@@ -936,36 +814,22 @@ def _form_choice_narrowing(
 ) -> tuple[list[tuple[object, object]], bool] | None:
     """Return the column choices a form choice field narrows its input to, or ``None``.
 
-    The form validates the value (spec-038 Decision 7: the form is the input source of truth),
-    so the published input carries the values the column lists AND the form field admits. When
-    the field admits every value the column lists (the ``TypedChoiceField`` Django generates
-    from the column, an equal declared set, a declared superset whose extra values the column
-    never stores), the column's own type is published (``None``: the read enum, the symmetric
-    wire contract). Otherwise the result is ``(pairs, writes_list)``: the column's
-    ``(value, label)`` pairs the field admits (``types/converters.py::choice_column_pairs``, a
-    grouped column flattened, ``""`` where the column admits it), in column order, and whether
-    the field writes a list. Members and values are the column's, so a narrowed enum is a subset
-    of the read enum's member names and decodes to the raw value the column stores.
+    ``None`` publishes the column's own type. That is the answer for a field that admits every
+    value the column lists, for a column without choices, for a relation or file column (even one
+    declaring choices), for a field that is no ``ChoiceField``, and for a ``ModelChoiceField``,
+    whose choices are rows read at request time. Otherwise the answer is ``(pairs, writes_list)``:
+    the column's ``(value, label)`` pairs the field admits, in column order
+    (``types/converters.py::choice_column_pairs``), and whether the field writes a list. Members
+    and values are the column's, so a narrowed enum decodes to the raw value the column stores.
 
-    Only static choices narrow: the published type is built once, at schema build, from the
-    field basis (``base_fields``, or the ``get_form_fields`` hook's fields), never from a bound
-    form, so callable choices (re-evaluated on every read) and an empty set (choices assigned
-    per request in ``__init__``) leave the column's type published, and the bound form still
-    refuses a value outside its request-time choices.
+    Only static choices narrow, because the published type is built once, at schema build. Callable
+    choices and an empty set (choices assigned in ``__init__``) answer ``None``, and the bound form
+    still refuses a value outside its request-time choices.
 
-    A ``MultipleChoiceField`` writes a list, so it narrows the element choices of an
-    ``ArrayField`` (its ``base_field``) and is refused over a single-value choice column, where
-    no list is a value the column lists. A field admitting no non-empty value the column lists
-    is refused: its input could carry at most the empty value (where the column lists ``""``
-    and the form admits it), and every other value fails validation. A column without choices, a
-    relation or file column (even one declaring choices) and a non-choice form field answer
-    ``None``: the column's type is published. A field whose input shape disagrees with its
-    column never reaches this with that column (``_input_typing_column``): a single-value
-    ``ChoiceField`` over an ``ArrayField`` whose ``base_field`` lists choices is narrowed
-    against that ``base_field``, a single-value choice column. A ``ModelChoiceField`` keeps the
-    column's type because its choices are queryset rows read at request time. The shape
-    projection asks for narrowing only when a typing column exists, including for an excluded
-    basis field.
+    Two fields are a ``ConfigurationError``: a ``MultipleChoiceField`` over a single-value choice
+    column, where no list is a value the column lists (over an ``ArrayField`` it narrows the
+    ``base_field``'s choices), and a field admitting no non-empty value the column lists, whose
+    input could carry at most the empty value.
     """
     if not isinstance(field, forms.ChoiceField) or isinstance(field, _MODEL_CHOICE_FIELD):
         return None
@@ -1047,37 +911,19 @@ def _field_triple_and_spec(
 ) -> tuple[str, object, InputFieldSpec, bool]:
     """Resolve one form field to its ``(python_attr, base_annotation, InputFieldSpec, required)``.
 
-    A ``ModelForm`` field with a backing column (one ``require_column_kind_agreement``
-    already admitted) routes through ``model_column_input_attr`` and
-    ``model_column_write_annotation`` (keyed on the resolved ``models.Field``): a
-    relation column -> ``<name>_id`` + the Relay-vs-raw-pk id type, ``relation_single``
-    / ``relation_multi``; a file/image column ->
-    ``Upload`` (``file``); else the read-side scalar / choice-enum (``scalar``),
-    except a choice field admitting fewer of a choice column's values than it
-    lists, which publishes the generated enum of the admitted values
-    (``_form_choice_narrowing``).
-    The form converter handles a column-less field, a scalar/list mismatch, and
-    a single-value reader over a column that holds JSON as given and lists no choices.
-    One exception uses the element column: a single-value ``ChoiceField`` over an
-    ``ArrayField`` whose ``base_field`` lists choices (``_input_typing_column``).
-    This function supplies the form converter's relation ID or ``Upload`` annotation.
+    ``_input_typing_column`` decides which side types the field. A column types it through
+    ``model_column_input_attr`` and ``model_column_write_annotation``, or through the narrowed enum
+    (``_form_choice_narrowing``); without one ``convert_form_field`` does, and the relation id or
+    ``Upload`` annotation is supplied here. Requiredness reads the backing column whichever side
+    types the field (``converter.form_field_required``). The annotation is returned before the
+    caller widens it for an optional field.
 
-    Return the annotation before the caller applies optional widening.
-    Exact ``NullBooleanField`` is optional with no backing column or a nullable column.
-    A non-null column preserves the declared flag, and subclasses keep their declared
-    requiredness (``converter.form_field_required``).
-
-    ``InputFieldSpec.target_name`` is the form field's declared name. A relation spec
-    records the model that types its ID, taken from the backing column or from
-    the form field's queryset. ``binds_json_text`` marks a declared ``forms.JSONField``
-    whose scalar input is not ``String``; the resolver presents the value through the
-    bound field's ``prepare_value`` only when that field reads JSON text
-    (``forms/resolvers.py::_bind_provided_presentations``). A ``String`` input supplies
-    posted text.
+    ``InputFieldSpec.target_name`` is the form field's declared name, and ``related_model`` the
+    model that types a relation's id. ``binds_json_text`` marks a declared ``forms.JSONField``
+    whose scalar input is not ``String``: the resolver presents its value as JSON text when the
+    bound field reads that (``forms/resolvers.py::_bind_provided_presentations``).
     """
     related_model: type[models.Model] | None = None
-    # Requiredness uses the backing column even when the form converter supplies the type.
-    # The exact built-in NullBooleanField is optional with no column or a nullable column.
     field_required = form_field_required(field, column=column)
     typed_column = _input_typing_column(field, column)
     narrowing = (
@@ -1097,9 +943,6 @@ def _field_triple_and_spec(
         )
         annotation = GenericAlias(list, (enum_cls,)) if writes_list else enum_cls
     elif typed_column is not None:
-        # ModelForm field with a backing model column: the shared column mapper
-        # types the GraphQL id / Upload / scalar; kind comes from
-        # ``model_column_write_kind``; related_model stays here for the reverse map.
         python_attr = model_column_input_attr(typed_column)
         annotation = model_column_write_annotation(
             typed_column,
@@ -1113,8 +956,6 @@ def _field_triple_and_spec(
             # (possibly ``None``) ``queryset.model``.
             related_model = typed_column.related_model
     else:
-        # The form converter owns the kind when the form field supplies the input type.
-        # Relation and file annotations are resolved here.
         conversion = convert_form_field(field)
         if conversion.kind == FILE:
             python_attr, annotation, kind = name, Upload, FILE
@@ -1170,20 +1011,15 @@ def build_form_input_class(
 ) -> tuple[type[object], list[InputFieldSpec]]:
     """Build ONE ``@strawberry.input`` class from a form's declared fields.
 
-    Create and plain-form inputs take requiredness from ``form_field_required``.
-    A partial input also makes model-backed fields optional. Column-less fields
-    keep their effective requiredness, so a required ``confirm`` stays required
-    on update (spec-038 Decision 7). Optional fields widen the annotation with
-    ``None`` and default to ``strawberry.UNSET``.
+    Create and plain-form inputs take each field's requiredness from
+    ``converter.form_field_required``. A partial input makes model-backed fields optional and
+    leaves a column-less one as it is, so a required ``confirm`` stays required on update
+    (spec-038 Decision 7).
 
-    Before any field is built, every field the operation binds (every declared field for
-    an update, the input's own for a create) must agree with its backing column's kind, a
-    built-in temporal field reading the column's temporal kind
-    (``require_column_kind_agreement``). The build then logs a warning for each field it binds
-    whose input shape disagrees with its column (``_advise_shape_disagreement``); an update's
-    also names the initial its omitted field cleans. A plain form has no column to disagree with.
-    Relation keys are the caller's check, run for every declaration rather than every build
-    (``forms/sets.py::_cached_build_form_input``).
+    The kind check (``require_column_kind_agreement``) and the shape warning
+    (``_advise_shape_disagreement``) cover the fields the operation binds: every declared field for
+    an update, the input's own for a create. Relation keys are the caller's check, run for every
+    declaration rather than every build (``forms/sets.py::_cached_build_form_input``).
     """
     effective = resolve_effective_form_fields(
         form_class,
@@ -1217,11 +1053,6 @@ def build_form_input_class(
         )
         field_specs.append(spec)
 
-        # Requiredness: the create input honors the converter/form required flag;
-        # the partial input forces a model-backed field optional but a column-less
-        # extra field keeps its converted ``required``. The widening tail
-        # (``T | None`` + ``UNSET`` default) is single-sited
-        # in ``utils/inputs.py::optional_input_field``.
         required = False if (is_partial and column is not None) else field_required
         annotation, field_kwargs = optional_input_field(annotation, widen=not required)
         triples.append((python_attr, annotation, field_kwargs))
@@ -1251,25 +1082,19 @@ def guard_required_fields(
 ) -> None:
     """Raise if a narrowing drops a required form field a bound form cannot validate without.
 
-    A create checks every declared name the shared ``converter.form_field_required`` makes
-    required with its backing column, matching the build site: an exact ``NullBooleanField``
-    is optional unless a non-null model column makes omission invalid. The check never calls
-    ``convert_form_field``, so it cannot raise on an unsupported field the narrowing drops. A
-    ``partial`` (update) checks only the column-less ones: an omitted model-backed field is
-    cleaned from the located row (``forms/resolvers.py::_disable_omitted``), while a
-    declarative extra such as ``confirm = forms.CharField(required=True)`` has no stored
-    value (``model_to_dict`` only returns columns), so the bound form would fail its
-    required validation on EVERY request while the schema still finalizes cleanly. If
-    ``Meta.fields`` or ``Meta.exclude`` drops one, raise ``ConfigurationError`` naming it.
+    The ``ConfigurationError`` names each such field. A create or a plain form checks every
+    declared name ``converter.form_field_required`` makes required, the rule the build
+    publishes. The check never calls ``convert_form_field``, so it cannot raise on an
+    unsupported field the narrowing drops. A ``partial`` (update) checks only the column-less ones:
+    an omitted model-backed field is cleaned from the located row
+    (``forms/resolvers.py::_disable_omitted``), while a declarative extra such as
+    ``confirm = forms.CharField(required=True)`` has no stored value, so the bound form would fail
+    its required validation on EVERY request while the schema still finalizes cleanly.
 
-    It is separate from the input builder (``build_form_input_class``) so the bind's
-    per-shape build cache (``forms/sets.py::_cached_build_form_input``) can run it PER
-    mutation DECLARATION rather than only on the first build of a given shape: the cache key
-    excludes ``guard_required``, so a waiving mutation (``guard_required=False``,
-    having overridden ``get_form_kwargs`` / ``get_form``) that materializes a
-    narrowed shape FIRST must not suppress the guard for a later non-waiving
-    mutation reusing the same cached shape. The guard is tied to the declaration,
-    not the built input shape (spec-038 Decision 7, the create-required guard).
+    It runs per mutation DECLARATION, not per built shape: the build cache's key leaves out the
+    waiver, so a waiving mutation (one overriding ``get_form_kwargs`` / ``get_form``) that builds a
+    narrowed shape FIRST must not suppress the guard for a later one
+    (``forms/sets.py::_cached_build_form_input``).
     """
     dropped = sorted(
         name
