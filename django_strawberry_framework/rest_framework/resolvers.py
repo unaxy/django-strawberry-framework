@@ -1,147 +1,33 @@
 """The sync + async serializer-mutation resolver pipeline.
 
-The DRF-serializer write runtime, the third sibling of ``mutations/resolvers.py``
-(the ``036`` model pipeline) and ``forms/resolvers.py`` (the ``038`` form
-pipeline). The pipeline is (spec-039 Decision 8):
+The DRF-serializer write runtime. The order is (spec-039 Decision 8):
 
     (update) locate -> authorize -> decode -> construct -> validate
             -> write -> re-fetch -> payload
 
-**Authorize runs BEFORE the relation decode** (the ``036`` / ``038`` security
-invariant): the decode issues visibility-scoped ``get_queryset`` queries, so
-running it pre-auth would let an unauthorized caller probe related-object
-visibility by id (a write-auth denial ``GraphQLError`` vs an in-band relation
-``FieldError`` is an observable distinction). The ``transaction.atomic()``
-boundary + the locate preamble + the authorize-before-decode ordering + the
-optimizer re-fetch tail are NOT re-hand-rolled here: they are single-sited in the
-shared ``mutations/resolvers.py::run_write_pipeline_sync`` skeleton, and this
-flavor supplies only the serializer ``decode_step`` / ``write_step`` callbacks.
+``mutations/resolvers.py::run_write_pipeline_sync`` owns that order, the transaction, the locate,
+the re-fetch and the payload for every write flavor. This module supplies the serializer's
+``decode_step`` and ``write_step``. The async path runs the same sync body in one ``sync_to_async``
+call (``DjangoMutation.resolve_async``).
 
-The serializer-specific invariants this module owns:
-
-- **The decode produces a SERIALIZER-FIELD-keyed ``provided_data``** (spec-039 Decision
-  8). DRF serializers are keyed by DECLARED field name and read uploads from
-  ``data`` like any other value (the deliberate contrast with Django forms, which
-  split ``files=``). The reverse map
-  (``mutation_cls._input_field_specs``, a list of
-  ``utils/inputs.py::InputFieldSpec``, read per request as the executing schema named
-  it, ``utils/inputs.py::published_input_specs``) routes each provided input attr to its
-  serializer field name (``spec.target_name``) + decode ``kind`` (``SCALAR`` /
-  ``RELATION_SINGLE`` / ``RELATION_MULTI`` / ``FILE``).
-
-- **The dedicated serializer relation decoder mirrors the ``038`` form decoder**
-  (serializer-field-keyed, NOT the model-attr-keyed ``036`` decode; all three
-  ride ``decode_provided_fields``). Each relation id - a GlobalID string *or* a raw
-  pk, by target - is type-checked against the relation's **target model**, which is recorded on
-  the bind-stashed reverse map (``InputFieldSpec.related_model``, resolved once at
-  build from the backing FK via the serializer field's ``source``, or
-  ``field.queryset.model`` for a serializer-only relation, so the
-  query path never re-discovers the serializer field set), then **resolved to the
-  visible object through
-  the related primary ``DjangoType.get_queryset``** via the shared
-  ``utils/querysets.py::visible_related_object`` (the SAME object-returning
-  visibility query the form decoder re-keys over), reduced to the pk a
-  ``PrimaryKeyRelatedField`` expects. A hidden / wrong-model / uncoercible id is a
-  field-keyed ``FieldError`` keyed to ``spec.graphql_name`` (the GraphQL wire name
-  the executing schema published and the client sent, e.g. ``categoryId``). The
-  generated input field exposes exactly ONE target-dependent shape (spec-039
-  Decision 7 - an ``ID`` carrying a GlobalID for a Relay target, else the raw-pk
-  scalar); the shared decode helper reads which one from
-  the target (``utils/write_values.py::relation_takes_global_id``), never from the
-  value.
-
-- **A relation ``GlobalID`` is decoded against the target type's RECORDED
-  ``effective_globalid_strategy``** via ``decode_model_global_id`` (which takes the
-  expected model and reads the recorded state), NOT a live settings read / a
-  strategy re-validation on the query path (the spec-039 config-assessment
-  grep-guard; the strategy is resolved once at finalization, never re-read per
-  request).
-
-- **The serializer is constructed via the CONSTRUCTOR-ONLY ``get_serializer_kwargs``
-  hook + the framework merge** (spec-039 Decision 8). The framework
-  builds the authoritative serializer ``data`` ITSELF - decoded client data plus the
-  ``get_serializer_injected_data`` injection of the ``Meta.injected_fields`` values -
-  then calls ``get_serializer_kwargs(info, data=<copy>, hook_context=<context>)`` for
-  constructor kwargs only. The framework sets ``data``, ``context["request"]`` and
-  ``context["write_alias"]`` over the hook's return, and for update the located row as
-  ``instance`` with ``partial=True``; ``context["request"]`` is set to the framework
-  request (the actor the inherited ``check_permission`` seam authorized against);
-  ``context["write_alias"]`` is set to the pipeline's pinned write alias so custom
-  serializer code stays inside the one transaction.
-
-- **Validate via ``serializer.is_valid()``** - a failure maps the nested
-  ``serializer.errors`` onto the ``FieldError`` envelope via the dedicated
-  **recursive** ``serializer_errors_to_field_errors`` flattener (dotted path
-  ``items.0.name``; DRF's ``non_field_errors`` / ``NON_FIELD_ERRORS_KEY`` bucket ->
-  the ``"__all__"`` sentinel at every serializer level - NOT the one-level ``036``
-  ``validation_error_to_field_errors``), and returns a null-object payload. A
-  validated date, datetime, time or duration the pinned alias cannot store (or, on
-  PostgreSQL, read back), or a decimal past PostgreSQL ``numeric``'s format its column's
-  own validators accept, is the field's ``invalid`` error through the same flattener
-  before any write: at each writable root field's conversion
-  (``_hold_unstorable_values``), and after ``is_valid()`` for a value a
-  ``validate_<field>`` or ``validate()`` hook sets
-  (``_unstorable_value_errors``). Each DRF uniqueness validator's original call at any
-  level, a nested serializer's included, runs on a copied pinned queryset whose actual
-  ORM lookup construction and one compilation are guarded. An unbindable value a
-  serializer field supplies is the field's ``invalid`` error at its nested path, never a
-  raw error or an aborted transaction (``utils/query_bind.py::guard_query``); a nested
-  value no such validator binds is the consumer ``create()`` / ``update()``'s to write.
-  DRF's own ``overflow`` answer comes first, and a datetime DRF cannot place in a time
-  zone, which it raises as a raw ``OverflowError``, fails its ``DateTimeField`` with that
-  same ``overflow`` error (``_translate_datetime_overflow``).
-
-- **Write via ``serializer.save()`` inside a nested-``atomic`` savepoint and the
-  pinned-alias write phase, in a value-preserving closure** (the closure captures
-  ``saved = serializer.save()`` via ``nonlocal`` - called EXACTLY ONCE). A save
-  failure rolls the savepoint back BEFORE the exception converts into the
-  envelope, so a custom ``save()`` that wrote rows then raised leaves NO partial
-  write. Routing is by exception CLASS, all caught OUTSIDE the atomic
-  block: a DRF ``serializers.ValidationError``'s ``.detail`` -> the recursive
-  flattener; a Django ``ValidationError`` and an ``IntegrityError`` -> the shared
-  ``036`` ``save_or_field_errors`` wrapper every flavor's save rides (the flat
-  mapper over ``error_dict`` / ``messages``, NEVER ``.detail``, its model-side
-  names - ``spec.source or spec.target_name`` - re-keyed to the GraphQL input
-  names through ``save_time_error_key_map``, one level, since a Django error names
-  no nested item; the integrity mapper, which answers a refused row's ``None`` on a
-  ``blank=True, null=False`` input column as that column's field-keyed ``null`` error,
-  read from the backing-model row (the model's own, a proxy's or a multi-table
-  child's) whose save raised the caught exception
-  (``_attempted_row_integrity_errors``)),
-  never a top-level ``GraphQLError``. A
-  nested item fails at save time through a DRF ``ValidationError`` in the nested
-  shape, which the flattener keys to the item's path. DRF's ``update()`` saves
-  through Django's update-else-insert, so on an update a ``created=True`` write of the
-  located row's own table the witness (``_write_witness``) records under the
-  authorized pk on the pinned alias is the re-INSERT of a located row a concurrent
-  transaction deleted after the
-  locate: the step returns the in-band ``conflict`` envelope on ``id``, rolled back
-  with the re-inserted row, before the saved result is validated. A decode or
-  ``is_valid()`` that fails over such a row first (``serializer.errors``, or a
-  ``DoesNotExist`` DRF's ``UniqueTogetherValidator`` raises reading the vanished
-  row's relation) is the same envelope: the shared skeleton probes the located row
-  on a step failure (``mutations/resolvers.py::run_write_pipeline_sync``).
-
-- **The re-fetch rides the ``036`` ``refetch_optimized`` path** (spec-039 Decision 9):
-  the shared skeleton re-fetches the saved object by pk WITHOUT the visibility
-  filter, routed through the optimizer so the plan keeps ``select_related`` /
-  ``prefetch_related`` and, under the mutation operation, introduces no
-  ``.only(...)`` on a queryset that carries none - no new optimizer code.
-
-- **One ``transaction.atomic()`` boundary; the async path runs the sync body in
-  one ``sync_to_async(thread_sensitive=True)`` call** - ``DjangoMutation.resolve_async``,
-  the seam the model and form flavors run through too, so the three flavors cannot
-  drift on the boundary contract.
-
-Single-sourced: the locate / authorize / id-decode / re-fetch / payload / atomic
-boundary are the model flavor's shared skeleton; the shared save-time wrapper
-(``save_or_field_errors``: the flat Django mapper + the integrity mapper), the
-shared ``field_error`` leaf ctor, the ``NON_FIELD_ERROR_KEY`` sentinel, the
-raw-pk coercion, and the
-object-returning ``visible_related_object`` visibility query are all CALLED, not
-re-implemented (the spec-039 import manifest). The serializer-specific code is the
-serializer-field-keyed relation decoder and the recursive serializer-error
-flattener.
+- **Authorize runs BEFORE the relation decode.** The decode issues visibility-scoped
+  ``get_queryset`` queries, so decoding first would let an unauthorized caller probe related-object
+  visibility by id.
+- **The decode is keyed by DECLARED serializer field name**, the key DRF reads, and an upload goes
+  into ``data`` like any other value. The specs stashed at bind
+  (``mutation_cls._input_field_specs``) carry each relation's target model, so the decode never
+  reads the serializer's field set. A hidden, wrong-model or uncoercible id is a ``FieldError``
+  keyed to the GraphQL name the client sent.
+- **A relation ``GlobalID`` is decoded against the target type's RECORDED strategy**, never a live
+  settings read.
+- **The framework owns ``data``, ``instance``, ``partial``, ``context["request"]`` and
+  ``context["write_alias"]``.** ``get_serializer_kwargs`` only adds constructor kwargs
+  (``_serializer_kwargs``).
+- **``serializer.save()`` runs exactly once, in a savepoint of its own**, rolled back before a save
+  failure becomes a ``FieldError``, so a ``save()`` that wrote rows and then raised leaves none of
+  them.
+- **The re-fetch adds no ``.only(...)``** to a queryset that carries none (the optimizer's
+  operation gate, spec-035 Decision 4) and skips the visibility filter (spec-039 Decision 9).
 """
 
 from __future__ import annotations
@@ -304,19 +190,15 @@ if TYPE_CHECKING:
 _ValidatorT = TypeVar("_ValidatorT")
 
 
-# The async-pipeline recourse appended to a ``SyncMisuseError`` raised when an
-# async ``get_queryset`` is met inside the (sync) serializer pipeline. Mirrors the
-# ``036`` / ``038`` recourse wording: the whole pipeline runs synchronously (under
-# one ``sync_to_async`` worker on the async surface), so an ``async def
-# get_queryset`` can never be awaited here. Single-sourced across the three write
-# flavors via ``sync_pipeline_recourse``.
+# Appended to the ``SyncMisuseError`` an ``async def get_queryset`` raises here: the whole pipeline
+# runs synchronously (in one ``sync_to_async`` worker on the async surface), so it is never
+# awaited.
 _SERIALIZER_ASYNC_RECOURSE = sync_pipeline_recourse("serializer mutation")
 
 
-# Decode ONE relation id to its visible pk (mirrors the ``038`` form single decoder): the
-# serializer coloring of the shared ``utils/write_values.py::decode_visible_relation`` spine.
-# An explicit ``None`` is a clear / no-value skipped through unchanged so the serializer's own
-# validation decides; a visible id projects to the pk DRF's ``PrimaryKeyRelatedField`` expects.
+# The serializer coloring of the shared single-relation spine. An explicit ``None`` passes through
+# so the serializer's own validation decides; a visible id becomes the pk DRF's
+# ``PrimaryKeyRelatedField`` expects.
 _decode_relation_single = functools.partial(
     decode_visible_relation,
     async_recourse=_SERIALIZER_ASYNC_RECOURSE,
@@ -335,14 +217,10 @@ def _decode_relation_multi(
 ) -> tuple[list[object] | None, FieldError | None]:
     """Decode an M2M ``list[<id>]`` to visible pks in ONE batched visibility query.
 
-    Type-checks + coerces every element FIRST (no per-element DB fetch, short-circuiting on the
-    first structurally-bad id), then confirms the whole set's visibility in ONE ``pk__in`` query
-    via the shared ``decode_visible_relation_ids`` compose. A hidden / missing member, and one
-    matching a row only through its key column's collation, collapses to the same field-keyed
-    relation error (no existence leak), as the single decode (``_decode_relation_single``)
-    does. A visible member whose through-row key (``key_attname``) is ``NULL`` is the
-    same error. An explicit ``None`` (the whole list) is passed through so the serializer's
-    own required-ness decides; an empty list is a valid clear.
+    The serializer coloring of ``utils/write_values.py::decode_visible_relation_ids``: a hidden, a
+    missing and a ``NULL``-keyed member are the same field-keyed relation error (no existence
+    leak). An explicit ``None`` (the whole list) is passed through so the serializer's own
+    validation decides; an empty list is a valid clear.
     """
     if values is None:
         return None, None
@@ -382,31 +260,16 @@ def _decode_input_object(
 ) -> tuple[dict[str, object], FieldError | None]:
     """Decode ONE strawberry input dataclass into a serializer-field-keyed dict.
 
-    Walks the provided input fields (``UNSET`` stripped) and, using the per-field reverse map
-    (``specs``, keyed by input attr), routes each value by ``kind`` to
-    ``result[spec.target_name]`` (the DECLARED serializer field name DRF maps to ``source``
-    internally):
+    Each provided field (``UNSET`` is skipped) is routed by its spec's ``kind`` to
+    ``result[spec.target_name]``, the DECLARED serializer field name, which DRF maps to ``source``
+    itself. ``utils/write_values.py::decode_provided_fields`` walks the input and
+    ``decode_field_handlers`` supplies the scalar, relation and file handlers; an ``Upload`` lands
+    in the same dict as any other value. A nested field recurses with ``spec.nested_specs``, so a
+    nested relation is visibility-checked and nested text preflighted exactly like a top-level one.
 
-    - ``SCALAR`` -> through the shared scalar leaf ``decode_scalar_leaf`` (the ``036`` /
-      ``038`` text storability preflight + choice-enum unwrap).
-    - ``RELATION_SINGLE`` / ``RELATION_MULTI`` -> the visibility-checked relation pk(s),
-      type-checked against the relation's target model.
-    - ``NESTED_SINGLE`` / ``NESTED_MULTI`` -> a RECURSIVELY-decoded nested dict / list of
-      dicts, using the nested reverse map ``spec.nested_specs`` - so a nested relation is
-      visibility-checked and a nested scalar text-preflighted exactly like a top-level one.
-    - ``FILE`` -> the ``Upload`` value, routed into ``data`` like any other value (the
-      deliberate DRF contrast with the form flavor's ``files=`` split).
-
-    ``path_prefix`` is the dotted GraphQL path of the enclosing nested field (empty at the top),
-    so a decode ``FieldError`` (a hidden relation id, invalid Unicode) is keyed to its FULL path
-    (``shelves.0.altBranches``), not just the leaf name. Re-used recursively for nested items.
-    A decode ``FieldError`` short-circuits (the shared skeleton maps it to a null payload).
-
-    The reverse-map build + the ``UNSET``-strip walk + the kind dispatch are single-sited in
-    ``utils/write_values.py::decode_provided_fields``; the SCALAR / RELATION / FILE
-    store-into-dest handlers are the shared ``decode_field_handlers`` factories
-    (FILE lands in ``data``, the deliberate DRF contrast with Django ``files=``).
-    Nested recursion stays serializer-only via ``extra_handlers``.
+    ``path_prefix`` is the dotted GraphQL path of the enclosing nested field (empty at the top), so
+    a decode ``FieldError`` is keyed to its FULL path (``shelves.0.altBranches``), not just the
+    leaf name. The first ``FieldError`` ends the decode.
     """
     if data is None:
         return {}, None
@@ -447,14 +310,11 @@ def _decode_nested(
 ) -> tuple[object, FieldError | None]:
     """Recursively decode a nested input value into nested serializer-keyed data.
 
-    A single nested input dataclass -> one decoded dict (via ``_decode_input_object`` over
-    ``spec.nested_specs``); a ``NESTED_MULTI`` list -> a list of decoded dicts, each keyed under
-    its index in the path (``shelves.0`` / ``shelves.1``). An explicit ``None`` (a nested clear /
-    omitted value that coerced to ``null``) passes through unchanged so the parent serializer's
-    OWN validation decides (a required nested field raises its own field-keyed error via
-    ``is_valid()``). A decode ``FieldError`` in any nested item short-circuits. The decoded nested
-    data is handed to the parent serializer's ``create()`` / ``update()`` (which owns the write -
-    the framework never auto-saves the nested relation).
+    A single nested input gives one decoded dict; a ``NESTED_MULTI`` list gives a list of them,
+    each keyed under its index in the path (``shelves.0``). An explicit ``None`` passes through so
+    the serializer's own validation decides. The first ``FieldError`` ends the decode. The parent
+    serializer's ``create()`` / ``update()`` writes the nested data: the framework never saves a
+    nested relation.
     """
 
     def _decode_one(item: object, path: str) -> tuple[object, FieldError | None]:
@@ -477,23 +337,16 @@ def _decode_nested(
 def serializer_errors_to_field_errors(errors: object, key_map: ErrorKeyMap) -> list[FieldError]:
     """Flatten nested DRF validation errors into the shared ``FieldError`` envelope depth-first.
 
-    The shared ``field_error`` constructor builds each leaf. A list of terminal messages
-    gives one leaf at its path, with all messages grouped in their original order.
+    One ``FieldError`` per leaf path, its messages in their original order. At every depth a
+    serializer field key becomes its GraphQL input name from ``key_map`` (a field the input does
+    not expose keeps its serializer name), an item's index keeps the level's map, and DRF's
+    non-field bucket becomes ``"__all__"``. Below a mapped field with no nested map (a JSON, dict
+    or list value) the keys are the value's own members and keep their spelling
+    (``_error_node_children``).
 
-    Each serializer field key uses the GraphQL input name from its level in ``key_map``
-    when available. Integer dict keys and positions in lists of child errors supply numeric
-    path segments and retain the level map for their children. DRF's configured non-field
-    bucket becomes ``"__all__"``, which is the whole root field or a final nested segment.
-    Below a mapped field with no nested map (a JSON, dict or list value) keys are the value's
-    own members and keep their spelling.
-
-    **Iterative and budget-aware**: the error structure mirrors a
-    client-controlled input (a deeply-nested ``JSONField`` payload reproduces its nesting in
-    ``serializer.errors`` / a DRF ``ValidationError.detail``), so a recursive walk would let a
-    deep payload crash the pipeline with a ``RecursionError`` at the ERROR path - the exact
-    availability hole the iterative clone already closes on the data path. The walk is an
-    explicit stack, and a node budget caps pathological fan-out - when exceeded, the
-    flattened list ends with one ``"__all__"`` ``truncated`` marker instead of unbounded work.
+    The error tree mirrors client-controlled nesting, so the walk is an explicit stack (a recursive
+    one would raise ``RecursionError`` on a deep payload) and a node budget caps it: past the
+    budget the list ends with one ``"__all__"`` ``truncated`` marker.
     """
     children = _error_node_children(errors, key_map, "")
     if children is None:
@@ -529,9 +382,8 @@ def serializer_errors_to_field_errors(errors: object, key_map: ErrorKeyMap) -> l
     return flattened
 
 
-# The flattener's node budget: far above any legitimate ``serializer.errors``
-# shape (hundreds of fields x nested items), far below pathological fan-out. On
-# exhaustion the flattened list ends with one ``"__all__"`` ``truncated`` marker.
+# The flattener's node budget: far above any legitimate ``serializer.errors`` shape (hundreds of
+# fields x nested items), far below pathological fan-out.
 _ERROR_FLATTEN_NODE_BUDGET = 10_000
 
 
@@ -542,24 +394,17 @@ def _error_node_children(
 ) -> list[tuple[object, ErrorKeyMap | None, str]] | None:
     """Expand one error node into ``(child, child_map, child_prefix)`` entries, or ``None`` for a leaf.
 
-    A ``None`` key map marks the inside of a JSON / dict / list value: its keys stay verbatim
-    and DRF's bucket name is an ordinary member there.
+    A dict re-keys each key through ``utils/errors.py::rekey_error_segment`` with the level's own
+    map. DRF's non-field bucket becomes ``"__all__"`` with no child map; its name is read from
+    ``api_settings.NON_FIELD_ERRORS_KEY`` per node, as DRF's own ``as_serializer_error`` reads it,
+    so a key DRF reloads on ``setting_changed`` is honoured. An ``int`` key is an item index and
+    carries the SAME level map: DRF 3.18's ``ListSerializer`` reports its failing items as
+    ``{index: errors}`` where 3.17's lists every item. A list holding any dict or list is indexed
+    by position, with the same map, every item included, so a stray message is not dropped.
+    Anything else is a leaf.
 
-    The single expansion rule the iterative flattener walks: a **dict** re-keys each key to its
-    GraphQL name AS IT DESCENDS (not only the root) via the shared
-    ``utils/errors.py::rekey_error_segment`` with the level's own key map, after normalizing
-    DRF's non-field bucket to the ``"__all__"`` sentinel segment with no child map (the bucket key
-    is read from ``api_settings.NON_FIELD_ERRORS_KEY`` per node, the way DRF's own
-    ``as_serializer_error`` reads it, so a key DRF reloads on ``setting_changed`` is honoured);
-    an ``int`` key is an item index, not a field name: DRF 3.18's ``ListSerializer`` reports
-    its failing items as ``{index: errors}`` where 3.17's lists every item
-    (``ListSerializer.to_internal_value``), so the index segment carries the SAME level map,
-    as a list item does;
-    a **list containing dicts / lists** indexes each child under its numeric position,
-    carrying the SAME level map (the items are the same nested
-    serializer; a mixed list never occurs in DRF's shape, but the guard keeps a stray leaf from
-    dropping). Anything else - a list of leaf messages, a bare string, an ``ErrorDetail`` - is a
-    leaf (``None``).
+    A ``None`` key map marks the inside of a JSON / dict / list value: its keys stay verbatim and
+    DRF's bucket name is an ordinary member there.
     """
     if is_dict(errors):
         error_map = errors
@@ -592,10 +437,8 @@ def _error_node_children(
 def _error_leaf(errors: object, prefix: str) -> FieldError:
     """Build the shared leaf for one flattened error path.
 
-    A leaf is a list of messages, a bare string, or an ``ErrorDetail``; ``prefix`` is already
-    fully re-keyed during descent, so the shared ``field_error`` ctor gets the dotted GraphQL
-    path directly - preserving each DRF ``ErrorDetail.code`` alongside the message
-    and the structured path (derived inside ``field_error`` from the dotted key).
+    ``prefix`` is the full GraphQL path, re-keyed during the descent. Each DRF ``ErrorDetail.code``
+    is kept beside its message.
     """
     # DRF reads ``None`` as its own default detail; a detail made with no code answers ``None``.
     codes: object = ()
@@ -627,18 +470,10 @@ def _serializer_kwargs(
 ) -> dict[str, object]:
     """Construct the serializer kwargs through ``get_serializer_kwargs`` + the framework merge.
 
-    Calls the overridable CONSTRUCTOR-ONLY hook ``get_serializer_kwargs(info,
-    data=<copy>, hook_context=<frozen context>)`` (the spec-039 Decision 8 construction
-    hook) with a shallow copy of the framework-built final data, then owns the framework
-    rules:
-
-    - ``data`` is the framework-built final data (decoded client data + declared
-      injection), set over whatever the hook returned.
-    - for an UPDATE the framework sets ``instance`` to the located, authorized row and
-      ``partial=True`` over the hook's return.
-    - the override's ``context`` is merged, then ``context["request"]`` is set to the
-      framework request and ``context["write_alias"]`` to the pipeline's pinned write
-      alias.
+    The hook gets a shallow copy of ``final_data`` and returns constructor kwargs. The framework
+    then sets what it owns over that return: ``data``, ``context["request"]`` and
+    ``context["write_alias"]`` always, and for an UPDATE ``instance`` (the located, authorized row)
+    with ``partial=True``.
     """
     data = dict(final_data)
     kwargs = dict(mutation.get_serializer_kwargs(info, data=data, hook_context=hook_context))
@@ -659,35 +494,17 @@ def _scope_relation_querysets_to_visibility(
 ) -> None:
     """Intersect each runtime relation field's queryset WITH the visibility queryset.
 
-    For every relation the schema recorded (``_input_field_specs`` AND the
-    ``Meta.injected_fields`` specs, ``_injected_field_specs``), narrow the runtime
-    serializer field's ``queryset`` (``PrimaryKeyRelatedField``) / ``child_relation.queryset``
-    (``ManyRelatedField``) to ``original.filter(pk__in=<visibility queryset>)`` - the author's
-    OWN queryset restriction AND-ed with the related primary ``DjangoType``'s visibility-scoped
-    ``get_queryset``. Visibility is an ADDITIONAL constraint, never a replacement:
-    reassigning the field queryset would erase a serializer author's intentional
-    ``PrimaryKeyRelatedField(queryset=Branch.objects.filter(city="allowed"))`` and could
-    admit a visible-but-serializer-disallowed row. Composing preserves the author's
-    contract while still ensuring DRF's own ``is_valid()`` lookup can never re-fetch a row the
-    visibility check hid (a single ``pk__in`` subquery - no extra round trip). A relation whose
-    target has no registered primary (a raw-pk relation with no visibility contract) keeps the
-    author's own restriction but is STILL pinned to the write alias (and locked when the
-    operation locks).
-    The rewrite is deliberately applied to ``serializer.fields``, whose declared fields DRF
-    deep-copies for each serializer instance, never to the serializer class's shared
-    ``_declared_fields``. Concurrent requests therefore receive independently scoped relation
-    fields. The synchronized regression
-    ``tests/rest_framework/test_resolvers.py::test_relation_queryset_scope_is_isolated_between_concurrent_serializer_instances``
-    pins that DRF instance-isolation contract with requests carrying different visibility scopes.
+    Every relation the schema recorded, a ``Meta.injected_fields`` one included, is narrowed at
+    every nesting level (``_scope_specs_over_serializer``), so DRF's own ``is_valid()`` lookup can
+    never re-fetch a row the visibility check hid. Visibility is an ADDITIONAL constraint, never a
+    replacement: reassigning the queryset would erase a serializer author's own
+    ``PrimaryKeyRelatedField(queryset=...)`` restriction.
 
-    **Nested recursion.** A nested serializer field's OWN relation fields are scoped
-    too, by recursing into the runtime nested serializer's ``.fields`` with the nested reverse
-    map (``spec.nested_specs``) - so DRF's nested ``is_valid()`` lookup is the visibility lookup
-    at every depth, the same defense-in-depth the top level gets.
+    The rewrite goes onto ``serializer.fields``, whose declared fields DRF deep-copies for each
+    serializer instance, never onto the class's shared ``_declared_fields``, so concurrent requests
+    scope their relation fields independently
+    (``tests/rest_framework/test_resolvers.py::test_relation_queryset_scope_is_isolated_between_concurrent_serializer_instances``).
     """
-    # Injected fields (``Meta.injected_fields``) are relation-capable too: their values reach
-    # DRF's SAME second lookup, so their querysets need the SAME pin + visibility + lock
-    # discipline as the GraphQL-input relations (the specs are disjoint by class validation).
     _scope_specs_over_serializer(
         [*mutation_cls._input_field_specs, *(mutation_cls._injected_field_specs or [])],
         serializer,
@@ -744,14 +561,11 @@ def _validation_tree(serializer: DRFField, *, path: str = "") -> Iterator[tuple[
 def _pin_validator_querysets(serializer: DRFField, alias: str) -> None:
     """Pin every queryset-backed DRF validator in ``serializer``'s validation tree to the write alias.
 
-    DRF uniqueness validators perform database reads during ``is_valid()``. Field
-    ``UniqueValidator`` instances, serializer-level unique-together/date validators,
-    and their nested-serializer counterparts must therefore share the transaction's
-    alias. DRF intentionally shares validator objects while copying serializer fields,
-    so every queryset-backed validator is shallow-copied and replaced on its serializer
-    or field instance (``_validation_tree``) before its queryset is pinned. Filters and
-    validator semantics remain intact, while concurrent requests cannot rewrite one
-    another's validator routing.
+    DRF's uniqueness validators read the database during ``is_valid()``, so at every level
+    (``_validation_tree``) they must use the transaction's alias. DRF shares validator objects
+    while it copies serializer fields, so each one is shallow-copied and replaced on its serializer
+    or field instance before its queryset is pinned: pinning the shared one would reroute a
+    concurrent request's validator.
     """
 
     def _pinned(validators: Iterable[_ValidatorT], owner: str) -> list[_ValidatorT]:
@@ -777,15 +591,11 @@ def _pin_validator_querysets(serializer: DRFField, alias: str) -> None:
 def _translate_datetime_overflow(serializer: DRFSerializer) -> None:
     """Answer DRF's own ``overflow`` error where a ``DateTimeField`` raises a raw ``OverflowError``.
 
-    ``DateTimeField.enforce_timezone`` turns an ``OverflowError`` into its ``overflow``
-    error only when it projects an aware value onto the field's time zone; the same
-    overflow raised placing a naive value in a non-UTC current time zone (DRF's
-    ``valid_datetime`` check) or projecting an aware one onto UTC under ``USE_TZ = False``
-    (``timezone.make_naive``) escapes ``is_valid()`` raw. Every ``DateTimeField``
-    instance (subclasses included) in the validation tree (``_validation_tree``) gets its
-    current ``to_internal_value`` wrapped on the instance, so the field fails with the
-    error DRF gives the sibling value, keyed to it at any depth; a ``to_internal_value``
-    override that handles the ``OverflowError`` itself never lets one reach the wrapper.
+    DRF answers that error itself only for an aware value it projects onto the field's time zone. A
+    naive value placed in a non-UTC time zone, or an aware one projected onto UTC under
+    ``USE_TZ = False``, raises the ``OverflowError`` out of ``is_valid()``. Every ``DateTimeField``
+    instance in the validation tree gets its current ``to_internal_value`` wrapped, so an override
+    that handles the ``OverflowError`` itself keeps its own answer.
     """
     for node, _owner in _validation_tree(serializer):
         if isinstance(node, serializers.DateTimeField):
@@ -854,12 +664,9 @@ def _hidden_carrier_errors(
 def _hold_unstorable_values(serializer: DRFSerializer, model: type[models.Model]) -> None:
     """Guard each actual uniqueness query and each root writable field's conversion.
 
-    A field or serializer validator at any nested level retains DRF's own call order,
-    default handling and query reachability. Its per-instance Query guard intercepts
-    Django's eager lookup preparation and the one compiler execution the validator
-    chooses. Root save storability is separate: only writable concrete columns are
-    held here and in ``_unstorable_value_errors`` after validation; DRF's read-only
-    defaults enter validator attrs but never become root writes by sharing a source.
+    The uniqueness validators are guarded at every nesting level. Storability is separate: only the
+    root serializer's writable concrete columns are held, here and in ``_unstorable_value_errors``
+    after validation.
     """
     written = _written_columns(serializer, model)
     held: set[int] = set()
@@ -973,29 +780,18 @@ def _scope_specs_over_serializer(
 ) -> None:
     """Scope one serializer's relation-field querysets to visibility, recursing into nested.
 
-    The per-serializer body of ``_scope_relation_querysets_to_visibility``, factored out so it
-    serves both the top-level input specs and each nested serializer's specs. A relation field's
-    final queryset is **author queryset AND target visibility, pinned to the write alias, and
-    locked when ``Meta.select_for_update`` locks**:
+    Each relation field's final queryset is **author queryset AND target visibility, pinned to the
+    write alias, and locked when ``Meta.select_for_update`` locks**. A nested field recurses with
+    its nested reverse map, so every depth gets the same discipline.
 
-    - the author's queryset (an intentional ``PrimaryKeyRelatedField(queryset=...)``
-      restriction) stays the base contract, PINNED to the pipeline's write alias - an author
-      queryset EXPLICITLY routed to a different alias (``.using("other")``) fails closed
-      BEFORE validation (``pin_write_queryset``), never a lookup outside the transaction;
-    - the related primary type's visibility queryset is AND-ed on as a ``pk__in`` subquery
-      (never a replacement); a raw-pk relation with no registered primary has no visibility
-      contract but is STILL pinned (and locked) - DRF's own ``is_valid()`` lookup must run
-      inside the same transaction on the same alias regardless;
-    - when the operation locks, the composed queryset is reduced to a pk subquery under a
-      base-manager ``SELECT ... FOR UPDATE`` (``base_locked_queryset`` - never
-      ``select_for_update()`` on the author's arbitrary queryset shape), so the row DRF's
-      second relation lookup confirms cannot be deleted out from under the write.
-
-    A relation keyed by a ``to_field`` (``spec.key_attname``) admits only the rows whose
-    key is not ``NULL`` (``utils/querysets.py::linkable_rows``), the set the decode admits.
-
-    A nested field recurses into the runtime nested serializer's own fields with the nested
-    reverse map, so every depth gets the same pin + visibility + lock discipline.
+    - An author queryset EXPLICITLY routed to a different alias (``.using("other")``) fails closed
+      BEFORE validation (``pin_write_queryset``), never a lookup outside the transaction.
+    - A target with no registered primary has no visibility to add, and is STILL pinned and locked.
+    - The lock keeps a row DRF's lookup confirmed from being deleted under the write. It goes on a
+      base-manager query over a pk subquery (``base_locked_queryset``), never on the author's
+      arbitrary queryset shape.
+    - A relation keyed by a ``to_field`` (``spec.key_attname``) admits only the rows whose key is
+      not ``NULL`` (``utils/querysets.py::linkable_rows``), the set the decode admits.
     """
     pipeline = require_write_pipeline()
     for spec in specs:
@@ -1042,9 +838,7 @@ def _scope_specs_over_serializer(
             pipeline.alias,
             owner=(f"{type(serializer).__name__}.{spec.target_name} relation queryset"),
         )
-        # ``related_visibility_queryset`` single-sites the ``registry.get`` resolve +
-        # the visibility-scoping call; ``None`` = raw-pk relation with
-        # no primary type (no visibility contract to AND on - the pin + lock still apply).
+        # ``None``: the target has no registered primary, so there is no visibility to AND on.
         visible = related_visibility_queryset(
             # A relation spec always records its target model.
             require(spec.related_model, is_model_class),
@@ -1052,8 +846,7 @@ def _scope_specs_over_serializer(
             _SERIALIZER_ASYNC_RECOURSE,
         )
         if visible is not None:
-            # Compose (AND), not replace: keep the author's queryset as the base contract and
-            # add visibility as a pk__in constraint (a subquery, so still one lookup per field).
+            # A subquery, so DRF still makes one lookup per field.
             scoped = scoped.filter(pk__in=pin_write_queryset(visible, pipeline.alias).values("pk"))
         if pipeline.lock:
             scoped = base_locked_queryset(
@@ -1061,8 +854,6 @@ def _scope_specs_over_serializer(
                 pipeline.alias,
                 scoped,
             )
-        # DRF's lookup admits only the rows the decode does: a ``NULL`` ``to_field`` key
-        # names no row, for a decoded and an injected value alike.
         scoped = linkable_rows(scoped, spec.key_attname)
         # basedpyright: drf-stubs types the slot's rows as the model; isinstance proves a QuerySet,
         # not its row type (a ``.values()`` queryset passes it)
@@ -1073,29 +864,19 @@ def _scope_specs_over_serializer(
 def _write_witness(model: type[models.Model]) -> Generator[list[_WrittenRow], None, None]:
     """Record the rows of ``model`` written in the consumer-controlled write phase.
 
-    A ``post_save`` receiver scoped to the write phase (hooks, validation, and
-    ``serializer.save()``), on THIS thread only (concurrent requests in other threads are
-    untouched - each request installs its own witness). Cross-alias enforcement is the pipeline skeleton's
-    ``pipeline_alias_guard`` (``utils/write_transaction.py``), which refuses a cross-alias
-    save at its first statement.
+    Yields the list a ``post_save`` receiver appends ``(instance, pk_at_write, created, using)``
+    to, for saves on THIS thread only: each concurrent request installs its own witness. On an
+    update, a ``created=True`` record under the authorized pk is the re-INSERT of a row that
+    vanished after the locate (``_inserted_authorized_row``).
 
-    The yielded list collects
-    ``(instance, pk_at_write, created, using)`` for every row the ORM actually wrote.
-    On UPDATE, a ``created=True`` record of the located row's
-    own table under the authorized pk is the update-else-insert re-INSERT of a row
-    that vanished after the locate, which ``_guarded_serializer_write`` returns as
-    the ``conflict`` envelope (``_inserted_authorized_row``).
+    Django sends ``post_save`` with the saved instance's own class, so the receiver connects
+    without a sender and keeps an instance of the model, a proxy of it or a multi-table child, the
+    classes the saved-result check accepts. A save of the concrete base under a proxy model, of a
+    sibling proxy, of a multi-table parent or of an unrelated model is not recorded.
 
-    A save of any row of the backing model is recorded: Django sends ``post_save``
-    with the saved instance's own class, so the receiver connects without a sender and
-    keeps an instance of the model, a proxy of it or a multi-table child, the classes the
-    saved-result check accepts a returned row of. A save of the concrete base under a
-    proxy model, of a sibling proxy, of a multi-table parent or of an unrelated model
-    is not recorded.
-
-    Signal-less SAME-alias bulk writes are invisible to the recorder. Cross-alias writes
-    cannot hide the same way: the pipeline's statement guard sees them regardless of
-    signals.
+    Signal-less SAME-alias writes (``bulk_create``, ``QuerySet.update()``) are invisible here. A
+    cross-alias write cannot hide the same way:
+    ``utils/write_transaction.py::pipeline_alias_guard`` refuses it whatever signals it sends.
     """
     owner = threading.get_ident()
     written: list[_WrittenRow] = []
@@ -1140,13 +921,10 @@ def _inserted_authorized_row(
 ) -> bool:
     """Return whether the witness saw the located row's table INSERTed under the authorized pk.
 
-    ``written`` is the ``_write_witness`` ``post_save`` record of the backing model; a
-    ``created=True`` row whose pk snapshot is ``authorized_pk`` on the pinned alias was
-    INSERTed under the located row's key, which a present row would have refused. Only a
-    row of the located row's own table counts (``_meta.concrete_model``: the backing
-    model or a proxy of it): a multi-table child's ``created`` names its own table's
-    INSERT, which a child row saved over a present parent row (an existing row turned
-    into a child) reports too.
+    ``written`` is the ``_write_witness`` record. A present row would have refused an INSERT under
+    its own key, so one on the pinned alias proves the located row was gone. Only a row of the
+    located row's own table counts (``_meta.concrete_model``): a multi-table child's ``created``
+    names its own table's INSERT, which a child row saved over a present parent row reports too.
     """
     table = model._meta.concrete_model
     return any(
@@ -1185,39 +963,16 @@ def _serializer_write_step(
 ) -> models.Model | StepFailure:
     """Run the serializer ``write_step`` callback: construct -> validate -> save.
 
-    Constructs the serializer through the ``get_serializer_kwargs`` hook + the
-    framework merge (``_serializer_kwargs``), runs ``is_valid()`` (a failure
-    routes ``serializer.errors`` through the flattener), then writes via a
-    value-preserving ``serializer.save()`` closure inside a nested-``atomic``
-    savepoint and the pinned-alias write phase (``save()`` called EXACTLY ONCE,
-    captured via ``nonlocal``). Returns the saved object (the skeleton re-fetches
-    it by pk under the optimizer plan) or a ``StepFailure`` on a validation / write
-    failure - with the savepoint rolled back first, so a failed save leaves no
-    partial write.
-
-    A save-time failure routes by exception CLASS, all caught OUTSIDE the atomic
-    block: a DRF ``serializers.ValidationError``'s ``.detail`` -> the recursive
-    flattener; a Django ``ValidationError`` / an ``IntegrityError`` -> the shared
-    ``save_or_field_errors`` wrapper every flavor's save rides (the flat ``036``
-    mapper over ``error_dict`` / ``messages``, never ``.detail``, keyed through
-    ``utils/errors.py::save_time_error_key_map``, top-level names only; the
-    integrity mapper, diagnosing the refused row through
-    ``_attempted_row_integrity_errors``) - never a top-level ``GraphQLError`` at the write. Every
-    validation branch builds its key map on that failure path only; a successful
-    write never builds one. Every key map reads ``specs``, the mutation's input specs
-    as the executing schema published them, which ``_run_serializer_pipeline_sync``
-    reads once per request and hands to the decode step too.
+    Returns the saved object, which the skeleton re-fetches by pk, or a ``StepFailure`` whose
+    writes are rolled back. ``_guarded_serializer_write`` is the body; this opens the write witness
+    around it. ``specs`` are the mutation's input specs as the executing schema published them, the
+    ones the decode step read.
     """
     meta = type(mutation)._mutation_meta
     # Class validation gated ``Meta.serializer_class`` to a ``ModelSerializer`` subclass.
     serializer_class = require(meta.serializer_class, _is_serializer_class)
-    # The witness wraps the ENTIRE consumer-controlled phase (the data/kwargs hooks,
-    # ``is_valid()`` with its author validators, the save-kwargs hook, and ``save()``): every
-    # actual write of the backing model is recorded for the update conflict check and the
-    # integrity diagnosis. Cross-alias writes (signal-less paths included) are the pipeline
-    # skeleton's ``pipeline_alias_guard``, which spans this step and the other phases from
-    # the permission check until the pipeline resolver returns; the update locate and its
-    # router re-check run before it.
+    # The witness wraps the ENTIRE consumer-controlled phase: the data and kwargs hooks,
+    # ``is_valid()``, the save-kwargs hook and ``save()``.
     with _write_witness(meta.backing_model) as written:
         return _guarded_serializer_write(
             mutation,
@@ -1236,37 +991,17 @@ def _unstorable_value_errors(
 ) -> dict[str, list[ErrorDetail]]:
     """Map each field whose validated value the pinned alias cannot store to its error.
 
-    DRF's ``DateTimeField`` answers its own ``overflow`` error for a datetime it cannot place
-    in a time zone (``_translate_datetime_overflow`` extends DRF's answer to the values it
-    raises raw), and that answer stands (it runs first, inside ``is_valid()``); what it
-    lets through can still be a value the database refuses: an
-    aware time (SQLite, MySQL and Oracle refuse it at ``save()``), an aware datetime whose
-    projection onto the connection's time zone leaves years 1..9999 though the current
-    zone's does not, one PostgreSQL stores but cannot load back at the re-fetch, a date
-    or naive datetime a ``validate_<field>`` hook leaves for a ``DateTimeField`` column,
-    which Django makes aware in the default time zone (a date as its midnight), an aware
-    datetime a hook leaves for a ``DateField`` column whose date in the default time zone
-    leaves years 1..9999, or a duration past 64 bits of microseconds on a backend that
-    binds it as that integer (SQLite, MySQL). A ``DecimalField(max_digits=None,
-    decimal_places=None)`` (the field a column with no ``max_digits`` needs, since DRF's
-    ``ModelSerializer`` cannot build one) holds no digits, so it can let through a decimal
-    PostgreSQL's ``numeric`` refuses at ``save()``, and any field one a bounded column's
-    validators accept but SQLite stores as a value the re-fetch cannot read back (an
-    infinity, or a double rounded past the column's digits). Each writable bound field whose
-    ``source`` is a top-level ``validated_data`` key naming a concrete column of ``model``
-    (``utils/relations.py::written_model_field``) is held to
-    ``utils/errors.py::unstorable_value`` on the pinned alias
-    (``utils/errors.py::unstorable_value_errors``); a refused one answers
-    the ``invalid`` ``UNBINDABLE_TEMPORAL_MESSAGE`` ``ErrorDetail`` under its field name,
-    the shape ``serializer.errors`` carries, so the flattener keys it to the input the
-    client sent. A converted root input is also checked inside ``is_valid()`` by
-    ``_hold_unstorable_values``; this final check catches changes from
-    ``validate_<field>`` and ``validate()``. Its uniqueness queries are separately
-    guarded at Django's lookup/compiler seams. A nested serializer's values are written
-    by the consumer's own ``create()`` / ``update()`` and are not read here. A
-    ``validated_data`` that is no mapping (what a ``to_internal_value`` or ``validate()``
-    override returns in its place, which DRF passes on and its own ``save()`` refuses)
-    holds no column value to read.
+    Runs after ``is_valid()``, so it also catches a value a ``validate_<field>`` or ``validate()``
+    hook set; ``_hold_unstorable_values`` holds each converted input to the same rule inside
+    ``is_valid()``. DRF's own ``overflow`` answer comes first and stands. Each writable root field
+    over a concrete column is held to ``utils/errors.py::unstorable_value`` on the pinned alias,
+    and a refused one answers the ``invalid`` ``ErrorDetail`` under its field name, the shape
+    ``serializer.errors`` carries. spec-039 Decision 8 lists the values DRF lets through.
+
+    A nested serializer's values are written by the consumer's own ``create()`` / ``update()`` and
+    are not read here. A ``validated_data`` that is no mapping (what a ``to_internal_value`` or
+    ``validate()`` override returns in its place, which DRF passes on and its own ``save()``
+    refuses) holds no column value to read.
     """
     values = validated_data_of(serializer)
     if not is_mapping(values):
@@ -1289,24 +1024,15 @@ def _attempted_row_integrity_errors(
 ) -> list[FieldError]:
     """Map a failed ``serializer.save()``'s ``IntegrityError``, naming each input column left null.
 
-    ``model`` is the backing model and ``error`` the caught exception: the row read is the
-    one (the model's own, a proxy's or a multi-table child's) whose save
-    raised it (``utils/write_values.py::refused_save``), never a save the consumer's
-    ``create()`` / ``update()`` caught and swallowed before another write raised. A
-    ``blank=True, null=False`` column with no default skips ``Model.clean_fields`` on an
-    empty value, so a ``ModelSerializer`` field DRF generates ``required=False`` over it,
-    left out, and a declared ``allow_null=True`` field sent ``null`` both reach the
-    database's ``NOT NULL`` refusal as an ``IntegrityError`` naming no field. Each such
-    input column the row holds ``None`` on, and whose preparation sends it as ``NULL``,
-    answers the model flavor's ``null_field_error``
-    (``utils/write_values.py::refused_null_errors``), named through the save-time key map
-    (``utils/errors.py::save_time_error_key_map``). Only a column the refused save writes
-    counts: a save with ``update_fields`` (a consumer ``save()`` narrowing its write, or a
-    deferred-load row's loaded fields) leaves every column outside it untouched, so its
-    ``None`` cannot be what the database refused. No backing-model save that raised
-    ``error`` (a custom ``create()`` / ``update()`` whose failing write is another
-    model's, the concrete base's under a proxy model or a multi-table parent's included,
-    an M2M row, raw SQL, or no write at all) is the ``"__all__"`` ``constraint`` envelope.
+    The row read is the backing-model row whose save raised ``error``
+    (``utils/write_values.py::refused_save``), never one whose failed save the consumer's
+    ``create()`` / ``update()`` swallowed. A ``blank=True, null=False`` column with no default
+    skips ``Model.clean_fields`` on an empty value, so a generated ``required=False`` field left
+    out, or a declared ``allow_null=True`` field sent ``null``, reaches the database's ``NOT NULL``
+    refusal, which names no field. Each such input column the refused save writes answers the model
+    flavor's ``null_field_error`` under its input name
+    (``utils/write_values.py::refused_null_errors``). A failing write that was no backing-model
+    save is the ``"__all__"`` ``constraint`` envelope.
     """
     return refused_null_errors(refused_save(model, error), error_key_map)
 
@@ -1323,41 +1049,27 @@ def _guarded_serializer_write(
 ) -> models.Model | StepFailure:
     """Run the write-step body inside the ``_write_witness`` guards.
 
-    Every validation and save-time error is keyed through ``specs``, the mutation's
-    input specs named as the executing schema published them
-    (``utils/inputs.py::published_input_specs``).
-
-    A save-time ``IntegrityError`` is diagnosed from the row the database refused, the
-    backing-model row (the model's own, a proxy's or a multi-table child's)
-    whose save raised it (``_attempted_row_integrity_errors``).
-    Create and update alike.
+    Every validation and save-time error is keyed through ``specs``, the mutation's input specs
+    named as the executing schema published them (``utils/inputs.py::published_input_specs``).
     """
     mutation_cls = type(mutation)
     model = mutation_cls._mutation_meta.backing_model
     pipeline = require_write_pipeline()
     alias = pipeline.alias
-    # The authorized pk is an IMMUTABLE snapshot captured by the pipeline skeleton
-    # immediately after the locate - BEFORE the permission hook could touch the
-    # mutable located instance (a live ``instance.pk`` read here would already be
-    # too late: a malicious permission method runs before this step). A direct
-    # (skeleton-less) invocation falls back to snapshotting at step entry - still
-    # before any of THIS step's hooks run.
+    # The skeleton's snapshot, taken right after the locate: a live ``instance.pk`` read here would
+    # be too late, since the permission hook already ran. A direct call without the skeleton
+    # snapshots now, before any of THIS step's hooks run.
     authorized_pk = pipeline.authorized_pk
     if authorized_pk is None and instance is not None:
         authorized_pk = pk_of(instance)
-    # The frozen hook context every consumer hook receives INSTEAD of the live,
-    # mutable located instance: the operation kind, the
-    # pinned alias, and the authorized pk snapshot.
     hook_context = SerializerHookContext(
         operation=mutation_cls._mutation_meta.operation,
         write_alias=alias,
         instance_pk=authorized_pk,
     )
-    # The framework builds the authoritative serializer data ITSELF:
-    # decoded client data + the ``Meta.injected_fields`` injection - a
-    # ``get_serializer_kwargs`` override cannot replace or extend it. The hook gets a
-    # shallow copy of the decoded data, never the live instance; class validation keeps an
-    # injected field out of the input, so the merge never overwrites a client value.
+    # Class validation keeps every declared injected field out of the input, so none competes with
+    # a client value. The returned keys are NOT checked against ``Meta.injected_fields``: an
+    # undeclared one is merged too, over a client value of that name.
     injected = mutation.get_serializer_injected_data(
         info,
         data=dict(provided_data),
@@ -1380,30 +1092,16 @@ def _guarded_serializer_write(
     # whose keyword set no static signature can check.
     serializer = call_forwarded(serializer_class, (), kwargs)
 
-    # adapt each relation field's queryset to the SAME visibility-scoped queryset the
-    # decode used - pinned to the write alias and locked when the operation locks - so DRF's
-    # own ``is_valid()`` lookup is the VISIBILITY lookup inside the transaction rather than an
-    # unscoped second fetch (defense in depth - DRF can never re-fetch a row the decode's
-    # visibility check hid, even if the decode is bypassed).
+    # Each of these rewrites this request's serializer instance, before ``is_valid()`` reads the
+    # database.
     _scope_relation_querysets_to_visibility(mutation_cls, serializer, info)
-    # DRF's queryset-backed validators issue their own database reads during
-    # ``is_valid()``. Pin every field-, serializer-, and nested-level validator
-    # queryset to the same alias before validation so uniqueness cannot consult
-    # another shard or escape the transaction.
     _pin_validator_querysets(serializer, alias)
-    # A datetime DRF cannot place in a time zone fails with its own ``overflow`` error
-    # instead of escaping ``is_valid()`` as a raw ``OverflowError``.
     _translate_datetime_overflow(serializer)
-    # A value the pinned alias cannot store, or a DRF uniqueness validator at any level
-    # cannot bind in its query, fails its field before the validator binds it.
     _hold_unstorable_values(serializer, model)
 
     if not serializer.is_valid():
         return _rejected(serializer_errors(serializer))
 
-    # A date, datetime, time, duration or decimal DRF validated (or a ``validate_<field>``
-    # hook set) but the pinned alias cannot store (or, on PostgreSQL, read back) is the
-    # field's ``invalid`` error before any write.
     storability_errors = _unstorable_value_errors(serializer, model)
     if storability_errors:
         return _rejected(storability_errors)
@@ -1414,13 +1112,8 @@ def _guarded_serializer_write(
     saved: object = None
 
     def _do_save() -> None:
-        # the DRF-native ``serializer.save(**kwargs)`` customization point
-        # (request-derived save-time data, e.g. ``owner=request.user``), distinct from the
-        # constructor ``get_serializer_kwargs``; DRF merges the kwargs over
-        # ``validated_data``. Invoked INSIDE this value-preserving closure so a hook-raised
-        # DRF / Django ``ValidationError`` (or ``IntegrityError`` from a hook query) rides the
-        # SAME error mapping as ``save()`` itself - the ``FieldError`` envelope, never a
-        # top-level ``GraphQLError``.
+        # The save-kwargs hook runs INSIDE this closure, so a validation or integrity error it
+        # raises maps to the envelope like one from ``save()`` itself.
         nonlocal saved
         save_kwargs = dict(
             mutation.get_serializer_save_kwargs(
@@ -1429,21 +1122,15 @@ def _guarded_serializer_write(
                 hook_context=hook_context,
             ),
         )
-        # The write phase opens for exactly ``serializer.save()``; the guarded
-        # phases before it were database-read-only under the phased alias guard.
+        # The pinned alias accepts writes for exactly this call.
         with pipeline_write_phase():
             saved = _saved(serializer, save_kwargs)
 
-    # The save runs inside its OWN savepoint (a nested ``atomic`` - the same
-    # containment ``forced_save_or_field_errors`` uses), rolled back BEFORE a
-    # caught validation / integrity failure is converted into the ``FieldError``
-    # envelope: a custom ``save()`` that wrote rows and THEN raised must leave
-    # the transaction with NO partial writes at conversion time. The exceptions
-    # are caught OUTSIDE the atomic block deliberately - an ``IntegrityError``
-    # escaping ``save_base``'s savepoint-less inner atomic flags the connection
-    # ``needs_rollback``, and only the enclosing atomic's own savepoint rollback
-    # clears that flag; a manual savepoint (or a catch INSIDE the block) would
-    # leave the transaction refusing every subsequent statement.
+    # The save runs inside its OWN savepoint, so a ``save()`` that wrote rows and THEN raised
+    # leaves none. The exceptions are caught OUTSIDE the block deliberately: an ``IntegrityError``
+    # escaping ``save_base`` flags the connection ``needs_rollback``, and only this atomic's own
+    # rollback clears that flag: a manual savepoint, or a catch inside the block, would leave the
+    # transaction refusing every later statement.
     def _savepointed_save() -> None:
         with transaction.atomic(using=alias):
             _do_save()
@@ -1465,12 +1152,9 @@ def _guarded_serializer_write(
         return _rejected(exc.detail)
     if write_error is not None:
         return StepFailure(write_error)
-    # An INSERT into the located row's own table under the authorized pk during an UPDATE
-    # proves the located row was gone when the save ran (an INSERT over a present row is
-    # an ``IntegrityError``): DRF's
-    # ``ModelSerializer.update()`` saves through ``save()``'s update-else-insert fallback,
-    # so a row a concurrent transaction deleted after the locate was re-inserted. That is
-    # the in-band ``conflict`` envelope, rolled back with the re-inserted row.
+    # DRF's ``ModelSerializer.update()`` saves through Django's update-else-insert, so a row a
+    # concurrent transaction deleted after the locate was re-inserted: the in-band ``conflict``
+    # envelope, rolled back with that row.
     if authorized_pk is not None and _inserted_authorized_row(
         model,
         authorized_pk,
@@ -1478,8 +1162,6 @@ def _guarded_serializer_write(
         written,
     ):
         return StepFailure([conflict_error()])
-    # The saved result is validated BEFORE the pipeline re-fetches it: a persisted row of the
-    # backing model.
     return _checked_saved_result(mutation_cls, saved)
 
 
@@ -1491,14 +1173,9 @@ def _serializer_decode_step(
 ) -> dict[str, object] | StepFailure:
     """Run the serializer ``decode_step`` callback: serializer-field-keyed decode.
 
-    Decodes the bound input against ``specs``, the top-level reverse map with its nested
-    maps, through the recursive ``_decode_input_object`` into a serializer-field-keyed
-    ``provided_data`` (type-check + visibility on every relation branch, ``Upload`` into
-    ``data``), so a decode ``FieldError`` carries a name the client sent. Returns
-    ``provided_data`` for the write step, or a ``StepFailure`` on a decode failure (the
-    shared skeleton maps it to a null-object payload). The ``instance`` the skeleton
-    locates is not needed at decode (DRF's ``partial=True`` + the framework merge own the
-    partial update at construction), so it is not threaded in.
+    Returns the ``provided_data`` the write step takes, or a ``StepFailure`` whose error carries a
+    name the client sent. The located ``instance`` is not threaded in: DRF's ``partial=True`` owns
+    the partial update at construction.
     """
     provided_data, decode_error = _decode_input_object(specs, data, info)
     if decode_error is not None:
@@ -1514,14 +1191,9 @@ def _run_serializer_pipeline_sync(
 ) -> object:
     """Run the serializer decode/write callbacks through the shared write skeleton.
 
-    The serializer-flavor dispatcher matching ``_run_pipeline_sync`` /
-    ``_run_form_pipeline_sync``: ``make_resolver_entry`` owns the ``UNSET``-default
-    kwargs and ``DjangoMutation.resolve_async`` the async boundary; this body supplies
-    only the serializer ``decode_step`` / ``write_step``, both keyed through the
-    mutation's input specs as the executing schema published them
-    (``utils/inputs.py::published_input_specs``), read once per request.
+    Both steps key their errors through the mutation's input specs as the executing schema
+    published them (``utils/inputs.py::published_input_specs``), read once per request.
     """
-    # Every error of the request is keyed through the names the executing schema published.
     specs = published_input_specs(info, mutation_cls._input_field_specs)
     return run_write_pipeline_sync(
         mutation_cls,
@@ -1539,8 +1211,6 @@ def _run_serializer_pipeline_sync(
     )
 
 
-# The serializer module entry, via the shared factory, so the three write flavors
-# cannot drift on the UNSET-kwargs contract.
 resolve_serializer_sync: _SyncResolverEntry[type[SerializerMutation]] = make_resolver_entry(
     _run_serializer_pipeline_sync,
 )

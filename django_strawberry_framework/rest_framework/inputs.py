@@ -1,54 +1,21 @@
 """DRF-serializer-derived ``@strawberry.input`` generation substrate.
 
-Pure, finalizer-free machinery: given a DRF ``Serializer`` / ``ModelSerializer``
-class + an effective field set (after ``Meta.fields`` / ``Meta.exclude``), it
-builds the ``<Serializer>Input`` (create) / ``<Serializer>PartialInput`` (update)
-``@strawberry.input`` classes from the serializer's SCHEMA-TIME field set. No
-metaclass, no resolver, no finalizer wiring lives here - the
-``SerializerMutation`` base + the phase-2.5 bind live in ``sets.py``, the
-resolver pipeline in ``resolvers.py``. The generators here are callable and
-unit-testable in isolation; the bind calls them. This is exactly the role
-``forms/inputs.py``
-plays for the form flavor.
+Builds the ``<Serializer>Input`` (create) and ``<Serializer>PartialInput`` (update) classes from a
+serializer's schema-time field set, narrowed by the mutation's selectors. ``SerializerMutation``
+and its bind live in ``sets.py``, the resolver pipeline in ``resolvers.py``.
 
-Generated input classes MUST become real globals of this module because
-``strawberry.lazy("django_strawberry_framework.rest_framework.inputs")`` resolves
-through ``module.__dict__`` (the same contract ``mutations/inputs.py`` /
-``forms/inputs.py`` rely on). ``materialize_serializer_input_class`` /
-``clear_serializer_input_namespace`` (from the shared
-``utils/inputs.py::make_input_namespace`` trio) own that lifecycle. A mutation's
-``data:`` reference names that mutation's own slot (``serializer_input_slot``),
-never a descriptor-derived class name.
+Generated input classes MUST become real globals of this module, because ``strawberry.lazy``
+resolves a reference through the module's ``__dict__`` (``utils/inputs.py::make_input_namespace``
+states that lifecycle).
 
-The shape is the ``038`` form discipline adapted to DRF (spec-039 Decision 7):
+spec-039 Decision 7 holds the shape rules. The two that decide how this module is built:
 
-- The input derives from the serializer's SCHEMA-TIME field set, discovered via
-  the overridable ``get_serializer_for_schema()`` hook (default: no-arg
-  ``serializer_class()``, read ``.fields``). DRF builds ``.fields`` LAZILY, at
-  schema build where no request exists, so a ``get_fields()`` reading a missing
-  ``self.context`` key surfaces as a ``ConfigurationError`` naming the override;
-  anything else the constructor or ``get_fields()`` raises propagates as itself.
-- ``read_only`` / ``HiddenField`` fields are dropped from the input;
-  ``Meta.optional_fields`` forces a create field optional.
-- Where a ``ModelSerializer`` field has a backing model column (resolved via the
-  field's ``source``), the annotation routes through the read-side converters so
-  the wire contract is symmetric with the read ``DjangoType``; a serializer-only
-  field uses ``convert_serializer_field`` (the model-less table). The two key
+- A field with a backing model column takes its annotation from the read-side converters, so the
+  input and the read ``DjangoType`` agree on the wire (a consumer-declared choice field keeps its
+  own generated enum); a serializer-only field uses ``convert_serializer_field``. The two key
   spaces (DRF ``serializers.Field`` / ``models.Field``) stay strictly separate.
-- Shape identity is the ``SerializerInputShape`` DESCRIPTOR (NOT a
-  name-only key such as ``036``'s): the ordered tuple of each emitted field's ``(input_attr,
-  GraphQL annotation, required/default state, serializer_field_name, source,
-  kind, description)`` plus the normalized ``optional_fields`` set, so two
-  same-name-set inputs that differ in requiredness (``optional_fields``), generated
-  descriptions, or hook-returned field specs get DISTINCT deterministic names,
-  never silent reuse. The canonical
-  ``<Serializer>Input`` / ``<Serializer>PartialInput`` name is reserved for the
-  DEFAULT full shape (the default discovery's full field set - NOT an arbitrary
-  hook-returned "full" shape, which diverges and takes a descriptor-derived name);
-  any divergence takes a deterministic descriptor-derived name; identical
-  descriptors dedupe, two distinct descriptors on one name raise
-  ``ConfigurationError`` at materialize (for free from the ``utils/inputs.py``
-  ledger).
+- A shape is identified by its ``SerializerInputShape`` descriptor, never by its set of field
+  names: ``optional_fields`` and a schema hook can each change a shape while every name stays.
 """
 
 from __future__ import annotations
@@ -110,11 +77,8 @@ if TYPE_CHECKING:
 
     from .serializer_converter import DRFBaseSerializer, DRFField, DRFSerializer
 
-# Module path the ``strawberry.lazy(...)`` marker references for the SERIALIZER
-# input namespace; pinned as a single constant so any forward-ref and
-# ``materialize_serializer_input_class`` stay in sync. A namespace distinct from
-# ``mutations.inputs`` / ``forms.inputs`` so the three ``<X>Input`` families never
-# share a module ``__dict__`` slot. Mirrors ``forms/inputs.py::INPUTS_MODULE_PATH``.
+# The module ``strawberry.lazy(...)`` references resolve in. Distinct from the model and form
+# flavors' modules, so the ``<X>Input`` families never share a module ``__dict__`` slot.
 SERIALIZER_INPUTS_MODULE_PATH: str = "django_strawberry_framework.rest_framework.inputs"
 
 
@@ -123,14 +87,8 @@ def _is_serializer_class(value: object) -> TypeIs[type[DRFSerializer]]:
     return is_class(value) and issubclass(value, serializers.Serializer)
 
 
-# The serializer-input namespace lifecycle trio, single-sited via
-# ``utils/inputs.py::make_input_namespace`` (spec-039 - the one-ledger shape
-# the mutation, form, and serializer flavors share). ``_materialized_names`` is the
-# ``name -> input_class`` ledger ``materialize_serializer_input_class`` writes;
-# ``registry.clear()`` routes through
-# ``clear_serializer_input_namespace`` to reset it. The public ``materialize_*`` /
-# ``clear_*`` names below stay thin wrappers so callers + tests address them
-# unchanged.
+# The serializer-input namespace trio; ``_materialized_names`` is the ``name -> input_class``
+# ledger.
 _materialized_names, _materialize_input, _clear_input_namespace = make_input_namespace(
     SERIALIZER_INPUTS_MODULE_PATH,
     "SerializerMutation",
@@ -144,22 +102,12 @@ def materialize_serializer_input_class(
 ) -> None:
     """Set ``input_cls`` as a real module global of ``rest_framework.inputs`` under ``name``.
 
-    Thin family wrapper over the ``make_input_namespace`` materializer (which
-    delegates to ``utils/inputs.py::materialize_generated_input_class`` pinning the
-    serializer-side module path, family label, and ledger). See that helper for
-    the Strawberry ``LazyType.resolve_type`` contract, the ``(name, input_cls)``
-    idempotency clause (re-materializing the same class under the same name is a
-    no-op, so identical descriptors dedupe), and the distinct-class collision
-    raise (a second, DIFFERENT class under one name raises ``ConfigurationError``).
-    ``owner`` names the declaration behind the input
-    (``write_mixins.py::build_and_stash_input`` passes the mutation class) in the
-    cross-family type-name claim, so a model or form input of different fields
-    under the same generated name is reported against both declarations.
-
-    Defined here; called by the phase-2.5 bind. On a distinct-class name COLLISION the
-    raised message is ENRICHED with the shape registered under ``name``
-    (``describe_serializer_input``), so a clash between two descriptor-derived shapes is
-    diagnosable (which serializer / operation / fields produced the contested name).
+    The serializer flavor's ``utils/inputs.py::materialize_generated_input_class``, which owns the
+    ``strawberry.lazy`` contract, the idempotent repeat and the refusal of a second, DIFFERENT
+    class under one name. ``owner`` names the declaration behind the input in the cross-family
+    type-name claim, so a model or form input of different fields under the same generated name is
+    reported against both declarations. A collision message also carries the shape registered under
+    ``name`` (``describe_serializer_input``).
     """
     try:
         _materialize_input(name, input_cls, owner)
@@ -173,18 +121,14 @@ def materialize_serializer_input_class(
 def serializer_input_slot(mutation_cls: type[object]) -> str:
     """Return the module-global name a ``SerializerMutation``'s ``data:`` reference resolves.
 
-    ``DjangoMutationField`` builds the ``data:`` ``strawberry.lazy`` reference when the
-    root ``Mutation`` class body runs, before ``finalize_django_types``; the input class
-    and its descriptor-derived name exist only after the bind walks the serializer
-    against the finalized registry (a relation id is a GlobalID ``ID`` only once its target
-    type is a Relay node, which ``Meta.interfaces`` makes true at finalization). So the
-    reference names this slot, derived from the mutation alone, and
-    ``SerializerMutation.build_input`` materializes the bound class under it beside the
-    class's own name: the reference can only resolve to the class the current bind
-    built. ``<Mutation>Data`` parallels the payload's ``<Mutation>Payload`` (two
-    registered mutations sharing a class name already collide there at bind), and never
-    ends in ``Input``, so no generated input class name can claim it. A plain identifier,
-    because ``Annotated["<name>", ...]`` compiles the name as a forward reference.
+    ``DjangoMutationField`` builds the ``data:`` reference before ``finalize_django_types``, when
+    the descriptor-derived class name does not exist yet (spec-039 Decision 5), so the slot is
+    derived from the mutation alone. ``SerializerMutation.build_input`` materializes the bound
+    class under it beside the class's own name, so the reference resolves to the class the current
+    bind built. Two mutations sharing a class name already collide on ``<Mutation>Payload``. The
+    slot never ends in ``Input``, so no generated input class name can claim it, and it stays a
+    plain identifier, because ``Annotated["<name>", ...]`` compiles the name as a forward
+    reference.
     """
     return f"{mutation_cls.__name__}Data"
 
@@ -192,29 +136,16 @@ def serializer_input_slot(mutation_cls: type[object]) -> str:
 def clear_serializer_input_namespace() -> None:
     """Reset the serializer-input ledger for a fresh build.
 
-    Clears ``_materialized_names`` (via the ``make_input_namespace`` clear) so
-    ``materialize_serializer_input_class`` re-emits on the next finalize.
-    **Materialized class objects are intentionally left parked** in
-    ``rest_framework.inputs.__dict__`` per the shared parked-globals lifecycle:
-    the materializer overwrites the module global via ``setattr`` on the next
-    finalize, so a parked class is replaced in place once the rebuild runs.
-    Stripping it via ``delattr`` would break any ``strawberry.lazy(...)`` LazyType
-    held by a consumer module whose autouse-reload fixture did NOT also reload the
-    holder. Like ``clear_mutation_input_namespace`` (and unlike the set families'
-    clear), this resets only the module-level ledger it owns - the serializer
-    subsystem has no arguments-factory cache and no per-set ``_lifecycle`` binding
-    state. Wired into ``registry.clear()``. Also resets the
-    shape debug registry (same build lifecycle).
+    Clears the materialization ledger and the shape debug registry, on ``registry.clear()`` and
+    before every bind. **Materialized class objects are intentionally left parked** as module
+    globals: ``utils/inputs.py::make_input_namespace`` says why stripping them would break a held
+    ``strawberry.lazy(...)`` reference.
     """
     _clear_input_namespace()
     _SERIALIZER_SHAPE_REGISTRY.clear()
 
 
-# Register the serializer input-namespace clear as a canonical PRE-BIND clear
-# (the seam centerpiece). The registration passes the executable callback under a
-# stable ``owner``, and importing this owner only happens with DRF present, so the
-# callback exists exactly when serializer state can exist. A DRF-absent build imports
-# neither state nor callback, preserving the soft-dependency boundary.
+# Importing this module needs DRF, so the callback exists exactly when serializer state can.
 register_subsystem_clear(
     clear_serializer_input_namespace,
     owner="rest_framework.input_namespace",
@@ -222,13 +153,9 @@ register_subsystem_clear(
 )
 
 
-# The maximum serializer nesting DEPTH the opt-in nested build will descend.
-# Recursion is already bounded by the finite, immutable ``NestedSerializerConfig`` tree
-# (a consumer opts in each level EXPLICITLY, and a frozen dataclass cannot contain itself) AND
-# by the on-path cycle guard (a serializer class that reappears on the recursion path fails
-# loud). This numeric cap is the additional POLICY backstop: a legitimately-but-absurdly deep
-# nesting (distinct serializers, no cycle) is rejected rather than silently generating a wall
-# of nested input types. Generous by default; most nested write APIs are one or two deep.
+# The maximum nesting DEPTH the opt-in nested build descends. The finite config tree and the cycle
+# guard already bound the recursion; this rejects a legitimately acyclic but absurdly deep nesting
+# instead of generating a wall of nested input types.
 _NESTED_MAX_DEPTH: int = 5
 
 
@@ -236,37 +163,25 @@ _NESTED_MAX_DEPTH: int = 5
 class NestedSerializerConfig:
     """Explicit opt-in configuration for ONE nested serializer input field.
 
-    The descriptor-keyed contract that turns the framework's default fail-loud rejection of a
-    nested ``Serializer`` / ``ListSerializer`` field into a supported, RECURSIVE input:
     ``Meta.nested_fields = {"items": NestedSerializerConfig(...)}`` opts the ``items`` nested
-    field in. A nested field NOT named in ``Meta.nested_fields`` still fails loud
-    (``serializer_converter.py::_reject_nested_serializer``) - nesting is never implicit.
+    ``Serializer`` / ``ListSerializer`` field into the generated input, recursively. A nested field
+    NOT named there fails loud: nesting is never implicit.
 
-    graphene-django converts nested serializers automatically and caches the generated input by
-    the serializer's CLASS NAME (conflating two shapes of one class) with little write-contract
-    validation. This is the fail-loud counterpart: opt-in only, descriptor-keyed (folded into the
-    ``SerializerInputShape`` identity so two nested shapes never collide on one name), depth /
-    cycle guarded, and - crucially - the framework NEVER auto-saves the nested
-    relation: the decoded nested data is passed to the parent serializer's OWN ``create()`` /
-    ``update()`` (which the mutation's ``Meta`` validation requires the serializer to override),
-    so the nested write is the serializer author's, done correctly, inside the pipeline
-    transaction.
+    The framework NEVER saves the nested relation. It decodes the nested data and passes it to the
+    parent serializer's OWN ``create()`` / ``update()``, which the mutation's ``Meta`` validation
+    requires the serializer to override, inside the pipeline transaction.
 
     Fields (all optional):
 
-    - ``fields`` / ``exclude`` - narrow the NESTED input's field set, validated against the
-      nested serializer's writable fields by the SAME ``resolve_effective_serializer_fields``
-      machinery the top level uses (mutually exclusive; an unknown / non-writable name fails
-      loud). ``None`` uses the nested serializer's full writable set. Under a create, a
-      narrowing that drops a required writable field raises
-      (``guard_create_required_serializer_fields``).
-    - ``optional_fields`` - force named nested CREATE fields optional (the nested analog of the
-      mutation's ``Meta.optional_fields``).
-    - ``nested_fields`` - the DEEPER opt-in: a ``{field_name: NestedSerializerConfig}`` map for a
-      nested serializer that itself contains a nested serializer field. This is how multi-level
-      nesting opts in - each level names its own children; a deeper nested field with no covering
-      entry fails loud. The immutable, finite tree bounds the recursion (with the cycle / depth
-      guards as backstops).
+    - ``fields`` / ``exclude`` - narrow the NESTED input, as ``Meta.fields`` / ``Meta.exclude``
+      narrow the top level (mutually exclusive; an unknown / non-writable name fails loud).
+      ``None`` uses the nested serializer's full writable set. Under a create, a narrowing that
+      drops a required writable field raises.
+    - ``optional_fields`` - force named nested CREATE fields optional.
+    - ``nested_fields`` - the DEEPER opt-in: a ``{field_name: NestedSerializerConfig}`` map for the
+      nested serializer's own nested fields. Each level names its own children. A serializer that
+      re-enters its own path, or a tree more than ``_NESTED_MAX_DEPTH`` serializers deep, the root
+      included, fails loud.
     """
 
     fields: object = None
@@ -277,10 +192,9 @@ class NestedSerializerConfig:
     def __post_init__(self) -> None:
         """Store each selector as a tuple of names (``normalize_field_name_sequence``).
 
-        The selectors accept the same flexible values as the public ``Meta.fields`` /
-        ``Meta.exclude`` keys, and the input build reads them in several phases (create and
-        partial shapes, the ownership walk): a generator would be drained by
-        the first. A bare string is refused here, when the config is constructed.
+        The input build reads them in several phases (create and partial shapes, the ownership
+        walk), and a generator would be drained by the first. A bare string is refused here, when
+        the config is constructed.
         """
         for attr, value, ordered in (
             ("fields", self.fields, True),
@@ -301,10 +215,8 @@ def read_nested_serializer_fields(
 ) -> dict[str, DRFField]:
     """Return an OPTED-IN nested serializer's bound field map.
 
-    The one read path for a nested serializer's LAZILY-built ``.fields``: the input build
-    (``_resolve_nested_field``) and the schema-time ownership walk
-    (``rest_framework/sets.py::_assert_schema_source_ownership``) both need the child's
-    bound field map, read through ``_schema_time_fields``.
+    The one read of a nested serializer's lazily built ``.fields``, shared by the input build and
+    the schema-time ownership walk (``rest_framework/sets.py::_assert_schema_source_ownership``).
     """
     return _schema_time_fields(
         serializer,
@@ -345,11 +257,10 @@ def require_nested_fields_mapping(
 ) -> Mapping[object, object]:
     """Return a ``nested_fields`` declaration as a mapping, rejecting one that is not.
 
-    The container rejection is worded once for the ``Meta`` validation
+    Words the container rejection once for the ``Meta`` validation
     (``rest_framework/sets.py::_validate_serializer_nested_fields``) and the per-level key
-    validation (``validate_nested_config_keys``), which reject the same shape at two
-    depths of the same opt-in tree. The test is ``isinstance``, so a ``Mapping`` subclass and
-    a faithful proxy (``SimpleLazyObject``) pass.
+    validation. The test is ``isinstance``, so a ``Mapping`` subclass and a faithful proxy
+    (``SimpleLazyObject``) pass.
     """
     if not is_mapping(nested_fields):
         raise ConfigurationError(
@@ -364,21 +275,15 @@ def get_serializer_for_schema(
 ) -> dict[str, DRFField]:
     """Return the serializer's schema-time field dict, materializing ``.fields`` loudly.
 
-    Default discovery (spec-039 Decision 7): construct ``serializer_class()`` with
-    NO args, then read ``.fields``. DRF builds ``.fields`` LAZILY (the field map is
-    assembled on first access, not at construction) by running the serializer's
-    ``get_fields()``, and discovery runs at schema build, where no request exists
-    and the serializer context is empty (``_schema_time_fields``: a ``KeyError`` from a
-    ``get_fields()`` reading the context is a ``ConfigurationError`` naming the
-    ``get_serializer_for_schema()`` override). A constructor that requires kwargs raises
-    its own error unchanged.
+    The default discovery (spec-039 Decision 7): construct ``serializer_class()`` with NO args and
+    read ``.fields``, which DRF builds by running ``get_fields()``. No request exists at schema
+    build, so a ``get_fields()`` reading a context key raises ``ConfigurationError``
+    (``_schema_time_fields``), and a constructor that requires kwargs raises its own error
+    unchanged. Such a serializer overrides the ``get_serializer_for_schema()`` classmethod hook,
+    whose default this is, to return a stable, request-independent field map.
 
-    A serializer whose field set varies per request must override the
-    ``get_serializer_for_schema()`` classmethod hook to return a stable,
-    request-independent field map; this module-level function is the DEFAULT the
-    hook delegates to. The returned dict's fields are BOUND (``field_name`` /
-    ``source`` / ``source_attrs`` populated) - DRF binds them during ``.fields``
-    materialization - which the converter's ``source``-axis resolution relies on.
+    The returned fields are BOUND (``field_name`` / ``source`` / ``source_attrs`` populated), which
+    the converter's ``source`` resolution relies on.
     """
     return _schema_time_fields(
         serializer_class(),
@@ -394,13 +299,10 @@ def get_serializer_for_schema(
 def serializer_model(serializer_class: type[DRFBaseSerializer]) -> type[models.Model] | None:
     """Return the ``ModelSerializer``'s ``Meta.model``, or ``None`` for a plain serializer.
 
-    The backing model is what the converter resolves a field's ``source`` against
-    for the read-side ``models.Field``-keyed converters and what the write-source
-    ownership guards resolve a ``source`` through (``write_source_key``). A plain
-    ``Serializer`` (no ``Meta.model``) routes every field through the model-less path.
-    A declared ``Meta.model`` that is not a model class (a plain nested ``Serializer``
-    declaring one, which the mutation's own model gate never reads) raises
-    ``ConfigurationError``.
+    The converter and the write-source ownership guards (``write_source_key``) resolve a field's
+    ``source`` against this model; without one every field takes the model-less path. A declared
+    ``Meta.model`` that is not a model class (a plain nested ``Serializer`` declaring one, which
+    the mutation's own model gate never reads) raises ``ConfigurationError``.
     """
     # A serializer with no ``Meta`` (a bare ``Serializer``) reads ``None``.
     model = introspection.mro_attr(introspection.mro_attr(serializer_class, "Meta"), "model")
@@ -412,17 +314,13 @@ def serializer_model(serializer_class: type[DRFBaseSerializer]) -> type[models.M
 def write_source_key(model: type[models.Model] | None, source: str) -> str:
     """Return the model attribute a writable one-segment ``source`` writes, as an ownership key.
 
-    DRF assigns ``validated_data[source]`` onto the instance by ``setattr`` (update) or
-    as a constructor kwarg (create), so two sources that spell ONE model field are one
-    write target even when the strings differ: a forward relation answers to its
-    ``name`` and its ``attname`` (``category`` / ``category_id``), and every model
-    answers to ``pk`` for its primary key field (``pk`` / ``code``). The key is the
-    resolved concrete ``models.Field.name``, so the ownership guards compare write
-    targets, not spellings. A source naming no concrete field (a serializer-only
-    key a custom ``create()`` reads, a reverse accessor, a plain ``Serializer`` with
-    no model) keys by itself: nothing on the model is written through it, so only an
-    exact spelling match is a collision. ``"*"`` never reaches here (star sources are
-    reported separately).
+    DRF assigns ``validated_data[source]`` onto the instance by ``setattr`` (update) or passes it
+    as a constructor kwarg (create), so two sources that spell ONE model field (``category`` /
+    ``category_id``, ``code`` / ``pk``) are one write target. The key is the concrete field's
+    ``name``, so the ownership guards compare write targets, not spellings. A source naming no
+    concrete field (a serializer-only key a custom ``create()`` reads, a reverse accessor, any
+    source without a model) keys by itself. ``"*"`` never reaches here: star sources are refused
+    separately.
     """
     if model is None:
         return source
@@ -433,16 +331,13 @@ def write_source_key(model: type[models.Model] | None, source: str) -> str:
 def _writes_primary_key(model: type[models.Model] | None, field: DRFField, name: str) -> bool:
     """Return whether a writable serializer field's write lands on ``model``'s primary key.
 
-    The write target is the model field ``written_model_field`` resolves the field's
-    ``source`` (else its declared ``name``) to, so every spelling of the key counts: the key's own
-    name (``patron``, ``isbn_13``), its ``attname``, the ``pk`` alias, and a renamed field
-    whose ``source`` names any of them. Under multi-table inheritance an inherited parent
-    key (``id`` on a child) is a primary key too, and so is each member of a
-    ``CompositePrimaryKey`` (``utils/relations.py::is_row_key_column``). A source naming no concrete field, a
-    dotted or ``"*"`` source, and a model-less serializer write no key. Neither does a
-    nested serializer field, even one sourced on the key relation: its validated data is a
-    nested mapping the consumer's own ``create()`` / ``update()`` writes (DRF refuses to
-    write it by default), never a value assigned to the key column.
+    The write target is the model field the field's ``source`` (else its declared ``name``)
+    resolves to, so every spelling of the key counts: its own name, its ``attname``, the ``pk``
+    alias, and a renamed field sourced on any of them. An inherited parent key under multi-table
+    inheritance and each member of a ``CompositePrimaryKey`` count too
+    (``utils/relations.py::is_row_key_column``). A nested serializer field never does, even one
+    sourced on the key relation: its validated data is a mapping the consumer's own ``create()`` /
+    ``update()`` writes, never a value assigned to the key column.
     """
     if model is None or is_nested_serializer_field(field):
         return False
@@ -498,22 +393,16 @@ def raise_writable_source_ownership_errors(
 ) -> None:
     """Raise ``ConfigurationError`` when writable sources collide or use ``source='*'``.
 
-    The raise path for the schema-time ownership check (``rest_framework/sets.py``),
-    root and nested; callers only supply the mutation name, the source
-    map, the serializer's backing ``model`` (required: the model each source resolves
-    through; an explicit ``None`` for a model-less serializer compares sources as
-    spelled), and an optional path phrase (e.g. ``"nested serializer path 'items'"``).
-    Omit ``location`` for the top-level schema surface. A collision names the owners by
-    their declared sources when those differ from the shared attribute
-    (``'cat' (source 'category_id')``).
+    Serves the root and every nested level of the schema-time ownership check
+    (``rest_framework/sets.py::_assert_schema_source_ownership``). ``model`` is required so that no
+    caller forgets it: ``None`` states a model-less serializer, whose sources compare as spelled.
+    ``location`` is a nested level's path phrase (``"nested serializer path 'items'"``).
 
-    A ``source="*"`` field owns no declared key: DRF merges the mapping its
-    ``to_internal_value`` returns into root ``validated_data``, so it can overwrite any
-    key, even as a narrowed-out / ``HiddenField`` / defaulted runtime field the column
-    converter never sees. It is refused first, as its own failure. Every other source is
-    keyed by the model attribute it writes (``write_source_key``), so ``category`` and
-    ``source="category_id"``, or a primary key ``code`` and ``source="pk"``, are one key
-    with two owners.
+    A ``source="*"`` field is refused first, as its own failure: DRF merges the mapping its
+    ``to_internal_value`` returns into ``validated_data``, so it can overwrite any key, even as a
+    narrowed-out or defaulted field the column converter never sees. Every other source is keyed by
+    the model attribute it writes (``write_source_key``), and a collision names its owners by their
+    declared sources where those differ from that attribute.
     """
     star_fields = sorted(name for name, source in field_sources.items() if source == "*")
     if star_fields:
@@ -570,50 +459,23 @@ def resolve_effective_serializer_fields(
 ) -> dict[str, DRFField]:
     """Return the effective ``{name: serializers.Field}`` dict after dropping + narrowing.
 
-    Builds the input field set (spec-039 Decision 7):
+    ``field_map`` is the ``SerializerMutation.get_serializer_for_schema()`` hook's result; without
+    one the module-level default discovery runs. Read-only and ``HiddenField`` fields are dropped
+    first, so naming one in EITHER ``fields`` or ``exclude`` raises like an unknown name: excluding
+    a read-only field is NOT a silent no-op. ``utils/inputs.py::resolve_effective_fields`` owns the
+    remaining selector refusals and the empty-input one.
 
-    1. discover the schema-time field set - the caller-supplied ``field_map`` (the
-       ``SerializerMutation.get_serializer_for_schema()`` classmethod hook's result,
-       threaded so the bind consults the OVERRIDABLE hook once rather than each
-       helper re-instantiating the serializer), else the default module-level
-       ``get_serializer_for_schema`` discovery when called in isolation;
-    2. DROP ``read_only`` and ``HiddenField`` fields (graphene's
-       ``fields_for_serializer(is_input=True)`` parity - they are not input
-       fields);
-    3. apply ``Meta.fields`` or ``Meta.exclude`` through the shared
-       ``resolve_effective_fields`` helper. It normalizes both selectors and rejects bare
-       strings (including ``"__all__"``), duplicate or unknown names, and declarations that
-       supply both selectors.
-    4. an empty effective set raises (the ``036`` / ``038`` empty-input guard);
-    5. a kept name that is not a Python identifier, or is a keyword, raises
-       (``is_input_attribute_name``): each kept field becomes a generated input attribute.
-       Only the kept set is checked, so a read-only or narrowed-away field may carry any name.
-       This is the one place both the root and every opted-in nested level pass at class
-       creation (``SerializerMutation._validate_meta`` and the nested ownership walk).
+    Each KEPT name becomes a generated input attribute, so one that is not a Python identifier, or
+    is a keyword, raises. A read-only or narrowed-away field may carry any name.
 
-    ``Meta.fields`` / ``Meta.exclude`` are BOTH validated against the WRITABLE field set
-    (after the read-only / ``HiddenField`` drop) - so naming a ``read_only`` (or
-    ``HiddenField``) field in EITHER ``fields`` or ``exclude`` is an unknown-or-non-writable
-    error: the dropped field is simply not in the writable set the narrowing is checked
-    against. Excluding a read-only field is NOT a silent no-op - a read-only field is never
-    an input field, so neither selecting nor excluding it is meaningful, and both fail loud.
-
-    For the ``PARTIAL`` (update) ``operation_kind`` the writable basis also leaves out
-    every field whose write lands on the row's primary key (``_writes_primary_key``):
-    DRF's ``ModelSerializer.update`` would assign it and ``save()`` would update or
-    insert a different row. A partial serializer skips an absent field, so the located
-    row keeps its key. Naming one in ``fields`` raises; ``exclude`` accepts it, since the
-    update input already leaves it out. ``None`` (a create, or a nested serializer level,
-    whose rows the consumer's own ``update()`` writes) keeps the full writable basis.
+    For the ``PARTIAL`` (update) ``operation_kind`` the writable basis also leaves out every field
+    whose write lands on the row's primary key (``_writes_primary_key``): DRF's
+    ``ModelSerializer.update`` would assign it and ``save()`` would update or insert a different
+    row. Naming one in ``fields`` raises; ``exclude`` accepts it. Any other kind keeps the full
+    writable basis: a create's ``CREATE``, and the ``None`` of a nested level, whose rows the
+    consumer's own ``create()`` / ``update()`` writes.
     """
     discovered = get_serializer_for_schema(serializer_class) if field_map is None else field_map
-    # Drop read-only + HiddenField: neither is an input field. ``read_only``
-    # covers explicit ``read_only=True`` fields; ``HiddenField`` is read_only=False
-    # but never accepts client input (it injects a fixed value), so it is dropped
-    # by class too. The narrowing spine + the pinned error wording are single-sited
-    # in ``utils/inputs.py::resolve_effective_fields``, shared with the
-    # form flavor; this wrapper supplies the WRITABLE basis + the serializer message
-    # knobs so the read-only drop stays intrinsic to the serializer flavor.
     writable = writable_serializer_fields(discovered)
     model = serializer_model(serializer_class)
     effective = resolve_effective_fields(
@@ -658,16 +520,9 @@ def resolve_optional_fields(
 ) -> frozenset[str]:
     """Return the normalized ``optional_fields`` set (create-only requiredness override).
 
-    The mutation's ``Meta.optional_fields`` (spec-039 Decision 7 - the
-    PUBLIC key lives on ``SerializerMutation.Meta``, NOT the serializer's own
-    ``Meta``) forces the named create fields optional regardless of
-    ``field.required``. ``optional_fields`` is the consumer value (or the
-    ``_ValidatedMutationMeta``-stored normalized tuple); it is normalized + fail-loud
-    via the shared ``normalize_field_name_sequence(flavor="SerializerMutation")`` (called
-    directly, no per-flavor wrapper) (a bare string incl. ``"__all__"`` -
-    no ``"__all__"`` sentinel for field SELECTORS - and a duplicate are rejected),
-    then an unknown name (not in the effective field set) raises. ``None`` (unset)
-    yields the empty set.
+    Each named create field is optional whatever its ``field.required``. A bare string
+    (``"__all__"`` included), a duplicate and a name outside the effective set raise; ``None``
+    gives the empty set. The key lives on the mutation's ``Meta``, never on the serializer's own.
     """
     names = normalize_field_name_sequence(
         optional_fields,
@@ -695,20 +550,15 @@ def resolve_injected_field_specs(
 ) -> list[InputFieldSpec]:
     """Resolve the schema-time ``InputFieldSpec`` for each ``Meta.injected_fields`` name.
 
-    ``Meta.injected_fields`` names required schema-time fields a ``get_serializer_injected_data``
-    override supplies (they are NARROWED OUT of the generated input, so their specs are NOT in
-    ``_input_field_specs``). This resolves their schema-time specs from the SAME field map the
-    input build used, so the resolver scopes an injected relation's queryset exactly as it
-    scopes an input-exposed one. ``None`` / empty yields
-    ``[]``. Each name is already validated to exist in ``field_map`` at class creation; resolving
-    an unsupported injected field here fails loud (the same fail-loud the input walk applies).
+    An injected field is narrowed OUT of the generated input, so it has no spec in
+    ``_input_field_specs``. Its spec is resolved here from the SAME field map, so the resolver
+    scopes an injected relation's queryset exactly as it scopes an input-exposed one. An
+    unsupported injected field fails loud, as it does in the input walk.
 
-    ``operation_kind`` is the mutation's operation input kind (``CREATE`` / ``PARTIAL``): the
-    field is resolved under the SAME provisional name the shape walk used for that operation
-    (``<Serializer>Input`` / ``<Serializer>PartialInput``). A serializer-only ``ChoiceField``
-    upgrades to a generated enum whose GraphQL name is derived from that provisional
-    (``rest_framework/serializer_converter.py::_serializer_choice_enum``), so an
-    operation-blind provisional would build a create-named enum for an update mutation.
+    ``operation_kind`` picks the provisional type name the shape walk uses for that operation: a
+    serializer-only choice field's generated enum takes its GraphQL name from it
+    (``rest_framework/serializer_converter.py::_serializer_choice_enum``), so an operation-blind
+    name would build a create-named enum for an update mutation.
     """
     if not injected_fields:
         return []
@@ -738,37 +588,19 @@ def resolve_injected_field_specs(
 class SerializerInputShape:
     """The single derived identity of a generated serializer-input shape (spec-039 Decision 7).
 
-    The descriptor identity (NOT ``036``'s name-only ``(class, op,
-    frozenset(names))`` key, which is insufficient here for two reasons: (1)
-    ``optional_fields`` changes requiredness without changing the name set, and (2)
-    the schema-time hook can return same-named fields with different
-    classes/``source``/kind). Bundles every value that derives from the shape so
-    the generator, the bind cache, and the materialize collision check read ONE
-    source of truth:
+    The generator, the bind's shape cache (whose key this is) and the materialize collision check
+    all read it. A key of field names alone would conflate two shapes: ``optional_fields`` changes
+    requiredness, and the schema hook can change a field's class, ``source`` or description, under
+    the same names.
 
-    - ``serializer_class`` / ``operation_kind`` - the declaration identity + the
-      ``Input`` / ``PartialInput`` suffix.
-    - ``field_specs`` - the ordered tuple of each emitted field's reverse-map
-      ``InputFieldSpec`` (input_attr / graphql_name / target_name / kind / source, plus
-      the emitted ``annotation_repr``, ``required`` and ``description``, which carry a
-      nested child's emitted shape into the parent's key). The description is the
-      generated SDL text (``help_text`` plus validation constraints), so a
-      description-only hook variation never shares a cache entry.
-    - ``emitted_annotations`` - the actual post-widening annotations. Native annotation
-      equality distinguishes distinct scalars, enums and nested inputs even when their
-      printable names coincide (two annotations may share ``annotation_repr``, the
-      text the name tokens hash), so an ambiguous generated name reaches the
-      materialization collision refusal. This axis is excluded from hashing: Strawberry
-      scalar definitions and annotation metadata need not be hashable; equal descriptors
-      still have equal hashes from the remaining axes.
-    - ``optional_fields`` - the normalized create ``optional_fields`` set.
-
-    ``type_name`` - the generated GraphQL/class name (canonical
-    ``<Serializer>Input`` for the DEFAULT full shape only - a hook-returned "full"
-    shape that differs from the default discovery takes a deterministic
-    descriptor-derived name, never the canonical one - and a descriptor-derived name
-    for any narrowed / ``optional_fields`` divergence). The frozen, hashable descriptor
-    is itself the ``_serializer_shape_build_cache`` key the bind dedupes on.
+    - ``field_specs`` - each emitted field's ``InputFieldSpec``, in order. Its annotation text,
+      requiredness and description also carry a nested child's emitted shape into the parent's key.
+    - ``emitted_annotations`` - the annotations after nullable widening. Native equality separates
+      distinct scalars, enums and nested inputs whose printed text coincides (the text the name
+      tokens hash), so an ambiguous generated name reaches the materialization refusal. Excluded
+      from hashing, because Strawberry scalar definitions and annotation metadata need not be
+      hashable; equal descriptors still hash equal from the other axes.
+    - ``type_name`` - the generated class name (``serializer_input_type_name``).
     """
 
     serializer_class: type[DRFBaseSerializer]
@@ -779,26 +611,17 @@ class SerializerInputShape:
     type_name: str
 
 
-# The generated-input-name -> ``SerializerInputShape`` debug registry.
-# ``build_serializer_input_class`` records each shape it produces here (keyed by the generated
-# type name), so ``describe_serializer_input`` can explain WHY a (deliberately opaque,
-# descriptor-derived) input has its shape / name - the fields, sources, relation targets,
-# descriptions, requiredness, and whether the canonical name was used. Reset by
-# ``registry.clear()`` through ``clear_serializer_input_namespace`` (the same lifecycle as the
-# materialize ledger).
+# Generated input name -> its ``SerializerInputShape``, recorded so ``describe_serializer_input``
+# can explain a deliberately opaque descriptor-derived name.
 _SERIALIZER_SHAPE_REGISTRY: dict[str, SerializerInputShape] = {}
 
 
 def describe_serializer_input(name: str) -> str | None:
     """Return a human-readable description of a generated serializer input shape.
 
-    Given a generated input class name (e.g. a descriptor-derived
-    ``NoteShelfSerializerCode...Note...Input``), returns a multi-line summary of its
-    ``SerializerInputShape`` - the backing serializer, operation, per-field
-    (declared name -> GraphQL name, emitted annotation, kind, source, relation target,
-    description, requiredness), and whether the CANONICAL ``<Serializer>Input`` name was used
-    or a descriptor-derived name. Returns ``None`` for an unregistered name. This is also folded
-    into materialization-collision errors so a name clash is diagnosable.
+    A multi-line summary: the serializer, the operation, whether the name is the canonical one, and
+    each field's names, annotation, kind, requiredness, source, relation target, description and
+    nested field names. Answers ``None`` for an unregistered name.
     """
     shape = _SERIALIZER_SHAPE_REGISTRY.get(name)
     if shape is None:
@@ -888,27 +711,14 @@ def _shape_digest(discriminant: str) -> str:
 def _shape_token(spec: InputFieldSpec) -> str:
     """Encode one emitted field's descriptor state as a collision-resistant name token.
 
-    Reuses ``utils/inputs.py::pascalize_token`` for the field-name component so the
-    bare concatenation of per-field tokens stays uniquely decomposable. The
-    Full generated-field identity is folded into the token via a stable ``hash``-free
-    digest - the EMITTED annotation (post-nullable-widening, so a ``T`` vs ``T | None``
-    nullability difference diverges), requiredness, kind, ``input_attr``,
-    ``graphql_name`` (the default converter's prediction, so a type name moves with
-    a field's default-config wire name), ``source``, the relation ``related_model``, AND the generated SDL
-    ``description``. This keeps the deterministic name aligned with the descriptor cache key.
+    The field name goes through ``utils/inputs.py::pascalize_token``, so concatenated tokens stay
+    uniquely decomposable. The digest covers the emitted annotation (a ``T`` / ``T | None``
+    difference included), requiredness, kind, source, relation target, description and both input
+    names; ``graphql_name`` is the default converter's prediction, so a type name moves with a
+    field's default-config wire name.
 
-    The ``description`` discriminant is appended ONLY when it is non-``None``: a field
-    that emits NO description contributes nothing to the digest, and only a
-    genuinely-described shape's name reflects the description.
-
-    The digest is collision-RESISTANT, not provably injective: a hash of arbitrary
-    discriminants cannot be injective into a fixed-width hex string. The materialize
-    ledger is the actual injectivity backstop - two distinct descriptors that hashed to
-    one name would collide there as a loud ``ConfigurationError`` (never a silent reuse),
-    so the contract a consumer relies on ("distinct descriptors -> distinct types, or a
-    loud error") holds regardless. A wide digest just makes that ledger collision
-    astronomically unlikely in practice (a large hook matrix would otherwise reject two
-    otherwise-valid distinct shapes).
+    The digest is collision-RESISTANT, not injective. Two distinct descriptors that hashed to one
+    name would meet the materialization ledger's ``ConfigurationError``, never a silent reuse.
     """
     base = pascalize_token(spec.target_name)
     parts = [
@@ -943,22 +753,12 @@ def serializer_input_type_name(
 ) -> str:
     """Return the generated input-class name for a serializer shape (spec-039 Decision 7).
 
-    The caller sets ``is_full_shape`` when the emitted shape matches default module-level
-    discovery, both selectors are absent, and the effective optional override is empty.
-    The full shape takes the stable ``<Serializer>Input`` / ``<Serializer>PartialInput`` name,
-    which is also the provisional name a shape's choice enums take before its walk.
-    A divergent shape (a ``Meta.fields`` / ``Meta.exclude`` narrowing, a nonempty effective
-    ``optional_fields`` override, or a schema hook returning same-named fields with different
-    annotations / source / kind / relation target / description) takes a deterministic
-    name derived from its per-field tokens and normalized optional override.
-    The materialization ledger reports a same-name conflict between distinct classes.
-
-    The divergent-shape suffix is the per-field tokens concatenated, each token a
-    single-leading-capital ``pascalize_token`` of the field name plus a digest of
-    its full field-spec identity (annotation / requiredness / kind / input_attr /
-    graphql_name / source / related_model / description). An undescribed field contributes
-    no description token. The optional override contributes its own token even when
-    it leaves a field's emitted requiredness unchanged.
+    ``is_full_shape`` picks the stable ``<Serializer>Input`` / ``<Serializer>PartialInput`` name,
+    which is also the provisional name a shape's choice enums take before its walk;
+    ``build_serializer_input_class`` decides which shape earns it. Any other shape gets a
+    deterministic name from its per-field tokens (``_shape_token``), plus a token for a nonempty
+    optional override, added even when the override leaves every field's emitted requiredness
+    unchanged.
     """
     token = "".join(_shape_token(spec) for spec in field_specs)
     if optional_fields:
@@ -981,32 +781,16 @@ def guard_create_required_serializer_fields(
 ) -> None:
     """Raise if a create narrowing drops a still-declared required writable serializer field.
 
-    A serializer's ``is_valid()`` fails for any ``field.required`` writable field
-    absent from the validated input, so a create whose effective field set (after
-    ``Meta.fields`` / ``Meta.exclude``) omits a still-declared required writable
-    field would compile to a schema that looks valid but can never succeed. This
-    raises ``ConfigurationError`` naming the dropped required field(s), covering
-    both ``Meta.fields`` and ``Meta.exclude``. ``read_only`` / ``HiddenField``
-    fields are exempt (already dropped, never required input).
+    ``is_valid()`` fails for a required writable field absent from the input, so such a create
+    would compile to a schema that can never succeed. ``injected_fields``
+    (``Meta.injected_fields``) are the only field-level subtraction.
 
-    ``nested_field`` names the opted-in nested serializer field whose create input
-    ``NestedSerializerConfig.fields`` / ``exclude`` narrowed (``_resolve_nested_field``):
-    a nested level has no injection seam, so every required field it drops raises.
+    Callers run this once per mutation DECLARATION, before the shape cache: the cache key excludes
+    the injection state, so a mutation that builds a narrowed shape first must not suppress the
+    guard for a later one reusing it.
 
-    **The explicit injection contract.** ``injected_fields``
-    names the fields a ``get_serializer_injected_data`` override supplies
-    (``Meta.injected_fields``); they are SUBTRACTED from the dropped-required set, so a
-    required field a narrowing drops but that is DECLARED injected does not raise, while a
-    dropped required field NOT declared injected STILL raises. The guard always runs on create,
-    and declared injection is its only field-level subtraction.
-
-    Factored out so the bind's per-shape build cache can run it PER
-    mutation DECLARATION rather than only on the first build of a given shape: the
-    cache key (the ``SerializerInputShape`` descriptor) excludes the injection
-    state, so a mutation that materializes a shape FIRST must not suppress the guard
-    for a later mutation reusing the same cached shape. The guard is tied to the
-    declaration, not the built input shape (the
-    ``forms/inputs.py::guard_required_fields`` per-declaration precedent).
+    ``nested_field`` names the opted-in nested field whose own input was narrowed. A nested level
+    has no injection seam, so every required field it drops raises.
     """
     required = {
         name for name, field in writable_serializer_fields(field_map).items() if field.required
@@ -1068,36 +852,18 @@ def _walk_serializer_fields(
 ) -> _WalkedFields:
     """Resolve an effective field dict to the per-field build state.
 
-    Returns a ``_WalkedFields``:
+    Each ``InputFieldSpec`` carries the field's EMITTED ``annotation_repr`` (after nullable
+    widening), effective ``required`` and generated ``description``, so the descriptor sees all
+    three. A partial makes every field optional; a create honors ``field.required`` minus
+    ``optional_fields``.
 
-    - ``field_specs`` - the ordered reverse-map ``InputFieldSpec`` per emitted field,
-      carrying each field's EMITTED (post-nullable-widening) ``annotation_repr`` (so the
-      descriptor identity reflects the generated GraphQL nullability - ``allow_null``
-      widening included) and its effective ``required`` (create honors
-      ``field.required`` minus ``optional_fields``; partial forces every field
-      optional; requiredness is orthogonal to nullability) and its generated SDL
-      ``description`` (``None`` when none), so description-only hook shapes cannot share a class;
-    - ``triples`` - the ``build_strawberry_input_class`` ``(python_attr, annotation,
-      field_kwargs)`` triples (a nullable field widens to ``T | None`` AND carries
-      ``strawberry.UNSET`` so it is OMITTABLE - spec-039; each also carries a
-      ``description`` threaded from the DRF field's metadata).
+    ``_default_full_shape_identity`` re-walks the DEFAULT full shape through this same function, so
+    the canonical-name choice cannot drift from the build.
 
-    Factored out so the canonical-name gate can re-walk the DEFAULT full shape with
-    the exact same logic, rather than the name choice drifting from the build walk.
-
-    **Aggregate diagnostics.** Every per-field conversion error
-    (unsupported field, non-PK relation, missing relation-primary, dotted / star source,
-    the model-backed type-override conflict) is COLLECTED rather than raised on the first,
-    then combined with the input-attr / source collision messages and raised
-    as ONE ``ConfigurationError`` (a bullet list when there is more than one). So a
-    real serializer with several bad fields surfaces them ALL at once instead of
-    fix-one-rerun-discover-the-next. A single problem is raised verbatim, so the precise
-    per-field wording (and every ``pytest.raises(match=...)`` substring) is preserved.
+    **Aggregate diagnostics.** Every per-field conversion error is COLLECTED, joined with the
+    input-name and source collisions, and raised as ONE ``ConfigurationError``, so a serializer
+    with several bad fields shows them all at once. A single problem is raised verbatim.
     """
-    # nested op kind mirrors the top-level operation - a create builds
-    # ``CREATE``-shaped nested inputs (required nested fields required), an update builds
-    # ``PARTIAL``-shaped ones (all optional). Derived from ``is_partial`` so the walk needs no
-    # extra operation param.
     nested_operation_kind = PARTIAL if is_partial else CREATE
     field_specs: list[InputFieldSpec] = []
     triples: list[tuple[str, object, dict[str, object]]] = []
@@ -1105,10 +871,8 @@ def _walk_serializer_fields(
     for name, field in effective.items():
         try:
             if is_nested_serializer_field(field) and nested_configs and name in nested_configs:
-                # an EXPLICITLY-opted-in nested serializer field builds a nested input
-                # RECURSIVELY (never routed through ``resolve_serializer_field``, which would
-                # reject it). A nested field NOT in ``nested_configs`` falls through to the
-                # converter, which fails loud (nesting is opt-in only).
+                # A nested field NOT in ``nested_configs`` falls through to the converter, which
+                # refuses it.
                 python_attr, annotation, spec = _resolve_nested_field(
                     field,
                     name,
@@ -1123,30 +887,18 @@ def _walk_serializer_fields(
                     provisional_name,
                 )
         except ConfigurationError as exc:
-            # collect the per-field conversion error (prefixed with the field
-            # name) and keep walking so the aggregate names every bad field at once.
             field_errors.append(f"{name}: {exc}")
             continue
 
         required = False if is_partial else (field.required and name not in optional_fields)
 
-        # Nullability: the annotation is widened ``T | None`` when the field is
-        # ``allow_null`` OR is optional; a nullable field is ALWAYS omittable (default
-        # ``UNSET``), even when DRF ``required=True`` (GraphQL cannot express
-        # required-AND-nullable, so omission is allowed at coercion and the resolver
-        # strips ``UNSET`` -> DRF raises its own field-keyed required error in-band). A
-        # non-nullable required field gets NO default, so GraphQL enforces presence.
-        # The widening tail itself is single-sited in
-        # ``utils/inputs.py::optional_input_field``.
+        # Nullable covers ``allow_null`` and optional alike; ``build_serializer_input_class`` says
+        # why a required nullable field is still omittable.
         nullable = getattr(field, "allow_null", False) or not required
         annotation, field_kwargs = optional_input_field(annotation, widen=nullable)
-        # Descriptions render into the generated type but are not implied by its annotation or
-        # requiredness, so keep them as an independent descriptor axis.
         description = serializer_field_description(field)
         if description is not None:
             field_kwargs["description"] = description
-        # Keep the generated nullability in the naming identity. Requiredness is
-        # independent of nullability and has its own field in the spec.
         annotation_repr = _annotation_repr(annotation)
         field_specs.append(
             replace(
@@ -1158,13 +910,10 @@ def _walk_serializer_fields(
         )
         triples.append((python_attr, annotation, field_kwargs))
 
-    # Fold the collision messages (over the fields that DID resolve) in with the per-field
-    # errors. ``utils/inputs.py::iter_input_field_collisions`` yields the input-attr clash
-    # (relation ``category`` remaps to ``category_id``) and, DRF-only, the writable-source
-    # clash; ``source_of`` keys ``spec.source or spec.target_name`` through
-    # ``write_source_key`` so a bare name collides with an alias naming it as ``source`` and
-    # a ``source="pk"`` field with the primary key. Two names the schema's ``NameConverter``
-    # names alike are refused per schema (``schema.py::_refuse_field_name_collisions``).
+    # ``source_of`` keys each source through ``write_source_key``, so a bare name collides with an
+    # alias naming it as ``source`` and a ``source="pk"`` field with the primary key. Two names the
+    # schema's ``NameConverter`` names alike are refused per schema
+    # (``schema.py::_refuse_field_name_collisions``).
     sources = write_input_sources(
         f"SerializerMutation for {serializer_class.__name__!r}",
         "serializer",
@@ -1179,7 +928,6 @@ def _walk_serializer_fields(
             source_of=lambda spec: write_source_key(model, spec.source or spec.target_name),
         ),
     )
-    # One problem is raised verbatim (its wording pinned); several are bulleted.
     if len(problems) == 1:
         raise ConfigurationError(problems[0])
     if problems:
@@ -1198,12 +946,9 @@ def guard_nested_recursion(
 ) -> None:
     """Fail loud on a nested-serializer CYCLE or excessive DEPTH.
 
-    ``nested_path`` is the tuple of serializer classes already on the recursion path (the
-    parent chain, including the serializer whose ``field_name`` field is being descended into).
-    A ``nested_class`` already on the path (by identity) is a CYCLE (a serializer that nests
-    itself directly or transitively - recursion would never terminate); a path at or beyond
-    ``_NESTED_MAX_DEPTH`` is the DEPTH cap (an absurdly deep but acyclic nesting). Both are
-    class-creation / bind-time configuration errors, not silent truncation.
+    ``nested_path`` holds the serializer classes already on the recursion path, the one whose
+    ``field_name`` field is being descended into included. A ``nested_class`` already on it is a
+    cycle; a path at ``_NESTED_MAX_DEPTH`` is too deep.
     """
     if nested_class in nested_path:
         raise ConfigurationError(
@@ -1245,31 +990,18 @@ def _resolve_nested_field(
 ) -> tuple[str, object, InputFieldSpec]:
     """Resolve ONE opted-in nested serializer field to ``(python_attr, annotation, spec)``.
 
-    Builds the nested input RECURSIVELY from the nested serializer's OWN bound field map (read
-    off the nested serializer instance - ``.child`` for a ``many=True`` ``ListSerializer``, the
-    field itself for a single nested serializer), threading the ``NestedSerializerConfig``'s
-    ``fields`` / ``exclude`` / ``optional_fields`` / deeper ``nested_fields`` into the SAME
-    ``build_serializer_input_class`` the top level uses. The nested input is deduped +
-    materialized (so identical nested shapes share one type), and the returned
-    ``InputFieldSpec`` records ``nested_specs`` (the nested input's own reverse map) so the
-    decode recurses with the same per-field machinery. The annotation is the nested
-    input class (single) or ``list[<nested input>]`` (many); the caller applies the
-    required / ``allow_null`` widening. The cycle / depth guard runs BEFORE the recursion; on
-    create, the create-required guard (``guard_create_required_serializer_fields``) runs on the
-    nested input before its dedupe.
+    The nested serializer's OWN bound fields go through the same ``build_serializer_input_class``
+    the top level uses, under ``nested_config``'s selectors, and the result is deduped and
+    materialized, so identical nested shapes share one type. The spec's ``nested_specs`` is the
+    nested input's reverse map, which the decode recurses with. The annotation is the nested input
+    class, or a ``list`` of it for ``many=True``; the caller applies the nullable widening.
 
-    **The ``source`` axis.** A nested field with a DRF ``source=`` records
-    the same normalized one-segment source scalar / relation fields do (``renamed =
-    ChildSerializer(source="actual")`` -> ``source="actual"``). A dotted
-    source / ``source="*"`` has no single write-back attribute for a nested write, so it fails
-    loud via ``require_one_segment_source`` (the same detection the model-column path uses).
+    A dotted or ``"*"`` source has no single write-back attribute for a nested write and fails loud
+    (``require_one_segment_source``).
     """
     child_serializer, many = nested_serializer_child(field)
     nested_class = type(child_serializer)
     guard_nested_recursion(nested_class, nested_path, field_name)
-    # The source axis. A dotted / star source has no single write-back
-    # attribute for the nested write; reject via the shared one-segment policy (the same
-    # detection ``backing_model_field`` uses for model-column resolve).
     require_one_segment_source(
         field,
         field_label=f"Nested serializer field {field_name!r}",
@@ -1335,14 +1067,11 @@ def _proven_nested_configs(
 ) -> dict[str, tuple[NestedSerializerConfig, DRFBaseSerializer]]:
     """Fail loud if a ``nested_fields`` key does not name an effective NESTED serializer field.
 
-    Runs on ``Meta.nested_fields`` (``owner`` names the mutation) and at EVERY nesting level
-    (so a typo in a deeper ``NestedSerializerConfig.nested_fields`` fails loud, not silently
-    ignored): each value must be a ``NestedSerializerConfig`` (an ``isinstance`` test, so a
-    faithful lazy proxy passes), and each key must be a ``str`` in the effective input set (not
-    narrowed away by ``fields`` / ``exclude``) AND name a nested ``Serializer`` /
-    ``ListSerializer`` field - configuring nesting for a scalar / relation field, an excluded
-    field, or a typo is a configuration error. Returns each key's config and nested serializer
-    field, the map the check proved.
+    Runs on ``Meta.nested_fields`` (``owner`` names the mutation) and at EVERY nesting level, so a
+    typo in a deeper ``NestedSerializerConfig.nested_fields`` fails loud too. Each value must be a
+    ``NestedSerializerConfig`` (an ``isinstance`` test, so a faithful lazy proxy passes), and each
+    key must name a nested ``Serializer`` / ``ListSerializer`` field of ``effective``. An empty
+    declaration is no declaration. Returns each key's config and nested serializer field.
     """
     nested: dict[str, tuple[NestedSerializerConfig, DRFBaseSerializer]] = {}
     if not nested_configs:
@@ -1384,25 +1113,15 @@ def _default_full_shape_identity(
 ) -> _ShapeIdentity | None:
     """Return the per-field identity of the DEFAULT full shape, or ``None``.
 
-    The canonical ``<Serializer>Input`` / ``<Serializer>PartialInput`` name is reserved
-    for the shape the DEFAULT module-level discovery produces with no narrowing and no
-    ``optional_fields``. A schema hook returning a "full" shape that DIFFERS
-    from this default (e.g. the same ``target`` relation pointed at a different model)
-    must NOT also claim the canonical name, or two distinct descriptors collide on it at
-    materialize - so the caller grants the canonical name only when the current shape's
-    per-field identity equals this default identity, and a divergent shape takes a
-    descriptor-derived name instead.
+    The default shape is what the module-level discovery produces with no narrowing and no
+    ``optional_fields``; ``build_serializer_input_class`` grants the canonical name only to a shape
+    equal to it.
 
-    Returns ``None`` if no-argument field discovery raises or the default field walk
-    raises a ``ConfigurationError``. The declaration then uses its hook-provided
-    fields and receives a derived input name. A completed default walk supplies the
-    reference for the canonical input name.
-
-    The default discovery is a SPECULATIVE run of the serializer's own ``get_fields()``
-    that the framework, not the consumer, chose to make: a serializer that needs the
-    override precisely because its no-arg ``.fields`` raises has no default shape, so any
-    exception from that one probe means "no default shape" and never escapes. The
-    consumer's own hook read (``get_serializer_for_schema()``) runs elsewhere, untouched.
+    This is a SPECULATIVE run of the serializer's own ``get_fields()`` that the framework, not the
+    consumer, chose to make. A serializer that needs the ``get_serializer_for_schema()`` override
+    precisely because its no-arg ``.fields`` raises has no default shape, so any exception from the
+    probe answers ``None`` and never escapes; so does a ``ConfigurationError`` from the walk. The
+    input then takes a derived name.
     """
     try:
         default_effective = resolve_effective_serializer_fields(
@@ -1439,32 +1158,19 @@ def build_serializer_input_class(
 ) -> tuple[type[object], SerializerInputShape]:
     """Build ONE ``@strawberry.input`` class from a serializer's schema-time fields.
 
-    ``operation_kind`` is ``CREATE`` (each field's requiredness from
-    ``field.required`` minus the ``optional_fields`` override) or ``PARTIAL`` (the
-    update-shaped input - every field optional). ``optional_fields`` is the
-    mutation's ``Meta.optional_fields`` value (spec-039 - the PUBLIC key
-    lives on the mutation, NOT the serializer's own ``Meta``); ``field_map`` is the
-    ``get_serializer_for_schema()`` hook's result threaded from the bind (else the
-    default module discovery when called in isolation).
+    ``operation_kind`` is ``CREATE`` or ``PARTIAL`` (every field optional). ``optional_fields``,
+    ``field_map`` and ``nested_configs`` are the mutation's ``Meta.optional_fields``, its schema
+    hook's result and its ``Meta.nested_fields``. ``_nested_path`` is the internal recursion-path
+    accumulator for the cycle / depth guard; direct callers omit it.
 
-    ``nested_configs`` is the mutation's ``Meta.nested_fields`` map:
-    each named nested serializer field is built RECURSIVELY into a nested input (an
-    un-named nested field still fails loud). ``_nested_path`` is the internal
-    recursion-path accumulator (serializer classes already descended into) for the cycle /
-    depth guard; direct callers omit it.
+    A nullable input field (``allow_null=True`` OR optional) widens to ``annotation | None`` AND
+    defaults to ``strawberry.UNSET``. GraphQL cannot express required-AND-nullable, so a
+    ``required=True, allow_null=True`` field is omittable at coercion, and DRF raises its own
+    field-keyed required error for the missing key. A non-nullable required field gets NO default,
+    so GraphQL itself enforces its presence.
 
-    A nullable input field (``allow_null=True`` OR optional) widens to
-    ``annotation | None`` AND carries a ``strawberry.UNSET`` default so the key is
-    OMITTABLE at GraphQL coercion: a ``required=True,
-    allow_null=True`` field is nullable-but-must-provide, so the GraphQL field is
-    omittable (the resolver strips ``UNSET`` -> DRF sees the key MISSING and raises
-    its own field-keyed required error) while still accepting an explicit ``null``.
-    A non-nullable required field (``required=True, allow_null=False``) gets NO
-    default, so GraphQL itself enforces presence + non-null.
-
-    The descriptor carries the reverse-map field specs and the generated name.
-    The binder publishes the returned class under its generated name.
-    Nested input classes are deduplicated and published during the walk.
+    The caller publishes the returned class under the shape's ``type_name``; nested input classes
+    are deduplicated and published during the walk.
     """
     # The row-identity rule is the ROOT update input's: a nested level's rows are
     # written by the consumer's own ``create()`` / ``update()`` override.
@@ -1476,8 +1182,6 @@ def build_serializer_input_class(
         field_map=field_map,
         operation_kind=root_operation_kind,
     )
-    # fail loud NOW (at every nesting level) if a ``nested_fields`` key does not name
-    # an effective nested serializer field - a typo / excluded / non-nested key is a config error.
     _ = validate_nested_config_keys(serializer_class, effective, nested_configs)
     effective_optional: frozenset[str] = resolve_optional_fields(
         serializer_class,
@@ -1491,19 +1195,14 @@ def build_serializer_input_class(
         effective_optional = frozenset()
     model = serializer_model(serializer_class)
 
-    # The provisional type name (for the choice-enum ``<TypeName><Field>Enum``
-    # build) - the canonical name; the descriptor-derived divergent name is
-    # computed after the field walk (it needs the resolved specs / annotations).
+    # The descriptor-derived name needs the walked specs, so the walk's choice enums are named
+    # under the canonical one.
     provisional_name = serializer_input_type_name(
         serializer_class,
         operation_kind,
         is_full_shape=True,
     )
 
-    # The per-field walk resolves each field, threads DRF metadata into descriptions,
-    # and AGGREGATES every per-field conversion error + input-attr
-    # / source collision into ONE ``ConfigurationError`` - the collision guard is
-    # part of the walk.
     walked = _walk_serializer_fields(
         effective,
         model,
@@ -1515,16 +1214,11 @@ def build_serializer_input_class(
         nested_path=(*_nested_path, serializer_class),
     )
 
-    # The canonical ``<Serializer>Input`` name is reserved for the DEFAULT full shape
-    # ONLY: compare this shape's per-field identity against the identity the
-    # DEFAULT module-level discovery produces for the full shape. A hook returning a
-    # "full" shape that DIFFERS from the default (e.g. a relation pointed at a different
-    # model, or a field with a different description) must NOT also claim the canonical
-    # name, or two distinct descriptors collide on it at materialize. Explicit field
-    # selection or exclusion and a nonempty effective optional override each require
-    # a derived name even when the fields reproduce the default identity.
-    # Each spec's ``description`` is part of the identity, so a description change can
-    # also require a derived name.
+    # The canonical name is reserved for the DEFAULT full shape: a hook returning a "full" shape
+    # that differs from the default (a relation pointed at a different model, another description)
+    # must not claim it too, or two distinct descriptors collide on it at materialize. An explicit
+    # selector or a nonempty optional override takes a derived name even when it reproduces the
+    # default fields.
     current_identity = _ShapeIdentity.of(walked)
     default_identity = _default_full_shape_identity(
         serializer_class,
@@ -1557,9 +1251,6 @@ def build_serializer_input_class(
         optional_fields=effective_optional,
         type_name=type_name,
     )
-    # record the shape under its generated name for the debug registry (identical
-    # descriptors overwrite harmlessly; a genuine distinct-descriptor name clash is caught by
-    # the materialize ledger, whose error is then enriched with this shape's description).
     _SERIALIZER_SHAPE_REGISTRY[type_name] = shape
     return input_cls, shape
 

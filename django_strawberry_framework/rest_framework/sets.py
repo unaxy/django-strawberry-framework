@@ -1,39 +1,15 @@
 """Declarations and input binding for DRF serializer mutations.
 
-``SerializerMutation`` uses the ``DjangoMutation`` declaration registry and
-binder. Its ``Meta.serializer_class`` supplies the model and the input fields.
-The binder materializes the serializer-derived input and the model-backed payload.
+``SerializerMutation`` uses the ``DjangoMutation`` declaration registry and binder; its
+``Meta.serializer_class`` supplies the model and the input fields. spec-039 Decision 6 holds the
+``Meta`` contract. This module imports ``rest_framework.serializers`` at its top, so importing it
+requires DRF.
 
-A concrete declaration requires a DRF ``ModelSerializer`` with a concrete
-``Meta.model`` and an operation of ``"create"`` or ``"update"``.
-A declaration may narrow the writable fields with either ``Meta.fields`` or
-``Meta.exclude``. The mutation's ``Meta.optional_fields`` can make selected create
-fields optional. The serializer declaration supplies its own input and model, so
-it refuses the ``input_class``, ``partial_input_class``, and ``model`` keys.
-The allowed-key set KEEPS ``permission_classes`` (the spec-036 ``DjangoMutation`` write-auth
-seam inherited unchanged, spec-039 Decision 11).
-
-**The whole module is behind the DRF soft-import guard (spec-039 Decision 12).** It
-``import``s ``rest_framework.serializers`` at module top, so importing this module
-requires DRF; the root ``__getattr__`` (and ``rest_framework/__init__.py``'s
-import guard) gate that import for a DRF-absent consumer.
-
-**The resolver seams + the serializer-construction hook bodies.** The
-``_resolver_module`` / ``_resolver_entry`` attributes (below) point ``DjangoMutation``'s
-``resolve_sync`` seam, and so its ``resolve_async`` seam, at
-``rest_framework/resolvers.py::resolve_serializer_sync`` - the Decision 8 carry-forward,
-the same pairing the form flavor uses in ``forms/sets.py``. The default
-``get_serializer_kwargs`` construction hook ships here as the constructor-only
-customization seam; the resolver consumes
-``get_serializer_kwargs`` (spec-039 Decision 8's construction hook) and OWNS the
-framework merge / ``partial`` injection / ``context["request"]`` assignment on top
-of its return, so those framework-owned invariants never live in the
-consumer-overridable hook. The serializer flavor
-deliberately has **no** coarse ``get_serializer`` constructor hook (unlike the form
-flavor's ``get_form``): its framework-owned invariants - ``partial`` and the
-authorized-actor ``context["request"]`` - cannot be entrusted to a
-consumer-overridable constructor, so construction is framework-owned
-through ``_serializer_kwargs``.
+The flavor deliberately has **no** coarse ``get_serializer`` constructor hook: ``partial`` and the
+authorized actor's ``context["request"]`` cannot be entrusted to a consumer-overridable
+constructor, so the resolver constructs the serializer, and
+``rest_framework/resolvers.py::_serializer_kwargs`` lays the framework-owned arguments over what
+``get_serializer_kwargs`` returns.
 """
 
 from __future__ import annotations
@@ -124,17 +100,12 @@ _ALLOWED_SERIALIZER_META_KEYS: frozenset[str] = MODEL_BACKED_WRITE_META_KEYS | f
 def _validate_schema_field_map(name: str, field_map: object) -> dict[str, DRFField]:
     """Validate and snapshot the map returned by ``get_serializer_for_schema``.
 
-    The hook is a public classmethod seam, so its result is an untrusted boundary even though
-    the default implementation returns a normal DRF ``.fields`` dict.  The input machinery
-    assumes a mapping whose keys are the bound field names and whose values are DRF fields;
-    validating that contract here turns malformed hook values into the package's typed
-    configuration error instead of leaking ``AttributeError`` / ``TypeError`` during class
-    creation or finalization.
+    The hook is consumer code, so a malformed result becomes a ``ConfigurationError`` here instead
+    of an ``AttributeError`` / ``TypeError`` later in class creation or finalization. Each key must
+    spell its field's bound name, and the snapshot keys are exact strings. The map and each value
+    are tested with ``isinstance``, so a subclass and a faithful proxy (``SimpleLazyObject``) pass.
 
-    The map and each value are class-tested with ``isinstance``, so a ``Mapping`` /
-    ``serializers.Field`` subclass and a faithful proxy (``SimpleLazyObject``) pass. Each key
-    must spell its field's bound name, and the snapshot keys are exact strings. A key is
-    not held to the identifier rule here: only the KEPT input set is
+    A key is not held to the identifier rule here: only the KEPT input set is
     (``rest_framework/inputs.py::resolve_effective_serializer_fields``), so a read-only or
     narrowed-away field may carry any name.
     """
@@ -175,23 +146,11 @@ def _validate_serializer_nested_fields(
 ) -> Mapping[str, NestedSerializerConfig] | None:
     """Validate + normalize ``Meta.nested_fields`` at class creation.
 
-    ``Meta.nested_fields`` is the explicit opt-in for nested serializer writes: a
-    ``{field_name: NestedSerializerConfig}`` map. Validated all at class creation:
-
-    - it must be a mapping whose entries ``_proven_nested_configs`` proves: each value a
-      ``NestedSerializerConfig``, each key naming a nested ``Serializer`` / ``ListSerializer``
-      field of the schema-time ``field_map`` (the deeper levels are checked in the recursive
-      build);
-    - when ANY nested field is declared, the serializer MUST override the write method the
-      ``operation`` uses (``create()`` for create, ``update()`` for update): DRF's default
-      ``ModelSerializer`` method ``assert``s against nested writable data (a raw
-      ``AssertionError`` that would escape the envelope), so the framework requires the override
-      up front - the "only pass nested data to a serializer that implements the nested write
-      correctly" contract. An EMPTY declaration passes no nested data and demands no override
-      (the falsy-means-absent convention every other consumer applies). The framework NEVER
-      auto-saves the nested relation; the serializer author's overridden method owns the write.
-
-    Returns the normalized ``dict`` (``None`` when unset).
+    ``_proven_nested_configs`` proves the root level's entries; the deeper levels are checked by
+    the source-ownership walk and the recursive build. A nonempty declaration also requires the
+    serializer to override the write method the ``operation`` uses, because the framework NEVER
+    saves the nested relation and DRF's default method refuses nested data. Returns the normalized
+    ``dict`` (``None`` when unset).
     """
     if nested_fields is None:
         return None
@@ -203,14 +162,9 @@ def _validate_serializer_nested_fields(
     )
     normalized = {field_name: config for field_name, (config, _field) in proven.items()}
     if not normalized:
-        # An EMPTY declaration is no declaration (the ``_proven_nested_configs``
-        # falsy-means-absent convention): it passes no nested
-        # data to the serializer, so the write-method-override requirement is vacuous and an
-        # explicit ``{}`` must not spuriously demand a create()/update() override.
+        # An EMPTY declaration passes no nested data, so it demands no create()/update() override.
         return normalized
-    # ``operation`` arrives whitelist-proven (create/update only) from the sole caller, and the
-    # DRF write method shares the operation's name, so the method IS the operation (DRF's
-    # default asserts via ``raise_errors_on_nested_writes`` unless overridden - hence the check).
+    # The DRF write method shares the operation's name, so the method IS the operation.
     write_method = operation
     if not introspection.overrides(serializer_class, serializers.ModelSerializer, write_method):
         raise ConfigurationError(
@@ -238,13 +192,10 @@ def _assert_schema_source_ownership(
 ) -> None:
     """Reject star / colliding writable sources at schema time (root + nested).
 
-    One recursive walker for the class-creation ownership check: the root surface
-    (effective input + injected) and every explicitly opted-in nested config share
-    the same ``runtime_validated_data_fields`` ->
-    ``raise_writable_source_ownership_errors`` path so root vs nested wording cannot
-    drift apart from independent raise copies. Each level passes its own serializer's
-    ``Meta.model`` (``None`` for a model-less nested serializer), so sources are keyed
-    by the model field they resolve to at that level.
+    The root surface (effective input + injected) and every opted-in nested level run this one
+    walker, so their wording cannot drift apart. Each level passes its own serializer's
+    ``Meta.model`` (``None`` for a model-less nested serializer), so sources are keyed by the model
+    field they resolve to at that level.
     """
     runtime_fields = runtime_validated_data_fields(
         field_map,
@@ -333,39 +284,15 @@ class SerializerMutation(DjangoMutation):
     def _validate_meta(cls, meta: object) -> _ValidatedMutationMeta:
         """Validate a serializer-mutation ``Meta`` at class creation (spec-039 Decision 6).
 
-        The serializer matrix (raising ``ConfigurationError`` naming the offending
-        key), all at class creation:
+        An invalid declaration raises ``ConfigurationError``; an exception
+        ``get_serializer_for_schema`` lets escape propagates unchanged. The serializer-class checks
+        run BEFORE ``_resolve_model``, so a wrong-type or model-less serializer is a clean error,
+        never a raw ``AttributeError``.
 
-        - **unknown ``Meta`` key** - the shared ``reject_unknown_meta_keys`` typo
-          guard over ``_ALLOWED_SERIALIZER_META_KEYS``.
-        - **missing ``serializer_class``** - a clean error naming the key.
-        - **``serializer_class`` not a DRF ``serializers.Serializer``** - the broad
-          type gate via ``require_subclass``.
-        - **``serializer_class`` not a ``serializers.ModelSerializer``** - the
-          ``ModelSerializer``-driven contract (Decision 6); a plain ``Serializer``
-          (incl. model-less) is rejected naming the requirement.
-        - **no resolvable ``Meta.model``** - a ``ModelSerializer`` with no model
-          raises (``_resolve_model`` returns ``None``). All serializer-type checks
-          run BEFORE ``_resolve_model`` so a wrong-type / model-less serializer is a
-          clean error, never a raw ``AttributeError``.
-        - **bad ``operation``** - missing or not in ``NON_DELETE_WRITE_OPERATIONS``
-          (``"delete"`` rejected - DRF serializers do not delete, Decision 10) via
-          the shared ``require_operation``.
-        - **``fields`` and ``exclude``** - normalize the selectors, then validate their
-          names against the effective writable serializer fields. Supplying both selectors,
-          a bare string, duplicate names, unknown names, or an empty effective field set
-          raises ``ConfigurationError``.
-
-        ``permission_classes`` + ``select_for_update`` are validated by the shared
-        ``model_backed_permission_and_lock``: the ``DjangoModelPermission`` default when
-        unset (the spec-036 ``DjangoMutation`` write-auth seam, spec-039 Decision 11), and
-        the ``FOR UPDATE`` lock.
-        The snapshot stores the serializer class, resolved model, and normalized selector
-        tuples so a one-shot selector survives finalization. The mutation's
-        ``Meta.optional_fields`` is normalized and checked against the effective field names.
-        It can make a create field optional and change the create descriptor.
-        Update validates the names. Its all-optional input shape and descriptor are independent
-        of the list.
+        An unset ``permission_classes`` takes the ``DjangoModelPermission`` default (spec-039
+        Decision 11). The snapshot stores the selectors as normalized tuples, so a one-shot
+        iterable survives until finalization. An update validates the ``optional_fields`` names and
+        is otherwise independent of them, since every field of its input is optional.
         """
         name = cls.__name__
         meta = reject_unknown_meta_keys(
@@ -411,20 +338,14 @@ class SerializerMutation(DjangoMutation):
             allowed=NON_DELETE_WRITE_OPERATIONS,
         )
 
-        # Materialize selectors once before any validation/bind phase can reuse
-        # them.  A public Meta declaration may provide a one-shot iterable; the
-        # validated snapshot must hold tuples, not an exhausted iterator.
         fields, exclude = normalize_meta_field_selection(
             meta,
             flavor="SerializerMutation",
             fields_ordered=True,
         )
-        # Discover the schema-time field set ONCE through the OVERRIDABLE
-        # ``get_serializer_for_schema()`` classmethod hook (spec-039
-        # Decision 7), so a serializer whose ``.fields`` cannot be materialized no-arg
-        # is validated through the consumer's override - not the default discovery.
+        # Through the OVERRIDABLE hook, so a serializer whose ``.fields`` cannot be read no-arg is
+        # validated through the consumer's override.
         field_map = _validate_schema_field_map(name, cls.get_serializer_for_schema())
-        # Validate the normalized selectors against the discovered writable fields.
         effective = resolve_effective_serializer_fields(
             serializer_class,
             fields=fields,
@@ -432,14 +353,7 @@ class SerializerMutation(DjangoMutation):
             field_map=field_map,
             operation_kind=NON_DELETE_OPERATION_INPUT_KIND[operation],
         )
-        # ``Meta.optional_fields`` is the MUTATION's key (spec-039 - the
-        # documented public surface, NOT the serializer's own ``Meta``): normalize its
-        # SHAPE here (a bare string incl. ``"__all__"`` / a duplicate fail loud at
-        # class creation) and validate its NAMES against the effective input set, then
-        # carry the normalized tuple on the snapshot so ``build_input`` threads it into
-        # the create input requiredness + the ``SerializerInputShape`` descriptor
-        # identity. (The bind re-validates names via ``resolve_optional_fields``; this
-        # is the earliest class-creation check.)
+        # Checked here as the earliest point; the bind resolves the names again for the shape.
         optional_fields = normalize_field_name_sequence(
             introspection.mro_attr(meta, "optional_fields"),
             label="optional_fields",
@@ -447,19 +361,12 @@ class SerializerMutation(DjangoMutation):
             ordered=False,
         )
         _ = resolve_optional_fields(serializer_class, optional_fields, tuple(effective))
-        # ``Meta.injected_fields``: the auditable, per-field server-data contract.
-        # Normalized here (bare-string / duplicate rejected via the shared helper);
-        # ``build_input`` subtracts these from the create-required guard and the resolver
-        # merges their ``get_serializer_injected_data`` values into the serializer's data.
         injected_fields = normalize_field_name_sequence(
             introspection.mro_attr(meta, "injected_fields"),
             label="injected_fields",
             flavor="SerializerMutation",
             ordered=False,
         )
-        # An injected field must be a real WRITABLE SCHEMA-TIME field (a required
-        # field the input narrowed away), validated at class creation so a typo or non-writable
-        # declaration fails loud here.
         if injected_fields:
             writable = writable_serializer_fields(field_map)
             unknown_injected = [name for name in injected_fields if name not in writable]
@@ -470,9 +377,8 @@ class SerializerMutation(DjangoMutation):
                     "Injected fields must use the same writable field basis as generated input "
                     "fields; read_only and HiddenField entries cannot accept injected data.",
                 )
-            # An injected field is server-supplied by definition: it must be ABSENT from the
-            # generated GraphQL input (narrowed away), or the client's value and the hook's
-            # value would silently compete for one serializer key. Fail loud at class creation.
+            # Left in the input, the client's value and the hook's would silently compete for one
+            # serializer key.
             exposed_injected = sorted(set(injected_fields) & set(effective))
             if exposed_injected:
                 raise ConfigurationError(
@@ -482,10 +388,8 @@ class SerializerMutation(DjangoMutation):
                     "(Meta.fields / Meta.exclude). Remove it from the input or from "
                     "Meta.injected_fields.",
                 )
-            # A nested serializer field cannot be injected: the bind resolves injected specs
-            # through the flat field converter, which refuses nested fields and names an opt-in
-            # the declaration may already carry. It takes its data only from the generated
-            # input, under ``Meta.nested_fields``.
+            # The bind resolves injected specs through the flat field converter, whose refusal of a
+            # nested field names an opt-in the declaration may already carry.
             nested_injected = sorted(
                 field_name
                 for field_name in injected_fields
@@ -499,10 +403,6 @@ class SerializerMutation(DjangoMutation):
                     "Meta.nested_fields instead; the serializer's write method owns the nested "
                     "write.",
                 )
-        # ``Meta.nested_fields``: the explicit opt-in for nested serializer writes.
-        # Validated at class creation - each key must name a nested serializer field the schema
-        # map exposes, and the serializer MUST override the operation's write method (create /
-        # update), because the framework never auto-saves the nested relation.
         nested_fields = _validate_serializer_nested_fields(
             name,
             serializer_class,
@@ -510,13 +410,9 @@ class SerializerMutation(DjangoMutation):
             field_map,
             introspection.mro_attr(meta, "nested_fields"),
         )
-        # A runtime write ``source`` must be UNIQUE across EVERY field that can
-        # contribute to ``validated_data``, not merely the generated input + injected
-        # fields, keyed by the model field it resolves to (an ``attname`` or ``pk``
-        # alias is the field it spells). On creates, ``HiddenField`` and narrowed-out
-        # fields with defaults also contribute and can silently replace client data
-        # written to the same model field.
-        # Root + nested share one walker (``_assert_schema_source_ownership``).
+        # Every field that can contribute to ``validated_data`` counts, not only the input and
+        # injected ones: on a create, a ``HiddenField`` or a narrowed-out field with a default can
+        # silently replace client data written to the same model field.
         _assert_schema_source_ownership(
             name,
             field_map,
@@ -550,22 +446,16 @@ class SerializerMutation(DjangoMutation):
     def get_serializer_for_schema(cls) -> dict[str, DRFField]:
         """Return the serializer's SCHEMA-TIME field map (the overridable Decision-7 hook).
 
-        The input is generated at finalization - BEFORE any request exists - so the
-        DEFAULT discovers the field set by constructing ``serializer_class()`` with no
-        args and reading its (lazily-built) ``.fields`` (delegating to the module-level
-        ``rest_framework/inputs.py`` discovery, which answers a
-        ``KeyError`` from ``.fields`` with a ``ConfigurationError``). A serializer whose ``.fields``
-        cannot be materialized no-arg - a constructor-kwarg-requiring serializer, or a
-        ``get_fields()`` that reads ``self.context`` - **overrides this classmethod** to
-        return a stable, request-INDEPENDENT field map (spec-039 Decision 7).
-        This is the public escape hatch; the runtime
-        ``get_serializer_kwargs`` seam is distinct (it shapes the per-request serializer
-        and cannot substitute for schema-time discovery).
+        The input is generated before any request exists, so the default constructs
+        ``serializer_class()`` with no args and reads its ``.fields``. A serializer that cannot
+        answer that way - its constructor requires kwargs, or its ``get_fields()`` needs
+        ``self.context`` - **overrides this classmethod** to return a stable, request-INDEPENDENT
+        field map (spec-039 Decision 7). ``get_serializer_kwargs`` shapes the per-request
+        serializer and cannot substitute for it.
 
-        Consulted at class-creation validation AND at the phase-2.5 ``build_input`` bind;
-        never on the query path (the decode reads the bind-stashed reverse map). The hook is
-        application code trusted to return the same shape on every call: the bind builds the
-        input from its own read.
+        Consulted at class-creation validation AND at the phase-2.5 ``build_input`` bind; never on
+        the query path. The hook is trusted to return the same shape on every call: the bind builds
+        the input from its own read.
         """
         # Both windows read the serializer class ``_validate_meta`` gated before this hook runs.
         serializer_class = require(
@@ -583,25 +473,19 @@ class SerializerMutation(DjangoMutation):
     ) -> type[object] | None:
         """Build and materialize the serializer-derived input for this operation.
 
-        Create uses serializer requiredness and the mutation's ``Meta.optional_fields``;
-        update makes every input field optional. The schema hook is read once per bind.
-        Identical ``SerializerInputShape`` descriptors reuse one
-        class (``inputs.dedupe_serializer_input_shape``); the descriptor exists only after the
-        build walks, so the build runs before the lookup.
+        Identical ``SerializerInputShape`` descriptors reuse one class. The descriptor exists only
+        once the build has walked, so the build runs before the lookup.
 
-        The create-required-narrowing guard (``guard_create_required_serializer_fields``)
-        runs PER declaration, BEFORE descriptor dedupe. ``Meta.injected_fields`` is its only
-        field-level subtraction; constructor-hook overrides never suppress it. The
-        reverse-map ``field_specs`` are stashed on the mutation
-        (``cls._input_field_specs``) for the decode.
+        The schema hook is read once per bind. The create-required guard runs PER declaration,
+        before that lookup (``guard_create_required_serializer_fields``). The bind also stashes the
+        reverse-map specs of the input and of ``Meta.injected_fields`` on the mutation, for the
+        resolver.
         """
         # The serializer input derives from the serializer, not the model primary.
         del primary_type
         operation_kind = NON_DELETE_OPERATION_INPUT_KIND[meta.operation]
         # The serializer flavor's ``_validate_meta`` stored a validated serializer class.
         serializer_class = require(meta.serializer_class, _is_serializer_class)
-        # Read the schema hook once, then stash the schema-time specs for
-        # ``Meta.injected_fields`` for the resolver's relation scoping.
         field_map = _validate_schema_field_map(cls.__name__, cls.get_serializer_for_schema())
         effective = resolve_effective_serializer_fields(
             serializer_class,
@@ -616,18 +500,8 @@ class SerializerMutation(DjangoMutation):
             meta.injected_fields,
             operation_kind=operation_kind,
         )
-        # The create-required guard: ``Meta.injected_fields`` is
-        # the ONLY sanctioned path for narrowing away a required create field. The guard ALWAYS
-        # runs, subtracting only the declared injected fields (a dropped required field NOT
-        # declared injected raises), and the resolver builds the injection itself from
-        # ``get_serializer_injected_data``. The partial (update) shape is
-        # never create-required guarded (all optional).
 
         def _build() -> tuple[type[object], SerializerInputShape]:
-            # The create-required guard runs PER DECLARATION, BEFORE the per-shape
-            # descriptor dedupe (the descriptor cache key excludes the injection state), so a
-            # mutation that materializes a narrowed shape FIRST cannot suppress the guard for
-            # a later mutation reusing the same cached shape.
             if operation_kind == CREATE:
                 guard_create_required_serializer_fields(
                     serializer_class,
@@ -676,29 +550,21 @@ class SerializerMutation(DjangoMutation):
     ) -> dict[str, object]:
         """Return the default serializer-construction kwargs - CONSTRUCTOR-ONLY, resolver-consumed.
 
-        The graphene ``get_serializer_kwargs`` parity seam (spec-039 Decision 8, the
-        serializer-construction step) as a CONSTRUCTOR-ONLY hook: a consumer overrides this to add
-        constructor kwargs (an extra ``context`` key, a constructor argument like ``tenant``) -
-        never to reshape the write itself.
+        Override this to add constructor kwargs (an extra ``context`` key, a constructor argument
+        like ``tenant``), never to reshape the write itself.
 
         **``data``, ``instance``, ``partial``, ``context["request"]``, and
-        ``context["write_alias"]`` are FRAMEWORK-OWNED.** The resolver's
-        ``_serializer_kwargs`` builds the serializer data itself (decoded client data + the
-        ``get_serializer_injected_data`` injection), passes this hook a shallow copy, and sets
-        ``data`` over the hook's return; on update it sets ``instance`` to the authorized row
-        and ``partial=True`` (the live located row never reaches hooks - ``hook_context``
-        carries its ``instance_pk`` instead). The framework then sets ``context["request"]``
-        to the framework request and ``context["write_alias"]`` to the pipeline's pinned
-        write alias so custom serializer code routes any extra queries into the SAME
-        transaction. A hook returning ``instance`` or ``partial`` on create is outside this
-        contract.
+        ``context["write_alias"]`` are FRAMEWORK-OWNED**, set over the hook's return: a ``data``
+        returned here is replaced. ``data`` arrives as a shallow copy of the decoded client data
+        plus the injected values. To supply a required field the input narrows away, use
+        ``Meta.injected_fields`` + ``get_serializer_injected_data``. The framework sets
+        ``instance`` and ``partial=True`` on update alone; a hook returning either on create is
+        outside this contract.
 
-        ``hook_context`` is the frozen ``SerializerHookContext`` (``operation`` /
-        ``write_alias`` / ``instance_pk``).
-
-        **Narrowing away a required field: use ``Meta.injected_fields`` +
-        ``get_serializer_injected_data``.** A ``data`` returned here is replaced (see
-        above).
+        ``context["write_alias"]`` is the transaction's database alias: custom serializer code that
+        queries should route through it. ``hook_context`` is the frozen ``SerializerHookContext``
+        (``operation`` / ``write_alias`` / ``instance_pk``); the live located row never reaches a
+        hook.
         """
         del info, hook_context  # the default ignores them; an override may consult them.
         # Update injects ``instance`` from the framework merge, never from this hook.
@@ -713,16 +579,17 @@ class SerializerMutation(DjangoMutation):
     ) -> dict[str, object]:
         """Supply the ``Meta.injected_fields`` values merged into the serializer data.
 
-        The SANCTIONED injection seam: the resolver builds the final serializer data as
-        decoded client data + THIS hook's return, whose keys are exactly the
-        ``Meta.injected_fields`` (injection is an auditable, per-field contract, never a
-        blanket rewrite). An injected field must be narrowed OUT of the GraphQL input
-        (enforced at class creation), so the merge can never overwrite a client value.
-        ``data`` is a shallow copy of the decoded client data (uploads appear as the
-        uploaded files themselves, so a hook that reads one must not exhaust its stream);
-        ``hook_context`` is the frozen ``SerializerHookContext`` - ``instance_pk`` is the
-        authorized target's pk snapshot on update (``None`` on create). The default injects
-        nothing - a mutation declaring ``Meta.injected_fields`` MUST override this.
+        The resolver merges this hook's return over the decoded client data. The keys must be
+        exactly the ``Meta.injected_fields``, which class creation keeps OUT of the GraphQL input.
+        NOTHING checks the returned keys against that declaration: an undeclared key is merged too.
+        It replaces a client value of the same name, and an undeclared relation the input does not
+        expose is looked up without the visibility scope. The default injects nothing - a mutation
+        declaring ``Meta.injected_fields`` MUST override this.
+
+        ``data`` is a shallow copy of the decoded client data (uploads appear as the uploaded files
+        themselves, so a hook that reads one must not exhaust its stream); ``hook_context`` is the
+        frozen ``SerializerHookContext`` - ``instance_pk`` is the authorized target's pk snapshot
+        on update (``None`` on create).
         """
         del info, data, hook_context  # the default injects nothing; overrides may consult.
         return {}
@@ -736,22 +603,18 @@ class SerializerMutation(DjangoMutation):
     ) -> dict[str, object]:
         """Return extra kwargs for ``serializer.save(**kwargs)``.
 
-        The DRF-native customization point for request-derived data DRF expects at SAVE time
-        (``serializer.save(notify=True)``) rather than in the constructor or by mutating
-        ``data`` - distinct from ``get_serializer_kwargs`` (which shapes CONSTRUCTION /
-        context). The default returns ``{}``; a consumer overrides it to inject save-time
-        arguments. The resolver calls it inside the value-preserving ``save()``
-        closure (so the transaction / error-mapping / optimizer re-fetch behavior is
-        preserved); DRF merges the save kwargs over ``serializer.validated_data``.
-        ``data`` is a shallow copy of the decoded ``provided_data``; ``hook_context`` is the
-        frozen ``SerializerHookContext``.
+        For request-derived data the serializer expects at SAVE time
+        (``serializer.save(notify=True)``) rather than in its constructor
+        (``get_serializer_kwargs``). DRF merges the save kwargs over ``serializer.validated_data``.
+        A validation or integrity error this hook raises maps to the error envelope like one from
+        ``save()``. The default returns ``{}``.
+
+        ``data`` is a shallow copy of the decoded client data, without the injected values;
+        ``hook_context`` is the frozen ``SerializerHookContext``.
         """
         del info, data, hook_context  # the default injects nothing; overrides may consult.
         return {}
 
-    # ``DjangoMutation.resolve_sync`` dispatches to the serializer pipeline (locate ->
-    # authorize -> decode -> construct -> validate -> save -> optimizer re-fetch ->
-    # payload, riding the shared write skeleton), imported by name at resolve time, so
-    # this module has no load-time edge to the resolver module.
+    # Imported by name at resolve time, so this module has no load-time edge to the resolver.
     _resolver_module: ClassVar[str] = "django_strawberry_framework.rest_framework.resolvers"
     _resolver_entry: ClassVar[str] = "resolve_serializer_sync"
