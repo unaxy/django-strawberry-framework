@@ -76,7 +76,13 @@ from django_strawberry_framework.utils.relations import (
 )
 from django_strawberry_framework.utils.typing import object_result
 
-from .base import DEFAULT_RELATION_SHAPE, _own_annotations, has_guards, inherited_field
+from .base import (
+    DEFAULT_RELATION_SHAPE,
+    _own_annotations,
+    has_guards,
+    inherited_field,
+    resolves_itself,
+)
 from .converters import resolved_relation_annotation
 from .definition import DjangoTypeDefinition, _off_pk_id_attr
 from .relations import PendingRelationAnnotation
@@ -347,6 +353,38 @@ def _audit_inherited_fields(own: DjangoTypeDefinition, published: list[Strawberr
             f"{', '.join(sorted(inherited))}. Name each in Meta.fields on {name}, with that type's "
             "Meta.interfaces and Meta.relation_shapes form, or move what the types share to a "
             "Meta-less DjangoType base and extend that.",
+        )
+
+
+def _audit_unselected_relations(
+    own: DjangoTypeDefinition,
+    published: list[StrawberryField],
+) -> None:
+    """Reject a relation of ``own``'s model that is published with nothing but the attribute read.
+
+    A selected relation has the generated resolver, which runs the target type's ``get_queryset``
+    and which the optimizer plans. A name ``Meta.fields`` leaves out that the type annotates, or
+    takes from an interface or a base, has none: Strawberry reads the row's attribute, so a row
+    the hook hides is served. An inherited field with permission classes or extensions stays, as
+    ``_audit_interface_guards`` and ``_audit_base_class_fields`` tell the consumer to leave it
+    out: its guard is the consumer's own answer.
+    """
+    accessors = {
+        instance_accessor(field) for field in own.model._meta.get_fields() if field.is_relation
+    }
+    unread = sorted(
+        field.python_name
+        for field in published
+        if field.python_name in accessors
+        and not resolves_itself(field)
+        and (read_attr(field, "origin") is own.origin or not has_guards(field))
+    )
+    if unread:
+        raise ConfigurationError(
+            f"{own.origin.__name__} publishes relations of {own.model.__name__} that Meta.fields "
+            f"leaves out and no resolver answers: {', '.join(unread)}. Their rows would skip the "
+            "target type's get_queryset and the optimizer. Name each in Meta.fields, or give the "
+            "field a resolver.",
         )
 
 
@@ -1002,6 +1040,7 @@ def finalize_django_types() -> None:
         _ = strawberry.type(type_cls, name=definition.name, description=description)
         published = get_object_definition(type_cls, strict=True)
         _audit_inherited_fields(definition, published.fields)
+        _audit_unselected_relations(definition, published.fields)
         route_is_type_of(type_cls, published)
         for field in published.fields:
             if field.python_name in definition.relation_options:

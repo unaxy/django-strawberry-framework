@@ -36,14 +36,17 @@ from apps.library.models import (
     LendingDesk,
     MembershipCard,
     Patron,
+    RepairTicket,
     SelfServeDesk,
     Shelf,
+    Venue,
 )
 from apps.products.models import Category, Entry, Item, Property
 from django.db import models
 from strategy_schemas import make_django_type
 from strawberry import relay
 from strawberry.exceptions import FieldWithResolverAndDefaultValueError
+from strawberry.permission import BasePermission
 from strawberry.schema.config import StrawberryConfig
 from strawberry.schema.name_converter import NameConverter
 from strawberry.schema_directive import Location
@@ -1529,6 +1532,145 @@ def test_types_sharing_a_meta_less_base_publish_their_own_selections() -> None:
     assert _published(narrow) == {"id"}
     assert _published(titled) == {"id", "title"}
     assert _published(wide) == {"id", "title", "kind"}
+
+
+class _Guard(BasePermission):
+    """A permission class no test here asks."""
+
+    @override
+    def has_permission(
+        self,
+        source: object,
+        info: strawberry.Info[object, object],
+        **kwargs: object,
+    ) -> bool:
+        raise NotImplementedError
+
+
+def _guarded() -> object:
+    return object_result(strawberry.field, permission_classes=[_Guard])
+
+
+def _shelved(shelf: object = None) -> type[object]:
+    """An interface that declares the leaflet's shelf, assigned ``shelf`` when there is one."""
+    declared = {} if shelf is None else {"shelf": shelf}
+    body = {"__annotations__": {"shelf": registry.get(Shelf)}, **declared}
+    return strawberry.interface(type("Shelved", (), body))
+
+
+def _leaflet(
+    declare: Callable[[], Mapping[str, object]],
+    *,
+    interface: Callable[[], type[object]] | None = None,
+) -> type[DjangoType]:
+    """A type over ``Leaflet`` that selects ``id`` alone and declares the rest by hand."""
+    _ = make_django_type("GenreType", Genre, ("id", "name"), node=False)
+    _ = make_django_type("ShelfType", Shelf, ("id", "code"), node=False)
+    meta = {} if interface is None else {"interfaces": (interface(),)}
+    declared = {"model": Leaflet, "fields": ("id",), **meta}
+    body = {"Meta": type("Meta", (), declared), "__module__": __name__, **declare()}
+    return require_class(type("ChildType", (DjangoType,), body), DjangoType)
+
+
+@pytest.mark.parametrize(
+    ("declare", "interface", "named"),
+    [
+        (lambda: {"__annotations__": {"shelf": registry.get(Shelf)}}, None, "shelf"),
+        (
+            lambda: {
+                "__annotations__": {
+                    "shelf": registry.get(Shelf),
+                    "genres": list[registry.get(Genre)],
+                },
+            },
+            None,
+            "genres, shelf",
+        ),
+        (
+            lambda: {
+                "__annotations__": {"shelf": registry.get(Shelf)},
+                "shelf": strawberry.field(description="Where it stands."),
+            },
+            None,
+            "shelf",
+        ),
+        (
+            lambda: {"__annotations__": {"shelf": registry.get(Shelf)}, "shelf": _guarded()},
+            None,
+            "shelf",
+        ),
+        (dict, _shelved, "shelf"),
+    ],
+    ids=[
+        "annotated",
+        "two",
+        "assigned-options",
+        "assigned-guard",
+        "interface",
+    ],
+)
+def test_a_published_relation_meta_fields_leaves_out_is_refused(
+    declare: Callable[[], Mapping[str, object]],
+    interface: Callable[[], type[object]] | None,
+    named: str,
+) -> None:
+    """Strawberry would read it off the row, past the target type's ``get_queryset``."""
+    _ = _leaflet(declare, interface=interface)
+
+    with pytest.raises(ConfigurationError) as exc:
+        finalize_django_types()
+    assert str(exc.value) == (
+        "ChildType publishes relations of Leaflet that Meta.fields leaves out and no resolver "
+        f"answers: {named}. Their rows would skip the target type's get_queryset and the "
+        "optimizer. Name each in Meta.fields, or give the field a resolver."
+    )
+
+
+def test_a_reverse_relation_is_refused_under_the_name_the_row_holds_it_by() -> None:
+    """``repairticket_set`` is the attribute Strawberry reads; the relation's name is no field."""
+    ticket_type = make_django_type("TicketType", RepairTicket, ("id",), node=False)
+    _ = _extending(
+        (DjangoType,),
+        ("id",),
+        model=Venue,
+        __annotations__={"repairticket_set": list[ticket_type]},
+    )
+
+    with pytest.raises(ConfigurationError, match="no resolver answers: repairticket_set\\."):
+        finalize_django_types()
+
+
+@pytest.mark.parametrize(
+    ("declare", "interface", "published"),
+    [
+        (
+            lambda: {
+                "__annotations__": {"shelf": registry.get(Shelf)},
+                "shelf": strawberry.field(resolver=lambda: None),
+            },
+            None,
+            "id shelf",
+        ),
+        (lambda: {"__annotations__": {"shelf": strawberry.Private[object]}}, None, "id"),
+        (lambda: {"__annotations__": {"shelf_id": int}}, None, "id shelf_id"),
+        (dict, lambda: _shelved(_guarded()), "id shelf"),
+        (dict, lambda: _shelved(strawberry.field(resolver=lambda: None)), "id shelf"),
+    ],
+    ids=[
+        "own-resolver",
+        "private",
+        "key-column",
+        "guarded-interface",
+        "interface-resolver",
+    ],
+)
+def test_a_left_out_relation_with_an_answer_of_its_own_is_published(
+    declare: Callable[[], Mapping[str, object]],
+    interface: Callable[[], type[object]] | None,
+    published: str,
+) -> None:
+    """A resolver, or the guard of an inherited field, is the consumer's; a column has no hook."""
+    assert _published(_leaflet(declare, interface=interface)) == set(published.split())
 
 
 def test_classvar_only_field_surface_raises() -> None:

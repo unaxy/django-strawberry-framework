@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 316 to do.
+Progress: 0 done, 317 to do.
 
 ## From dry-0_0_15_3
 
@@ -1626,6 +1626,11 @@ Progress: 0 done, 316 to do.
   both mutations and what the name is built from, where it printed one path twice and advised renaming the mutation;
   the documents state that limit for two apps' models of one class name, and that a failing nullable payload field
   leaves the written values in a payload whose write is rolled back
+- [ ] 1235. CHANGELOG entry. Breaking: a relation that a `DjangoType` publishes by its own annotation, by
+  `strawberry.field(...)` options or through an interface, that `Meta.fields` leaves out and that has no resolver,
+  raises `ConfigurationError` at `finalize_django_types()`. It was read straight off the row, so it showed rows the
+  target type's `get_queryset` hides, loaded once per row and failed under async. Name the relation in `Meta.fields`,
+  or give the field a resolver. An inherited field with permission classes or extensions is unchanged
 
 <!-- LINK DEFINITIONS -->
 
