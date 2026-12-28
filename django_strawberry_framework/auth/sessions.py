@@ -1,46 +1,13 @@
-"""Transport-owned auth session boundary: transport classification + capability.
+"""The auth session boundary: transport classification, session pre-check, scope lock, capability.
 
-The private classification + capability layer the login / logout state machines
-build on. It is deliberately NOT re-exported: neither ``auth.__all__`` nor the
-package root names it, and importing it stays ``channels``-free (the ``channels``
-soft-dependency is reached lazily, through the same ``require_optional_module``
-install-hint family the router uses, only after a real Channels scope has been
-classified).
+``login`` and ``logout`` open on this module (``auth/mutations.py::_transport_prologue``,
+spec-040 Decision 11): which transport the request came by, whether that transport can
+honour the field, and the session to act on. On a Channels scope ``scope_session_lock``
+then serializes them. Nothing here is public: neither ``auth.__all__`` nor the package
+root names it. Importing it does not import ``channels``.
 
-``request_from_info`` (``utils/permissions.py::request_from_info``) resolves a
-Django ``HttpRequest`` or a ``ChannelsRequestAdapter``; this module classifies
-that object into ONE explicit transport mode before any credential or session
-work. Classification begins with a real-class check (``utils/_narrowing.py::is_real_instance``)
-against ``ChannelsRequestAdapter`` rather than sniffing for scope-like attributes,
-because the adapter's ``__getattr__`` delegation
-(``utils/permissions.py::ChannelsRequestAdapter.__getattr__``) makes
-attribute-presence checks unreliable. Only once the request is known to be an
-adapter does ``scope["type"]`` distinguish a Channels HTTP scope from a Channels
-WebSocket scope; a Django ``HttpRequest`` takes the native Django path; a missing
-or unknown scope type is rejected with an actionable error. The transport is
-never detected by catching ``AttributeError`` from Django's auth functions.
-
-The module also owns:
-
-* the missing-session pre-check (``adapter.session is None`` -- and the Django
-  request whose ``SessionMiddleware`` never ran -- becomes an actionable,
-  transport-specific configuration error instead of a raw downstream failure
-  (a missing ``session`` attribute on Django, ``channels.auth``'s ``ValueError``
-  when the scope has no ``session`` key));
-* the per-scope ``asyncio.Lock`` primitive and its single accessor that
-  the login / logout state machines serialize their same-scope mutations under;
-* the session-engine capability answers (login is unsupported on any WebSocket;
-  logout is unsupported on a signed-cookie-engine WebSocket) the login / logout
-  transport prologue gates on. They are built on
-  ``utils/sessions.py::session_store_class``, imported below: the engine
-  expression stays single-sited, but it is single-sited OUTSIDE the ``auth``
-  subpackage, because its other caller
-  (``consumers.py::_refreshed_actor``, which reloads a WebSocket connection's
-  session during the per-operation actor revalidation - spec-046 Decision 11)
-  must not import ``auth`` at all. ``auth/__init__.py`` eagerly imports
-  ``.mutations`` / ``.queries``, so an ``auth``-hosted resolver would have made
-  the first authenticated WebSocket operation register the whole opt-in auth
-  subsystem (spec-040 Decision 3) just to read ``SESSION_ENGINE``.
+``logout_supported`` reads the session engine through ``utils/sessions.py``, whose module
+docstring says why that read lives outside ``auth``.
 """
 
 from __future__ import annotations
@@ -56,11 +23,7 @@ from django.http import HttpRequest
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils import introspection
-from django_strawberry_framework.utils._narrowing import (
-    is_mutable_mapping,
-    is_real_instance,
-    require,
-)
+from django_strawberry_framework.utils._narrowing import is_real_instance
 from django_strawberry_framework.utils.imports import CHANNELS_FLOOR, require_optional_module
 from django_strawberry_framework.utils.permissions import ChannelsRequestAdapter
 from django_strawberry_framework.utils.sessions import (
@@ -72,33 +35,26 @@ from django_strawberry_framework.utils.sessions import (
 if TYPE_CHECKING:
     from django.contrib.sessions.backends.base import SessionBase
 
-# The single channels-ABSENT install hint for the auth transport (mirrors
-# ``routers.py::_CHANNELS_INSTALL_HINT`` but keyed to this feature so hint strings
-# stay single-sited at their owner, per ``utils/imports.py``). A Channels-shaped
-# context reaches this boundary as a real-class ``ChannelsRequestAdapter`` (built
-# by ``request_from_info`` or directly), so if it arrives without the optional
-# dependency the classification raises this actionable error at the boundary
-# rather than letting the failure surface later as a hint-less ``ImportError`` at
-# the ``channels.auth`` import.
+    from django_strawberry_framework.utils.permissions import MutableChannelsScope
+
+# ``classify_transport``'s channels-absent hint. The router's twin, worded for its own
+# feature, is ``routers.py::_CHANNELS_INSTALL_HINT``.
 _CHANNELS_INSTALL_HINT = (
     "A Channels request scope reached the auth session boundary, but channels is not "
     f"installed. Install it with `pip install 'channels>={CHANNELS_FLOOR}'` (the package's "
     "verified Channels floor)."
 )
 
-# The private, collision-resistant scope key the per-scope ``asyncio.Lock`` is
-# stored under. Namespaced with the distribution name so it can never collide
-# with an ASGI key set by Channels, Django, or consumer middleware.
+# Where ``scope_session_lock`` keeps its lock on the ASGI scope.
 _SCOPE_LOCK_KEY = scope_key("auth_session_lock")
 
 
 class Transport(enum.Enum):
-    """The explicit auth transport modes ``classify_transport`` resolves.
+    """The transports ``classify_transport`` tells apart.
 
-    Each mode carries a distinct native session-mutation path and persistence
-    contract:
-    ``DJANGO_HTTP`` uses Django's native ``authenticate`` / ``login`` / ``logout``;
-    both Channels modes use ``channels.auth`` and require the soft dependency.
+    On ``DJANGO_HTTP`` Django's own ``login`` / ``logout`` change the session. On the two
+    Channels transports ``channels.auth``'s do, where ``login_supported`` /
+    ``logout_supported`` allow it.
     """
 
     DJANGO_HTTP = "django_http"
@@ -107,28 +63,24 @@ class Transport(enum.Enum):
 
 
 def classify_transport(request: object) -> Transport:
-    """Resolve the ``request_from_info`` result to one explicit ``Transport`` mode.
+    """Return the ``Transport`` a ``request_from_info`` result came by.
 
-    Begins with ``is_real_instance`` against ``ChannelsRequestAdapter``
-    (attribute-presence sniffing is unreliable under the adapter's ``__getattr__``
-    delegation). The request is classified by its real class, so a stand-in that
-    only forwards ``__class__`` (a Django lazy proxy included) is rejected. A
-    recognized adapter first forces the ``channels`` soft dependency through
-    ``require_optional_module`` with this module's ``_CHANNELS_INSTALL_HINT`` (so
-    ordinary package / ``auth`` import stays channels-free) -- a Channels-shaped
-    context that reached this boundary without the dependency is a loud,
-    actionable ``ImportError``, never a swallowed failure -- then reads
-    ``scope["type"]`` to split Channels HTTP from Channels WebSocket. A Django
-    ``HttpRequest`` takes the native Django path. Every other object, and every
-    missing / unrecognized scope type, is rejected with an
-    actionable ``ConfigurationError``.
+    The request's real class decides, so a stand-in that only forwards ``__class__`` (a
+    Django lazy proxy included) is refused. Its attributes could not tell:
+    ``ChannelsRequestAdapter`` answers some of Django's request attributes and forwards the
+    rest to the value it wraps, and a Django ``ASGIRequest`` has a ``scope`` too. An
+    adapter's ``scope["type"]`` then tells HTTP from WebSocket. Any other object, and a
+    scope of any other type or of none, is a ``ConfigurationError``.
+
+    An adapter without ``channels`` installed raises the install hint as an ``ImportError``
+    here, ahead of the ``channels.auth`` import, whose own error names no fix.
     """
     if is_real_instance(request, ChannelsRequestAdapter):
         _ = require_optional_module("channels", install_hint=_CHANNELS_INSTALL_HINT)
         scope_type = request.scope.get("type")
-        if type(scope_type) is str and scope_type == "http":
+        if scope_type == "http":
             return Transport.CHANNELS_HTTP
-        if type(scope_type) is str and scope_type == "websocket":
+        if scope_type == "websocket":
             return Transport.CHANNELS_WEBSOCKET
         raise ConfigurationError(
             "The auth session boundary received a Channels request scope with an "
@@ -147,80 +99,66 @@ def classify_transport(request: object) -> Transport:
 
 
 def require_session(request: object, transport: Transport) -> SessionBase:
-    """Return the request's session, or raise the actionable missing-middleware error.
+    """Return the request's session, or raise the error naming the missing middleware.
 
-    A Django request whose ``SessionMiddleware`` never ran has no ``session``
-    attribute, and a Channels adapter over a scope with no ``SessionMiddleware``
-    exposes ``session`` as ``None`` (``ChannelsRequestAdapter.session``); both
-    collapse to ``getattr(request, "session", None) is None`` here. Without this
-    pre-check the absence surfaces downstream as a raw failure during the native
-    login/logout (a missing ``session`` attribute on Django, ``channels.auth``'s
-    ``ValueError`` when the scope has no ``session`` key); the pre-check converts
-    it into a transport-specific configuration error. The message keeps the
-    substring
-    ``"session"`` (the failed-login byte-compatible envelope promise does not cover
-    this configuration error, so its wording is otherwise free).
+    Without ``SessionMiddleware`` a Django request has no ``session`` attribute, and
+    ``ChannelsRequestAdapter.session`` is ``None``. Either would otherwise fail inside the
+    native ``login`` / ``logout``: Django's with an ``AttributeError``, ``channels.auth``'s
+    with a ``ValueError``.
+
+    The error also names what loads the user from the session (``AuthenticationMiddleware``,
+    ``AuthMiddlewareStack``). Over a session alone ``login`` reports success and the next
+    request is anonymous. The message keeps the word "session" (spec-040 "Edge cases").
     """
     session: object = getattr(request, "session", None)
     if session is None:
         raise ConfigurationError(
             f"The auth session boundary has no session for the {transport.value} transport; "
-            "install Django's SessionMiddleware (and, for Channels, wrap the scope in "
-            "SessionMiddlewareStack or AuthMiddlewareStack) so login/logout can mutate a "
-            "real session.",
+            "install Django's SessionMiddleware and AuthenticationMiddleware (for a Channels "
+            "scope, wrap the consumer in AuthMiddlewareStack instead) so login/logout can change a "
+            "session and the next request reads its user.",
         )
-    # ``SessionMiddleware`` (Django's, or Channels') installs the engine's
-    # ``SessionStore``, a ``SessionBase``.
+    # Django's ``SessionMiddleware`` sets the engine's ``SessionStore``, a ``SessionBase``;
+    # Channels' sets a ``LazyObject`` around one.
     return cast("SessionBase", session)
 
 
-def scope_session_lock(adapter: ChannelsRequestAdapter) -> asyncio.Lock:
-    """Return the per-scope ``asyncio.Lock`` its callers hold with ``async with``.
+def scope_session_lock(scope: MutableChannelsScope) -> asyncio.Lock:
+    """Return the ``asyncio.Lock`` of ``scope``, to be held with ``async with``.
 
-    The single lock the login / logout state machines serialize
-    their same-scope session mutation, persistence, and compensation under
-    (security invariant 12: one scope-owned lock, never a process-global registry
-    or ``ContextVar``). The lock is created lazily on first use and stored under
-    ``_SCOPE_LOCK_KEY`` in the (mutable) scope, so every operation multiplexed on
-    the same Channels connection shares one lock. The lazy get-or-create runs with
-    no ``await`` between the read and the store, so it is atomic on the single
-    event loop.
+    On a Channels scope ``login`` and ``logout`` each await the calls that change the
+    session under this one lock, a login's save and undo included. A cancelled ``logout``
+    frees it at once, while a teardown the worker thread has begun runs on to its end. The
+    lock is stored on the scope (``utils/sessions.py::scope_singleton``), never in a
+    process-wide registry or a ``ContextVar``, so two operations share it exactly when they
+    share a scope.
 
-    An ``asyncio.Lock`` binds to the running loop the first time it is contended.
-    The router's async consumer always runs a scope on one persistent loop, while
-    two ``async_to_sync`` hops need not share a loop, so a scope reused across
-    bridged calls could see a cross-loop ``RuntimeError`` instead of serializing.
-    The sync-bridge arm must therefore only ever see per-request scopes - a
-    directly-invoked ``SyncGraphQLHTTPConsumer`` builds a new scope per request (a
-    batched request's operations share it), whose bridged hops run one at a time, so
-    its lock is never contended from two loops. Long-lived multiplexed scopes
-    (WebSocket) only ever reach the native async body, never the bridge.
+    An ``asyncio.Lock`` belongs to the loop it was first contended on, and contending it
+    from another raises ``RuntimeError``. No scope is contended from two loops:
+    asynchronous execution stays on the loop its consumer runs on, and the ``async_to_sync``
+    bridge serves synchronous execution, which runs one field at a time over a scope that
+    lasts one request.
     """
-    scope = require(adapter.scope, is_mutable_mapping)
     return scope_singleton(scope, _SCOPE_LOCK_KEY, factory=asyncio.Lock)
 
 
 def login_supported(transport: Transport) -> bool:
-    """Return whether ``login`` can truthfully establish a durable session on ``transport``.
+    """Return whether ``login`` can leave the browser signed in over ``transport``.
 
-    Login is unsupported on ANY WebSocket regardless of engine: an established
-    WebSocket cannot send the replacement session cookie login's key rotation
-    produces, so it could only authenticate the in-memory scope while silently
-    failing to establish a reusable browser session.
+    Signing a browser in gives its session a new key, and an established WebSocket cannot
+    send the cookie that carries one. So every WebSocket is refused, whatever the engine.
     """
     return transport is not Transport.CHANNELS_WEBSOCKET
 
 
 def logout_supported(transport: Transport) -> bool:
-    """Return whether ``logout`` can truthfully invalidate the session on ``transport``.
+    """Return whether ``logout`` can end the browser's session over ``transport``.
 
-    Logout is supportable everywhere except a signed-cookie-engine WebSocket:
-    server-side engines invalidate by deleting the record (no new cookie needed),
-    but a signed-cookie WebSocket has no server-side record to revoke and cannot
-    delete or replace the browser cookie over an established socket. The engine's
-    ``SessionStore`` is resolved through ``utils/sessions.py::session_store_class``
-    and tested against the signed-cookie store, so a deployment subclassing that
-    engine (which shares its no-server-side-record limitation) is recognized too.
+    An HTTP response deletes the browser's cookie. An established WebSocket cannot, so there
+    ``logout`` has to delete the server's record, and Django's signed-cookie engine keeps
+    none. Only that engine's ``SessionStore`` and its subclasses are recognized: any other
+    store reads as server-side, one that keeps the session in the cookie included, and a
+    project using such a store must not offer ``logout`` over a WebSocket.
     """
     return transport is not Transport.CHANNELS_WEBSOCKET or not issubclass(
         session_store_class(),

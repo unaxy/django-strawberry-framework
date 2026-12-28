@@ -695,8 +695,8 @@ async def _channels_http_login_establish(
     """
     from channels.auth import login as channels_login  # noqa: PLC0415 - channels is optional
 
-    async with sessions.scope_session_lock(request):
-        scope = require(request.scope, is_mutable_mapping)
+    scope = require(request.scope, is_mutable_mapping)
+    async with sessions.scope_session_lock(scope):
 
         def undo_login() -> None:
             scope["user"] = AnonymousUser()
@@ -920,9 +920,9 @@ async def _channels_logout(
     """
     from channels.auth import logout as channels_logout  # noqa: PLC0415 - channels is optional
 
-    async with sessions.scope_session_lock(request):
+    scope = require(request.scope, is_mutable_mapping)
+    async with sessions.scope_session_lock(scope):
         ok, payload = _logout_observation(request, payload_cls)
-        scope = require(request.scope, is_mutable_mapping)
         async with actor_transition(scope, was_authenticated=ok):
             try:
                 # basedpyright: channels-stubs types ``logout``'s scope as its private

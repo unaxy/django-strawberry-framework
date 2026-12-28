@@ -1653,7 +1653,7 @@ before any credential or session work**:
    forced through the shared install-hint family ([`utils/imports.py`][utils-imports])
    only *after* a Channels scope has been recognized, so a Channels-shaped context that
    arrives without it raises a loud, actionable `ImportError` instead of failing later
-   as an `AttributeError`.
+   at the `channels.auth` import with no install hint.
 2. **Capability.** The per-surface predicate — `auth/sessions.py::login_supported` /
    `auth/sessions.py::logout_supported` — answers whether this transport can honour
    *this* field truthfully. Where it cannot, the refusal is raised here — before
@@ -2055,12 +2055,15 @@ so each carries a source comment at its site.
   a logout-only schema is exempt.
 - **Sessionless / middleware-less deployments.** `login` and `logout` pre-check for a
   session **before** any credential or session work and raise an actionable
-  [`ConfigurationError`][glossary-configurationerror] naming `SessionMiddleware` (and,
-  for a Channels scope, `AuthMiddlewareStack`), rather than letting the absence surface
-  downstream as a raw failure (an `AttributeError` for the `session` attribute a Django
-  request lacks, `channels.auth`'s `ValueError` for a scope with no `session` key). The message keeps the
-  substring `"session"`; it is a transport-capability configuration error, deliberately
-  outside the byte-compatible failed-login envelope, so its wording is otherwise free.
+  [`ConfigurationError`][glossary-configurationerror] naming `SessionMiddleware` and
+  `AuthenticationMiddleware` (for a Channels scope, `AuthMiddlewareStack` instead), rather
+  than letting the absence surface downstream as a raw failure (an `AttributeError` for the
+  `session` attribute a Django request lacks, `channels.auth`'s `ValueError` for a scope
+  with no `session` key). The error names what loads the user as well as the session, since
+  over a session alone `login` reports success and the next request is anonymous. The
+  message keeps the substring `"session"`; it is a transport-capability configuration
+  error, deliberately outside the byte-compatible failed-login envelope, so its wording is
+  otherwise free.
   The pre-check is single-sited in the shared transport prologue and its per-transport
   behaviour is
   [Decision 11](#decision-11--transport-contract-classify-first-refuse-a-transport-that-cannot-honour-the-surface-truthfully)'s.
@@ -2173,8 +2176,8 @@ auth test hand-rolls a `User` outside the seed helper.
   field;
 - the CSRF row: `login` and `logout` face Django's real CSRF check;
 - the sessionless refusals: `login` / `logout` with no session middleware raise the
-  error naming both middleware stacks; `logout` / `me` without
-  `AuthenticationMiddleware` read as anonymous;
+  error naming both middleware stacks, on the sync view and on the async one; `logout` /
+  `me` without `AuthenticationMiddleware` read as anonymous;
 - the shared anonymity definition's classification table
   ([`auth/mutations.py::_authenticated_actor_or_none`][auth-mutations] over
   [`utils/sessions.py::is_authenticated_actor`][utils-sessions]), read by `me` and
@@ -2310,11 +2313,13 @@ schemas (below).
   `require_session` naming the transport; the capability answers per engine,
   including that a **subclassed** signed-cookie engine is still recognized as
   signed-cookie; the per-scope lock created lazily, reused per scope, independent
-  across scopes, released on cancellation, and stored nowhere process-global; and, at
-  the resolver level, that the WebSocket `login` and signed-cookie WebSocket `logout`
-  refusals fire **before** `authenticate` / any session mutation respectively, the
-  Django HTTP login compensation under injected session-store failures (cycle, save,
-  backend selection, cleanup failure and cancellation chaining the original error),
+  across scopes, and stored nowhere process-global; and, at the resolver level, that a
+  Channels HTTP consumer mounted without a session refuses `login` and `logout` and both
+  work under the stack the refusal names, that the WebSocket `login` and signed-cookie
+  WebSocket `logout` refusals fire **before** `authenticate` / any session mutation
+  respectively, the Django HTTP login compensation under injected session-store failures
+  (cycle, save, backend selection, cleanup failure and cancellation chaining the original
+  error),
   a cancelled async `login` on both HTTP transports (in the session rotation, the signal
   receiver and the session save, each over an anonymous session and another user's; cancelled
   twice; with an undo that fails; and before its worker starts it), on Channels HTTP also
@@ -2327,9 +2332,12 @@ schemas (below).
   branches there, both fields' Channels compensation on a failing signal or store, a server-side-engine WebSocket
   `logout` that invalidates durably and survives a reconnect, the teardown holding the
   scope lock and the actor lease in the documented order with the provenance latch,
-  and same-scope concurrency (two logouts serialize and delete once; a logout racing
-  a WebSocket login cannot revive it). These are `tests/auth/` work rather than live:
-  fakeshop mounts no `config/asgi.py`, so no Channels scope is reachable from a real
+  and same-scope concurrency (a batch of one login and two logouts answers in order on
+  either Channels HTTP consumer, and a batch goes on after one of its operations fails;
+  two logouts serialize and delete once; the lock is free after a `login` or `logout`
+  that is cancelled or fails, and after a `logout` cancelled while it waits; a logout
+  racing a WebSocket login cannot revive it). These are `tests/auth/` work rather than
+  live: fakeshop mounts no `config/asgi.py`, so no Channels scope is reachable from a real
   query against it;
 - **the finalizer's opt-in-preserving reach.** A subprocess that sets Django up,
   declares a non-auth [`DjangoType`][glossary-djangotype], **finalizes** (and,

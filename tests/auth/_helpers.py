@@ -1,10 +1,7 @@
 """Shared auth-test helpers the individual test modules import.
 
-Plain (non-fixture) helpers the auth test modules share: the bounded event-loop
-barrier ``_drain_until`` and the session-carrying request builder
-``_session_request``, each used by more than one of ``test_sessions`` /
-``test_mutations`` / ``test_queries``. Fixtures live in ``conftest.py``; these
-are ordinary callables, so they are imported explicitly rather than injected.
+Fixtures live in ``conftest.py``; these are ordinary callables, so they are imported
+explicitly rather than injected.
 """
 
 from __future__ import annotations

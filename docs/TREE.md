@@ -221,7 +221,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 ├── auth/    # Opt-in session-auth field factories.
 │   ├── mutations.py              # Session-auth mutation factories + the phase-2.5 auth bind.
 │   ├── queries.py                # The ``current_user()`` query-field factory + its return-alias namespace.
-│   └── sessions.py               # Transport-owned auth session boundary: transport classification + capability.
+│   └── sessions.py               # The auth session boundary: transport classification, session pre-check, scope lock, capability.
 ├── extensions/    # Strawberry schema extensions supplied by django-strawberry-framework.
 │   ├── debug.py                  # ``DjangoDebugExtension`` - Django query-log SQL and execution exceptions in the response.
 │   ├── error_policy.py           # ``DjangoErrorPolicyExtension`` - the response-side enforcement of ``ErrorPolicy``.
@@ -362,7 +362,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 ├── auth/    # Opt-in session-auth field factories.
 │   ├── mutations.py              # Session-auth mutation factories + the phase-2.5 auth bind.
 │   ├── queries.py                # The ``current_user()`` query-field factory + its return-alias namespace.
-│   └── sessions.py               # Transport-owned auth session boundary: transport classification + capability.
+│   └── sessions.py               # The auth session boundary: transport classification, session pre-check, scope lock, capability.
 ├── extensions/    # Strawberry schema extensions supplied by django-strawberry-framework.
 │   ├── debug.py                  # ``DjangoDebugExtension`` - Django query-log SQL and execution exceptions in the response.
 │   ├── error_policy.py           # ``DjangoErrorPolicyExtension`` - the response-side enforcement of ``ErrorPolicy``.

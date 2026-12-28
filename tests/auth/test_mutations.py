@@ -66,7 +66,7 @@ from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import re_path
 from strawberry import relay
-from strawberry.channels import GraphQLHTTPConsumer, GraphQLWSConsumer
+from strawberry.channels import GraphQLHTTPConsumer, GraphQLWSConsumer, SyncGraphQLHTTPConsumer
 from strawberry.types import ExecutionResult
 from strawberry.types.base import has_object_definition
 from strawberry.types.field import StrawberryField
@@ -79,6 +79,7 @@ from django_strawberry_framework import (
     DjangoSchema,
     DjangoType,
     finalize_django_types,
+    strawberry_config,
 )
 from django_strawberry_framework.auth import (
     current_user,
@@ -296,6 +297,13 @@ def _channels_scope(
 def _channels_adapter_over(scope: dict[str, object]) -> ChannelsRequestAdapter:
     """Build a ``ChannelsRequestAdapter`` over ``scope``."""
     return ChannelsRequestAdapter(RequestFactory().post("/graphql/"), scope)
+
+
+def _scope_lock(adapter: ChannelsRequestAdapter) -> asyncio.Lock:
+    """Return the auth session lock the package stored on the adapter's scope."""
+    lock = adapter.scope[_SCOPE_LOCK_KEY]
+    assert isinstance(lock, asyncio.Lock)
+    return lock
 
 
 def _channels_adapter(
@@ -2429,6 +2437,7 @@ async def test_channels_http_login_signal_failure_compensates_scope_and_durable(
         await auth_mutations._channels_http_login_establish(adapter, store, user)
     assert isinstance(adapter.scope["user"], AnonymousUser)  # scope actor made anonymous
     assert await Session.objects.acount() == 0  # durable rotated row deleted
+    assert not _scope_lock(adapter).locked()
 
 
 @pytest.mark.django_db(transaction=True)
@@ -2639,6 +2648,7 @@ async def test_channels_http_login_cancelled_inside_the_native_call_compensates(
     assert isinstance(adapter.scope["user"], AnonymousUser)
     assert SESSION_KEY not in store
     assert await Session.objects.acount() == 0
+    assert not _scope_lock(adapter).locked()
 
 
 @pytest.mark.django_db(transaction=True)
@@ -2749,6 +2759,7 @@ async def test_channels_http_login_cancelled_during_the_undo_of_a_failure_raises
     assert "login-signal boom" in str(raised.__context__)
     assert isinstance(adapter.scope["user"], AnonymousUser)
     assert await Session.objects.acount() == 0
+    assert not _scope_lock(adapter).locked()
 
 
 @pytest.mark.django_db(transaction=True)
@@ -2993,9 +3004,7 @@ async def test_the_logout_teardown_holds_both_locks_in_the_documented_order(
     assert observed == {"lease": True, "session_lock": True, "provenance": True}
     # Both are released on the way out, so the next checkpoint is not blocked.
     assert not connection_actor_state(connection_scope).lock.locked()
-    session_lock = adapter.scope[_SCOPE_LOCK_KEY]
-    assert isinstance(session_lock, asyncio.Lock)
-    assert not session_lock.locked()
+    assert not _scope_lock(adapter).locked()
 
 
 @pytest.mark.django_db(transaction=True)
@@ -3061,6 +3070,7 @@ async def test_a_failed_channels_logout_still_latches_provenance_and_frees_the_l
     state = connection_actor_state(connection_scope)
     assert state.authenticated_provenance
     assert not state.lock.locked()
+    assert not _scope_lock(adapter).locked()
 
 
 # --- Signed-cookie WebSocket logout rejection (before mutation) ---------------
@@ -3254,10 +3264,7 @@ async def test_websocket_server_side_logout_invalidates_and_survives_reconnect()
 # per-connection dispatch. Driving the bodies lets a real ``SessionStore``
 # subclass (a threading-barrier ``flush``) park operation 1 mid-teardown WHILE it
 # holds the scope lock, so "operation 2 is provably blocked behind it" becomes a
-# fact about the lock's own waiter queue -- the deterministic
-# ``asyncio.Event``/waiter-drain shape reused from
-# ``tests/auth/test_sessions.py::test_scope_lock_serializes_two_operations_on_one_scope``,
-# with no wall-clock sleeps.
+# fact about the lock's own waiter queue, with no wall-clock sleeps.
 
 
 class _BarrierFlushStore(DBSessionStore):
@@ -3337,8 +3344,7 @@ async def test_two_concurrent_logouts_on_one_scope_serialize_and_delete_once() -
     try:
         # op 1 is now inside its native teardown, holding the scope lock.
         await _drain_until(store.flush_entered.is_set)
-        lock = adapter.scope[_SCOPE_LOCK_KEY]
-        assert isinstance(lock, asyncio.Lock)
+        lock = _scope_lock(adapter)
         assert lock.locked()
 
         op2 = asyncio.create_task(auth_mutations._channels_logout(adapter, payload_cls))
@@ -3410,6 +3416,165 @@ async def test_logout_racing_a_websocket_login_on_one_scope_cannot_revive_it() -
         assert not await database_sync_to_async(_session_row_exists)(key)
     finally:
         await _cancel_all(logout_task, login_task)
+
+
+async def _post_batch(
+    consumer: type[GraphQLHTTPConsumer | SyncGraphQLHTTPConsumer],
+    *queries: str,
+) -> list[object]:
+    """Send ``queries`` to ``consumer`` as one batched request; return their answers in order."""
+    await _acreate_users(1)
+    _declare_user_type()
+
+    @strawberry.type
+    class Mutation:
+        login = login_mutation()
+        logout = logout_mutation()
+
+    finalize_django_types()
+    schema = DjangoSchema(
+        query=PingQuery,
+        mutation=Mutation,
+        config=strawberry_config(batching_config={"max_operations": len(queries)}),
+    )
+    credentials = {"u": "staff_1", "p": TEST_USER_PASSWORD}
+    communicator = HttpCommunicator(
+        AuthMiddlewareStack(consumer.as_asgi(schema=schema)),
+        "POST",
+        "/graphql",
+        body=json.dumps([{"query": q, "variables": credentials} for q in queries]).encode(),
+        headers=[(b"content-type", b"application/json"), (b"host", b"testserver")],
+    )
+    response = await communicator.get_response(timeout=10)
+    assert "body" in response
+    return json_list(json_loads(response["body"]))
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("consumer", [GraphQLHTTPConsumer, SyncGraphQLHTTPConsumer])
+async def test_a_batch_answers_logins_and_logouts_in_order(
+    consumer: type[GraphQLHTTPConsumer | SyncGraphQLHTTPConsumer],
+) -> None:
+    """Each operation of a batch sees the actor the one before it left.
+
+    The async consumer starts the operations together on one scope, so there the scope lock
+    keeps the order; the sync one runs them in turn.
+    """
+    first, second, third = await _post_batch(consumer, _CH_LOGIN, _LOGOUT_Q, _LOGOUT_Q)
+    assert json_at(first, "data", "login", "node", "username") == "staff_1"
+    assert json_at(second, "data", "logout", "ok") is True
+    assert json_at(third, "data", "logout", "ok") is False
+
+
+@contextlib.contextmanager
+def _raising_first(signal: Signal) -> Generator[None]:
+    """Make the first send of ``signal`` raise and leave the later ones alone."""
+    failures = iter([RuntimeError("first send")])
+
+    def _receiver(sender: object, **_kwargs: object) -> None:
+        del sender
+        for failure in failures:
+            raise failure
+
+    signal.connect(_receiver)
+    try:
+        yield
+    finally:
+        signal.disconnect(_receiver)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("consumer", [GraphQLHTTPConsumer, SyncGraphQLHTTPConsumer])
+async def test_a_failed_login_or_logout_lets_the_rest_of_its_batch_run(
+    consumer: type[GraphQLHTTPConsumer | SyncGraphQLHTTPConsumer],
+) -> None:
+    """A login or logout that fails holding the scope lock hands it to the next operation."""
+    with _raising_first(auth_signals.user_logged_in), _raising_first(auth_signals.user_logged_out):
+        failed_login, login, failed_logout, logout = await _post_batch(
+            consumer,
+            _CH_LOGIN,
+            _CH_LOGIN,
+            _LOGOUT_Q,
+            _LOGOUT_Q,
+        )
+    assert json_at(failed_login, "data") is None
+    assert json_at(login, "data", "login", "node", "username") == "staff_1"
+    assert json_at(failed_logout, "data") is None
+    assert json_at(logout, "data", "logout", "ok") is False
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_cancelled_logouts_leave_the_scope_lock_free() -> None:
+    """A logout cancelled while it waits, and one cancelled while it holds, free the scope."""
+    await _acreate_users(1)
+    await database_sync_to_async(_login_logout_schema)()
+    store = _BarrierFlushStore()
+    adapter, _user, key = await database_sync_to_async(_authed_channels_scope)(store, "http")
+    store.armed = True
+
+    def logout() -> Coroutine[object, object, object]:
+        return auth_mutations._logout_resolve_body_async(
+            _declared_holder("logout"),
+            make_info(context=_StubContext(adapter)),
+        )
+
+    holder = asyncio.create_task(logout())
+    waiter = asyncio.create_task(logout())
+    try:
+        assert await asyncio.to_thread(store.flush_entered.wait, 10)
+        await _drain_until(lambda: bool(getattr(_scope_lock(adapter), "_waiters", None)))
+        waiter.cancel()
+        holder.cancel()
+        store.flush_release.set()
+        ended = await asyncio.gather(waiter, holder, return_exceptions=True)
+        assert [type(end) for end in ended] == [asyncio.CancelledError, asyncio.CancelledError]
+    finally:
+        store.flush_release.set()
+        await _cancel_all(waiter, holder)
+    assert not _scope_lock(adapter).locked()
+    payload = await logout()
+    assert isinstance(payload, _LogoutPayload)
+    assert payload.ok is False
+    assert not await database_sync_to_async(_session_row_exists)(key)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("consumer", [GraphQLHTTPConsumer, SyncGraphQLHTTPConsumer])
+@pytest.mark.parametrize("query", [_CH_LOGIN, _LOGOUT_Q], ids=["login", "logout"])
+async def test_a_channels_mount_without_a_session_names_the_stack_that_signs_in(
+    query: str,
+    consumer: type[GraphQLHTTPConsumer | SyncGraphQLHTTPConsumer],
+) -> None:
+    """The refusal names ``AuthMiddlewareStack``, not the stack that brings a session alone."""
+    await _acreate_users(1)
+    app = ProtocolTypeRouter({"http": consumer.as_asgi(schema=_auth_router_schema())})
+    credentials: dict[str, object] = {"u": "staff_1", "p": TEST_USER_PASSWORD}
+    refused = json_loads((await _ch_post(app, query, credentials))["body"])
+    message = json_at(refused, "errors", 0, "message")
+    assert isinstance(message, str)
+    assert "no session for the channels_http transport" in message
+    assert "AuthMiddlewareStack" in message
+    assert "SessionMiddlewareStack" not in message
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("consumer", [GraphQLHTTPConsumer, SyncGraphQLHTTPConsumer])
+async def test_the_stack_that_refusal_names_signs_a_browser_in_and_out(
+    consumer: type[GraphQLHTTPConsumer | SyncGraphQLHTTPConsumer],
+) -> None:
+    """Inside ``AuthMiddlewareStack`` the next request reads the user, and logout ends that."""
+    await _acreate_users(1)
+    app = ProtocolTypeRouter(
+        {"http": AuthMiddlewareStack(consumer.as_asgi(schema=_auth_router_schema()))},
+    )
+    credentials: dict[str, object] = {"u": "staff_1", "p": TEST_USER_PASSWORD}
+    cookie = _set_cookie(await _ch_post(app, _CH_LOGIN, credentials))
+    me = json_loads((await _ch_post(app, _CH_ME, cookie=cookie))["body"])
+    assert json_at(me, "data", "me", "username") == "staff_1"
+    logout = json_loads((await _ch_post(app, _LOGOUT_Q, cookie=cookie))["body"])
+    assert json_at(logout, "data", "logout", "ok") is True
+    after = json_loads((await _ch_post(app, _CH_ME, cookie=cookie))["body"])
+    assert json_at(after, "data", "me") is None
 
 
 # --- Concurrent cross-request HTTP session deletion (upstream interruption) ----
