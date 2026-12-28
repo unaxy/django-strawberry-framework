@@ -7,10 +7,11 @@ N" inside an entry, and a "CHANGELOG: item N" note left in the source, mean that
 dry-0_0_15 tracker files no entries of its own, so its entries are numbered from 101, clear of its items.
 The test-compliance-review entries have no tracker in the repository; they continue from 106, clear of every other
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112,
-and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
+those from the 2026-12-25 spec sweep from 1201, and those from [`docs/bug_hunt/bug_hunt-0_0_15_4.md`][bug-hunt-0_0_15_4]
+from 1236. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 317 to do.
+Progress: 0 done, 336 to do.
 
 ## From dry-0_0_15_3
 
@@ -1632,6 +1633,61 @@ Progress: 0 done, 317 to do.
   target type's `get_queryset` hides, loaded once per row and failed under async. Name the relation in `Meta.fields`,
   or give the field a resolver. An inherited field with permission classes or extensions is unchanged
 
+## From bug_hunt-0_0_15_4
+
+- [ ] 1236. CHANGELOG entry (security, breaking): under the production error policy, the text of a plain exception
+  raised in a custom scalar's `parse_value` is masked when the value arrives by variable, as it already was for a
+  literal. Raise `GraphQLError` to keep a message. `BigInt` now does, so its reason reaches the client on both routes
+- [ ] 1237. CHANGELOG entry (security): a filter's `check_*_permission` gates run before any nested `RelatedFilter`
+  branch is read. A caller the gate denies used to get a different error for a nested value that exists and one that
+  does not
+- [ ] 1238. CHANGELOG entry (security): a nested list or connection whose target model's default manager declares its
+  own `get_queryset` is planned for each request. The plan cache could serve the rows an earlier request's tenant or
+  clock selected. A manager that always applies the same filter loses plan reuse there; `as_manager()` and
+  `from_queryset()` managers keep it
+- [ ] 1239. CHANGELOG entry (breaking): a generated create input never holds a multi-table child's parent link. A child
+  of two concrete parents, or one with a key of its own, required the link, and an existing parent's id saved that row
+  over with the child's values. A serializer that declares the link keeps it, as in DRF
+- [ ] 1240. CHANGELOG entry: a create or update that leaves its row outside the model's default manager (archiving a row
+  under a manager that lists the live ones) answers that row. It was rolled back with a `conflict` error
+- [ ] 1241. CHANGELOG entry: an offset connection page asked with `last:` and no `before:` reads its own rows and one
+  count. It read every row after `after:`
+- [ ] 1242. CHANGELOG entry: under a union, a relation one branch selects by `id` alone no longer answers another
+  branch's further columns with empty values
+- [ ] 1243. CHANGELOG entry (breaking): `OptimizerHint.prefetch(...)` on a relation read as a connection raises
+  `ConfigurationError`. The connection ignored the hint and served unfiltered rows and `totalCount`. Drop the hint there
+  or use `OptimizerHint.SKIP`
+- [ ] 1244. CHANGELOG entry: each queryset of a `GenericPrefetch` on a queryset your resolver or `get_queryset` returns
+  is checked and served as a `Prefetch`'s queryset is: one filtering by a window function or routed to another database
+  is refused
+- [ ] 1245. CHANGELOG entry: an `extensions=` entry that raises as an operation starts answers a masked error under the
+  production policy, for queries, mutations and streams. The exception escaped the schema
+- [ ] 1246. CHANGELOG entry: `bounded_rows` and `bounded_rows_async` take a model manager and bound it as its queryset.
+  They raised `TypeError`
+- [ ] 1247. CHANGELOG entry: a task that catches the cancellation of `aapply_cascade_permissions` can cascade again.
+  With asgiref before 3.14 the second call was refused as a cycle
+- [ ] 1248. CHANGELOG entry: on SQLite, an error while a mutation's permission check ends no longer leaves another
+  database's connection read-only for later requests on that thread
+- [ ] 1249. CHANGELOG entry (breaking): a class attribute named `<relation>_connection` that is not a GraphQL field
+  raises `ConfigurationError` at `finalize_django_types()` where the package generates a connection of that name. The
+  connection replaced it silently. Rename the attribute, or set `Meta.relation_shapes` to `"list"` for the relation
+- [ ] 1250. CHANGELOG entry: on Python 3.14, a `DjangoType` annotation may name a class defined later in the module
+  without quotes. Creating the type raised `NameError`
+- [ ] 1251. CHANGELOG entry: `inspect_django_type` takes the dotted path of a type nested in other classes
+  (`app.schema.Outer.InnerType`), the path its own ambiguity error tells you to use
+- [ ] 1252. CHANGELOG entry: the check for a `RelatedFilter` target with no registered `DjangoType` covers the branches
+  the schema serves: a branch a `get_filters()` override drops is no longer refused, and one it adds is
+- [ ] 1253. CHANGELOG entry (breaking where such a declaration was accepted): these mistakes raise a
+  `ConfigurationError` that names the declaration, where they failed with another library's error, failed on a request
+  or built a wrong schema: a serializer mutation over an abstract model; a serializer-only field whose converter gives
+  no annotation; a file field with `source="pk"`; a relation field the runtime serializer drops; a choice entry that is
+  a mapping or a set; empty `choices` on an `ArrayField` or `HStoreField`; a generated type name GraphQL does not allow,
+  such as a non-ASCII one; a manager or list as the queryset of an `OptimizerHint.prefetch`; a `resolve_nodes` that
+  returns no iterable; a WebSocket consumer class whose `as_asgi` returns no application; and a `RelatedFilter(None)`
+  placeholder with no `queryset=` when a filter form is built
+- [ ] 1254. CHANGELOG entry: the documents say that the debug toolbar middleware skips an introspection operation only
+  when the JSON body names it; a `GET` naming it in the URL still gets the panel
+
 <!-- LINK DEFINITIONS -->
 
 <!-- Root -->
@@ -1640,6 +1696,7 @@ Progress: 0 done, 317 to do.
 
 <!-- docs/ -->
 [bug-hunt-0_0_15_2]: docs/bug_hunt/bug_hunt-0_0_15_2.md
+[bug-hunt-0_0_15_4]: docs/bug_hunt/bug_hunt-0_0_15_4.md
 [dry-0_0_15_3]: docs/dry/dry-0_0_15_3.md
 [dry-0_0_15]: docs/dry/dry-0_0_15.md
 
