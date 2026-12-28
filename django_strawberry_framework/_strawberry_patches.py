@@ -10,25 +10,15 @@ selects (``page_info`` under ``auto_camel_case=False``), a query that selects th
 page gets an empty one from that branch. Before 0.343.3 the same check also answers
 ``True`` for a fragment spread merely named ``edges``.
 
-:func:`apply` rebinds the ``strawberry.relay.types`` global that branch reads to
-:func:`_edges_requested`, which answers through
-``optimizer/selections.py::connection_page_requested``:
-the two fields matched by the Python names they were declared under, searched at
-any depth below the resolved field as upstream's check searches.
-``strawberry.relay.utils`` keeps its own binding. The ``DjangoConnection`` offset
-page reaches the check through ``connection.py::_consume_fallback``; the keyset
-page in ``connection.py::_resolve_keyset_connection`` asks
-``connection_page_requested`` itself.
-
-:func:`apply` runs once from
-:meth:`django_strawberry_framework.apps.DjangoStrawberryFrameworkConfig.ready`.
-It is gated by the ``APPLY_UPSTREAM_PATCHES`` setting (default on):
-``DJANGO_STRAWBERRY_FRAMEWORK = {"APPLY_UPSTREAM_PATCHES": False}`` or
-``{"APPLY_UPSTREAM_PATCHES": {"strawberry": False}}`` leaves upstream's check in
-place, and a page the synchronous branch serves under such a converter is empty
-again, whichever executor runs it.
-A ``ListConnection.resolve_connection`` that no longer reads the global by name
-fails :func:`apply` loudly, since the rebind would then change nothing.
+:func:`apply`, run once from
+:meth:`django_strawberry_framework.apps.DjangoStrawberryFrameworkConfig.ready`, rebinds the
+``strawberry.relay.types`` global that branch reads to :func:`_edges_requested`, which matches
+the two fields by the Python names they were declared under
+(``optimizer/selections.py::connection_page_requested``). ``strawberry.relay.utils`` keeps its
+own binding. A ``ListConnection.resolve_connection`` that no longer reads the global by name
+fails :func:`apply` loudly, since the rebind would then change nothing. The
+``APPLY_UPSTREAM_PATCHES`` setting (``conf.py::upstream_patches_enabled``) turns the rebind off,
+and such a page is then empty again.
 
 Strawberry's pull request 4865 proposes the fix upstream: it gives the check the
 names the schema publishes the two fields under (``field_names=``), an argument

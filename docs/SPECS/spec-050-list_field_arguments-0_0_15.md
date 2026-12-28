@@ -1038,14 +1038,11 @@ model's `Meta.ordering` be the collection the precedence above SELECTS: empty
 `query.extra_order_by`, empty `query.order_by`, and a non-empty ordering read by
 `django_strawberry_framework/utils/querysets.py::selected_order` - the sealed queryset's
 `model._meta.ordering`, by truthiness, reached only while `query.default_ordering` is truthy.
-It then requires Django's grouping rule spelled exactly as
-[`django/db/models/query.py::QuerySet.ordered`][django-queryset] spells it, `not
-query.group_by`. That last condition is a falsiness test, never `query.group_by is None`:
-`group_by` is `None` on a plain query but a tuple of expressions once a `values().annotate()`
-grouping exists, and Django itself builds it through `tuple(...)`, so an identity test against
-`None` would reject a queryset Django considers ordered the moment that tuple is empty.
+It then requires [`django/db/models/query.py::QuerySet.ordered`][django-queryset], which
+answers `False` for the model default once a `values().annotate()` grouping exists, because
+Django drops that default from a grouped query.
 
-The model-default predicate does not read `QuerySet.ordered`, because that property
+The model-default predicate never relies on `QuerySet.ordered` alone, because that property
 short-circuits `True` for an `EmptyQuerySet` regardless of ordering - a `Branch.objects.none()`
 on a model declaring no `Meta.ordering` reports ordered. `query.standard_ordering is False` is
 not a rejection: `.reverse()` reverses the model terms and remains a valid visible order, and

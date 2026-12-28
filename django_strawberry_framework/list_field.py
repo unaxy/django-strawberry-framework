@@ -89,29 +89,14 @@ def _validate_djangotype_target(
 ) -> DjangoTypeDefinition:
     """Run the shared DjangoType-target constructor guards for a field factory.
 
-    Shared by ``DjangoListField``, ``DjangoConnectionField``, and the Relay node
-    fields (via ``_validate_relay_djangotype_target``). ``field`` is the
-    factory's public name
-    (e.g. ``"DjangoListField"``) interpolated into the ``ConfigurationError``
-    messages so each factory's errors name itself. These constructor-site
-    checks fail at the line that wrote ``<field>(...)`` rather than at
-    finalize-time.
+    Shared by ``DjangoListField``, ``DjangoConnectionField`` and the Relay node fields, so a bad
+    target fails at the line that wrote ``<field>(...)``; ``field`` is the factory's public name,
+    interpolated into the messages.
+    Order is load-bearing - each target-type check assumes the previous one passed. A class the
+    registry holds no definition for is rejected, a Meta-less abstract base included.
 
-    Order is load-bearing - each target-type check assumes the previous one
-    passed. The class gate reads the value's real class
-    (``utils/_narrowing.py::is_class``); the registration check accepts only a target the registry
-    holds a definition for (``registry.py::TypeRegistry.get_definition``), so a
-    Meta-less abstract base and a class the registry dropped are rejected here, at
-    the line that constructed the field, instead
-    of surfacing later as a Strawberry runtime-type error over an unrelated
-    model. Rejection messages render the target through ``repr`` /
-    ``utils/introspection.py::name``.
-
-    Raises ``ConfigurationError`` on failure; returns the canonical
-    ``DjangoTypeDefinition`` when every guard passes, so the Relay validator
-    consumes the SAME read instead of a second registry read.
-    The caller runs any factory-specific guards (e.g. the connection field's
-    Relay-Node guard) AFTER this returns.
+    Raises ``ConfigurationError`` on failure; returns the registry's ``DjangoTypeDefinition``, the
+    ONE read the caller builds its whole field from (spec-050 Decision 1).
     """
     if not is_class(target_type):
         raise ConfigurationError(f"{field} requires a DjangoType class; got {target_type!r}.")
@@ -141,18 +126,11 @@ def _validate_relay_djangotype_target(
 ) -> DjangoTypeDefinition:
     """Run the shared DjangoType-target guards plus the Relay-Node-shaped one.
 
-    The Relay-shaped target guard shared by ``DjangoConnectionField`` and
-    ``relay.py::_validate_node_target`` (which backs ``DjangoNodeField`` /
-    ``DjangoNodesField``) -- single-sited. Delegates the base checks -
-    including the registration check - to
-    ``_validate_djangotype_target`` (with the call site's
-    ``resolver`` seam), then rejects a non-Relay-Node-shaped target.
-    ``_is_relay_shaped`` reads the declared ``Meta.interfaces`` (a
-    Meta-declared ``relay.Node`` is in ``definition.interfaces`` before Phase
-    2.5 injects it into ``__bases__``) OR direct ``relay.Node`` inheritance.
-    The caller supplies the full ``relay_error_message`` so each factory keeps
-    its own wording, and the same single definition read is returned onward so a
-    factory can build its whole field from it without a second read.
+    Shared by ``DjangoConnectionField`` and ``relay.py::_validate_node_target``.
+    ``_is_relay_shaped`` reads the declared ``Meta.interfaces`` (a Meta-declared ``relay.Node`` is
+    in ``definition.interfaces`` before Phase 2.5 injects it into ``__bases__``) OR direct
+    ``relay.Node`` inheritance. The caller supplies the full ``relay_error_message`` so each
+    factory keeps its own wording.
 
     Reconsideration triggers: a new Relay-shape arm
     (``types/base.py::_is_relay_shaped`` owns the predicate), a
@@ -309,24 +287,14 @@ def _normalize_list_arguments(
 ) -> _ListArguments:
     """Normalize and validate pagination arguments against effective resource policy ceilings.
 
-    ``offset`` and ``limit`` must each be an EXACT ``int``. GraphQL's own ``Int``
-    coercion always supplies one, so the exactness costs a wire request nothing;
-    what it closes is the direct call the spec also promises to keep typed. An
-    ``int`` SUBCLASS would otherwise reach the range comparisons and the error
-    wording, running its ``__lt__`` / ``__gt__`` / ``__repr__`` inside
-    the argument boundary and replacing the typed rejection with whatever that
-    consumer hook raised. Everything that is not exactly an ``int`` -- ``bool``
-    included, which is a subclass -- takes the ``non_integer`` arm and renders
-    through ``introspection.describe``.
+    ``offset`` and ``limit`` must each be an EXACT ``int`` (spec-050 Decision 3). GraphQL's own
+    ``Int`` coercion always supplies one; on a direct call the exactness keeps a subclass's
+    ``__lt__`` / ``__gt__`` / ``__repr__`` from running here and replacing the typed rejection.
+    ``bool`` is a subclass, so it takes the ``non_integer`` arm.
 
-    Delegation guarantee:
-        Offset and limit are checked as non-negative integers against their respective
-        ceilings. Strawberry validates the schema input during GraphQL execution.
-        The target DjangoType's OrderSet handles supplied ``order_by`` values from both
-        GraphQL and direct Python calls. At pipeline execution time,
-        ``django_strawberry_framework/utils/querysets.py::require_orderset_class``
-        rejects a direct call that supplies non-null ``order_by`` to a target without
-        an OrderSet.
+    ``order_by`` is not validated here: the target's OrderSet handles it, and
+    ``utils/querysets.py::require_orderset_class`` rejects a direct call that supplies one to a
+    target without an OrderSet.
     """
     offset_supplied = is_supplied(offset)
     limit_supplied = is_supplied(limit)
@@ -453,26 +421,16 @@ def _check_nonzero_offset_guard(
 ) -> None:
     """Refuse a positive ``offset`` unless a visible, non-random order backs the window.
 
-    The order must come from a source the request can name: active ``OrderSet``
-    terms the consumer supplied, or the model's own still-effective
-    ``Meta.ordering`` (as ``utils/querysets.py::selected_order`` selects it). An order the
-    resolver or a ``get_queryset`` hook alone put on the queryset does not
-    count. With neither in effect the rows the offset skips are whichever rows
-    the database returned first.
+    The order must come from a source the request can name: active ``OrderSet`` terms the
+    consumer supplied, or the model's own still-effective ``Meta.ordering``. An order the
+    resolver or a ``get_queryset`` hook alone put on the queryset does not count (spec-050
+    Decision 6).
 
-    The empty-queryset allowance lives inside the active-input branch alone.
-    Django reports ``ordered`` True for an ``EmptyQuerySet`` whatever it carries,
-    so an empty window supplied with active terms rides through on an order that
-    orders nothing, while a request with no active input and no effective model
-    ordering is refused whether its queryset is empty or not.
-
-    The order Django will compile must also draw none of its terms at random
-    (``optimizer/plans.py::has_random_term``): ``"?"`` or ``Random()``, alone or
-    mixed with other terms, behind an alias, under a composition, in a predicate
-    or through a relation's ``Meta.ordering``, is a new permutation on each of the
-    queries an offset window spans. Only those Django spellings are recognized and
-    nothing else about a term is judged; a stable tiebreak is the consumer's to
-    supply.
+    Django reports ``ordered`` True for an ``EmptyQuerySet`` whatever it carries, so an empty
+    window passes with active terms, and without them is refused like any other when no model
+    ordering is in effect. Only Django's own random spellings are recognized
+    (``optimizer/plans.py::has_random_term``) and nothing else about a term is judged; a stable
+    tiebreak is the consumer's to supply.
     """
     if args_record.offset is None or args_record.offset <= 0:
         return
@@ -578,102 +536,63 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
 
     The annotation states the resolved value, as ``strawberry.field``'s own overloads
     do, so a consumer's class-body ``rows: list[T] = DjangoListField(T)`` (or
-    ``list[T] | None``) type-checks.
+    ``list[T] | None``) type-checks. It also sets the outer nullability: ``list[T]`` renders
+    ``[T!]!`` and ``list[T] | None`` renders ``[T!]``.
 
-    Outer nullability comes from the class-attribute annotation: ``list[T]`` renders
-    ``[T!]!`` and ``list[T] | None`` renders ``[T!]``. The default resolver pulls
-    ``model._default_manager.all()`` and applies the target type's ``get_queryset``
-    visibility hook in sync and async contexts. A custom ``resolver=`` overrides
-    the default body; when its return value is a ``Manager`` or ``QuerySet``, the
-    wrapper applies ``get_queryset``.
+    The default resolver pulls ``model._default_manager.all()``; a custom ``resolver=`` overrides
+    it. The target type's ``get_queryset`` visibility hook applies to the default rows and to a
+    ``Manager`` or ``QuerySet`` the custom resolver returns, in sync and async contexts.
 
     Argument surface:
-    - Every ``DjangoListField`` publishes nullable optional ``offset`` and ``limit``
-      arguments (GraphQL ``Int``).
-    - When the target ``DjangoType`` declares ``Meta.orderset_class``, a typed
-      ``orderBy`` argument is conditionally published. Targets without an orderset
-      publish only ``offset`` and ``limit``.
-    - Wire argument names follow the active schema naming converter (by default
-      camelCase ``offset``, ``limit``, ``orderBy``; with ``auto_camel_case=False``,
-      ``order_by``).
+    - Every field publishes nullable optional ``offset`` and ``limit`` (GraphQL ``Int``).
+    - A typed ``orderBy`` is published only when the target declares ``Meta.orderset_class``.
+    - Wire argument names follow the active schema naming converter (``order_by`` with
+      ``auto_camel_case=False``).
 
     Ordering contract (strictly ordered offset):
-    A ``DjangoListField`` provides ordered-offset paging, NOT stable or repeatable
-    pagination. An active order fixes the sort expression, not which of two tied rows
-    falls on either side of a page boundary. Unlike Relay connection fields, which
-    make their order total (appending a primary-key tiebreaker unless the order
-    already ends in a unique column), flat lists inject no tiebreaker and no
-    ``DISTINCT``. Consumers wanting deterministic pagination across pages with
-    duplicate values must add a unique final term to the ordering themselves.
+    This is ordered-offset paging, NOT stable or repeatable pagination. An active order fixes the
+    sort expression, not which of two tied rows falls on either side of a page boundary. Unlike
+    Relay connection fields, which append a primary-key tiebreaker unless the order already ends
+    in a unique column, flat lists inject no tiebreaker and no ``DISTINCT``. Consumers paging
+    through duplicate values must add a unique final term to the ordering themselves.
 
     Non-zero offset precondition:
-    A published ``offset`` argument is a runtime precondition rather than a per-field
-    capability claim. Usable only where an order source exists, ``offset > 0``
-    requires a materially active order on the post-visibility queryset -- either a
-    supplied ``orderBy`` with surviving non-null ordering terms, or a still-effective
-    model ``Meta.ordering`` -- and that order must draw none of its terms at random.
-    An order a resolver or ``get_queryset`` hook applied is not an order source. On a
-    target with neither ``Meta.orderset_class`` nor still-effective model
-    ``Meta.ordering``, positive offset values permanently raise ``ListArgumentError``
-    with ``reason="order_required"``.
+    A published ``offset`` is a runtime precondition rather than a per-field capability claim.
+    ``offset > 0`` requires an active order on the post-visibility queryset -- a supplied
+    ``orderBy`` with surviving non-null terms, or a still-effective model ``Meta.ordering`` --
+    that draws none of its terms at random. An order a resolver or ``get_queryset`` hook applied
+    is not an order source. A target with neither source refuses every positive offset with
+    ``ListArgumentError`` (``reason="order_required"``).
 
     Row bounds and ceilings:
-    Every ``DjangoListField`` is bounded. The effective row bound is the minimum of
-    the client ``limit``, the field's ``max_rows``, and the request
-    ``ResourcePolicy.max_list_rows`` (with ``trusted_max_rows=True`` permitting
-    field-declared widening). Client ``offset`` is bounded by the request's
-    ``ResourcePolicy.max_list_rows``. Both ceilings are accepted-coordinate ceilings,
-    not physical database scan budgets. Exceeding either ceiling raises
-    ``ListArgumentError`` with ``reason="over_ceiling"``.
+    Every field is bounded by the minimum of the client ``limit``, the field's ``max_rows``, and
+    the request's ``ResourcePolicy.max_list_rows``; ``trusted_max_rows=True`` permits
+    ``max_rows`` to widen past the policy. Client ``offset`` is bounded by ``max_list_rows``
+    alone. Both are accepted-coordinate ceilings, not physical database scan budgets, and
+    exceeding either raises ``ListArgumentError`` (``reason="over_ceiling"``).
 
-    Async execution:
-    A ``Manager`` a custom resolver returns is coerced in a ``sync_to_async`` worker.
-    Under asynchronous execution a queryset source's final slice is returned unevaluated,
-    and graphql-core's list completion fetches its rows through ``QuerySet.__aiter__``,
-    off the event loop, after any root optimizer has planned it.
-
-    Optimizer cooperation rides the root-gated optimizer extension hook, so
-    root-position list selections receive automatic select_related / prefetch_related
-    / only planning.
+    Under asynchronous execution the final slice is returned unevaluated, and graphql-core
+    fetches its rows off the event loop. The root-gated optimizer extension plans a root-position
+    field's selections (select_related / prefetch_related / only).
     """
     if max_rows is not None:
         validate_collection_bound(max_rows, field="DjangoListField max_rows")
     validate_trusted_flag(trusted_max_rows, field="DjangoListField trusted_max_rows")
-    # ONE definition read for the whole field: the validator's read is what the
-    # argument table, the SDL, the default seed, both visibility seals, and every
-    # resolver dispatch below run on.
+    # ONE definition read for the whole field (spec-050 Decision 1).
     definition = _validate_djangotype_target(target_type, resolver, field="DjangoListField")
     # The registry keys each definition by its own class, so ``origin`` is ``target_type``.
     node_type = definition.origin
     target_model = definition.model
     orderset_class = definition.orderset_class
 
-    # Factory-site async commitment (spec-020 Decision 3; spec-020 Decision 2
-    # "Async-detection asymmetry - intentional, not a harmonization candidate"):
-    # ``_default`` reads the operation's executor per call
-    # (``utils/execution_mode.py::async_execution``) so on a ``DjangoSchema`` the
-    # same factory output dispatches correctly under both ``schema.execute_sync``
-    # and ``await schema.execute``. The consumer-wrapper branch below commits
-    # per-construction via ``is_async_callable(user_resolver)`` (contract in
-    # ``utils/typing.py::is_async_callable``) because Strawberry inspects the
-    # resolver signature once at schema construction and freezes the
-    # sync-vs-async handling.
+    # The default resolver colors its pipeline per call; a consumer resolver's wrapper is
+    # committed here by ``utils/typing.py::is_async_callable``, because Strawberry freezes a
+    # field's sync-vs-async handling at schema construction. The asymmetry is intentional
+    # (spec-020 Decision 2). The sync wrapper still returns a coroutine for a ``QuerySet``,
+    # ``Manager`` or async-only iterable under the asynchronous executor: code reaching past
+    # the executor to ``field.base_resolver`` under a running loop owes that return value the
+    # completion the executor gives it.
     #
-    # That commitment is per-RESOLVER, not per-request, so the sync wrapper is
-    # the one that runs when a sync consumer resolver is executed under the
-    # asynchronous executor - and on that path three returns yield a coroutine
-    # rather than a finished list: a ``QuerySet`` or ``Manager`` return is handed
-    # to the ``async def`` wrapper's own tail, ``_resolve_source_async``, whose
-    # coroutine coerces a ``Manager`` in a worker before
-    # ``_execute_queryset_pipeline_async`` runs, and the async-only-iterable
-    # branch returns ``_resolve_async_iterable``'s coroutine, which the field
-    # executor awaits.
-    # Neither is a slip. The alternative is running the ordering sidecar's
-    # permission checks, ORM iteration or an async generator from a sync frame
-    # on the event-loop thread, which is what the async pipeline exists to
-    # avoid. Code reaching past the executor to ``field.base_resolver`` under a
-    # running loop owes the return value the same completion the executor gives
-    # it.
     # One binding of the field's closed-over pipeline arguments for every resolver shape.
     def normalize(info: Info[object, object], arguments: dict[str, object]) -> _ListArguments:
         return _normalize_list_arguments(

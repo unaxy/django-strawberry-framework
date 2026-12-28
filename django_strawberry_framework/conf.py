@@ -1,21 +1,17 @@
 """Package settings, read from the host project's ``DJANGO_STRAWBERRY_FRAMEWORK`` dict.
 
-User-provided settings live in a top-level Django settings dict named
-``DJANGO_STRAWBERRY_FRAMEWORK``.  Access them via the module-level
-``settings`` instance::
+Access them via the module-level ``settings`` instance::
 
     from django_strawberry_framework.conf import settings
     settings.SOME_KEY
 
 Missing keys raise ``AttributeError``. Every read takes the current value from
-``django.conf.settings``. No snapshot is retained between reads.
-``override_settings``, assignment and deletion are visible on the next read.
-``from .conf import settings`` always refers to the same module-level accessor.
+``django.conf.settings``, so ``override_settings``, assignment and deletion are visible on the
+next read.
 
-``django_setting(name)`` reads a plain Django setting (``DEBUG``, ``MIDDLEWARE``,
-``SESSION_ENGINE``, ...): ``django.conf.settings`` read at call time, typed ``object``
-for the caller to narrow. A missing one raises, so ``keyset.py`` reads ``SECRET_KEY``
-and ``SECRET_KEY_FALLBACKS`` itself: an absent ``SECRET_KEY_FALLBACKS`` is no keys.
+``django_setting(name)`` reads a plain Django setting (``DEBUG``, ``MIDDLEWARE``, ...) the same
+way. A missing one raises, so ``keyset.py`` reads ``SECRET_KEY`` and ``SECRET_KEY_FALLBACKS``
+itself: an absent ``SECRET_KEY_FALLBACKS`` is no keys.
 
 ``DJANGO_STRAWBERRY_FRAMEWORK = None`` means no settings configured, the same as
 leaving it out. Any other non-mapping value raises ``ConfigurationError`` through
@@ -48,12 +44,8 @@ if TYPE_CHECKING:
 
 DJANGO_SETTINGS_KEY = "DJANGO_STRAWBERRY_FRAMEWORK"
 
-# Toggle for the defensive patches the package ships for upstream bugs
-# (see the dependency-owned ``_strawberry_patches`` module).
-# Accepts a ``bool`` (the global toggle) or a ``Mapping[str, bool]`` keyed by
-# ``UPSTREAM_PATCH_DEPENDENCIES`` names (per-dependency opt-out; missing names
-# stay enabled). Defaults to ``True``, so a project gets the fixes without
-# setting anything. See ``upstream_patches_enabled`` for the full shape contract.
+# Toggle for the upstream-bug patches in ``_strawberry_patches.py``, on by default. See
+# ``upstream_patches_enabled`` for the accepted shapes.
 APPLY_UPSTREAM_PATCHES_KEY = "APPLY_UPSTREAM_PATCHES"
 
 # Canonical ``APPLY_UPSTREAM_PATCHES`` mapping keys - one name per patch
@@ -253,41 +245,19 @@ def _validated_patch_flags(plain: "Mapping[object, object]") -> dict[str, bool]:
 def upstream_patches_enabled(dependency: str) -> bool:
     """Whether ``dependency``'s upstream defensive patches apply at app load.
 
-    Reads ``DJANGO_STRAWBERRY_FRAMEWORK["APPLY_UPSTREAM_PATCHES"]``,
-    defaulting to ``True`` when the key (or the whole settings dict) is
-    absent. Two configured shapes are accepted:
+    ``APPLY_UPSTREAM_PATCHES`` is a ``bool`` for every patch, or a ``Mapping[str, bool]`` keyed by
+    ``UPSTREAM_PATCH_DEPENDENCIES`` names, where a missing name stays enabled. An absent key is
+    ``True``. Any other shape raises ``ConfigurationError`` rather than silently inverting the
+    project's intent (a ``"false"`` string is truthy, and a typo'd name would keep patching). The
+    whole mapping is validated on every read, not just ``dependency``'s entry.
 
-    - ``bool`` - the global toggle: ``False`` stops the framework from
-      monkey-patching its upstream dependencies at startup.
-    - ``Mapping[str, bool]`` keyed by ``UPSTREAM_PATCH_DEPENDENCIES``
-      names - per-dependency opt-out: ``{"strawberry": False}`` disables
-      the Strawberry patches. Missing names default to ``True`` (the
-      opt-out stance holds per dependency). ``strawberry`` owns the Relay
-      connection-page rebind - see the ``UPSTREAM_PATCH_DEPENDENCIES``
-      comment. With it disabled at startup, renamed ``edges`` / ``pageInfo``
-      can return empty offset pages (the keyset page decides itself). Disabling an
-      applier does not uninstall patches already installed in the running process.
+    With ``strawberry`` disabled at startup, renamed ``edges`` / ``pageInfo`` can return empty
+    offset pages (the keyset page decides itself). Disabling an applier does not uninstall
+    patches already installed in the running process.
 
-    Any other shape raises ``ConfigurationError`` (the
-    ``Settings.user_settings`` fail-loud precedent): a non-bool /
-    non-mapping value (a ``"false"`` string is truthy and would silently
-    ENABLE the patches under bool coercion), a non-string mapping key
-    (dependency names are strings; anything else is a wrong shape, not a
-    candidate name), an unknown mapping name (a typo'd name must not
-    silently keep patching), or a non-bool mapping value (``{"strawberry":
-    "false"}`` would silently invert intent). The whole mapping is
-    validated on every read, not just ``dependency``'s entry, so a typo
-    fails loud at the first gate.
-
-    Internal API (not exported from the package ``__init__``): the patch
-    module's ``apply()`` gates on its own canonical name; a ``dependency``
-    outside ``UPSTREAM_PATCH_DEPENDENCIES`` raises ``ValueError``, so no patch
+    Internal API (not exported from the package ``__init__``), read once per ``apply()``. A
+    ``dependency`` outside ``UPSTREAM_PATCH_DEPENDENCIES`` raises ``ValueError``, so no patch
     applies under a name the mapping form refuses.
-
-    Read once per ``apply()`` (i.e. at app load). A *malformed*
-    (non-mapping) ``DJANGO_STRAWBERRY_FRAMEWORK`` value still fails loud
-    via the ``ConfigurationError`` path shared by every setting read -
-    only a missing key falls back to the default.
     """
     if dependency not in UPSTREAM_PATCH_DEPENDENCIES:
         raise ValueError(
