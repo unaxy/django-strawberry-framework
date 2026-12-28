@@ -40,6 +40,7 @@ from django_strawberry_framework import (
     OptimizerHint,
     finalize_django_types,
 )
+from django_strawberry_framework.filters import FilterSet
 from django_strawberry_framework.orders import OrderSet
 from django_strawberry_framework.testing import AsyncTestClient, TestClient
 from django_strawberry_framework.utils._narrowing import read_attr, require_instance
@@ -398,3 +399,95 @@ def test_a_connection_beside_its_list_is_not_refused_for_another_request() -> No
     assert topics(routed_by) == {"held"}
     assert topics(held) == {"held"}
     assert topics(other) == {"other"}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("strategy", ["windowed", None], ids=["optimized", "unoptimized"])
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_a_filtered_page_keeps_its_parent_while_another_runs_the_same_prefetch(
+    mode: str,
+    strategy: str | None,
+) -> None:
+    """Every clone of a ``Prefetch`` queryset shares the hints Django writes each parent into.
+
+    The page of books runs the resolver's nested ``Prefetch`` again while the pages of genres
+    apply their filters, which refuse a set that changes the routing of the rows it is handed.
+    """
+
+    class GenreFilter(FilterSet):
+        class Meta:
+            model = Genre
+            fields = {"name": ["icontains"]}
+
+    class BookOrder(OrderSet):
+        class Meta:
+            model = Book
+            fields = ["title"]
+
+    _ = make_django_type(
+        "GenreNode",
+        Genre,
+        ("id", "name"),
+        meta_extra={"filterset_class": GenreFilter},
+    )
+    _ = make_django_type(
+        "BookNode",
+        Book,
+        ("id", "title", "genres"),
+        meta_extra={"orderset_class": BookOrder},
+    )
+    shelf_node = make_django_type(
+        "ShelfNode",
+        Shelf,
+        ("id", "code", "books"),
+        meta_extra={"relation_shapes": {"books": "both"}},
+    )
+
+    def resolve_shelves(_root: object, _info: object) -> QuerySet[Shelf]:
+        genres = Prefetch("genres", Genre.objects.filter(name__endswith="genre"))
+        books = Prefetch("books", Book.objects.order_by("title").prefetch_related(genres))
+        return Shelf.objects.order_by("code").prefetch_related(books)
+
+    query = strawberry.type(
+        type(
+            "Query",
+            (),
+            {
+                "__annotations__": {"shelves": list[shelf_node]},
+                "shelves": DjangoListField(shelf_node, resolver=resolve_shelves),
+            },
+        ),
+    )
+    finalize_django_types()
+    schema = build_strategy_schema(query, strategy, schema_class=DjangoSchema)
+    seed_shelves("held", 6)
+    genre_page = (
+        'genresConnection(filter: {name: {iContains: "held"}}, first: 1) '
+        "{ edges { node { name } } }"
+    )
+    document = (
+        f"{{ shelves {{ books {{ {genre_page} }} "
+        "booksConnection(orderBy: [{title: DESC}], last: 2) { edges { node { title } } } } }"
+    )
+
+    with MOUNT.serving(schema):
+        if mode == "sync":
+            result = TestClient(path=f"/{_SYNC}").query(document, assert_no_errors=False)
+        else:
+            client = AsyncTestClient(path=f"/{_ASYNC}")
+            result = asyncio.run(client.query(document, assert_no_errors=False))
+    genre = {"genresConnection": {"edges": [{"node": {"name": "held genre"}}]}}
+
+    assert response_json(result.response) == {
+        "data": {
+            "shelves": [
+                {
+                    "books": [genre, genre],
+                    "booksConnection": {
+                        "edges": [{"node": {"title": f"held {number}.{copy}"}} for copy in (1, 0)],
+                    },
+                }
+                for number in range(1, 7)
+            ],
+        },
+    }

@@ -3418,7 +3418,11 @@ class FilterSet(
         copied = self._copied_filters
         if not self._filters_settled and name not in copied:
             copied[name] = self._copy_filter(self._copy_source[name])
-        return copied[name]
+        held = copied[name]
+        if read_attr(held, "parent", None) is None:
+            # One a subclass ``__init__`` put on ``self.filters``: django-filter binds only its own.
+            _bind_filter(held, self, require(self.queryset, is_queryset).model)
+        return held
 
     def _runs(self, name: str) -> bool:
         """Whether no subclass ``__init__`` took ``name`` off this instance, or off its child's."""
@@ -5677,7 +5681,11 @@ class FilterSet(
         bindings: dict[str, NormalizedFormValue] = {}
         initial_names: set[str] = set()
         data = cls._normalize_input(input_value, _bindings=bindings, _initial_names=initial_names)
-        return data, FilterFormBindings(MappingProxyType(bindings), frozenset(initial_names))
+        return data, FilterFormBindings(
+            MappingProxyType(bindings),
+            frozenset(initial_names),
+            frozenset(test.branch for test in cls._relation_tests(input_value)),
+        )
 
     @classmethod
     def _leaf_form_data(
@@ -8904,7 +8912,8 @@ class FilterSet(
         ``branch_path`` as ``_branch_path`` so ``_validate_form_or_raise`` keys the
         form's errors under it. The root and logical siblings use the same construction.
         A filter the request names that the subclass ``__init__`` took off ``self.filters``
-        refuses the request: dropping it would answer rows it was sent to leave out.
+        refuses the request, a ``RelatedFilter`` whose branch or null flag it tests included:
+        dropping it would answer rows it was sent to leave out.
         """
         data, form_bindings = bound_input
         instance = _pipeline_built(
@@ -8921,7 +8930,8 @@ class FilterSet(
         instance._nested_qs_by_branch_id = nested_qs_by_branch_id
         instance._flat_hop_visibility = flat_hop_visibility
         instance._branch_path = branch_path
-        removed = [name for name in form_bindings.initial_names if not instance._runs(name)]
+        named = form_bindings.initial_names | form_bindings.branches
+        removed = [name for name in named if not instance._runs(name)]
         if removed:
             unavailable = ValidationError("This filter is not available.", code="invalid")
             raise instance._refused_input(

@@ -50,6 +50,9 @@ import strawberry
 from strawberry import relay
 from strawberry.types.base import get_object_definition
 from strawberry.types.field import StrawberryField
+from strawberry.types.lazy_type import LazyType
+from strawberry.types.private import is_private
+from strawberry.types.union import StrawberryUnion
 from strawberry.utils.typing import is_classvar
 from typing_extensions import Format, get_annotations
 
@@ -76,7 +79,7 @@ from django_strawberry_framework.utils.relations import (
     instance_accessor,
     is_model_class,
 )
-from django_strawberry_framework.utils.typing import object_result
+from django_strawberry_framework.utils.typing import object_result, peel_strawberry_containers
 
 from .base import (
     DEFAULT_RELATION_SHAPE,
@@ -325,12 +328,25 @@ def _audit_inherited_fields(own: DjangoTypeDefinition, published: list[Strawberr
     the base's is the very object the parent's column publishes.
 
     A name ``Meta.fields`` selects that the type itself marks ``strawberry.Private`` or
-    ``ClassVar`` is refused too: Strawberry drops the type's declaration, never the parent's
-    field. ``relay.NodeID`` is no such mark, though Strawberry drops it alike.
+    ``ClassVar`` is refused too, a field written by hand included: Strawberry drops the type's
+    declaration, never the inherited field. ``relay.NodeID`` is no such mark, though Strawberry
+    drops it alike.
     """
     inherited: list[str] = []
     marked: list[str] = []
+    unnamed: list[str] = []
+    selectable = {field.name for field in own.model._meta.get_fields()}
+    annotations: Mapping[str, object] = get_annotations(own.origin, format=Format.FORWARDREF)
     for field in published:
+        mark = annotations.get(field.python_name)
+        if (
+            field.python_name in own.consumer_authored_fields
+            and (is_private(mark) or is_classvar(own.origin, mark))
+            and not annotates_node_id(own.origin, field.python_name)
+        ):
+            declared_by = require(read_attr(field, "origin"), is_class)
+            marked.append(f"{declared_by.__name__}.{field.python_name}")
+            continue
         parent = read_attr(read_attr(field, "origin"), "__django_strawberry_definition__", None)
         if not isinstance(parent, DjangoTypeDefinition) or parent is own:
             continue
@@ -339,11 +355,14 @@ def _audit_inherited_fields(own: DjangoTypeDefinition, published: list[Strawberr
         base = inherited_field(parent.origin, field.python_name)
         if field.python_name not in generated or (base is not None and base[1] is field):
             continue
-        published_as = f"{parent.origin.__name__}.{field.python_name}"
         if field.python_name not in own.consumer_authored_fields:
-            inherited.append(published_as)
-        elif not annotates_node_id(own.origin, field.python_name):
-            marked.append(published_as)
+            inherited.append(f"{parent.origin.__name__}.{field.python_name}")
+            # What ``Meta.fields`` selects to generate the field, unless ``own`` cannot.
+            selected = (parent.relation_connections or {}).get(field.python_name)
+            if (selected or field.python_name) not in selectable or (
+                selected in own.consumer_authored_fields
+            ):
+                unnamed.append(field.python_name)
     name = own.origin.__name__
     if marked:
         raise ConfigurationError(
@@ -353,11 +372,16 @@ def _audit_inherited_fields(own: DjangoTypeDefinition, published: list[Strawberr
             "DjangoType base and extend that.",
         )
     if inherited:
+        remedy = (
+            f"Meta.fields on {name} cannot generate {', '.join(sorted(unnamed))}: move"
+            if unnamed
+            else f"Name each in Meta.fields on {name}, with that type's Meta.interfaces and "
+            "Meta.relation_shapes form, or move"
+        )
         raise ConfigurationError(
             f"{name} would publish fields that only the Meta of a type it extends generates: "
-            f"{', '.join(sorted(inherited))}. Name each in Meta.fields on {name}, with that type's "
-            "Meta.interfaces and Meta.relation_shapes form, or move what the types share to a "
-            "Meta-less DjangoType base and extend that.",
+            f"{', '.join(sorted(inherited))}. {remedy} what the types share to a Meta-less "
+            "DjangoType base and extend that.",
         )
 
 
@@ -372,25 +396,92 @@ def _audit_unselected_relations(
     takes from an interface or a base, has none: Strawberry reads the row's attribute, so a row
     the hook hides is served. An inherited field with permission classes or extensions stays, as
     ``_audit_interface_guards`` and ``_audit_base_class_fields`` tell the consumer to leave it
-    out: its guard is the consumer's own answer.
+    out: its guard is the consumer's own answer. A quoted ``strawberry.Private`` is still among
+    the fields here; Strawberry drops it when it builds the schema.
     """
-    accessors = {
-        instance_accessor(field) for field in own.model._meta.get_fields() if field.is_relation
+    relations = {
+        instance_accessor(field): field.name
+        for field in own.model._meta.get_fields()
+        if field.is_relation
     }
     unread = sorted(
         field.python_name
         for field in published
-        if field.python_name in accessors
+        if field.python_name in relations
         and not resolves_itself(field)
         and (read_attr(field, "origin") is own.origin or not has_guards(field))
+        and not is_private(field.type)
     )
+    listed = [name for name in unread if relations[name] == name and name in own.field_map]
+    if listed:
+        raise ConfigurationError(
+            f"{own.origin.__name__} publishes the list form of {', '.join(listed)}, which only a "
+            "base or an interface declares: a Relay type generates a connection in its place. "
+            'Set Meta.relation_shapes to "both" or "list" for each.',
+        )
     if unread:
+        renamed = ", ".join(
+            f"{name} as {relations[name]}" for name in unread if relations[name] != name
+        )
+        declared = f", declaring {renamed}" if renamed else ""
         raise ConfigurationError(
             f"{own.origin.__name__} publishes relations of {own.model.__name__} that Meta.fields "
             f"leaves out and no resolver answers: {', '.join(unread)}. Their rows would skip the "
-            "target type's get_queryset and the optimizer. Name each in Meta.fields, or give the "
-            "field a resolver.",
+            f"target type's get_queryset and the optimizer. Name each in Meta.fields{declared}, "
+            "or give the field a resolver.",
         )
+
+
+def _audit_abstract_relations(own: DjangoTypeDefinition) -> None:
+    """Reject a relation published as a union or an interface that skips a member's own hook.
+
+    The resolver and the optimizer scope a relation with one type's ``get_queryset``
+    (``DjangoTypeDefinition.published_relation_target``), while the member each row is published
+    as is known row by row, so a row that member's hook hides would be served. A
+    ``GenericForeignKey``, whose rows have no one model, is asked row by row
+    (``types/resolvers.py::_row_published_as``).
+    """
+    named = own.consumer_annotated_relation_fields - own.consumer_assigned_relation_fields
+    for field in get_object_definition(own.origin, strict=True).fields:
+        model = (
+            own.field_map[field.python_name].related_model if field.python_name in named else None
+        )
+        if model is None:
+            continue
+        asked = own.published_relation_target(field.python_name)
+        members = _abstract_members(peel_strawberry_containers(field.type)[1])
+        skipped = sorted(
+            member.origin.__name__
+            for member in members
+            if member is not asked
+            and member.has_custom_get_queryset
+            and (
+                issubclass(model, member.model)
+                or member.model._meta.concrete_model is model._meta.concrete_model
+            )
+        )
+        if skipped:
+            raise ConfigurationError(
+                f"{own.origin.__name__}.{field.python_name} is published as a union or an "
+                f"interface, and its rows would skip the get_queryset of {', '.join(skipped)}: a "
+                "relation is scoped by the hook of one type. Annotate one DjangoType, or give "
+                "the field a resolver.",
+            )
+
+
+def _abstract_members(leaf: object) -> list[DjangoTypeDefinition]:
+    """Return the ``DjangoType`` members of a published union or interface; none of another type."""
+    named = leaf.resolve_type() if isinstance(leaf, LazyType) else leaf
+    definition = get_object_definition(named)
+    if isinstance(named, StrawberryUnion):
+        members = [registry.get_definition(member) for member in named.types]
+    elif is_class(named) and definition is not None and definition.is_interface:
+        members = [
+            each for origin, each in registry.iter_definitions() if issubclass(origin, named)
+        ]
+    else:
+        members = []
+    return [member for member in members if member is not None]
 
 
 def _model_label_emitters(model: type[models.Model]) -> list[type[DjangoType]]:
@@ -1052,6 +1143,9 @@ def finalize_django_types() -> None:
                 _await_under_async_extensions(field)
         definition.finalized = True
 
+    # An annotation can name a type decorated after the one it is on.
+    for _type_cls, definition in registry.iter_definitions():
+        _audit_abstract_relations(definition)
     registry.mark_finalized()
 
 

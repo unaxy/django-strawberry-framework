@@ -61,6 +61,7 @@ from django_strawberry_framework.resource_policy import (
     check_deadline,
 )
 from django_strawberry_framework.utils._narrowing import (
+    instance_state,
     is_awaitable,
     is_list,
     optional_instance,
@@ -90,6 +91,7 @@ from django_strawberry_framework.utils.typing import definition_backref
 
 from .converters import _field_output_type_for
 from .definition import DjangoTypeDefinition
+from .relay import route_refetched_row
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
@@ -266,10 +268,14 @@ def _visible_related_object(
     target_type: "type[DjangoType]",
     info: Info[object, object],
     relation: RelationRead | None = None,
+    *,
+    resolved: bool = False,
 ) -> AwaitableOrValue[models.Model | None]:
     """Re-check one relation object through its target visibility hook.
 
-    ``relation`` is the read this one belongs to, for strictness.
+    ``relation`` is the read this one belongs to, for strictness. ``resolved`` says the schema
+    named ``target_type`` from ``related`` itself (a generic key's), so the row read in its place
+    is published as that type or as none (``_as_resolved``).
     The hook runs over every target row, as Django's descriptor loads
     ``related`` (``utils/querysets.py::related_queryset``), so only the hook
     decides. Returns the row when the target type's ``get_queryset`` admits it
@@ -285,15 +291,39 @@ def _visible_related_object(
     # A row of a multi-table child is keyed in the target's table by the target's own key.
     source = source.filter(pk=read_attr(related, source.model._meta.pk.attname))
     run = (relation or RelationRead(info, "")).run
+
+    def served(row: models.Model | None) -> models.Model | None:
+        return _as_resolved(row, related, target_type, info) if row and resolved else row
+
     if async_execution():
 
         async def _resolve() -> models.Model | None:
             visible = await apply_type_visibility_async(target_type, source, info)
-            return await sync_to_async(run)(visible.first)
+            return served(await sync_to_async(run)(visible.first))
 
         return _resolve()
     visible = apply_type_visibility_sync(target_type, source, info, _RELATION_ASYNC_RECOURSE)
-    return run(visible.first)
+    return served(run(visible.first))
+
+
+def _as_resolved(
+    row: models.Model,
+    related: object,
+    target_type: "type[DjangoType]",
+    info: Info[object, object],
+) -> models.Model:
+    """Return ``row``, re-read in place of ``related``, to be published as ``target_type``.
+
+    The schema resolves the type again from the row it is handed. ``row`` takes what only
+    ``related`` carries, a ``strawberry.cast`` or an annotation the type was picked by, and any
+    other type refuses it at this position (``types/relay.py::route_refetched_row``).
+    """
+    held = instance_state(row)
+    held.update(
+        {name: value for name, value in instance_state(related).items() if name not in held},
+    )
+    route_refetched_row(row, target_type, info.path)
+    return row
 
 
 def _row_type_name(row: object, info: Info[object, object]) -> AwaitableOrValue[object]:
@@ -632,7 +662,13 @@ def _make_relation_resolver(
     ) -> object:
         hook_type, row_model = published
         if hook_type is not None and not arrived_scoped(info, related, hook_type, key):
-            return _visible_related_object(related, hook_type, info, relation)
+            return _visible_related_object(
+                related,
+                hook_type,
+                info,
+                relation,
+                resolved=related_model is None,
+            )
         if (
             isinstance(related, models.Model)
             and _strictness(info) != "off"

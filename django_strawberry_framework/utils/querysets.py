@@ -2338,6 +2338,10 @@ def related_manager_rows(
         served = _seal_or_defect(source, source.model, None, _LIST_RELATION_CHILD_POLICY)[0]
     if served is not None:
         fetched = rows._result_cache if scoped_source(rows) is None else None
+        alias = queryset_db(rows)
+        if alias is not None and queryset_db(served) is None:
+            # The database a mutation's payload pinned the list's ``Prefetch`` to.
+            served = served.using(alias)
         filtered: object = call_method(manager, "_apply_rel_filters", served)
         rows = require(filtered, _yields_model_rows)
         rows._result_cache = fetched
@@ -2346,6 +2350,9 @@ def related_manager_rows(
         key = read_attr([None, *rows.query.where.leaves()][-1], "lhs", None)
         if isinstance(key, Col):
             _reclass_joins(rows.query, (key.alias,), _RelationJoin)
+    # Django writes the parent it reads for into the hints every clone of a ``Prefetch`` queryset
+    # shares, so another page's run of that ``Prefetch`` would change these rows' routing.
+    set_queryset_hints(rows, {**queryset_hints(rows), "instance": instance})
     return rows
 
 

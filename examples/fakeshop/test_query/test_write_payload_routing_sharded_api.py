@@ -253,6 +253,47 @@ def test_a_payload_read_nothing_planned_follows_the_router(
     assert topics(written(answer)) == {served}
 
 
+@pytest.mark.parametrize("follows_parent", [False, True], ids=["ignores-parent", "follows-parent"])
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize("hooked", [False, True], ids=["no-hook", "hook"])
+def test_an_ordered_page_reads_the_database_its_relations_list_was_read_from(
+    mode: str,
+    *,
+    hooked: bool,
+    follows_parent: bool,
+) -> None:
+    """One answer never shows the written rows in the list and the replica's in the page."""
+    seed_both()
+    page = "booksConnection(orderBy: [{title: ASC}]) { edges { node { title } } }"
+    selection = f"books {{ title }} {page}"
+    hooks = {"BookNode": classmethod(_hides_nothing)} if hooked else None
+
+    with MOUNT.serving(
+        payload_schema(Case(selection), hooks=hooks),
+        DATABASE_ROUTERS=[PrimaryReplica(follows_parent)],
+    ):
+        answer = post(write("model", selection), mode)
+
+    assert topics(written(answer)) == {"held"}
+
+
+def test_a_generic_key_planned_by_name_is_read_beside_the_written_row() -> None:
+    """Django's prefetch would ask the router alone, which names the replica.
+
+    The key is then no part of the plan: the desk's own resolver loads it.
+    """
+    seed_both()
+    case = Case("circulationDesk { contentObject }", held=OptimizerHint.prefetch_related())
+
+    with MOUNT.serving(
+        payload_schema(case),
+        DATABASE_ROUTERS=[PrimaryReplica(follows_parent=True)],
+    ):
+        answer = post(write("model", case.selection), "sync")
+
+    assert topics(written(answer)) == {"held"}
+
+
 def test_a_query_reads_the_database_the_router_names() -> None:
     """The same selection outside a write is read from the replica alone."""
     seed_both()
@@ -266,6 +307,14 @@ def test_a_query_reads_the_database_the_router_names() -> None:
 
     assert topics(json_object(answer, "data")) == {"stale"}
     assert tables_named(captured_sql(primary), *app_tables("library")) == []
+
+
+def _hides_nothing(
+    _cls: type[DjangoType],
+    queryset: QuerySet[Book],
+    _info: object,
+) -> QuerySet[Book]:
+    return queryset.exclude(title="hidden")
 
 
 def _moves_to_the_replica(
@@ -361,16 +410,6 @@ _REFUSED_STATEMENT = "UpdateShelf: a SQL statement was issued on database alias 
             PrimaryReplica(),
             _REFUSED_STATEMENT,
             id="hint-passes-a-relation-by-name",
-        ),
-        pytest.param(
-            Case(
-                "circulationDesk { contentObject }",
-                held=OptimizerHint.prefetch_related(),
-            ),
-            {},
-            PrimaryReplica(follows_parent=True),
-            _REFUSED_STATEMENT,
-            id="generic-key-by-name",
         ),
     ],
 )

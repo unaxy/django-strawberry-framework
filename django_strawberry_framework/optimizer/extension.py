@@ -125,6 +125,7 @@ from .hints import hint_is_skip
 from .nested_fetch import NestedConnectionStrategy, StrategySelection, resolve_strategy
 from .plans import (
     diff_plan_for_queryset,
+    drop_misplaced_generic_keys,
     lookups_fill_rows,
     runtime_path_from_info,
     seals_consumer_prefetch,
@@ -1060,7 +1061,9 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         1. Build (or fetch from cache) an ``OptimizationPlan`` via ``_get_or_build_plan``
            (passing ``target_type`` as ``origin`` so plans cache-separate by node type exactly
            as middleware plans do), or this request's own where a consumer ``Prefetch`` supplies
-           a window's rows, and take a copy of its prefetches (``unshared_lookups``).
+           a window's rows, and take a copy of its prefetches (``unshared_lookups``),
+           less the generic keys Django would read from another database
+           (``drop_misplaced_generic_keys``).
         2. Reconcile a non-empty plan against the consumer's existing queryset
            optimizations (``diff_plan_for_queryset``): a consumer ``Prefetch``
            carrying a queryset keeps the rows of its path, so the planned JOIN
@@ -1129,7 +1132,11 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
                 supplied=supplied,
             )
         # Before the diffing, which can move an entry into a consumer ``Prefetch``.
-        plan = replace(plan, prefetch_related=unshared_lookups(plan.prefetch_related))
+        lookups = unshared_lookups(plan.prefetch_related)
+        plan = replace(
+            plan,
+            prefetch_related=drop_misplaced_generic_keys(lookups, target_model, queryset),
+        )
         # Queryset diffing: reconcile against consumer queryset optimizations BEFORE
         # publishing sentinels. Consumer-wins drops must strip coupled
         # ``planned_resolver_keys`` / FK-id elisions (via

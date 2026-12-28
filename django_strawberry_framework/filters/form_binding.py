@@ -153,11 +153,13 @@ class NormalizedFormValue:
 class FilterFormBindings:
     """Per-construction metadata held outside data; constructor copies keep current values.
 
-    ``initial_names`` are the logical names whose normalized patch wrote a form-data key.
+    ``initial_names`` are the logical names whose normalized patch wrote a form-data key, and
+    ``branches`` the related branches the input tests, whose rows no form reads.
     """
 
     values: Mapping[str, NormalizedFormValue]
     initial_names: frozenset[str] = frozenset()
+    branches: frozenset[str] = frozenset()
 
     def names(self, current: Mapping[str, object]) -> frozenset[str]:
         """Return the logical fields the current constructor data still names."""

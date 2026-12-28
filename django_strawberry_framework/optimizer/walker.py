@@ -523,7 +523,13 @@ def _read_row(
         target = _resolve_relation_target(definition, name, django_field)
         origin = None if target is None else target.origin
         hint = hints_map.get(name)
-        prefetched = _takes_prefetch(hint, target, django_field, sel.selections)
+        prefetched = _takes_prefetch(
+            hint,
+            target,
+            django_field,
+            sel.selections,
+            consumer_assigned=name in assigned,
+        )
         fetched = (django_field, target) if prefetched else None
         paths = tuple((*prefix, response_key(sel)) for prefix in prefixes)
         if hint is None:
@@ -594,12 +600,13 @@ def _takes_prefetch(
     django_field: FieldMeta,
     selections: Sequence[ConvertedSelection],
     *,
+    consumer_assigned: bool,
     back: bool = False,
 ) -> bool:
     """Whether a relation is planned as a ``Prefetch`` of its own rather than joined.
 
     A multi-table parent link is, unless the row at hand answers it: ``back`` to the row the
-    child was joined from, or a selection of the key alone.
+    child was joined from, or a key ``_elides_key`` builds the target from.
     """
     return (
         (hint is not None and hint.force_prefetch)
@@ -607,12 +614,38 @@ def _takes_prefetch(
         or django_field.is_many_side
         or not (
             django_field.joinable
-            or (
-                is_source_carried_relation_kind(django_field.relation_kind)
-                and (back or _selects_only_target_key(selections, django_field))
+            or (back and is_source_carried_relation_kind(django_field.relation_kind))
+            or _elides_key(
+                django_field,
+                target_definition,
+                selections,
+                consumer_assigned=consumer_assigned,
             )
         )
     )
+
+
+def _elides_key(
+    django_field: FieldMeta,
+    target_definition: DjangoTypeDefinition | None,
+    selections: Sequence[ConvertedSelection],
+    *,
+    consumer_assigned: bool,
+) -> bool:
+    """Whether the relation is served as a stub built from the key its source row holds.
+
+    Only the generated resolver builds the stub. One the consumer assigned reads the relation, so
+    a hint that plans it loads the row whatever is selected. A target key that is a relation is
+    asked as one (``pk_is_relation``): its own name holds the relation resolver the framework
+    installs rather than an id resolver.
+    """
+    if consumer_assigned or not django_field.fk_id_elision_eligible:
+        return False
+    if target_definition is not None:
+        key = target_definition.model._meta.pk
+        if target_definition.has_custom_id_resolver_for(key.name, pk_is_relation=key.is_relation):
+            return False
+    return _selects_only_target_key(selections, django_field)
 
 
 def _walk_selections(
@@ -770,7 +803,14 @@ def _walk_selections(
             # (``utils/_queryset_private.py::mark_scoped``) serves it as a hooked type.
             _record_relation_carriers(plan, django_field, prefix)
             append_unique_many(plan.planned_resolver_keys, resolver_identities)
-        elif _takes_prefetch(hint, target_definition, django_field, sel.selections, back=back):
+        elif _takes_prefetch(
+            hint,
+            target_definition,
+            django_field,
+            sel.selections,
+            consumer_assigned=consumer_assigned,
+            back=back,
+        ):
             _plan_prefetch_relation(
                 sel,
                 django_field,
@@ -851,21 +891,11 @@ def _plan_select_relation(
     # Both outcomes below serve the relation without a prefetch, so a consumer
     # ``Prefetch`` that takes this path over withdraws these keys with them.
     record_path_resolver_keys(plan.select_path_resolver_keys, full_path, resolver_identities)
-    # Only the generated resolver builds the stub. One the consumer assigned reads
-    # the relation, so a hint that plans it loads the row whatever is selected.
-    # A target key that is a relation is asked as one (``pk_is_relation``): its own name
-    # holds the relation resolver the framework installs rather than an id resolver.
-    if (
-        django_field.fk_id_elision_eligible
-        and not consumer_assigned
-        and not (
-            target_definition is not None
-            and target_definition.has_custom_id_resolver_for(
-                target_definition.model._meta.pk.name,
-                pk_is_relation=target_definition.model._meta.pk.is_relation,
-            )
-        )
-        and _selects_only_target_key(sel.selections, django_field)
+    if _elides_key(
+        django_field,
+        target_definition,
+        sel.selections,
+        consumer_assigned=consumer_assigned,
     ):
         append_unique_many(plan.fk_id_elisions, resolver_identities)
         return

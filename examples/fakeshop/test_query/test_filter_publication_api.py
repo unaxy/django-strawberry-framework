@@ -1442,3 +1442,121 @@ def test_a_generated_name_clash_split_across_two_schemas_builds_and_executes(
     finally:
         _PAIR["first"].schema = None
         _PAIR["second"].schema = None
+
+
+def _edited_schema(edit: Callable[[FilterSet], object], *, on: str) -> DjangoSchema:
+    """Serve shelves whose own filter set, or their branch's (``on``), runs ``edit`` when built."""
+
+    class _Edited(FilterSet):
+        def __init__(
+            self,
+            data: Mapping[str, object] | None = None,
+            queryset: QuerySet[Model] | None = None,
+            *,
+            request: HttpRequest | None = None,
+            prefix: str | None = None,
+        ) -> None:
+            super().__init__(data=data, queryset=queryset, request=request, prefix=prefix)
+            if type(self).__name__ == on:
+                _ = edit(self)
+
+    class EditedBranchFilter(_Edited):
+        class Meta:
+            model = models.Branch
+            fields = {"name": ["exact"]}
+
+    class EditedShelfFilter(_Edited):
+        branch = RelatedFilter(EditedBranchFilter, field_name="branch")
+
+        class Meta:
+            model = models.Shelf
+            fields = {"code": ["exact"]}
+
+    _ = make_django_type("EditedBranch", models.Branch, ("id", "name"))
+    shelf_type = make_django_type(
+        "EditedShelf",
+        models.Shelf,
+        ("id", "code"),
+        meta_extra={"filterset_class": EditedShelfFilter},
+    )
+    query = _root(_connection("shelves", shelf_type))
+    finalize_django_types()
+    return DjangoSchema(query=query, config=strawberry_config(), error_policy={"enabled": False})
+
+
+def _shelves_where(where: str) -> str:
+    return f"{{ shelves(filter: {where}) {{ edges {{ node {{ code }} }} }} }}"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("where", "key"),
+    [
+        ('{ branch: { name: { exact: "North" } } }', "branch"),
+        ('{ not: { branch: { name: { exact: "North" } } } }', "not__branch"),
+        ("{ branchIsNull: false }", "branch"),
+    ],
+    ids=["branch", "negated", "null-test"],
+)
+def test_a_request_testing_a_related_filter_the_constructor_removed_is_refused(
+    where: str,
+    key: str,
+    transport: str,
+) -> None:
+    """The removed declaration answers no branch and no null test."""
+    schema = _edited_schema(lambda own: own.filters.pop("branch"), on="EditedShelfFilter")
+
+    payload = _post(schema, _shelves_where(where), transport=transport)
+
+    assert payload["data"] is None
+    extensions = json_object(json_at(payload, "errors", 0, "extensions"))
+    assert extensions == {
+        "code": "FILTER_INVALID",
+        "errors": {key: [{"message": "This filter is not available.", "code": "invalid"}]},
+    }
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "where",
+    ['{ code: { exact: "North-1" } }', '{ code: { exact: "North-1" }, branch: {} }'],
+    ids=["another-filter", "empty-branch"],
+)
+def test_a_request_not_testing_the_removed_related_filter_is_served(where: str) -> None:
+    """An empty branch tests nothing, so it is no request for the filter."""
+    _seed_two_shelves()
+    schema = _edited_schema(lambda own: own.filters.pop("branch"), on="EditedShelfFilter")
+
+    payload = _post(schema, _shelves_where(where))
+
+    assert payload == {"data": {"shelves": {"edges": [{"node": {"code": "North-1"}}]}}}
+
+
+def _seed_two_shelves() -> None:
+    for name in ("North", "South"):
+        branch = models.Branch.objects.create(name=name, city=f"{name} City")
+        _ = models.Shelf.objects.create(branch=branch, code=f"{name}-1")
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    "where",
+    ['{ branch: { name: { exact: "North City" } } }', '{ branchName: { exact: "North City" } }'],
+    ids=["nested", "flat"],
+)
+def test_a_filter_the_constructor_swaps_in_answers_both_spellings(
+    where: str,
+    transport: str,
+) -> None:
+    """Django-filter binds the filters it built itself, so the one put in their place has no parent."""
+    _seed_two_shelves()
+    schema = _edited_schema(
+        lambda own: own.filters.update(name=CharFilter(field_name="city")),
+        on="EditedBranchFilter",
+    )
+
+    payload = _post(schema, _shelves_where(where), transport=transport)
+
+    assert payload == {"data": {"shelves": {"edges": [{"node": {"code": "North-1"}}]}}}

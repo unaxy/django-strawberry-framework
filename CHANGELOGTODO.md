@@ -11,7 +11,7 @@ those from the 2026-12-25 spec sweep from 1201, and those from [`docs/bug_hunt/b
 from 1236. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 337 to do.
+Progress: 0 done, 338 to do.
 
 ## From dry-0_0_15_3
 
@@ -1695,6 +1695,18 @@ Progress: 0 done, 337 to do.
   `FILTER_INVALID` naming it, where it raised a bare `KeyError`. Breaking: a field `Meta.fields` selects and the type
   marks `strawberry.Private` or `ClassVar` raises `ConfigurationError` at `finalize_django_types()` when a type it
   extends publishes that field, which was published in spite of the mark
+- [ ] 1256. CHANGELOG entry: a generic key on rows read with `.using(...)` from another database is read from that
+  database under the optimizer, not from the router's; the row a generic key serves keeps the `strawberry.cast` or
+  annotation its type was picked by, where it could be published as another type whose `get_queryset` hides it; in a
+  mutation payload an ordered or filtered connection beside its relation's list reads the database the list was read
+  from; `placePtr { id }` alone costs one statement, not one per row, when the parent type computes its `id` or the
+  link has a resolver; two filtered nested connections over one consumer `Prefetch` no longer fail under async with a
+  false routing error; a filter a child filter set's `__init__` swaps in answers the flat spelling too; and a quoted
+  `strawberry.Private[...]` relation is no published field. Breaking: a request testing a `RelatedFilter` that
+  `__init__` removed answers `FILTER_INVALID`, where the filter still ran; a selected field marked `strawberry.Private`
+  or `ClassVar` over one a parent, an interface or a base declares by hand raises `ConfigurationError`, where the value
+  was served; and so does a relation annotated with a union or an interface when a member's own `get_queryset` would
+  not be asked
 
 <!-- LINK DEFINITIONS -->
 

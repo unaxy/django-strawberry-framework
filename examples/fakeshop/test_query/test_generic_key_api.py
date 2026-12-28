@@ -9,28 +9,31 @@ of the row's model is asked only where the annotation names no type (``str``).
 The rows are the same with the optimizer and without it, for a key no hint plans, one hinted by
 name or with a ``GenericPrefetch``, and one the root resolver prefetches itself, on both executors
 at two sizes. A planned key is read in one statement for each content type; a type with a hook adds
-one statement for each row, which strictness leaves unreported.
+one statement for each row, which strictness leaves unreported. A key on rows read from another
+database than the router names is not planned: it is read on its row's own, one statement a row.
 
 Each queryset of a ``GenericPrefetch`` a resolver makes is checked as a ``Prefetch``'s is: a
 combined one serves its rows, and one ranked by a window or on another database is refused.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Annotated, NamedTuple, TypeAlias
 
 import pytest
 import strawberry
 from apps.library import models
-from asgiref.sync import async_to_sync
+from asgiref.sync import async_to_sync, sync_to_async
 from django.contrib.contenttypes.models import ContentType
 from django.contrib.contenttypes.prefetch import GenericPrefetch
-from django.db.models import Model, Prefetch, QuerySet, Window
+from django.db.models import Model, Prefetch, QuerySet, Value, Window
 from django.db.models.functions import RowNumber
+from django.test import override_settings
 from graphql_client import (
     JSONObject,
     RecordCompiledSql,
     SchemaMount,
+    json_at,
     json_list,
     json_object,
     response_json,
@@ -53,7 +56,7 @@ from django_strawberry_framework import (
 )
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient
-from django_strawberry_framework.utils._narrowing import optional_annotation
+from django_strawberry_framework.utils._narrowing import optional_annotation, read_attr
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("private_registry")]
 
@@ -172,6 +175,10 @@ _Route: TypeAlias = Callable[
 ]
 
 
+#: Reads the tags of a test's own root resolver.
+_Rows: TypeAlias = Callable[[], Sequence[models.TaggedItem] | QuerySet[models.TaggedItem]]
+
+
 def _loads(rows: tuple[type[Model], ...]) -> Prefetch[str]:
     return GenericPrefetch("content_object", [model._default_manager.all() for model in rows])
 
@@ -191,8 +198,14 @@ def _schema(
     optimizer: bool,
     hint: OptimizerHint | None = None,
     prefetch: Prefetch[str] | str | None = None,
+    resolver: Callable[[object, object], object] | None = None,
+    alias: str | None = None,
+    strictness: str = "raise",
 ) -> DjangoSchema:
-    """Serve the tags in key order, the branches beside them, and an update of a tag."""
+    """Serve the tags in key order, the branches beside them, and an update of a tag.
+
+    ``resolver`` answers the tags itself. ``alias`` is a database both lists name.
+    """
     tag_type = make_django_type(
         "TagType",
         models.TaggedItem,
@@ -209,8 +222,11 @@ def _schema(
     )
 
     def tags(_root: object, _info: object) -> QuerySet[models.TaggedItem]:
-        rows = models.TaggedItem.objects.order_by("pk")
+        rows = models.TaggedItem.objects.using(alias).order_by("pk")
         return rows if prefetch is None else rows.prefetch_related(prefetch)
+
+    def branches(_root: object, _info: object) -> QuerySet[models.Branch]:
+        return models.Branch.objects.using(alias).order_by("pk")
 
     class UpdateTag(DjangoMutation):
         class Meta:
@@ -229,13 +245,13 @@ def _schema(
             (),
             {
                 "__annotations__": {"tags": list[tag_type], "branches": list[shelved]},
-                "tags": DjangoListField(tag_type, resolver=tags),
-                "branches": DjangoListField(shelved),
+                "tags": DjangoListField(tag_type, resolver=resolver or tags),
+                "branches": DjangoListField(shelved, resolver=branches),
             },
         ),
     )
     finalize_django_types()
-    extension = DjangoOptimizerExtension(strictness="raise")
+    extension = DjangoOptimizerExtension(strictness=strictness)
     return DjangoSchema(
         query=query,
         mutation=Mutation,
@@ -696,3 +712,165 @@ def test_an_update_answers_with_its_generic_key(
     assert payload == {"data": {"updateTag": {"node": node, "errors": []}}}
     tag.refresh_from_db()
     assert tag.tag == "after"
+
+
+def _two_types(*, named: type[object] | None = None) -> tuple[type[DjangoType], type[DjangoType]]:
+    """The primary type over a branch, which hides ``hidden`` rows, and one that hides none."""
+    interfaces = () if named is None else (named,)
+    return (
+        _named("FirstType", models.Branch, interfaces=interfaces),
+        _named(
+            "SecondType",
+            models.Branch,
+            hides="nothing",
+            primary=False,
+            interfaces=interfaces,
+        ),
+    )
+
+
+def _picked_by_annotation() -> tuple[object, _Rows]:
+    """An interface that reads the type off an annotation the resolver's own prefetch adds."""
+
+    def resolve_type(_cls: type[object], row: object, *_asked: object) -> str:
+        return "SecondType" if read_attr(row, "second", False) else "FirstType"
+
+    namespace = {"__annotations__": {"name": str}, "resolve_type": classmethod(resolve_type)}
+    named = strawberry.interface(type("Named", (), namespace))
+    _ = _two_types(named=named)
+    marked = models.Branch.objects.annotate(second=Value(value=True))
+    return named, lambda: models.TaggedItem.objects.order_by("pk").prefetch_related(
+        GenericPrefetch("content_object", [marked]),
+    )
+
+
+def _picked_by_cast() -> tuple[object, _Rows]:
+    """A union whose resolver casts each row to its second member."""
+    first, second = _two_types()
+
+    def rows() -> list[models.TaggedItem]:
+        tags = list(models.TaggedItem.objects.order_by("pk").prefetch_related("content_object"))
+        for tag in tags:
+            _ = strawberry.cast(second, tag.content_object)
+        return tags
+
+    return _union(first, second), rows
+
+
+@pytest.mark.parametrize("picked", [_picked_by_annotation, _picked_by_cast])
+@_OPTIMIZER
+@_EXECUTOR
+def test_the_row_stays_the_type_the_hook_was_asked_of(
+    picked: Callable[[], tuple[object, _Rows]],
+    executor: str,
+    *,
+    optimizer: bool,
+) -> None:
+    """The row the hook admits is a fresh one, and publishes as what the prefetched one was.
+
+    Picked again without the cast or the annotation, it would be the first type, which hides it.
+    """
+    annotation, rows = picked()
+
+    def read(_root: object, _info: object) -> object:
+        return rows()
+
+    async def read_async(_root: object, _info: object) -> object:
+        return await sync_to_async(rows)()
+
+    schema = _schema(
+        optional_annotation(annotation),
+        optimizer=optimizer,
+        resolver=read_async if executor == "async" else read,
+    )
+    for name in ("open", "hidden"):
+        _ = _tag(models.Branch.objects.create(name=name), name)
+
+    payload = _post(
+        executor,
+        schema,
+        "{ tags { contentObject { __typename ... on SecondType { name } } } }",
+    )
+
+    assert payload == {
+        "data": {
+            "tags": [
+                {"contentObject": {"__typename": "SecondType", "name": "open"}},
+                {"contentObject": {"__typename": "SecondType", "name": "hidden"}},
+            ],
+        },
+    }
+
+
+class _ReadsElsewhere:
+    """A router whose reads go to a database that does not exist, unless they follow a row."""
+
+    def db_for_read(self, _model: type[Model], **hints: object) -> str | None:
+        row = hints.get("instance")
+        return row._state.db if isinstance(row, Model) else "elsewhere"
+
+
+@pytest.mark.parametrize("hinted", [False, True], ids=["annotation-alone", "hint-by-name"])
+@pytest.mark.parametrize(
+    ("document", "root"),
+    [
+        ("{ rows: tags { contentObject { name } } }", models.TaggedItem),
+        ("{ rows: branches { tags { contentObject { name } } } }", models.Branch),
+    ],
+    ids=["root", "nested"],
+)
+@_EXECUTOR
+def test_a_generic_key_is_read_on_the_database_of_its_row(
+    executor: str,
+    document: str,
+    root: type[Model],
+    *,
+    hinted: bool,
+) -> None:
+    """Prefetched by name, Django reads it from the one the router names, whatever holds the key."""
+    schema = _schema(
+        optional_annotation(_branch("hidden")),
+        optimizer=True,
+        hint=OptimizerHint.prefetch_related() if hinted else None,
+        strictness="warn",
+        alias="default",
+    )
+    _ = _seed(4)
+
+    with override_settings(DATABASE_ROUTERS=[_ReadsElsewhere()]):
+        payload = _post(executor, schema, document)
+
+    assert "errors" not in payload, payload
+    rows = json_list(payload, "data", "rows")
+    held = rows if root is models.TaggedItem else [json_at(row, "tags", 0) for row in rows]
+    assert held == [
+        {"contentObject": {"name": "open 0"}},
+        {"contentObject": None},
+        {"contentObject": {"name": "open 2"}},
+        {"contentObject": None},
+    ]
+
+
+def test_a_generic_prefetch_reads_the_database_its_querysets_name(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The hint that names its rows' database keeps the key one statement for all of them."""
+    hint = GenericPrefetch("content_object", [models.Branch.objects.using("default")])
+    schema = _schema(
+        optional_annotation(_branch(None)),
+        optimizer=True,
+        hint=OptimizerHint.prefetch(hint),
+        alias="default",
+    )
+    served = _seed(6)
+
+    sql = record_compiled_sql()
+
+    with override_settings(DATABASE_ROUTERS=[_ReadsElsewhere()]):
+        payload = _post("sync", schema, "{ tags { tag contentObject { name } } }")
+
+    names = [f"{'hidden' if index % 2 else 'open'} {index}" for index in range(6)]
+    assert json_list(payload, "data", "tags") == [
+        {**row, "contentObject": {"name": name}} for row, name in zip(served, names, strict=True)
+    ]
+    assert _reads(sql, _SHAPES["one-type"]) == 1

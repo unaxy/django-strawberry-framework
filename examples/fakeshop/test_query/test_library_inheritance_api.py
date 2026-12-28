@@ -148,16 +148,19 @@ from django_strawberry_framework import (
     DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
+    OptimizerHint,
     SerializerMutation,
     aapply_cascade_permissions,
     apply_cascade_permissions,
     finalize_django_types,
+    strawberry_config,
 )
 from django_strawberry_framework.connection import _connection_type_for
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet, GlobalIDFilter, RelatedFilter
 from django_strawberry_framework.orders import OrderSet, RelatedOrder
 from django_strawberry_framework.testing import AsyncTestClient
+from django_strawberry_framework.utils._narrowing import read_attr, require_instance
 from tests._idioms import ModelSerializerBase, PingQuery, model_tables, saved_pk
 
 
@@ -4234,3 +4237,95 @@ def test_an_ordering_lookup_on_a_relay_child_id_is_refused_at_finalize(lookup: s
         match=rf"lookup '{lookup}' is not supported on the Relay node's own primary key 'id'",
     ):
         finalize_django_types()
+
+
+class _ReadsTheVenue(NamedTuple):
+    """What keeps a desk's ``venuePtr { id }`` from being answered by the desk's own key."""
+
+    venue: dict[str, object] = {}
+    desk: dict[str, object] = {}
+    hints: dict[str, OptimizerHint] = {}
+
+
+def _venue_key(_cls: type[DjangoType], root: models.Venue, *, info: object) -> str:
+    assert info is not None
+    return str(root.pk)
+
+
+def _venue_number(root: models.Venue) -> int:
+    return saved_pk(root)
+
+
+def _venue_of(root: models.LendingDesk) -> models.Venue:
+    return require_instance(read_attr(root, "venue_ptr"), models.Venue)
+
+
+_VENUE_READERS = {
+    "id-resolver": _ReadsTheVenue(
+        venue={"id": strawberry.field(resolver=_venue_number)},
+    ),
+    "resolve-id": _ReadsTheVenue(
+        venue={"resolve_id": classmethod(_venue_key)},
+    ),
+    "relation-resolver": _ReadsTheVenue(hints={"venue_ptr": OptimizerHint()}),
+}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize("reader", _VENUE_READERS)
+@pytest.mark.parametrize("executor", ["sync", "async"])
+@pytest.mark.parametrize("desks", [2, 5])
+def test_a_parent_link_whose_key_alone_is_selected_is_loaded_once(
+    reader: str,
+    executor: str,
+    desks: int,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """Where the parent's type or a resolver reads the parent row, one statement loads them all."""
+    shape = _VENUE_READERS[reader]
+    venue_type = make_django_type(
+        "LinkVenue",
+        models.Venue,
+        ("id", "name"),
+        node="resolve_id" in shape.venue,
+        namespace_extra=shape.venue,
+    )
+    own = {"venue_ptr": strawberry.field(resolver=_venue_of, graphql_type=venue_type)}
+    desk_type = make_django_type(
+        "LinkDesk",
+        models.LendingDesk,
+        ("window_count", "venue_ptr"),
+        node=False,
+        meta_extra={"optimizer_hints": shape.hints},
+        namespace_extra=own if shape.hints else {},
+    )
+    query = strawberry.type(
+        type(
+            "Query",
+            (),
+            {"__annotations__": {"desks": list[desk_type]}, "desks": DjangoListField(desk_type)},
+        ),
+    )
+    finalize_django_types()
+    extension = DjangoOptimizerExtension(strictness="raise")
+    schema = DjangoSchema(
+        query=query,
+        config=strawberry_config(),
+        extensions=[lambda: extension],
+        error_policy={"enabled": False},
+    )
+    for number in range(desks):
+        _ = models.LendingDesk.objects.create(name=f"desk {number}", window_count=number)
+    sql = record_compiled_sql()
+
+    document = "{ desks { windowCount venuePtr { id } } }"
+    payload = _branch_reads(schema, document, executor)
+
+    assert "errors" not in payload, payload
+    assert len(json_list(payload, "data", "desks")) == desks
+    assert all(json_at(row, "venuePtr", "id") for row in json_list(payload, "data", "desks"))
+    assert table_reads(sql, "library_lendingdesk", "library_venue") == {
+        "library_lendingdesk": 1,
+        "library_venue": 1,
+    }

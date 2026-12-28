@@ -26,7 +26,7 @@ import sys
 import types
 import uuid
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, ClassVar, get_args
+from typing import TYPE_CHECKING, Annotated, ClassVar, get_args
 
 import pytest
 import strawberry
@@ -1403,16 +1403,80 @@ def test_a_field_only_a_concrete_parents_meta_generates_is_refused(
 
 
 @pytest.mark.parametrize(
+    ("child", "leaked", "unnamed"),
+    [
+        (
+            lambda: _extending(
+                (_parent(("id", "genres"), meta=_NODE),),
+                ("id", "genres"),
+                meta={**_NODE, "globalid_strategy": "type"},
+                __annotations__={"genres": list[registry.get(Genre)]},
+            ),
+            "ParentType.genres_connection",
+            "genres_connection",
+        ),
+        (
+            lambda: _extending(
+                (
+                    make_django_type(
+                        "VenueType",
+                        Venue,
+                        ("id", "lendingdesk"),
+                        node=False,
+                    ),
+                    make_django_type("DeskType", LendingDesk, ("id",), node=False),
+                )[:1],
+                ("id",),
+                model=LendingDesk,
+                meta={"primary": True},
+            ),
+            "VenueType.lendingdesk",
+            "lendingdesk",
+        ),
+    ],
+    ids=["connection-of-an-annotated-relation", "link-down-to-the-child-model"],
+)
+def test_a_field_the_child_cannot_select_is_refused_with_the_base_alone_as_the_remedy(
+    child: Callable[[], type[DjangoType]],
+    leaked: str,
+    unnamed: str,
+) -> None:
+    """``Meta.fields`` has no name for it, so the refusal does not send the reader there."""
+    _ = child()
+
+    with pytest.raises(ConfigurationError) as exc:
+        finalize_django_types()
+    assert str(exc.value) == (
+        "ChildType would publish fields that only the Meta of a type it extends generates: "
+        f"{leaked}. Meta.fields on ChildType cannot generate {unnamed}: move what the types share "
+        "to a Meta-less DjangoType base and extend that."
+    )
+
+
+@pytest.mark.parametrize(
     "mark",
     [strawberry.Private[str], ClassVar[str]],
     ids=["private", "classvar"],
 )
+@pytest.mark.parametrize(
+    "parent",
+    [
+        lambda: _parent(("id", "title")),
+        lambda: _parent(("id", "title"), __annotations__={"title": str}),
+        lambda: _parent(
+            ("id", "title"),
+            title=strawberry.field(resolver=lambda: "", graphql_type=str),
+        ),
+    ],
+    ids=["generated", "annotated", "assigned"],
+)
 def test_a_selected_field_the_child_marks_private_is_refused_over_the_parents(
+    parent: Callable[[], type[DjangoType]],
     mark: object,
 ) -> None:
     """Strawberry drops the child's mark and publishes the parent's field, column and all."""
     _ = _extending(
-        (_parent(("id", "title")),),
+        (parent(),),
         ("id", "title"),
         __annotations__={"title": mark},
     )
@@ -1424,6 +1488,19 @@ def test_a_selected_field_the_child_marks_private_is_refused_over_the_parents(
         "ParentType.title. Strawberry would publish them on ChildType all the same. Remove the "
         "annotation, or move what the types share to a Meta-less DjangoType base and extend that."
     )
+
+
+def test_a_selected_field_the_child_marks_private_is_refused_over_an_interfaces() -> None:
+    """The interface publishes it too, and no private field can implement it."""
+    _ = _extending(
+        (DjangoType,),
+        ("id", "title"),
+        meta={"interfaces": (_Titled,)},
+        __annotations__={"title": strawberry.Private[str]},
+    )
+
+    with pytest.raises(ConfigurationError, match=r"extends publishes: _Titled\.title\."):
+        finalize_django_types()
 
 
 def test_a_second_finalize_refuses_the_type_with_the_parents_field() -> None:
@@ -1575,6 +1652,13 @@ def _guarded() -> object:
     return object_result(strawberry.field, permission_classes=[_Guard])
 
 
+@strawberry.interface
+class Coded:
+    """An interface a shelf's type implements."""
+
+    code: str
+
+
 def _shelved(shelf: object = None) -> type[object]:
     """An interface that declares the leaflet's shelf, assigned ``shelf`` when there is one."""
     declared = {} if shelf is None else {"shelf": shelf}
@@ -1651,7 +1735,7 @@ def test_a_published_relation_meta_fields_leaves_out_is_refused(
 
 
 def test_a_reverse_relation_is_refused_under_the_name_the_row_holds_it_by() -> None:
-    """``repairticket_set`` is the attribute Strawberry reads; the relation's name is no field."""
+    """Strawberry reads ``repairticket_set``; ``Meta.fields`` and its field go by the query name."""
     ticket_type = make_django_type("TicketType", RepairTicket, ("id",), node=False)
     _ = _extending(
         (DjangoType,),
@@ -1660,8 +1744,115 @@ def test_a_reverse_relation_is_refused_under_the_name_the_row_holds_it_by() -> N
         __annotations__={"repairticket_set": list[ticket_type]},
     )
 
-    with pytest.raises(ConfigurationError, match="no resolver answers: repairticket_set\\."):
+    with pytest.raises(
+        ConfigurationError,
+        match="no resolver answers: repairticket_set\\.",
+    ) as exc:
         finalize_django_types()
+    assert str(exc.value).endswith(
+        "Name each in Meta.fields, declaring repairticket_set as repairticket, or give the field a "
+        "resolver.",
+    )
+
+
+@pytest.mark.parametrize("quoted", [True, False])
+def test_a_private_relation_meta_fields_leaves_out_is_no_field(*, quoted: bool) -> None:
+    """A quoted mark is still among Strawberry's fields at finalization, and no schema has it."""
+    mark = "strawberry.Private[object]" if quoted else strawberry.Private[object]
+    child = _leaflet(lambda: {"__annotations__": {"shelf": mark}})
+    finalize_django_types()
+
+    query = strawberry.type(type("Query", (), {"__annotations__": {"leaflet": child}}))
+    assert "shelf" not in DjangoSchema(query=query, config=strawberry_config()).as_str()
+
+
+def test_the_list_form_a_relay_type_replaced_points_to_relation_shapes() -> None:
+    """The relation is selected, so naming it in ``Meta.fields`` would change nothing."""
+    genre_type = make_django_type("GenreType", Genre, ("id", "name"))
+    listed = strawberry.interface(
+        type("Listed", (), {"__annotations__": {"genres": list[genre_type]}}),
+    )
+    _ = _extending(
+        (DjangoType,),
+        ("id", "genres"),
+        meta={"interfaces": (relay.Node, listed)},
+    )
+
+    with pytest.raises(ConfigurationError) as exc:
+        finalize_django_types()
+    assert str(exc.value) == (
+        "ChildType publishes the list form of genres, which only a base or an interface declares: "
+        'a Relay type generates a connection in its place. Set Meta.relation_shapes to "both" or '
+        '"list" for each.'
+    )
+
+
+def _shelf_types(*, secondary_hook: bool) -> tuple[type[DjangoType], type[DjangoType]]:
+    """The primary type over a shelf, with a hook, and a secondary with one if asked."""
+
+    def get_queryset(
+        _cls: type[DjangoType],
+        queryset: models.QuerySet[Shelf],
+        _info: object,
+    ) -> models.QuerySet[Shelf]:
+        return queryset
+
+    hook = {"get_queryset": classmethod(get_queryset)}
+    first, second = (
+        make_django_type(
+            name,
+            Shelf,
+            ("id", "code"),
+            node=False,
+            meta_extra={"interfaces": (Coded,), "primary": name == "ShelfType"},
+            namespace_extra=hook if name == "ShelfType" or secondary_hook else None,
+        )
+        for name in ("ShelfType", "OtherShelfType")
+    )
+    return first, second
+
+
+def _union(first: type[DjangoType], second: type[DjangoType]) -> object:
+    return Annotated[first | second, strawberry.union("Holder")]
+
+
+def _interface(_first: type[DjangoType], _second: type[DjangoType]) -> object:
+    return Coded
+
+
+def _lazy_interface(_first: type[DjangoType], _second: type[DjangoType]) -> object:
+    return Annotated["Coded", strawberry.lazy(__name__)]
+
+
+_ABSTRACT = pytest.mark.parametrize("abstract", [_union, _interface, _lazy_interface])
+
+
+@_ABSTRACT
+def test_a_relation_published_past_a_members_own_hook_is_refused(
+    abstract: Callable[[type[DjangoType], type[DjangoType]], object],
+) -> None:
+    """One type's ``get_queryset`` scopes a relation, and the member a row becomes may hide it."""
+    declared = {"shelf": abstract(*_shelf_types(secondary_hook=True))}
+    _ = _extending((DjangoType,), ("id", "shelf"), __annotations__=declared)
+
+    with pytest.raises(ConfigurationError) as exc:
+        finalize_django_types()
+    assert str(exc.value) == (
+        "ChildType.shelf is published as a union or an interface, and its rows would skip the "
+        "get_queryset of OtherShelfType: a relation is scoped by the hook of one type. Annotate "
+        "one DjangoType, or give the field a resolver."
+    )
+
+
+@_ABSTRACT
+def test_a_relation_whose_members_have_no_other_hook_is_published(
+    abstract: Callable[[type[DjangoType], type[DjangoType]], object],
+) -> None:
+    """The hook asked is the registered type's, the only one there is."""
+    declared = {"shelf": abstract(*_shelf_types(secondary_hook=False))}
+    child = _extending((DjangoType,), ("id", "shelf"), __annotations__=declared)
+
+    assert _published(child) == {"id", "shelf"}
 
 
 @pytest.mark.parametrize(

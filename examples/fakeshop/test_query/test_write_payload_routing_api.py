@@ -86,6 +86,14 @@ PLANNED = [
     pytest.param(Case("circulationDesk { name genres { name } }"), id="list-below-a-join"),
     pytest.param(Case(_PAGE), id="window"),
     pytest.param(
+        Case(
+            "books { title } booksConnection(orderBy: [{title: ASC}]) "
+            "{ edges { node { title } } }",
+            handed_over=(Book, Book),
+        ),
+        id="ordered-page-beside-its-list",
+    ),
+    pytest.param(
         Case(f"branch {{ shelves {{ {_PAGE} }} }}", handed_over=(Shelf,)),
         id="window-of-many-parents",
     ),
