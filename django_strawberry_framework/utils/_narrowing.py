@@ -149,18 +149,6 @@ if TYPE_CHECKING:
         """``list.__iter__`` read through the base slot."""
         ...
 
-    def tuple_iter(_value: tuple[_ValueT, ...], /) -> Iterator[_ValueT]:
-        """``tuple.__iter__`` read through the base slot."""
-        ...
-
-    def set_iter(_value: set[_ValueT], /) -> Iterator[_ValueT]:
-        """``set.__iter__`` read through the base slot."""
-        ...
-
-    def frozenset_iter(_value: frozenset[_ValueT], /) -> Iterator[_ValueT]:
-        """``frozenset.__iter__`` read through the base slot."""
-        ...
-
     def mapping_get(_value: Mapping[_KeyT, _ValueT], _key: _KeyT, /) -> _ValueT | None:
         """``Mapping.get`` read through the ABC's own method."""
         ...
@@ -265,9 +253,6 @@ else:
     dict_items = dict.items
     dict_get = dict.get
     list_iter = list.__iter__
-    tuple_iter = tuple.__iter__
-    set_iter = set.__iter__
-    frozenset_iter = frozenset.__iter__
     mapping_get = Mapping.get
     is_awaitable = inspect.isawaitable
     class_namespace = vars
@@ -298,7 +283,6 @@ __all__ = (
     "dict_items",
     "dict_of",
     "enum_value",
-    "frozenset_iter",
     "get_item",
     "instance_state",
     "is_awaitable",
@@ -334,8 +318,6 @@ __all__ = (
     "require_class",
     "require_instance",
     "set_item",
-    "set_iter",
-    "tuple_iter",
 )
 
 
@@ -430,20 +412,6 @@ def is_real_instance(
 ) -> TypeIs[dict[object, object]]: ...
 @overload
 def is_real_instance(value: object, cls: type[list[object]], /) -> TypeIs[list[object]]: ...
-@overload
-def is_real_instance(
-    value: object,
-    cls: type[tuple[object, ...]],
-    /,
-) -> TypeIs[tuple[object, ...]]: ...
-@overload
-def is_real_instance(value: object, cls: type[set[object]], /) -> TypeIs[set[object]]: ...
-@overload
-def is_real_instance(
-    value: object,
-    cls: type[frozenset[object]],
-    /,
-) -> TypeIs[frozenset[object]]: ...
 @overload
 def is_real_instance(value: object, cls: type[_InstanceT], /) -> TypeIs[_InstanceT]: ...
 def is_real_instance(value: object, cls: type[object], /) -> bool:

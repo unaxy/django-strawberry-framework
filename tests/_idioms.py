@@ -90,7 +90,7 @@ call into ``calls``, so a row asserts both the honest outcome and that nothing r
 through its own dunders. Build the declaration first, then clear ``calls``: building a ``set``
 or ``dict`` hashes its members.
 
-``canonical_order`` sorts names by ``canonical_sort_key``, the order the package expands an
+``canonical_order`` sorts names by ``repr``, the order the package expands an
 unordered declaration in. ``scrambled`` builds a ``set`` or ``frozenset`` over ``members``
 (plus every ``drop`` name, which the order judgement ignores) that iterates out of that order
 in this process, so a row asserting the canonical expansion fails under every
@@ -211,7 +211,6 @@ from django_strawberry_framework.utils._narrowing import (
     read_attr,
     require_instance,
 )
-from django_strawberry_framework.utils.canonical import canonical_sort_key
 from django_strawberry_framework.utils.errors import NON_FIELD_ERROR_KEY
 from django_strawberry_framework.utils.querysets import model_for
 from django_strawberry_framework.utils.typing import (
@@ -383,8 +382,8 @@ def str_subclass_name(kind: str, text: str, calls: list[str]) -> str:
 
 
 def canonical_order(names: Iterable[str]) -> list[str]:
-    """``names`` in ``canonical_sort_key`` order."""
-    return sorted(names, key=canonical_sort_key)
+    """``names`` sorted by ``repr``."""
+    return sorted(names, key=repr)
 
 
 def _grown(names: Iterable[str], size: int) -> set[str]:

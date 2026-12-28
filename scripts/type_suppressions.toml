@@ -378,9 +378,6 @@
 "tests/types/test_relay_interfaces.py::test_type_strategy_child_shadows_inherited_framework_closure.TypeScopedChild.Meta" = { reportIncompatibleVariableOverride = 1 }
 "tests/types/test_resolvers.py::_as_field" = { reportReturnType = 1 }
 "tests/types/test_resolvers.py::test_build_fk_id_stub_exceptions" = { reportArgumentType = 1 }
-"tests/utils/test_canonical.py::_LyingDict.items" = { reportIncompatibleMethodOverride = 1 }
-"tests/utils/test_canonical.py::_LyingDict.keys" = { reportIncompatibleMethodOverride = 1 }
-"tests/utils/test_canonical.py::_LyingDict.values" = { reportIncompatibleMethodOverride = 1 }
 "tests/utils/test_connections.py::_OMITTED" = { reportAny = 1 }
 "tests/utils/test_connections.py::test_validate_offset_pagination_matches_slice_metadata_text_and_order" = { cast = 6 }
 "tests/utils/test_input_values.py::test_active_field_configuration_reads_propagate_and_related_reads_are_truthful" = { reportArgumentType = 1 }

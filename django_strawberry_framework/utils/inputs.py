@@ -52,7 +52,6 @@ from ._narrowing import (
     class_namespace,
     is_class,
     is_dict,
-    is_list_or_tuple,
     is_mapping,
     is_set_or_frozenset,
     is_str,
@@ -63,7 +62,6 @@ from ._narrowing import (
     require,
     require_instance,
 )
-from .canonical import base_container_values, canonical_sort_key
 from .imports import import_attr_if_importable
 from .input_values import UNSET
 from .lazy import unwrap_lazy_object
@@ -723,14 +721,6 @@ def make_set_input_namespace(
     return ledger, field_specs, materialize_fn, clear_fn
 
 
-def _sorted_meta_values(value: object) -> list[object]:
-    """Sort a built-in container's members by ``canonical_sort_key``.
-
-    ``utils/canonical.py::base_container_values`` reads the members.
-    """
-    return sorted(base_container_values(value), key=canonical_sort_key)
-
-
 FILTERSET_FIELDS_ALIAS = "filter_fields"
 
 _META_ABSENT = object()
@@ -796,7 +786,7 @@ def resolve_set_meta_fields(
 def canonicalize_set_meta_fields(fields: object) -> object:
     """Return unordered ``Meta.fields`` shapes in a process-stable order.
 
-    ``set`` / ``frozenset`` become lists sorted by the canonical key so
+    ``set`` / ``frozenset`` become lists sorted by ``repr`` so
     class-Meta expansion is identical across ``PYTHONHASHSEED`` in both set
     families: the order family expands the result (``read_set_meta_fields``),
     and ``filters/sets.py::FilterSet.get_fields`` reorders django-filter's field
@@ -807,11 +797,11 @@ def canonicalize_set_meta_fields(fields: object) -> object:
     to the family's typed declaration gate.
     """
     if is_set_or_frozenset(fields):
-        return _sorted_meta_values(fields)
+        return sorted(fields, key=repr)
     if is_dict(fields):
         return {
-            key: (_sorted_meta_values(value) if is_set_or_frozenset(value) else value)
-            for key, value in base_container_values(fields)
+            key: (sorted(value, key=repr) if is_set_or_frozenset(value) else value)
+            for key, value in fields.items()
         }
     return fields
 
@@ -859,14 +849,13 @@ def plain_set_meta_fields(fields: object) -> object:
     A declaration holding no ``str`` subclass is returned as the same object, so
     every shape that already worked keeps its identity and container kind.
     Otherwise a name becomes plain text; a ``list`` / ``tuple`` / ``set`` /
-    ``frozenset`` is rebuilt as the same built-in kind over its base-slot members
-    (``utils/canonical.py::base_container_values``); a lookup-bag ``dict`` keeps
+    ``frozenset`` is rebuilt as the same built-in kind; a lookup-bag ``dict`` keeps
     its key order with plain keys and plain lookups; any other re-readable
-    collection (a ``dict`` view, a custom ``Collection``, an enum class) has no
-    base slot, so it is iterated once into a ``dict`` values view, which is re-readable
-    like the declaration and, like it, neither a ``list`` / ``tuple`` (so
-    django-filter's declared-filter allowance for those two kinds does not newly
-    apply) nor a ``set`` (so the canonical sort does not newly apply). Members
+    collection (a ``dict`` view, a custom ``Collection``, an enum class) is iterated
+    once into a ``dict`` values view, which is re-readable like the declaration and,
+    like it, neither a ``list`` / ``tuple`` (so django-filter's declared-filter
+    allowance for those two kinds does not newly apply) nor a ``set`` (so the
+    canonical sort does not newly apply). Members
     that are not ``str`` pass through for each family's own typed rejection, and
     so does a text atom that is no ``str`` (bytes-like, or a lazy translation
     string, which is never evaluated here): ``is_re_readable_field_declaration``
@@ -879,7 +868,7 @@ def plain_set_meta_fields(fields: object) -> object:
     """
     fields = unwrap_lazy_object(fields)
     if is_dict(fields):
-        pairs = base_container_values(fields)
+        pairs = tuple(fields.items())
         plain_pairs = tuple(
             (introspection.plain_str(key), plain_set_meta_fields(lookups))
             for key, lookups in pairs
@@ -891,26 +880,19 @@ def plain_set_meta_fields(fields: object) -> object:
         ):
             return fields
         return dict(plain_pairs)
-    if is_list_or_tuple(fields) or is_set_or_frozenset(fields):
-        members = base_container_values(fields)
+    if is_re_readable_field_declaration(fields):
+        members = tuple(fields)
         plain = tuple(introspection.plain_str(member) for member in members)
-        if _unchanged(members, plain):
+        if all(new is old for old, new in zip(members, plain, strict=True)):
             return fields
         if isinstance(fields, frozenset):
             return frozenset(plain)
         if isinstance(fields, set):
             return set(plain)
-        return plain if isinstance(fields, tuple) else list(plain)
-    if is_re_readable_field_declaration(fields):
-        members = tuple(fields)
-        plain = tuple(introspection.plain_str(member) for member in members)
-        return fields if _unchanged(members, plain) else dict(enumerate(plain)).values()
+        if isinstance(fields, tuple):
+            return plain
+        return list(plain) if isinstance(fields, list) else dict(enumerate(plain)).values()
     return introspection.plain_str(fields)
-
-
-def _unchanged(members: tuple[object, ...], plain: tuple[object, ...]) -> bool:
-    """Return whether ``introspection.plain_str`` left every member as the same object (identity)."""
-    return all(new is old for old, new in zip(members, plain, strict=True))
 
 
 def promote_set_meta_fields(source: object, *, fields_alias: str | None = None) -> object:
@@ -1097,9 +1079,9 @@ def normalize_field_name_sequence(
     names whose specs ``rest_framework/inputs.py::resolve_injected_field_specs`` builds in
     stored order into ``SerializerMutation._injected_field_specs``, whose walk decides only
     which of two failing names reports first), so with ``ordered=False`` a set / frozenset
-    is accepted and stored sorted by ``utils/canonical.py::canonical_sort_key``, the order
-    the set families canonicalize ``Meta.fields`` in, so the stored tuple, and that walk, is
-    the same under every ``PYTHONHASHSEED``.
+    is accepted and stored sorted by ``repr``, as the set families canonicalize
+    ``Meta.fields``, so the stored tuple, and that walk, is the same under every
+    ``PYTHONHASHSEED``.
 
     Text atoms, unordered containers and string entries are recognised by their
     real class; a value ``iter()`` cannot iterate (its ``TypeError``, one the value's
@@ -1122,8 +1104,7 @@ def normalize_field_name_sequence(
             f"{flavor} Meta.{label} must be a sequence of field "
             f"names, not a bare string: {value!r}.",
         )
-    unordered = is_set_or_frozenset(value)
-    if unordered and ordered:
+    if ordered and is_set_or_frozenset(value):
         raise ConfigurationError(
             f"{flavor} Meta.{label} must be an ordered sequence of field name "
             f"strings (a list or tuple), not an unordered {introspection.kind(value)}: "
@@ -1131,8 +1112,8 @@ def normalize_field_name_sequence(
             "input's field order, and a set's iteration order varies between "
             "processes.",
         )
-    if unordered:
-        entries = _sorted_meta_values(value)
+    if is_set_or_frozenset(value):
+        entries = sorted(value, key=repr)
     else:
         try:
             iterator = iter_of(value)

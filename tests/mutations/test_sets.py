@@ -215,7 +215,7 @@ def test_meta_exclude_accepts_an_unordered_set_stored_in_canonical_order(
     """A set-valued ``Meta.exclude`` builds, and its stored tuple ignores the hash order.
 
     ``exclude`` only names columns to drop (the input keeps the model's column order), so
-    a set is a natural spelling; it is stored sorted by ``canonical_sort_key``, so the
+    a set is a natural spelling; it is stored sorted by ``repr``, so the
     snapshot is the same under every ``PYTHONHASHSEED``. ``scrambled`` iterates out of that
     order in this process, so storing the declared iteration order fails the row.
     """

@@ -1808,7 +1808,7 @@ one type, and two shapes fail any schema serving both with Strawberry's
 declarations. `Meta.fields` / `Meta.exclude` / `Meta.optional_fields` are normalized +
 fail-loud against the serializer's field set — a **bare string (including `"__all__"`)**, a
 duplicate, an unknown name, or an empty effective set raises
-[`ConfigurationError`][glossary-configurationerror]. A `set` / `frozenset` `Meta.fields` raises too, since its order is the generated input's field order and folds into the input type name; `Meta.exclude`, `Meta.optional_fields` and `Meta.injected_fields` (and a `NestedSerializerConfig`'s `exclude` / `optional_fields`) accept one, stored sorted by `utils/canonical.py::canonical_sort_key` so the snapshot is the same under every `PYTHONHASHSEED` (`utils/inputs.py::normalize_field_name_sequence`'s `ordered` switch). There is **no `"__all__"`
+[`ConfigurationError`][glossary-configurationerror]. A `set` / `frozenset` `Meta.fields` raises too, since its order is the generated input's field order and folds into the input type name; `Meta.exclude`, `Meta.optional_fields` and `Meta.injected_fields` (and a `NestedSerializerConfig`'s `exclude` / `optional_fields`) accept one, stored sorted by `repr` so the snapshot is the same under every `PYTHONHASHSEED` (`utils/inputs.py::normalize_field_name_sequence`'s `ordered` switch). There is **no `"__all__"`
 sentinel** for these keys: the package's `"__all__"` is the non-field-error envelope key
 alone, never a field selector, so an all-optional create input is expressed by listing
 the fields in `optional_fields`, not by `optional_fields = "__all__"` (rejected as a

@@ -374,7 +374,7 @@ def test_unordered_name_keys_are_stored_in_canonical_order(
 
     Neither key's order reaches the generated shape (``optional_fields`` is read as a
     ``frozenset``; ``injected_fields`` is read as a set of names, its specs walked in
-    stored order), so a set is accepted and stored sorted by ``canonical_sort_key``, which
+    stored order), so a set is accepted and stored sorted by ``repr``, which
     keeps that walk hash-seed independent too. ``scrambled`` iterates out of that order in this
     process, so storing the declared iteration order fails the row.
     """

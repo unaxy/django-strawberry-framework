@@ -53,17 +53,14 @@ from django_strawberry_framework.utils._narrowing import (
     read_attr,
     require,
 )
-from django_strawberry_framework.utils.canonical import base_container_values
 from django_strawberry_framework.utils.input_values import UNSET
 from django_strawberry_framework.utils.inputs import (
     FILTERSET_FIELDS_ALIAS,
     GeneratedFieldSources,
     GeneratedInputFieldSpec,
     InputFieldSpec,
-    _sorted_meta_values,
     _type_name_claims,
     build_strawberry_input_class,
-    canonicalize_set_meta_fields,
     claim_generated_type_name,
     emit_set_input_field_triples,
     generated_type_name_collision,
@@ -438,11 +435,6 @@ def test_filter_and_order_input_namespaces_ride_make_set_input_namespace() -> No
     )
 
 
-def test_base_container_values_reads_builtin_dict_items() -> None:
-    """The container reader exposes built-in dict entries without invoking overrides."""
-    assert base_container_values({"name": 1}) == (("name", 1),)
-
-
 class _RefusingIterable:
     """A value whose own ``__iter__`` raises the ``TypeError`` of a value it cannot iterate."""
 
@@ -532,7 +524,7 @@ def test_normalize_field_name_sequence_sorts_an_unordered_name_key(
 ) -> None:
     """A key whose order never reaches the shape accepts a set, stored in canonical order.
 
-    ``scrambled`` iterates out of ``canonical_sort_key`` order in this process, so the row
+    ``scrambled`` iterates out of canonical order in this process, so the row
     fails under every ``PYTHONHASHSEED`` if the stored tuple follows the hash order.
     """
     declared = scrambled(kind, (*_BOOK_NAMES, "publisher"))
@@ -564,31 +556,6 @@ def test_normalize_field_name_sequence_refuses_a_duplicate_in_an_unordered_name_
         f"SerializerMutation Meta.{label} declares duplicate field name(s): ['name']. "
         "Each field may appear at most once."
     )
-
-
-def test_meta_fields_canonicalization_bypasses_container_overrides() -> None:
-    """``Meta.fields`` canonicalization reads containers through base slots, not their hooks."""
-
-    class _HostileDict(dict[str, object]):
-        @override
-        def items(self) -> NoReturn:
-            raise RuntimeError("hostile items")
-
-    class _HostileSet(set[object]):
-        @override
-        def __iter__(self) -> NoReturn:
-            raise RuntimeError("hostile set iterator")
-
-    class _HostileList(list[object]):
-        @override
-        def __iter__(self) -> NoReturn:
-            raise RuntimeError("hostile list iterator")
-
-    assert canonicalize_set_meta_fields(_HostileSet(["b", "a"])) == ["a", "b"]
-    assert canonicalize_set_meta_fields(
-        _HostileDict(name=_HostileSet(["exact", "contains"])),
-    ) == {"name": ["contains", "exact"]}
-    assert _sorted_meta_values(_HostileList(["z", "a"])) == ["a", "z"]
 
 
 def test_read_set_meta_fields_sorts_a_lazy_set_as_the_set_it_stands_for() -> None:
@@ -771,7 +738,7 @@ def test_read_set_meta_fields_canonicalizes_sets_without_mutating_source() -> No
 
 
 class _Names(Collection[object]):
-    """A project ``Collection`` of field names: re-readable, with no base slot to read."""
+    """A project ``Collection`` of field names: re-readable, and no built-in container."""
 
     def __init__(self, *names: object) -> None:
         super().__init__()
@@ -800,11 +767,10 @@ def _plain_text_only(value: object) -> bool:
         return type(value) is str
     if is_dict(value):
         return all(
-            _plain_text_only(key) and _plain_text_only(lookups)
-            for key, lookups in base_container_values(value)
+            _plain_text_only(key) and _plain_text_only(lookups) for key, lookups in value.items()
         )
     if is_list(value) or is_tuple(value) or is_set_or_frozenset(value):
-        return all(_plain_text_only(member) for member in base_container_values(value))
+        return all(_plain_text_only(member) for member in value)
     if isinstance(value, ValuesView):
         return all(_plain_text_only(member) for member in value)
     return True
@@ -893,7 +859,7 @@ def test_plain_set_meta_fields_keeps_a_lookup_bags_key_order(shape: str, kind: s
     assert _plain_text_only(plain)
     assert type(plain) is type(expected)
     assert plain == expected
-    assert list(base_container_values(plain)) == list(base_container_values(expected))
+    assert list(require(plain, is_dict).items()) == list(require(expected, is_dict).items())
 
 
 @pytest.mark.parametrize("kind", STR_SUBCLASS_KINDS)
@@ -904,7 +870,7 @@ def test_plain_set_meta_fields_reads_a_view_or_collection_as_an_ordered_re_reada
 ) -> None:
     """A view or project ``Collection`` naming a ``str`` subclass comes back as a plain copy.
 
-    No base slot rebuilds it, so the copy is an ordered, re-readable collection that is,
+    It has no built-in kind to rebuild, so the copy is an ordered, re-readable collection that is,
     like the declaration, no ``list`` / ``tuple`` / ``set``; its names are the plain
     ``str`` they spell, and no dunder of the subclass runs on the way.
     """
@@ -1014,8 +980,8 @@ def test_plain_set_meta_fields_reads_a_lazy_declaration_as_the_object_it_stands_
 ) -> None:
     """A ``SimpleLazyObject`` declaration comes back as its target's own kind, names as plain text.
 
-    The proxy passes the container ``isinstance`` tests its target passes, but no
-    base slot reads it, so the result is the target (or its plain copy) and never
+    The proxy passes the container ``isinstance`` tests its target passes, yet the
+    result is the target (or its plain copy) and never
     the proxy, whether or not the proxy was evaluated (by ``len()``, which reads its
     target) before the read.
     """
@@ -1055,9 +1021,7 @@ def test_plain_set_meta_fields_reads_a_lazy_lookup_bag_as_a_dict_of_lookup_lists
     assert type(lookup_bag) is dict
     assert lookup_bag == expected
     assert _plain_text_only(lookup_bag)
-    assert {
-        key: type(lookups) for key, lookups in base_container_values(lookup_bag)
-    } == lookup_kinds
+    assert {key: type(lookups) for key, lookups in lookup_bag.items()} == lookup_kinds
 
 
 # The stubs make ``LazyObject`` generic; the runtime class takes no subscript.

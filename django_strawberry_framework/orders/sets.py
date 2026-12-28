@@ -368,9 +368,8 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         model field and each forward ``ForeignObject`` link, which orders by its carrier
         columns. The sweep covers forward FK columns and omits M2M managers, reverse
         relations and generic relations. ``read_set_meta_fields`` expands unordered ``set``
-        and ``frozenset`` declarations in one order under every ``PYTHONHASHSEED``, using
-        ``utils/canonical.py::canonical_sort_key``. A mapping contributes its keys as field
-        names.
+        and ``frozenset`` declarations in one order under every ``PYTHONHASHSEED``, sorted
+        by ``repr``. A mapping contributes its keys as field names.
 
         ``Meta.exclude`` narrows the expansion the way it narrows the filter
         family's (``filters/sets.py::FilterSet.get_fields``): a name it lists

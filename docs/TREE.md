@@ -302,7 +302,6 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
     ├── _array_field.py           # The one owner of the soft-imported ``ArrayField`` class and the read of its element column.
     ├── _narrowing.py             # Narrowing predicates and typed base slots for values whose type is only ``object``.
     ├── _queryset_private.py      # Typed reads and writes of the ``QuerySet`` and row state Django keeps in private attributes.
-    ├── canonical.py              # Primitives for canonically reading consumer-controlled containers.
     ├── connections.py            # Shared connection contracts for sidecars, fetch modes, offset cursors, windows, and page bounds.
     ├── context.py                # Shape-agnostic read / write / delete helpers for Strawberry's ``info.context``.
     ├── converters.py             # Fail-loud converter-dispatch skeleton shared by the write-field converters.
@@ -449,7 +448,6 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
     ├── _array_field.py           # The one owner of the soft-imported ``ArrayField`` class and the read of its element column.
     ├── _narrowing.py             # Narrowing predicates and typed base slots for values whose type is only ``object``.
     ├── _queryset_private.py      # Typed reads and writes of the ``QuerySet`` and row state Django keeps in private attributes.
-    ├── canonical.py              # Primitives for canonically reading consumer-controlled containers.
     ├── connections.py            # Shared connection contracts for sidecars, fetch modes, offset cursors, windows, and page bounds.
     ├── context.py                # Shape-agnostic read / write / delete helpers for Strawberry's ``info.context``.
     ├── converters.py             # Fail-loud converter-dispatch skeleton shared by the write-field converters.
@@ -681,7 +679,6 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 │       ├── lazy_relation_target_module.py  # Cross-module fixture holding the target of a ``strawberry.lazy`` relation override.
 │       └── shelf_module.py       # Cross-module fixture declaring ShelfType and ShelfFilter together.
 └── utils/    # Package tests for shared utility helpers.
-    ├── test_canonical.py         # Tests for the container read / ordering primitives (``utils/canonical.py``).
     ├── test_connections.py       # Unit tests for the shared connection planner/resolver contracts.
     ├── test_context.py           # Tests for the shared request-context read / write / delete dispatch.
     ├── test_converters.py        # Tests for the shared fail-loud converter-dispatch skeleton (``utils/converters.py``).
@@ -1116,7 +1113,6 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 │       ├── lazy_relation_target_module.py  # Cross-module fixture holding the target of a ``strawberry.lazy`` relation override.
 │       └── shelf_module.py       # Cross-module fixture declaring ShelfType and ShelfFilter together.
 └── utils/    # Package tests for shared utility helpers.
-    ├── test_canonical.py         # Tests for the container read / ordering primitives (``utils/canonical.py``).
     ├── test_connections.py       # Unit tests for the shared connection planner/resolver contracts.
     ├── test_context.py           # Tests for the shared request-context read / write / delete dispatch.
     ├── test_converters.py        # Tests for the shared fail-loud converter-dispatch skeleton (``utils/converters.py``).

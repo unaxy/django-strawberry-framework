@@ -1751,7 +1751,7 @@ def test_nested_serializer_config_sorts_unordered_name_keys_and_refuses_unordere
     """A nested config's ``exclude`` / ``optional_fields`` accept a set; its ``fields`` refuses one.
 
     ``exclude`` and ``optional_fields`` only name fields, so a set is stored sorted by
-    ``canonical_sort_key`` (``scrambled`` iterates out of that order in this process, so
+    ``repr`` (``scrambled`` iterates out of that order in this process, so
     storing the hash order fails the row). ``fields`` order is the nested input's field
     order, so a set there raises.
     """

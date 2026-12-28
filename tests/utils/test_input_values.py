@@ -5,11 +5,11 @@ a document. Filter and order input on the wire live in
 ``examples/fakeshop/test_query/test_library_api.py``.
 """
 
-from collections.abc import Iterator
 from typing import NoReturn
 
 import pytest
 import strawberry
+from django.utils.datastructures import MultiValueDict
 from django.utils.functional import SimpleLazyObject
 from typing_extensions import override
 
@@ -207,48 +207,18 @@ def test_iter_active_fields_inactive_is_empty_and_non_walkable_top_level_is_none
     assert iter_active_fields(_Set, 42, config) is None
 
 
-def test_dict_subclass_overrides_cannot_replace_the_shared_walk() -> None:
-    """The traversal uses the real dict operations, not consumer overrides."""
-
-    class _HostileDict(dict[str, object]):
-        @override
-        def items(self) -> NoReturn:
-            raise RuntimeError("hostile items")
-
-        @override
-        def get(self, key: str, default: object = None) -> NoReturn:
-            raise RuntimeError("hostile get")
-
-    value = _HostileDict(name="x")
-    assert iter_input_items(value) == [("name", "x")]
-    assert extract_branch_value(value, "name") == "x"
+def test_a_multi_value_dict_input_keeps_every_value_of_each_key() -> None:
+    """Both reads take the stored list, where the class's own ``items`` / ``get`` answer the last."""
+    value = MultiValueDict({"genres": ["1", "2"]})
+    assert dict(value.items()) == {"genres": "2"}
+    assert iter_input_items(value) == [("genres", ["1", "2"])]
+    assert extract_branch_value(value, "genres") == ["1", "2"]
 
 
 def test_non_string_input_keys_fail_closed_before_permission_dispatch() -> None:
     """Input field names must be strings; a non-string key is refused at the walk."""
     with pytest.raises(ConfigurationError, match="field names must be strings"):
         iter_input_items({1: "unexpected"})
-
-
-def test_hostile_list_iteration_cannot_escape_the_order_walk() -> None:
-    """The top-level-list walk reads real list elements, not a subclass iterator."""
-
-    class _HostileList(list[object]):
-        @override
-        def __iter__(self) -> Iterator[object]:
-            raise RuntimeError("hostile list iterator")
-
-    class _Set:
-        related_orders = {}
-
-    value = _HostileList([{"title": "x"}])
-    config = SetInputTraversal(
-        field_specs={},
-        related_attr="related_orders",
-        handle_top_level_list=True,
-    )
-    fields = iter_active_fields(_Set, value, config) or []
-    assert [(field.python_attr, field.raw_value) for field in fields] == [("title", "x")]
 
 
 def test_nested_order_lists_fail_closed_instead_of_recursing_or_no_oping() -> None:

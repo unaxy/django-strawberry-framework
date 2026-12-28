@@ -32,8 +32,7 @@ from strawberry.types.unset import UnsetType
 from django_strawberry_framework.exceptions import ConfigurationError
 
 from . import introspection
-from ._narrowing import is_mapping, is_real_instance, is_str, read_attr, require
-from .canonical import base_container_values
+from ._narrowing import dict_items, is_mapping, is_real_instance, is_str, read_attr, require
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -70,12 +69,15 @@ def _field_name(value: object, *, input_value: object) -> str:
 def iter_input_items(input_value: object) -> list[tuple[str, object]] | None:
     """Return ``(name, value)`` pairs in input field order.
 
-    Dictionaries use insertion order; a Strawberry input dataclass uses its field order,
+    Dictionaries use insertion order, read through ``dict.items`` so a ``MultiValueDict``
+    gives every value of a key; a Strawberry input dataclass uses its field order,
     each value read off the instance. ``[]`` when empty, ``None`` for other shapes.
     """
     if is_real_instance(input_value, dict):
-        pairs = base_container_values(input_value)
-        return [(_field_name(name, input_value=input_value), value) for name, value in pairs]
+        return [
+            (_field_name(name, input_value=input_value), value)
+            for name, value in dict_items(input_value)
+        ]
     dataclass_fields: object = introspection.mro_attr(input_value, "__dataclass_fields__")
     if not is_mapping(dataclass_fields):
         return None
@@ -189,7 +191,7 @@ def iter_active_fields(
         return []
     fields: list[ActiveField] = []
     if config.handle_top_level_list and is_real_instance(input_value, list):
-        for element in base_container_values(input_value):
+        for element in input_value:
             if is_inactive_value(element):
                 continue
             walked = iter_active_fields(

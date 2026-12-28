@@ -356,7 +356,7 @@ _BOOK_COLUMNS = (
 
 
 def test_orderset_set_shaped_meta_fields_expand_in_canonical_order() -> None:
-    """Class-declared set-shaped ``Meta.fields`` expand in ``canonical_sort_key`` order.
+    """Class-declared set-shaped ``Meta.fields`` expand sorted by ``repr``.
 
     The set iterates out of canonical order in this process, so the row fails
     under every ``PYTHONHASHSEED`` when the expansion follows the hash order.
