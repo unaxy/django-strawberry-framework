@@ -68,7 +68,6 @@ from django_strawberry_framework.optimizer.plans import (
     _query_compiler,
     apply_window_pagination,
 )
-from django_strawberry_framework.optimizer.single_parent_fetch import _select_projection
 from django_strawberry_framework.utils._narrowing import read_attr
 from django_strawberry_framework.utils._queryset_private import (
     is_scoped_for,
@@ -495,20 +494,8 @@ def test_select_columns_reads_djangos_projection_of_an_inherited_child() -> None
     )
 
 
-def test_select_projection_keys_an_inherited_child_by_table() -> None:
-    """The single-parent fingerprint keeps a multi-table child's parent columns, keyed by table."""
-    assert _select_projection(LendingDesk.objects.defer("opened_on", "lead_ticket")) == (
-        ("library_venue", "id", "id"),
-        ("library_venue", "name", "name"),
-        ("library_lendingdesk", "venue_ptr_id", "venue_ptr_id"),
-        ("library_lendingdesk", "window_count", "window_count"),
-    )
-
-
-def test_projection_readers_raise_djangos_refusal() -> None:
-    """An unknown ``.only()`` / ``.defer()`` name raises Django's own error."""
-    with pytest.raises(FieldDoesNotExist, match="no_such_field"):
-        _ = _select_projection(Book.objects.defer("no_such_field"))
+def test_select_columns_raises_djangos_refusal() -> None:
+    """An unknown ``.only()`` name raises Django's own error."""
     with pytest.raises(FieldDoesNotExist, match="no_such_field"):
         _ = _select_columns(Book.objects.only("no_such_field"))
 

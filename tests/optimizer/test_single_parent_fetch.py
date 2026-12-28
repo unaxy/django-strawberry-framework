@@ -20,7 +20,9 @@ from collections.abc import Callable
 
 import pytest
 from apps.library.models import Book, Branch, Genre, LendingDesk, Shelf, Venue
+from django.db import connection
 from django.db.models import Model, Prefetch, QuerySet, Value
+from django.test.utils import CaptureQueriesContext
 
 from django_strawberry_framework.keyset import (
     KeysetCursor,
@@ -153,8 +155,6 @@ _UNRECOGNIZED_SINGLE_PARENT_SHAPES: list[tuple[_SingleParentShape, str]] = [
     (lambda qs: qs.order_by("subtitle", "id"), "fetch-time ordering drift"),
     (lambda qs: qs.reverse(), "fetch-time ordering reversal"),
     (lambda qs: qs.annotate(marker=Value(1)), "a non-window annotation"),
-    (lambda qs: qs.only("id"), "fetch-time projection drift from the planned only()"),
-    (lambda qs: qs.select_related("shelf"), "fetch-time select_related drift"),
     (lambda qs: qs.filter(title="x"), "a second unrecognized qual"),
     (lambda qs: qs.filter(shelf__in=[2]), "a second parent IN qual"),
     (
@@ -175,10 +175,10 @@ def test_fetch_returns_none_for_unrecognized_shapes(
 ) -> None:
     """Every unrecognized fetch-time mutation falls back to the windowed body.
 
-    Includes the shared window-predicate-signature guard: the plain re-query
+    Includes the shared window-predicate-signature guard: the plain page
     applies ``spec.fetch_limit``, so an altered row-number bound that
     ``_split_parent_in`` would skip as a window qual must be caught by the
-    signature comparison, or the fast path would silently ignore it and serve the
+    window comparison, or the fast path would silently ignore it and serve the
     originally-planned page.
     """
     queryset = _prefetch_filtered(_shelf_books_request(), "shelf", [Shelf(pk=1)])
@@ -187,19 +187,32 @@ def test_fetch_returns_none_for_unrecognized_shapes(
     assert _fetch_single_parent_rows(mutated) is None, reason
 
 
-@pytest.mark.django_db
-def test_fetch_returns_none_for_projection_drift_from_a_planned_defer() -> None:
-    """A ``defer()``-planned child is fingerprinted by the columns Django selects for it.
+def test_fetch_returns_none_for_a_child_annotated_before_planning() -> None:
+    """An annotation the child queryset brought keeps the window, whose rows carry it."""
+    annotated = Book.objects.annotate(marker=Value(1))
+    queryset = _prefetch_filtered(
+        _shelf_books_request(child_queryset=annotated),
+        "shelf",
+        [Shelf(pk=1)],
+    )
+    assert _fetch_single_parent_rows(queryset) is None
 
-    The fetch-time ``.defer("title")`` loads a narrower projection than the
-    planned ``.defer("subtitle")``, so the pristine re-query would not load what
-    the windowed body loads: the windowed body runs.
-    """
-    request = _shelf_books_request(child_queryset=Book.objects.defer("subtitle"))
-    queryset = _prefetch_filtered(request, "shelf", [Shelf(pk=1)])
-    drifted = queryset.defer("title")
+
+@pytest.mark.django_db
+def test_fast_path_page_is_the_fetch_time_query_without_its_window() -> None:
+    """The page loads what the fetch-time queryset loads, in one plain bounded statement."""
+    shelf = _seed_shelf(["t1", "t2", "t3"])
+    queryset = _prefetch_filtered(_shelf_books_request(), "shelf", [shelf])
+    drifted = queryset.only("id", "subtitle", "shelf").select_related("shelf")
     assert isinstance(drifted, SingleParentWindowQuerySet)
-    assert _fetch_single_parent_rows(drifted) is None
+    with CaptureQueriesContext(connection) as captured:
+        rows = _fetch_single_parent_rows(drifted)
+    assert rows is not None
+    (statement,) = (entry["sql"] for entry in captured)
+    assert "OVER (" not in statement
+    assert statement.endswith("LIMIT 2")
+    assert [row.get_deferred_fields() for row in rows] == [{"title", "circulation_status"}] * 2
+    assert '"library_shelf"."code"' in statement
 
 
 def _venue_desk_request() -> NestedConnectionRequest:
@@ -218,28 +231,8 @@ def _venue_desk_request() -> NestedConnectionRequest:
 
 
 @pytest.mark.django_db
-def test_fetch_returns_none_for_projection_drift_on_a_multi_table_parent_column() -> None:
-    """A deferred parent-table column of a multi-table child is a projection drift.
-
-    The single-parent re-query runs through Django, which loads a multi-table
-    child's inherited columns from the parent table, so the planned projection
-    covers those columns too. Package tier: a fetch-time projection that differs
-    from the planned one comes only from a queryset altered after planning,
-    which no GraphQL input does. The ``Venue.lendingdesk`` link stands in for any
-    multi-table child keyed to its parent from its own table; the fast path
-    reads only that link, not the relation's cardinality.
-    """
-    venue = Venue.objects.create(name="annex")
-    LendingDesk.objects.create(venue_ptr=venue, name=venue.name)
-    queryset = _prefetch_filtered(_venue_desk_request(), "venue_ptr", [venue])
-    drifted = queryset.defer("name")
-    assert isinstance(drifted, SingleParentWindowQuerySet)
-    assert _fetch_single_parent_rows(drifted) is None
-
-
-@pytest.mark.django_db
-def test_fast_path_serves_an_undrifted_multi_table_child() -> None:
-    """A multi-table child whose projection still matches the plan takes the plain re-query."""
+def test_fast_path_serves_a_multi_table_child() -> None:
+    """A multi-table child's page loads its inherited columns through Django's own join."""
     venue = Venue.objects.create(name="annex")
     LendingDesk.objects.create(venue_ptr=venue, name=venue.name, window_count=3)
     queryset = _prefetch_filtered(_venue_desk_request(), "venue_ptr", [venue])

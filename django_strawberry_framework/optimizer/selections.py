@@ -33,6 +33,7 @@ from strawberry.types.nodes import (
 )
 
 from django_strawberry_framework.utils._narrowing import (
+    instance_state,
     is_str,
     read_attr,
     require_instance,
@@ -510,33 +511,16 @@ def with_runtime_prefix(
 ) -> SimpleNamespace:
     """Clone a node-level selection carrying runtime prefixes for the walker.
 
-    Fragments are descended, never marked; the ``RUNTIME_PREFIXES_ATTR``
-    marker lands on field leaves only. A fragment shell carrying the prefix
-    would be meaningless - prefixes belong on the field selections the walker
-    eventually plans.
+    The clone holds everything the selection does, its stamps included. Fragments are
+    descended, never marked; the ``RUNTIME_PREFIXES_ATTR`` marker lands on field leaves
+    only. A fragment shell carrying the prefix would be meaningless - prefixes belong on
+    the field selections the walker eventually plans.
     """
-    if not is_field_selection(selection):
-        members: Sequence[ConvertedSelection] = getattr(selection, "selections", None) or []
-        return SimpleNamespace(
-            name=getattr(selection, "name", None),
-            # ``is_fragment`` accepted it, so it carries a ``type_condition``.
-            type_condition=read_attr(selection, "type_condition"),
-            directives=getattr(selection, "directives", None) or {},
-            selections=[with_runtime_prefix(child, runtime_prefixes) for child in members],
-        )
-    return SimpleNamespace(
-        name=selection.name,
-        alias=getattr(selection, "alias", None),
-        directives=getattr(selection, "directives", None) or {},
-        arguments=getattr(selection, "arguments", None) or {},
-        selections=list(getattr(selection, "selections", None) or []),
-        **{
-            RUNTIME_PREFIXES_ATTR: list(runtime_prefixes),
-            PYTHON_NAME_ATTR: selection_python_name(selection),
-            PYTHON_ARGUMENTS_ATTR: python_arguments(selection),
-            SIDECAR_TEXT_ATTR: sidecar_variable_text(selection),
-        },
-    )
+    carried = instance_state(selection)
+    if is_field_selection(selection):
+        return SimpleNamespace(**{**carried, RUNTIME_PREFIXES_ATTR: list(runtime_prefixes)})
+    children = [with_runtime_prefix(child, runtime_prefixes) for child in selection.selections]
+    return SimpleNamespace(**{**carried, "selections": children})
 
 
 def node_children_with_runtime_prefix(
