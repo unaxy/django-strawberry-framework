@@ -119,7 +119,7 @@ Each top-level item maps to one commit / PR.
         `request.POST` and invoke `MultiPartParser`, under either arrangement: the chain runs
         the boundary from `GraphQLRequestBodyBoundaryMiddleware.process_view` where it is
         installed, and where it is not, the view is exempt from the CSRF middleware on the
-        outside and re-enters Django's public `csrf_protect` on the inside, **after** the body
+        outside and runs Django's own CSRF check on the inside, **after** the body
         gate
         ([Decision 18](#decision-18--the-body-gate-runs-before-djangos-multipart-parser)).
   - [ ] `django_strawberry_framework/_request_body.py`: the single compatibility helper that
@@ -612,7 +612,7 @@ DJANGO_STRAWBERRY_FRAMEWORK = {
   before schema execution — and, on a multipart request, before `request.POST`,
   `request.FILES`, `MultiPartParser`, or any upload handler, because the ordering is supplied
   either by the chain, where `GraphQLRequestBodyBoundaryMiddleware` is installed, or by the
-  view itself, which is `csrf_exempt` on the outside and re-enters `csrf_protect` on the inside
+  view itself, which is `csrf_exempt` on the outside and runs Django's CSRF check on the inside
   of the gate
   ([Decision 18](#decision-18--the-body-gate-runs-before-djangos-multipart-parser)). Three
   shapes can lose that order and still get the `413`: project middleware that reads
@@ -2202,8 +2202,8 @@ one CSRF entry it is judged against the **first**, since that is the entry whose
 read would parse the body.
 
 **The view-local fallback.** Where the chain does not supply the ordering, the package view is
-`csrf_exempt` on the **outside** and re-enters Django's public `csrf_protect` on the
-**inside**, after the body gate. The fixed order inside the view is:
+`csrf_exempt` on the **outside** and runs Django's own CSRF check on the **inside**,
+after the body gate. The fixed order inside the view is:
 
 1. the outer dispatch callback carries the exemption, so the global
    `CsrfViewMiddleware.process_view` returns before it touches `request.POST` (its earlier
@@ -2211,9 +2211,10 @@ read would parse the body.
 2. resolve and enforce the package body limit, returning the controlled `413` immediately if
    a declared multipart size exceeds it — **before** `request.POST`, `request.FILES`,
    `MultiPartParser`, or any upload handler;
-3. otherwise enter a private continuation wrapped with Django's public `csrf_protect`, which
-   delegates to Strawberry's inherited `run`. The async view makes the check just before it,
-   in a worker (consequence (a) below).
+3. otherwise the sync view enters a private continuation wrapped with Django's public
+   `csrf_protect`, which delegates to Strawberry's inherited `run`. The async view calls the
+   hooks of the class behind that decorator itself, the check in a worker (consequence (a)
+   below).
 
 The exemption is stamped by the package, once, on the callback `as_view()` returns — each
 view's `as_view` hands upstream's callback to the one private `views.py::_boundary_view`, so
@@ -2325,11 +2326,12 @@ pre-processing is synchronous inside its async wrapper, so on the event loop
 session read under `CSRF_USE_SESSIONS` could not read the database. `AsyncDjangoGraphQLView`
 therefore runs `process_request` and `process_view` of Django's stock `CsrfViewMiddleware` in the
 worker hop that evaluates the actor, after it, and returns a refusal from there; a request with
-no `user` makes the hop too. The continuation then checks nothing again
-(`csrf_processing_done`) and still sets the cookie. (b) An
-`HTTPException` raised inside the continuation (a `400` from the wire contract, say) unwinds
-past `csrf_protect` without reaching its `process_response`, so those error responses do not
-carry a rotated CSRF cookie; the `413` is raised outside the continuation entirely.
+no `user` makes the hop too. It then awaits Strawberry's inherited `run` and hands the answer to
+the same middleware's `process_response`, which sets the cookie; for a template response that
+call waits for the render, as it does under `csrf_protect`. (b) An
+`HTTPException` raised inside the inherited `run` (a `400` from the wire contract, say) unwinds
+without reaching `process_response` on either view, so those error responses do not
+carry a rotated CSRF cookie; the `413` is raised before the check entirely.
 
 *Rejected alternatives: [rationale companion, Decision 18][rationale-d18].*
 
@@ -2519,10 +2521,10 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   reason string is the package's invention
   ([Decision 17](#decision-17--multipart-control-fields-stay-django-parsed-behind-a-strict-loss-detection-guard)).
 - **Neither CSRF arrangement reimplements any part of Django's check.** The fallback uses
-  Django's two public decorators — `csrf_exempt` on the callback `as_view()` returns,
-  `csrf_protect` around the private continuation, both views' `as_view` stamping through the
-  one `_boundary_view` so the two views cannot diverge — and, on the async view, Django's own
-  `CsrfViewMiddleware` called in a worker. The chain-supplied arrangement runs the deployment's own
+  Django's `csrf_exempt` mark on the callback `as_view()` returns, both views' `as_view`
+  stamping through the one `_boundary_view` so the two views cannot diverge, and then
+  `csrf_protect` around the sync view's private continuation or, on the async view, Django's own
+  `CsrfViewMiddleware`, its check called in a worker. The chain-supplied arrangement runs the deployment's own
   configured CSRF class untouched, in its own chain position. No package-authored token
   validation, cookie rotation, or `Vary` handling exists anywhere, and the ordering audit
   resolves `MIDDLEWARE` entries by class and wraps none
@@ -2667,7 +2669,7 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
 - **The declared multipart gate is an ordering property, not just a cap property.** It runs
   before `MultiPartParser` only because something supplies the ordering — the boundary
   middleware from its chain position, or the view being `csrf_exempt` outside and
-  `csrf_protect` inside
+  running Django's check inside
   ([Decision 18](#decision-18--the-body-gate-runs-before-djangos-multipart-parser)).
   A regression that proves the gate with a plain `Client()` proves nothing about ordering,
   because that client disables CSRF and the global middleware exits before it reads

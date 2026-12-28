@@ -1727,8 +1727,16 @@ def test_classvar_only_field_surface_raises() -> None:
     assert "no GraphQL fields" in str(exc.value)
 
 
-def test_string_classvar_only_field_surface_raises() -> None:
-    """The string spelling of ``ClassVar`` (a PEP 563 module) is not a field either."""
+@pytest.mark.parametrize("spelling", ["ClassVar[int]", "typing_alias.ClassVar[int]"])
+def test_string_classvar_only_field_surface_raises(
+    monkeypatch: pytest.MonkeyPatch,
+    spelling: str,
+) -> None:
+    """The string spelling of ``ClassVar`` (a PEP 563 module) is not a field either.
+
+    The name is resolved in the declaring module, so an aliased ``typing`` counts too.
+    """
+    monkeypatch.setitem(globals(), "typing_alias", importlib.import_module("typing"))
 
     class StringClassVarSurface(models.Model):
         name: "models.CharField[str | int, str]" = models.CharField(max_length=10)
@@ -1741,7 +1749,7 @@ def test_string_classvar_only_field_surface_raises() -> None:
     _ = type(
         "StringClassVarSurfaceType",
         (DjangoType,),
-        {"__annotations__": {"helper": "ClassVar[int]"}, "helper": 3, "Meta": meta},
+        {"__annotations__": {"helper": spelling}, "helper": 3, "Meta": meta},
     )
 
     with pytest.raises(ConfigurationError) as exc:

@@ -46,7 +46,8 @@ batching holder.
 The CSRF rows run the whole matrix through each view, and a missing, a wrong and a valid
 header token again with no CSRF entry in the chain. On the async view the project code
 Django calls from its check - the failure view, an upload handler, the session store -
-may read the database.
+may read the database. A token the operation or a template-rendered IDE page asks for leaves
+as the cookie.
 
 One async test drives the UTF-16 and UTF-8 BOM refusals. The strict UTF-8 decode of a
 request body (Decision 9) is in ``views.py::_RequestBodyBoundaryMixin.parse_json``,
@@ -95,6 +96,8 @@ from django.core.files.uploadhandler import MemoryFileUploadHandler
 from django.core.handlers.asgi import ASGIHandler
 from django.http import HttpRequest, HttpResponseBase, HttpResponseForbidden, JsonResponse
 from django.middleware.csrf import CSRF_SESSION_KEY, CsrfViewMiddleware, get_token
+from django.template import engines
+from django.template.response import TemplateResponse
 from django.test import AsyncClient, Client, RequestFactory, override_settings
 from django.urls import include, path
 from graphql import NoSchemaIntrospectionCustomRule
@@ -650,8 +653,31 @@ class _CsrfProbeQuery(_UploadEchoQuery):
 _CSRF_PROBE_SCHEMA = strawberry.Schema(query=_CsrfProbeQuery, mutation=_UploadEchoMutation)
 
 
+def _csrf_token_page(request: HttpRequest) -> TemplateResponse:
+    """An unrendered page whose template, not the view, asks for the CSRF token."""
+    return TemplateResponse(request, engines["django"].from_string("{{ csrf_token }}"))
+
+
+class _TemplateIdeView(DjangoGraphQLView):
+    """A project's own IDE page on the sync view."""
+
+    @override
+    def render_graphql_ide(self, request: HttpRequest) -> TemplateResponse:
+        return _csrf_token_page(request)
+
+
+class _AsyncTemplateIdeView(AsyncDjangoGraphQLView):
+    """A project's own IDE page on the async view."""
+
+    @override
+    async def render_graphql_ide(self, request: HttpRequest) -> TemplateResponse:
+        return _csrf_token_page(request)
+
+
 urlpatterns = [
     path("", include("config.urls")),
+    path("template-ide/", _TemplateIdeView.as_view(schema=_CSRF_PROBE_SCHEMA)),
+    path("async-template-ide/", _AsyncTemplateIdeView.as_view(schema=_CSRF_PROBE_SCHEMA)),
     path("ide-off/", _ide_off_view),
     path("production-profile/", _production_profile_view),
     path("async-graphql/", _async_graphql_view),
@@ -3312,14 +3338,10 @@ def test_an_over_cap_multipart_request_is_refused_before_djangos_parser_runs() -
 
 
 async def test_the_async_view_also_refuses_before_djangos_parser_runs() -> None:
-    """The async colour of the ordering guarantee, including the ``csrf_protect`` await.
+    """The async colour of the ordering guarantee.
 
-    ``csrf_protect`` is ``decorator_from_middleware(CsrfViewMiddleware)``, and it
-    only awaits the view it wraps when the wrapped callable is itself a coroutine
-    function - so this row is the live proof that the async continuation was wired
-    to the async branch. If it had not been, the CSRF decorator would have handed a
-    coroutine to ``process_response`` in place of a response and the request would
-    have failed rather than answered ``200``.
+    The async view runs the hooks of Django's ``CsrfViewMiddleware`` itself, the check in
+    its worker hop after the body boundary, so this row proves the order on that path.
 
     **A known asymmetry with its sync twin, recorded rather than left to be
     discovered.** The sync row drives fakeshop's real
@@ -3487,11 +3509,9 @@ async def test_the_async_view_faces_the_same_complete_csrf_check() -> None:
     """The async colour of the whole CSRF matrix, on a mount whose view makes the check.
 
     The CSRF step is the part of the two ``run`` overrides that is NOT shared code. The
-    async one makes the check in its worker hop, and ``csrf_protect`` picks an
-    awaiting or a non-awaiting wrapper by inspecting the callable it was handed, so
-    the async view rides a second continuation function. A wrong pairing there
-    would hand a coroutine to ``process_response`` in place of a response, so every
-    ``200`` below is also a statement about that wiring.
+    async one calls ``CsrfViewMiddleware``'s hooks itself, the check in its worker hop
+    and ``process_response`` on the awaited answer, so every ``200`` below is also a
+    statement about that wiring.
     """
     token = _csrf_token("/async-multipart/")
 
@@ -3793,6 +3813,36 @@ async def test_the_views_own_csrf_check_sets_the_cookie_of_the_token_it_handed_o
 
     assert page.cookies["csrftoken"].value != cookie
     assert page.headers["Vary"] == "Cookie"
+    assert accepted.status_code == 200
+    assert accepted.json() == {"data": {"ok": True}}
+
+
+@pytest.mark.parametrize("is_async", _TRANSPORTS)
+async def test_a_template_rendered_ide_page_sets_the_cookie_of_its_token(
+    *,
+    is_async: bool,
+) -> None:
+    """A token first asked for while Django renders the IDE page leaves as the cookie too.
+
+    A project's ``render_graphql_ide`` may return a ``TemplateResponse``, which Django
+    renders after the view returns. With no CSRF entry in the chain the view sets the
+    cookie, so it must wait for that render; the accepted follow-up post proves the pair.
+    """
+    path_ = "/async-template-ide/" if is_async else "/template-ide/"
+    client: Client | AsyncClient = (AsyncClient if is_async else Client)(enforce_csrf_checks=True)
+
+    with override_settings(ROOT_URLCONF=__name__, MIDDLEWARE=[]):
+        page = await _answered(client.get(path_, headers={"accept": "text/html"}))
+        accepted = await _answered(
+            _post_bytes(
+                client,
+                b'{"query": "{ ok }"}',
+                path=path_,
+                headers={"x-csrftoken": page.content.decode()},
+            ),
+        )
+
+    assert page.cookies["csrftoken"].value
     assert accepted.status_code == 200
     assert accepted.json() == {"data": {"ok": True}}
 

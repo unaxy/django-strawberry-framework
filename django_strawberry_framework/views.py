@@ -46,12 +46,13 @@ package-root exports.
 from __future__ import annotations
 
 import codecs
-from functools import wraps
-from typing import TYPE_CHECKING, Any, TypeVar, overload
+from functools import partial, wraps
+from typing import TYPE_CHECKING, Any, overload
 
 from asgiref.sync import sync_to_async
 from cross_web import DjangoHTTPRequestAdapter, HTTPException
 from django.middleware.csrf import CsrfViewMiddleware
+from django.template.response import SimpleTemplateResponse
 from django.utils.decorators import classonlymethod
 from django.views.decorators.csrf import csrf_protect
 from strawberry.django.views import AsyncGraphQLView, GraphQLView
@@ -77,10 +78,14 @@ from django_strawberry_framework.utils._narrowing import (
     read_attr,
     require,
 )
-from django_strawberry_framework.utils.typing import is_marked_coroutine_function, object_result
+from django_strawberry_framework.utils.typing import (
+    call_forwarded,
+    is_marked_coroutine_function,
+    object_result,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Coroutine, Mapping
+    from collections.abc import Callable, Coroutine, Mapping
 
     from cross_web import AsyncHTTPRequestAdapter, SyncHTTPRequestAdapter
     from django.http import HttpRequest, HttpResponseBase
@@ -108,10 +113,6 @@ else:
     _BoundaryMixinBase = object
 
 __all__ = ("AsyncDjangoGraphQLView", "DjangoGraphQLView")
-
-#: The response a CSRF-checked ``run`` delegate produces, handed back unchanged.
-_ResponseT = TypeVar("_ResponseT")
-
 
 #: The wire reason for an over-limit body, verbatim from spec-046's Error
 #: shapes. Named once so the package tier can import the exact bytes the live
@@ -749,18 +750,18 @@ class _RequestBodyBoundaryMixin(_BoundaryMixinBase):
 
 def _run_after_csrf_check(
     request: HttpRequest,
-    delegate: Callable[..., _ResponseT],
+    delegate: Callable[..., HttpResponseBase],
     args: tuple[object, ...],
     kwargs: dict[str, object],
-) -> _ResponseT:
+) -> HttpResponseBase:
     """Call ``delegate`` - and be the function ``csrf_protect`` wraps.
 
     The view-owned order of spec-046 Decision 18, for a request whose boundary the chain
     did not run: :func:`_boundary_view` exempts the callback, so a global
     ``CsrfViewMiddleware`` does not parse a multipart form looking for its token before the
     body cap has run, and the sync view's ``run`` calls this through ``csrf_protect`` once the
-    cap has. The async view makes the check just before its own continuation instead; see
-    :func:`_async_run_after_csrf_check`.
+    cap has. The async view calls the same middleware's hooks itself instead; see
+    ``AsyncDjangoGraphQLView.run``.
 
     **This is an ordering mechanism, not a CSRF bypass.** ``csrf_protect`` runs Django's
     complete check, no setting turns it off, and a project that forgot
@@ -786,37 +787,7 @@ def _run_after_csrf_check(
     return delegate(request, *args, **kwargs)
 
 
-async def _async_run_after_csrf_check(
-    request: HttpRequest,
-    delegate: Callable[..., Awaitable[_ResponseT]],
-    args: tuple[object, ...],
-    kwargs: dict[str, object],
-) -> _ResponseT:
-    """Run the async twin of :func:`_run_after_csrf_check` - see it for the whole contract.
-
-    Needed as a separate function because ``csrf_protect`` branches on
-    ``iscoroutinefunction(view_func)`` to decide whether to ``await`` the view, so
-    the decorated callable must itself be a coroutine function for the async view
-    to be handled correctly. Wrapping the sync one instead would hand a coroutine
-    to ``process_response`` in place of a response. The branch is
-    ``django/utils/decorators.py::make_middleware_decorator``'s on every supported
-    Django, and ``examples/fakeshop/test_query/test_transport_api.py``'s async CSRF
-    rows pin it.
-
-    The check itself has run by the time this is called. ``csrf_protect``'s wrapper
-    checks synchronously even when it awaits the view, which would run the project's
-    ``CSRF_FAILURE_VIEW``, its upload handlers and, under ``CSRF_USE_SESSIONS``, the
-    session read on the event loop, where none of them may read the database.
-    ``AsyncDjangoGraphQLView.run`` therefore runs Django's check in its worker hop first.
-    Django marks a request that passed (``csrf_processing_done``), so the pass here
-    checks nothing again; it still sets the cookie on the response.
-    """
-    return await delegate(request, *args, **kwargs)
-
-
-#: The two continuations, wrapped once at import rather than once per request.
-#: ``csrf_protect`` keeps the wrapped function's signature; each binding names the one
-#: response type its transport's ``run`` hands back.
+#: The sync continuation, wrapped once at import rather than once per request.
 _csrf_protected_run: Callable[
     [
         HttpRequest,
@@ -826,15 +797,6 @@ _csrf_protected_run: Callable[
     ],
     HttpResponseBase,
 ] = csrf_protect(_run_after_csrf_check)
-_csrf_protected_async_run: Callable[
-    [
-        HttpRequest,
-        Callable[..., Awaitable[object]],
-        tuple[object, ...],
-        dict[str, object],
-    ],
-    Awaitable[object],
-] = csrf_protect(_async_run_after_csrf_check)
 
 
 def _evaluate_request_user(user: object) -> None:
@@ -986,9 +948,9 @@ class AsyncDjangoGraphQLView(_RequestBodyBoundaryMixin, AsyncGraphQLView[Context
     One worker hop between the body boundary and the operation evaluates ``request.user``
     (:func:`_evaluate_request_user`), so code that reads the request actor on the event loop
     never performs the session and user lookup there. It then runs the CSRF check, so the
-    project code Django calls from it may read the database, as it may on the sync view
-    (:func:`_async_run_after_csrf_check`). A synchronous ``get_queryset`` runs in a
-    thread-sensitive worker on this view and inline on the sync view.
+    project code Django calls from it may read the database, as it may on the sync view.
+    A synchronous ``get_queryset`` runs in a thread-sensitive worker on this view and inline
+    on the sync view.
     """
 
     @classonlymethod
@@ -1008,18 +970,27 @@ class AsyncDjangoGraphQLView(_RequestBodyBoundaryMixin, AsyncGraphQLView[Context
         """Enforce the request boundary, evaluate the actor, run CSRF, then upstream's ``run``.
 
         The sync twin's docstring is the contract for the boundary and CSRF
-        order. The differences are the ``await``; a second continuation function,
-        because ``csrf_protect`` decides whether to await by inspecting the
-        callable it wraps; and one worker hop before it, which evaluates the actor and
-        then runs the CSRF check. The hop runs once the body boundary has admitted the
+        order. The differences are the ``await`` and one worker hop before it, which
+        evaluates the actor and then runs the CSRF check. ``csrf_protect`` would make
+        the check on the event loop, where the project's ``CSRF_FAILURE_VIEW``, its
+        upload handlers and, under ``CSRF_USE_SESSIONS``, the session read may not read
+        the database. The hop runs once the body boundary has admitted the
         request, so a refused body never costs a session or user lookup. A request with
         no ``user`` (no ``AuthenticationMiddleware``) still makes it, for the check.
+
+        ``process_response`` then sets the cookie of a token the operation handed out,
+        after the render of a template response, whose template may be what asks for it.
+        A refusal and an ``HTTPException`` skip it, as they do under ``csrf_protect``.
         """
         self._enforce_request_boundary_once(request)
         refusal = await _prepare_async_run_async(request)
         if refusal is not None:
             return refusal
-        return await _csrf_protected_async_run(request, super().run, args, kwargs)
+        response = await call_forwarded(super().run, (request, *args), kwargs)
+        if isinstance(response, SimpleTemplateResponse):
+            response.add_post_render_callback(partial(_async_view_csrf.process_response, request))
+            return response
+        return _async_view_csrf.process_response(request, response)
 
     @override
     async def parse_multipart(self, request: AsyncHTTPRequestAdapter) -> dict[str, str]:

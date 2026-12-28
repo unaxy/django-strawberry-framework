@@ -1026,21 +1026,25 @@ def test_empty_choices_message_names_no_empty_option() -> None:
         build_enum_from_choices([], "NoChoicesEnum", source_label="Fixture.status")
 
 
+#: The generated enum the direct ``_sanitize_member_name`` rows name members for.
+_ENUM_NAME = "FixtureTypeStatusEnum"
+
+
 def test_choice_member_name_sanitization() -> None:
     """Hyphenated, leading-digit, and keyword choice values produce safe identifiers.
 
     Direct unit tests of ``_sanitize_member_name`` so the rules are pinned
     independently of Django field plumbing.
     """
-    assert _sanitize_member_name("active") == "active"
-    assert _sanitize_member_name("first-name") == "first_name"
-    assert _sanitize_member_name("123abc") == "MEMBER_123abc"
-    assert _sanitize_member_name("class") == "_class"  # Python keyword
+    assert _sanitize_member_name("active", enum_name=_ENUM_NAME) == "active"
+    assert _sanitize_member_name("first-name", enum_name=_ENUM_NAME) == "first_name"
+    assert _sanitize_member_name("123abc", enum_name=_ENUM_NAME) == "MEMBER_123abc"
+    assert _sanitize_member_name("class", enum_name=_ENUM_NAME) == "_class"  # Python keyword
     # Integer values from IntegerChoices.
-    assert _sanitize_member_name(1) == "MEMBER_1"
-    assert _sanitize_member_name(42) == "MEMBER_42"
+    assert _sanitize_member_name(1, enum_name=_ENUM_NAME) == "MEMBER_1"
+    assert _sanitize_member_name(42, enum_name=_ENUM_NAME) == "MEMBER_42"
     # The empty string (the value a blank-admitting field stores) is named ``BLANK``.
-    assert _sanitize_member_name("") == "BLANK"
+    assert _sanitize_member_name("", enum_name=_ENUM_NAME) == "BLANK"
 
 
 class _EnumSize(str, enum.Enum):
@@ -1109,32 +1113,35 @@ def test_sanitize_member_name_neutralizes_python_enum_reserved_shapes() -> None:
     """
     # Symbol-wrapped tokens collapse to a ``_word_`` sunder shape and must be
     # neutralised (unsanitized, ``Enum(...)`` raises a raw ``ValueError``).
-    assert _sanitize_member_name("-x-") == "MEMBER__x_"
-    assert _sanitize_member_name("[a]") == "MEMBER__a_"
-    assert _sanitize_member_name("-1-") == "MEMBER__1_"
+    assert _sanitize_member_name("-x-", enum_name=_ENUM_NAME) == "MEMBER__x_"
+    assert _sanitize_member_name("[a]", enum_name=_ENUM_NAME) == "MEMBER__a_"
+    assert _sanitize_member_name("-1-", enum_name=_ENUM_NAME) == "MEMBER__1_"
     # Recognised sunder directives (unsanitized, SILENTLY dropped as members).
-    assert _sanitize_member_name("_ignore_") == "MEMBER__ignore_"
-    assert _sanitize_member_name("_missing_") == "MEMBER__missing_"
+    assert _sanitize_member_name("_ignore_", enum_name=_ENUM_NAME) == "MEMBER__ignore_"
+    assert _sanitize_member_name("_missing_", enum_name=_ENUM_NAME) == "MEMBER__missing_"
     # The special-cased ``mro`` (case-sensitive: only the lowercase form is reserved).
-    assert _sanitize_member_name("mro") == "MEMBER_mro"
-    assert _sanitize_member_name("MRO") == "MRO"
+    assert _sanitize_member_name("mro", enum_name=_ENUM_NAME) == "MEMBER_mro"
+    assert _sanitize_member_name("MRO", enum_name=_ENUM_NAME) == "MRO"
     # A generated enum's class-private namespace is class-name-specific and
     # silently becomes an attribute instead of a member without the prefix.
     assert (
-        _sanitize_member_name(
-            "_FixtureTypeStatusEnum__hidden",
-            enum_name="FixtureTypeStatusEnum",
-        )
-        == "MEMBER__FixtureTypeStatusEnum__hidden"
+        _sanitize_member_name(f"_{_ENUM_NAME}__hidden", enum_name=_ENUM_NAME)
+        == f"MEMBER__{_ENUM_NAME}__hidden"
     )
     assert (
-        _sanitize_member_name("_OtherEnum__hidden", enum_name="FixtureTypeStatusEnum")
-        == "_OtherEnum__hidden"
+        _sanitize_member_name("_OtherEnum__hidden", enum_name=_ENUM_NAME) == "_OtherEnum__hidden"
     )
+    # Python keeps a name ending in two underscores as a member, in that namespace too.
+    assert (
+        _sanitize_member_name(f"_{_ENUM_NAME}__x__", enum_name=_ENUM_NAME) == f"_{_ENUM_NAME}__x__"
+    )
+    assert _sanitize_member_name(f"_{_ENUM_NAME}__", enum_name=_ENUM_NAME) == f"_{_ENUM_NAME}__"
     # Non-sunder single-underscore names stay untouched (boundary guards).
-    assert _sanitize_member_name("_x") == "_x"  # no trailing underscore
-    assert _sanitize_member_name("x_") == "x_"  # no leading underscore
-    assert _sanitize_member_name("caf\u00e9") == "caf_"  # trailing-only underscore
+    assert _sanitize_member_name("_x", enum_name=_ENUM_NAME) == "_x"  # no trailing underscore
+    assert _sanitize_member_name("x_", enum_name=_ENUM_NAME) == "x_"  # no leading underscore
+    assert (
+        _sanitize_member_name("caf\u00e9", enum_name=_ENUM_NAME) == "caf_"
+    )  # trailing-only underscore
 
 
 def test_choice_field_with_null_widens_to_enum_or_none(

@@ -44,12 +44,14 @@ from __future__ import annotations
 
 from dataclasses import MISSING, dataclass
 from functools import partial
-from typing import TYPE_CHECKING, ClassVar, ForwardRef, Generic, TypeVar, get_origin
+from typing import TYPE_CHECKING, Generic, TypeVar
 
 import strawberry
 from strawberry import relay
 from strawberry.types.base import get_object_definition
 from strawberry.types.field import StrawberryField
+from strawberry.utils.typing import is_classvar
+from typing_extensions import Format, get_annotations
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.keyset import validate_cursor_field_columns
@@ -78,7 +80,6 @@ from django_strawberry_framework.utils.typing import object_result
 
 from .base import (
     DEFAULT_RELATION_SHAPE,
-    _own_annotations,
     _validated_globalid_setting,
     annotates_node_id,
     has_guards,
@@ -101,7 +102,7 @@ from .relay import (
 from .resolvers import _attach_generated_resolvers, _await_under_async_extensions
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from django.db import models
 
@@ -182,19 +183,6 @@ def _audit_primary_ambiguity(multi_type_models: tuple[type[models.Model], ...]) 
     )
 
 
-def _is_classvar_annotation(annotation: object) -> bool:
-    """Whether an annotation is a ``ClassVar`` (never a Strawberry field)."""
-    if isinstance(annotation, (str, ForwardRef)):
-        text = (
-            annotation.strip()
-            if isinstance(annotation, str)
-            else annotation.__forward_arg__.strip()
-        )
-        text = text.removeprefix("typing.")
-        return text == "ClassVar" or text.startswith("ClassVar[")
-    return annotation is ClassVar or get_origin(annotation) is ClassVar
-
-
 def _field_surface_names(type_cls: type[object], *, pending_bases: bool = True) -> frozenset[str]:
     """Return the Python names of the settled pre-decoration field surface.
 
@@ -226,10 +214,9 @@ def _field_surface_names(type_cls: type[object], *, pending_bases: bool = True) 
             names.update(field.python_name for field in definition.fields)
         elif pending_bases and registry.get_definition(base) is not None:
             names.update(_field_surface_names(base))
+    annotations: Mapping[str, object] = get_annotations(type_cls, format=Format.FORWARDREF)
     names.update(
-        name
-        for name, annotation in _own_annotations(type_cls).items()
-        if not _is_classvar_annotation(annotation)
+        name for name, annotation in annotations.items() if not is_classvar(type_cls, annotation)
     )
     names.update(
         name

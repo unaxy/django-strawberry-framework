@@ -592,6 +592,30 @@ async def test_forward_resolver_async_planned_path_contains_unsaved_instance() -
     assert await pending is None
 
 
+@pytest.mark.asyncio
+async def test_a_single_valued_relation_the_row_holds_is_served_without_a_worker_hop() -> None:
+    """Under async a held forward or reverse relation answers directly; one not held awaits.
+
+    Django keeps a single-valued relation in ``_state.fields_cache`` under the field's own
+    cache name, for a foreign key and for the reverse side of a one-to-one alike.
+    """
+    category = Category(name="held")
+    patron = Patron(name="held")
+    card = MembershipCard(patron=patron, barcode="held")
+    forward = _forward_category_resolver(_parent_type(Item))
+    reverse = _make_relation_resolver(
+        Patron._meta.get_field("card"),
+        parent_type=_parent_type(Patron),
+    )
+    fake_info = make_info()
+
+    assert forward(Item(category=category), fake_info) is category
+    assert reverse(patron, fake_info) is card
+    pending = reverse(Patron(name="not held"), fake_info)
+    assert inspect.isawaitable(pending)
+    assert await pending is None
+
+
 def test_reverse_one_to_one_propagates_plain_attribute_error() -> None:
     """Reverse OneToOne: a plain ``AttributeError`` is a BUG, not an absent row.
 

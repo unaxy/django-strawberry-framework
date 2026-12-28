@@ -85,6 +85,7 @@ from graphql import GraphQLError, get_named_type, is_object_type, is_type
 from strawberry import relay
 from strawberry.schema import Schema
 from strawberry.types import Info
+from strawberry.utils.aio import resolve_awaitable
 from strawberry.utils.await_maybe import await_maybe
 
 from .exceptions import ConfigurationError
@@ -124,7 +125,7 @@ from .utils.typing import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from strawberry.utils.await_maybe import AwaitableOrValue
 
@@ -132,8 +133,6 @@ if TYPE_CHECKING:
     from .types.relay import _RelayDjangoType
 
 _TargetT = TypeVar("_TargetT")
-_ValueT = TypeVar("_ValueT")
-_ResultT = TypeVar("_ResultT")
 
 __all__ = ("DjangoNodeField", "DjangoNodesField")
 
@@ -450,14 +449,6 @@ def _stamp_nodes(
     return stamped
 
 
-async def _await_then(
-    then: Callable[[_ValueT], _ResultT],
-    awaitable: Awaitable[_ValueT],
-) -> _ResultT:
-    """Await ``awaitable``, then hand its value to ``then`` (a refetch's async tail)."""
-    return then(await awaitable)
-
-
 def _sync_checked_nodes(
     resolved_type: type[_RelayDjangoType],
     result: AwaitableOrValue[Iterable[object]],
@@ -555,15 +546,15 @@ def DjangoNodeField(  # noqa: N802 - PascalCase for graphene-django parity
             # ``DjangoNodesField`` applies to it.
             result = resolved.resolve_nodes(info=info, node_ids=[node_id], required=False)
             if is_async and inspect.isawaitable(result):
-                return _await_then(
-                    lambda rows: _check_and_stamp_nodes(resolved, rows, [node_id], info.path)[0],
+                return resolve_awaitable(
                     result,
+                    lambda rows: _check_and_stamp_nodes(resolved, rows, [node_id], info.path)[0],
                 )
             return _sync_checked_nodes(resolved, result, [node_id], info.path)[0]
         # A consumer ``resolve_node`` override is called as written. In async context it
         # may return a coroutine Strawberry's executor awaits as a plain-field return
         # (Edge cases "Async end-to-end") - the stamp then rides inside
-        # ``_await_then``. It receives the decoded ``node_id`` string, exactly what
+        # ``resolve_awaitable``. It receives the decoded ``node_id`` string, exactly what
         # Strawberry's own ``relay.node()`` field passes (``Node.resolve_node(node_id:
         # str)``).
         result = resolved.resolve_node(node_id, info=info, required=False)
@@ -576,7 +567,7 @@ def DjangoNodeField(  # noqa: N802 - PascalCase for graphene-django parity
                 recourse=_SYNC_RESOLVER_RECOURSE,
             )
         if inspect.isawaitable(result):
-            return _await_then(partial(_stamp_node_type, resolved, path=info.path), result)
+            return resolve_awaitable(result, partial(_stamp_node_type, resolved, path=info.path))
         return _stamp_node_type(resolved, result, info.path)
 
     if pinned is not None:

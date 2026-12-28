@@ -88,7 +88,7 @@ from typing import TYPE_CHECKING, TypeAlias, TypeVar, cast
 import strawberry
 from django.db import models
 from django.db.models.fields.files import FieldFile, ImageFieldFile
-from django.utils.choices import flatten_choices
+from django.utils.choices import BlankChoiceIterator, flatten_choices
 from graphql import GraphQLError, assert_enum_value_name
 
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -772,36 +772,19 @@ def convert_field_output(
     return output_type | None if file_effective_null else output_type
 
 
-def _is_enum_reserved_member(name: str, *, enum_name: str | None = None) -> bool:
-    """Return whether ``name`` is a member name Python's ``enum`` reserves.
+def _is_enum_reserved_member(name: str, *, enum_name: str) -> bool:
+    """Return whether Python's ``enum`` keeps ``name`` from being a member of ``enum_name``.
 
-    ``Enum(cls_name, {name: value})`` refuses ``"mro"`` outright and reserves every
-    single-underscore ``_sunder_`` name for directives. Python 3.11+ also treats
-    ``_<cls_name>__private`` as a class attribute instead of a member. Some of
-    these names raise, while recognised directives and class-private names are
-    silently omitted from the enum. All must receive the same ``MEMBER_`` prefix
-    used for GraphQL-reserved and introspection-prefixed names. Applying the
-    private-name rule on Python 3.10 too keeps the generated schema stable across
-    every supported interpreter.
-
-    The shape checks mirror ``enum``'s private predicates rather than importing
-    them. ``__dunder__`` names are already handled by the ``startswith("__")``
-    branch in :func:`_sanitize_member_name`.
+    Asked by building the enum: a reserved name (``mro``, a ``_sunder_``) raises or is left
+    out of the members. A class-private name (one not ending in ``__``) is answered first,
+    since Python 3.10 keeps it as a member and the schema must not depend on the interpreter.
     """
-    # ``len(name) > 1`` is enough to keep ``name[1]`` in range: a two-character name fails
-    # ``name[1] != "_"`` anyway, so the outcome equals ``enum``'s own ``len(name) > 2``.
-    if name == "mro" or (
-        len(name) > 1 and name[0] == "_" and name[-1] == "_" and name[1] != "_" and name[-2] != "_"
-    ):
+    if name.startswith(f"_{enum_name}__") and not name.endswith("__"):
         return True
-    if enum_name is None:
-        return False
-    private_prefix = f"_{enum_name}__"
-    return (
-        len(name) > len(private_prefix)
-        and name.startswith(private_prefix)
-        and (name[-1] != "_" or name[-2] != "_")
-    )
+    try:
+        return name not in EnumMeta.__call__(Enum, enum_name, {name: 0}).__members__
+    except (TypeError, ValueError):
+        return True
 
 
 def _graphql_refuses_enum_value(name: str) -> bool:
@@ -819,7 +802,7 @@ def _graphql_refuses_enum_value(name: str) -> bool:
     return False
 
 
-def _sanitize_member_name(value: object, *, enum_name: str | None = None) -> str:
+def _sanitize_member_name(value: object, *, enum_name: str) -> str:
     """Produce a Strawberry / GraphQL-safe enum member from a Django choice value.
 
     Convert the stored value to text and replace runs of characters outside
@@ -829,8 +812,8 @@ def _sanitize_member_name(value: object, *, enum_name: str | None = None) -> str
     ``BLANK`` for the empty string and prefix a leading digit with ``MEMBER_``.
     Prefix Python keywords with an underscore. Prefix the resulting name with
     ``MEMBER_`` if graphql-core refuses it, it starts with ``__``, or Python's
-    enum namespace reserves it. The optional enum name identifies the
-    class-specific private namespace.
+    enum namespace reserves it. The enum name identifies the class-specific
+    private namespace.
 
     The stored value determines the member name, so display-label edits
     preserve the schema. The choice builder checks for collisions on the
@@ -907,7 +890,8 @@ def build_enum_from_choices(
 
     """
     normalized_pairs = _normalize_choice_pairs(choice_pairs, source_label=source_label)
-    _insert_blank_pair(normalized_pairs, include_blank=include_blank)
+    if include_blank:
+        normalized_pairs = list(BlankChoiceIterator(normalized_pairs, [("", "")]))
 
     members: dict[str, object] = {}
     collisions: dict[str, list[object]] = {}
@@ -1019,18 +1003,6 @@ def _normalize_choice_pairs(
     return value_pairs
 
 
-def _insert_blank_pair(
-    normalized_pairs: list[tuple[object, object]],
-    *,
-    include_blank: bool,
-) -> None:
-    """Prepend ``("", "")`` when ``include_blank`` is set and no declared value is ``""``."""
-    if include_blank and not any(
-        isinstance(value, str) and value == "" for value, _label in normalized_pairs
-    ):
-        normalized_pairs.insert(0, ("", ""))
-
-
 def _column_admits_empty_string(field: "ConcreteField") -> bool:
     """Return whether blank metadata adds the empty string to a choice column.
 
@@ -1058,14 +1030,13 @@ def choice_column_pairs(field: "ConcreteField") -> list[tuple[object, object]]:
     its own enum through ``build_enum_from_choices``
     (``forms/inputs.py::_field_triple_and_spec``).
     """
-    include_blank = _column_admits_empty_string(field)
-    choice_source = field.choices or []
     pairs = _normalize_choice_pairs(
-        choice_source,
+        field.choices or [],
         source_label=_field_label(field),
         flatten_groups=True,
     )
-    _insert_blank_pair(pairs, include_blank=include_blank)
+    if _column_admits_empty_string(field):
+        return list(BlankChoiceIterator(pairs, [("", "")]))
     return pairs
 
 

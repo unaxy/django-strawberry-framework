@@ -76,8 +76,8 @@ import asyncio
 import contextlib
 import logging
 import math
-import time
 from io import BytesIO
+from time import monotonic as _monotonic
 from typing import TYPE_CHECKING, TypeVar, get_origin
 
 from django.core.exceptions import DisallowedHost
@@ -287,24 +287,12 @@ _INTERNAL_ERROR_CLOSE_REASON = "Internal error"
 _CLIENT_FRAME_SHAPE_ESCAPES = (TypeError, KeyError, RecursionError)
 
 #: The private scope key holding the last successful revalidation's monotonic
-#: timestamp, written only when a window is configured. Namespaced with the
+#: timestamp (``_monotonic``, the name the window tests patch to advance the clock),
+#: written only when a window is configured. Namespaced with the
 #: distribution name exactly like ``auth/sessions.py::_SCOPE_LOCK_KEY``, so it
 #: can never collide with an ASGI key set by Channels, Django, or consumer
 #: middleware.
 _REVALIDATED_AT_SCOPE_KEY = scope_key("ws_revalidated_at")
-
-
-def _monotonic() -> float:
-    """Return the monotonic clock, in seconds.
-
-    A monotonic reading, never a wall clock: a system clock step must not be
-    able to widen or collapse a revalidation window. It is a named module-level
-    function because it is also the documented test seam - the window tests
-    advance the clock by monkeypatching this name rather than sleeping through a
-    real interval, which keeps them deterministic under ``-W error`` / ``-n
-    auto``.
-    """
-    return time.monotonic()
 
 
 def _unusable_window_error(value: object) -> ConfigurationError:

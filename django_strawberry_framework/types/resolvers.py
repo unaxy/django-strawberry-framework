@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, TypeVar
 import strawberry
 from asgiref.sync import sync_to_async
 from django.db import connections, models, router
+from django.db.models.fields.mixins import FieldCacheMixin
 from graphql import get_named_type, is_abstract_type, is_type
 from strawberry.types import Info
 from strawberry.utils.await_maybe import AwaitableOrValue, await_maybe
@@ -164,18 +165,6 @@ def _build_fk_id_stub(root: object, field_meta: "FieldMeta", proxy: type | None 
     instance = root if getattr(root, "_state", None) is not None else None
     stub._state.db = router.db_for_read(field_meta.related_model, instance=instance)
     return stub
-
-
-def _will_lazy_load_single(root: object, field_name: str) -> bool:
-    """Return whether the instance lacks a cached single-valued relation.
-
-    Forward FK, forward OneToOne, and reverse OneToOne. Django's
-    descriptor populates ``root._state.fields_cache`` after a load or an
-    assignment of the related instance.
-    """
-    state = getattr(root, "_state", None)
-    fields_cache = getattr(state, "fields_cache", {})
-    return field_name not in fields_cache
 
 
 def _strictness(info: object) -> str:
@@ -666,7 +655,11 @@ def _make_relation_resolver(
     ) -> object:
         # ``key`` is the resolver key a caller already built, threaded so
         # ``info.path`` is walked once; ``None`` builds it on demand.
-        held = not _will_lazy_load_single(root, attr)
+        held = (
+            isinstance(root, models.Model)
+            and isinstance(field, FieldCacheMixin)
+            and field.is_cached(root)
+        )
         relation = RelationRead(info, field_name, held=held)
         read = partial(relation.run, read_attr, root, attr)
         if not held:

@@ -473,27 +473,6 @@ def _validated_globalid_setting() -> "GlobalIDStrategy | None":
 _NODEID_STRING_RE = re.compile(r"(?:^|\.)NodeID\[")
 
 
-def _own_annotations(cls: type[object]) -> dict[str, object]:
-    """Return ``cls``'s own annotations as a new dict, without forcing deferred evaluation.
-
-    The plain ``cls.__annotations__`` read evaluates every annotation (VALUE
-    format). On Python 3.14+ annotations are deferred (PEP 649), so one naming
-    a not-yet-defined class - the bare later-defined sibling the deferred
-    idiom exists for - raises ``NameError`` from the read itself, at class
-    creation, although Strawberry resolves annotations lazily and would only
-    need the name defined by finalize/schema-build time. The ``NameError``
-    fallback reads in FORWARDREF format instead: resolvable annotations come
-    back evaluated, unresolvable ones as ``ForwardRef`` objects carrying
-    their source string, which the string-form checks (``_annotation_string``)
-    read. On older interpreters the plain read cannot raise this way (values
-    were stored eagerly), so every currently-working path is byte-identical.
-    """
-    try:
-        return dict(cls.__annotations__)
-    except NameError:
-        return dict(get_annotations(cls, format=Format.FORWARDREF))
-
-
 def _annotation_string(annotation: object) -> str | None:
     """Return an annotation's string form: a ``str``'s plain text, or a forward reference's argument.
 
@@ -510,7 +489,7 @@ def _annotation_string(annotation: object) -> str | None:
 def annotates_node_id(cls: "type[DjangoType]", name: str) -> bool:
     r"""Return True when the class's own annotation of ``name`` is ``relay.NodeID[...]``.
 
-    Reads the own-annotations snapshot (``_own_annotations``) - no
+    Reads the own annotations in ``FORWARDREF`` format - no
     ``typing.get_type_hints`` call. The result does not depend on whether
     other annotations on the class resolve (an unrelated forward reference
     on a sibling attribute cannot mask this one: the snapshot
@@ -546,7 +525,8 @@ def annotates_node_id(cls: "type[DjangoType]", name: str) -> bool:
     Precondition: ``name`` is among the class's own annotations. A caller that
     violates it gets a loud ``KeyError`` rather than a misleading ``False`` return.
     """
-    raw = _own_annotations(cls)[name]
+    annotations: Mapping[str, object] = get_annotations(cls, format=Format.FORWARDREF)
+    raw = annotations[name]
     text = _annotation_string(raw)
     if text is not None:
         return bool(_NODEID_STRING_RE.search(text))
@@ -576,7 +556,7 @@ def _is_auto_annotation(annotation: object) -> bool:
     Recognized: the ``StrawberryAuto`` instance, ``strawberry.auto``, the package's
     own ``auto`` (``Annotated[object, StrawberryAuto()]``), the string ``"auto"``, and
     the string ``"strawberry.auto"``. A forward reference carrying either string
-    (the deferred fallback's unresolved form, ``_own_annotations``) counts the same.
+    (an unresolved name's ``FORWARDREF`` form on Python 3.14) counts the same.
 
     The instance form is what a plain consumer module stores in
     ``cls.__annotations__``. Under ``from __future__ import annotations``
@@ -677,7 +657,9 @@ class DjangoType:
         )
 
         field_map = {f.name: FieldMeta.from_django_field(f, model) for f in fields}
-        own_annotations = _own_annotations(cls)
+        # Python 3.14 defers annotations, so a plain read raises on one naming a class
+        # defined later; this format returns that one as a forward reference.
+        own_annotations: Mapping[str, object] = get_annotations(cls, format=Format.FORWARDREF)
         consumer_annotations = dict(own_annotations)
         # ``field: auto`` is the "declare-but-infer" marker (the fifth corner of the
         # override surface): the field is written as a class annotation for

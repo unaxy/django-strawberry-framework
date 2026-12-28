@@ -2027,31 +2027,15 @@ def test_the_view_callback_of_both_views_carries_the_csrf_exempt_mark(
     assert is_marked_coroutine_function(view) is (view_class is AsyncDjangoGraphQLView)
 
 
-def test_each_csrf_continuation_matches_the_transport_it_protects() -> None:
-    """``csrf_protect`` branches on the callable it wraps, so the pair is not cosmetic.
+def test_the_sync_csrf_continuation_is_checked_and_not_exempt() -> None:
+    """The sync view's continuation is ``csrf_protect``'s sync wrapper, carrying no exemption.
 
-    ``csrf_protect`` is ``decorator_from_middleware(CsrfViewMiddleware)``, and
-    ``make_middleware_decorator`` chooses between an awaiting and a non-awaiting
-    wrapper by asking ``iscoroutinefunction(view_func)``. If the async view's
-    continuation were the sync function, the wrapper would hand a coroutine to
-    ``process_response`` as if it were a response - so the async wrapper being a
-    coroutine function IS the load-bearing fact, on the oldest supported Django
-    (the ``5.2.20`` floor) as well as on current.
-
-    Neither continuation may be ``csrf_exempt``: the exemption belongs to the outer
-    callback alone, and one on the sync continuation, which ``csrf_protect`` checks the
-    token for, would be the bypass it must never be.
+    The exemption belongs to the outer callback alone. One on the continuation, which
+    ``csrf_protect`` checks the token for, would be the bypass it must never be.
     """
-    assert is_marked_coroutine_function(views_module._async_run_after_csrf_check)
-    assert is_marked_coroutine_function(views_module._csrf_protected_async_run)
     assert is_marked_coroutine_function(views_module._csrf_protected_run) is False
     assert views_module._csrf_protected_run is not views_module._run_after_csrf_check
-    continuations = (
-        views_module._run_after_csrf_check,
-        views_module._async_run_after_csrf_check,
-        views_module._csrf_protected_run,
-        views_module._csrf_protected_async_run,
-    )
+    continuations = (views_module._run_after_csrf_check, views_module._csrf_protected_run)
     assert [
         function
         for function in continuations
@@ -2509,7 +2493,7 @@ async def test_the_async_chain_refuses_a_downstream_answer_it_cannot_await() -> 
     assert is_marked_coroutine_function(middleware) is True
     response = middleware(RequestFactory().get("/graphql/"))
     assert inspect.isawaitable(response)
-    with pytest.raises(TypeError, match="must return an awaitable"):
+    with pytest.raises(TypeError, match="HttpResponse"):
         await response
 
     assert bool(_CSRF_ORDERING_EXEMPTION) is True

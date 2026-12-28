@@ -38,7 +38,7 @@ from __future__ import annotations
 import contextlib
 from enum import Enum
 from functools import cache
-from typing import TYPE_CHECKING, Literal, NamedTuple, TypeGuard, TypeVar, cast
+from typing import TYPE_CHECKING, Literal, NamedTuple, TypeGuard, TypeVar
 from weakref import WeakKeyDictionary
 
 from django.apps import apps
@@ -900,10 +900,9 @@ def install_globalid_typename_resolver(
        (Strawberry's default returns ``info.path.typename``, the name the
        executing schema published for the type) - UNLESS the MRO-resolved
        attribute is a framework closure inherited from a concrete Relay parent,
-       in which case ``type`` installs its own closure too, one that reads the
-       same ``info.path.typename``: the inherited closure captured the PARENT's
-       definition and would otherwise keep shadowing Strawberry's default,
-       emitting the parent's payload.
+       in which case ``type`` installs Strawberry's own function on the child:
+       the inherited closure captured the PARENT's definition and would
+       otherwise keep shadowing it, emitting the parent's payload.
     3. **Record** the classification string (``model`` / ``type`` /
        ``type+model`` / ``callable`` / ``custom``) on
        ``definition.effective_globalid_strategy`` - the single value decode and
@@ -953,38 +952,20 @@ def _install_typename_closure(
     definition: DjangoTypeDefinition,
     strategy: GlobalIDStrategy,
 ) -> None:
-    """Install the framework ``resolve_typename`` classmethod capturing ``strategy``.
+    """Install the ``resolve_typename`` classmethod for ``strategy``.
 
-    The closure mirrors Strawberry's ``resolve_typename(root, info)`` seam and is
-    installed via ``setattr(type_cls, "resolve_typename", classmethod(...))``.
-    The strategy is resolved once here (at finalization), not per request, so the
-    ``id``-resolution hot path does no strategy lookup (spec-031 Decision 5).
-    ``model`` / ``type+model`` / ``callable`` always reach here; ``type``
-    reaches here only when shadowing a framework closure inherited from a
-    concrete Relay parent (otherwise ``type`` keeps Strawberry's default), and
-    its closure answers exactly what that default answers - the name the
-    executing schema published for the type (``info.path.typename``) - so a
-    ``type`` child under a converter emits the same slot as a ``type`` type
-    that installed nothing. The closure is stamped with
-    ``_FRAMEWORK_CLOSURE_MARKER`` so the override test never mistakes it -
-    inherited through a subclass's MRO - for a consumer override.
+    ``type`` reaches here only to shadow a framework closure inherited from a
+    concrete Relay parent, and installs Strawberry's own ``Node.resolve_typename``
+    function (``info.path.typename``, the name the executing schema published).
+    Every other strategy installs a closure over ``encode_typename``. The strategy
+    is resolved once here (at finalization), not per request, so the
+    ``id``-resolution hot path does no strategy lookup (spec-031 Decision 5). The
+    closure is stamped with ``_FRAMEWORK_CLOSURE_MARKER`` so the override test never
+    mistakes it - inherited through a subclass's MRO - for a consumer override.
     """
+    resolver: Callable[..., str]
     if strategy == "type":
-        # Strawberry's own ``Node.resolve_typename`` (``info.path.typename``): the name the
-        # executing schema published for the type. Read once here, off the hot path; the
-        # cast restates the classmethod's declared signature, which ``__func__`` reads ``Any``.
-        node_default = cast(
-            "Callable[[type[object], object, Info[object, object]], str]",
-            relay.Node.resolve_typename.__func__,
-        )
-
-        def resolve_typename(
-            cls: type[_RelayDjangoType],
-            root: object,
-            info: Info[object, object],
-        ) -> str:
-            return node_default(cls, root, info)
-
+        resolver = relay.Node.resolve_typename.__func__
     else:
 
         def resolve_typename(
@@ -998,10 +979,11 @@ def _install_typename_closure(
             del info
             return encode_typename(definition, strategy, cls, root)
 
-    setattr(resolve_typename, _FRAMEWORK_CLOSURE_MARKER, True)
+        setattr(resolve_typename, _FRAMEWORK_CLOSURE_MARKER, True)
+        resolver = resolve_typename
     # basedpyright: a runtime classmethod install; it rejects the ``classmethod`` for
     # ``Node.resolve_typename``
-    type_cls.resolve_typename = classmethod(resolve_typename)  # pyright: ignore[reportAttributeAccessIssue]
+    type_cls.resolve_typename = classmethod(resolver)  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def model_for_label_slot(label: str) -> type[models.Model] | None:

@@ -2248,11 +2248,11 @@ def test_type_strategy_child_shadows_inherited_framework_closure() -> None:
     ``type`` normally installs nothing (Strawberry's default already returns
     the GraphQL type name) - but here the inherited attribute is the parent's
     framework closure, which captured the PARENT's definition and would emit
-    the model label. The child must install its own ``type`` closure to shadow
-    it, and that closure answers what Strawberry's default answers: the name
-    the executing schema published for the child (``info.path.typename``), so a
-    ``type`` child emits the same slot under a converter as a ``type`` type that
-    installed nothing.
+    the model label. The child installs Strawberry's own function to shadow
+    it, which answers the name the executing schema published for the child
+    (``info.path.typename``), so a ``type`` child emits the same slot under a
+    converter as a ``type`` type that installed nothing. The installed function is
+    not a consumer override either: a grandchild still records its own strategy.
     """
 
     class ItemNode(DjangoType):
@@ -2273,9 +2273,23 @@ def test_type_strategy_child_shadows_inherited_framework_closure() -> None:
             name = "TypeScopedItem"
             globalid_strategy = "type"
 
+    grandchild_meta = {
+        "model": Item,
+        "fields": ("id", "name"),
+        "interfaces": (relay.Node,),
+        "globalid_strategy": "model",
+    }
+    ModelScopedGrandchild = type(
+        "ModelScopedGrandchild",
+        (TypeScopedChild,),
+        {"Meta": type("Meta", (), grandchild_meta)},
+    )
+
     finalize_django_types()
     assert _definition_of(TypeScopedChild).effective_globalid_strategy == "type"
-    assert _framework_closure_func(TypeScopedChild) is not None
+    assert _framework_closure_func(TypeScopedChild) is relay.Node.resolve_typename.__func__
+    assert _definition_of(ModelScopedGrandchild).effective_globalid_strategy == "model"
+    assert _emitted_typename(ModelScopedGrandchild) == "products.item"
     assert _emitted_typename(TypeScopedChild, published_name="TypeScopedItem") == "TypeScopedItem"
     # Under a type-renaming converter the child emits the published spelling,
     # never the parent's model label and never its own default-converter name.

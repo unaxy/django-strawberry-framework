@@ -42,8 +42,6 @@ from apps.library.models import (
     CirculationDesk,
     DeskShift,
     Issue,
-    MembershipCard,
-    Patron,
     Shelf,
 )
 from apps.products import services
@@ -136,9 +134,6 @@ from django_strawberry_framework.optimizer.selections import (
 from django_strawberry_framework.permissions import apply_cascade_permissions
 from django_strawberry_framework.registry import iter_subsystem_clears, registry
 from django_strawberry_framework.resource_policy import _active_budget
-from django_strawberry_framework.types.resolvers import (
-    _will_lazy_load_single,
-)
 from django_strawberry_framework.utils._narrowing import (
     is_set_or_frozenset,
     read_attr,
@@ -156,7 +151,6 @@ from tests._idioms import (
     definition_raises,
     is_object_dict,
     is_object_list,
-    saved_pk,
 )
 from tests._info import make_info, raw_info_of, response_path
 from tests._windows import make_window
@@ -2628,42 +2622,6 @@ def test_strictness_includes_fk_id_elision_in_planned_paths(
         "ItemType.category@allItems.category",
     }
     assert not any("Potential N+1" in r.message for r in caplog.records)
-
-
-def test_will_lazy_load_false_when_in_fields_cache() -> None:
-    """_will_lazy_load_single returns False when a relation is in _state.fields_cache."""
-    root = SimpleNamespace(_state=SimpleNamespace(fields_cache={"card": "cached"}))
-    assert _will_lazy_load_single(root, "card") is False
-
-
-@pytest.mark.django_db
-def test_will_lazy_load_false_for_real_forward_fk_in_fields_cache() -> None:
-    """Real forward FKs cache in _state.fields_cache, not __dict__."""
-    services.seed_data(1)
-    item = Item.objects.select_related("category").first()
-
-    assert item is not None
-    assert "category" not in item.__dict__
-    assert "category" in item._state.fields_cache
-    assert _will_lazy_load_single(item, "category") is False
-
-
-@pytest.mark.django_db
-def test_will_lazy_load_false_for_real_reverse_one_to_one_in_fields_cache() -> None:
-    """Real reverse OneToOne relations also cache in _state.fields_cache."""
-    patron = Patron.objects.create(name="Ada")
-    MembershipCard.objects.create(patron=patron, barcode="1234")
-    cached_patron = Patron.objects.select_related("card").get(pk=saved_pk(patron))
-
-    assert "card" not in cached_patron.__dict__
-    assert "card" in cached_patron._state.fields_cache
-    assert _will_lazy_load_single(cached_patron, "card") is False
-
-
-def test_will_lazy_load_true_when_not_cached() -> None:
-    """_will_lazy_load_single returns True when the relation is not cached."""
-    root = SimpleNamespace()
-    assert _will_lazy_load_single(root, "category") is True
 
 
 @pytest.mark.django_db

@@ -84,14 +84,15 @@ CSRF check refused it.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
-from asgiref.sync import markcoroutinefunction
 from cross_web import HTTPException
 from django.http import HttpResponse
 from django.middleware.csrf import CsrfViewMiddleware
+from django.utils.deprecation import MiddlewareMixin
 from django.utils.module_loading import import_string
 from django.views import View
+from typing_extensions import override
 
 from django_strawberry_framework._boundary_ordering import (
     _BOUNDARY_MARKER,
@@ -105,7 +106,6 @@ from django_strawberry_framework.conf import django_setting
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
-    is_awaitable,
     is_class,
     is_dict,
     is_str,
@@ -113,7 +113,7 @@ from django_strawberry_framework.utils._narrowing import (
     require,
     require_instance,
 )
-from django_strawberry_framework.utils.typing import is_marked_coroutine_function, object_result
+from django_strawberry_framework.utils.typing import object_result
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Generator
@@ -147,7 +147,7 @@ def _request_scope(request: HttpRequest) -> Generator[None, None, None]:
         _boundary_middleware_request.reset(token)
 
 
-class GraphQLRequestBodyBoundaryMiddleware:
+class GraphQLRequestBodyBoundaryMiddleware(MiddlewareMixin):
     """Run the package views' request-body boundary from the middleware chain.
 
     Install it immediately before the project's ``CsrfViewMiddleware`` entry. See
@@ -158,21 +158,12 @@ class GraphQLRequestBodyBoundaryMiddleware:
     cost of one ``getattr`` in ``process_view``.
     """
 
-    #: Declared for both chains so Django adapts nothing: an async deployment
-    #: keeps its coroutine view dispatch, and ``__acall__`` awaits downstream
-    #: rather than handing a coroutine to a synchronous caller.
-    sync_capable: ClassVar[bool] = True
-    async_capable: ClassVar[bool] = True
-
     def __init__(
         self,
         get_response: Callable[[HttpRequest], HttpResponseBase | Awaitable[HttpResponseBase]],
     ) -> None:
         """Bind the downstream chain and refuse a chain that cannot deliver the ordering."""
-        self.get_response: Callable[
-            [HttpRequest],
-            HttpResponseBase | Awaitable[HttpResponseBase],
-        ] = get_response
+        super().__init__(get_response)
         # Chain-build time, so a misordered deployment fails at startup. Entries
         # resolve to classes so a subclass of either middleware counts; a function
         # middleware is skipped. The first entry of each type decides; a chain with
@@ -188,9 +179,8 @@ class GraphQLRequestBodyBoundaryMiddleware:
                 csrf_index = index
         if boundary_index is not None and csrf_index is not None and csrf_index < boundary_index:
             raise ConfigurationError(_MISORDERED_MIDDLEWARE_MESSAGE)
-        if is_marked_coroutine_function(self.get_response):
-            _ = markcoroutinefunction(self)
 
+    @override
     def __call__(self, request: HttpRequest) -> HttpResponseBase | Awaitable[HttpResponseBase]:
         """Publish the request this middleware is handling, then call downstream.
 
@@ -204,27 +194,16 @@ class GraphQLRequestBodyBoundaryMiddleware:
         The scope spans the downstream call because the CSRF middleware may
         read the mark at any later point in the chain.
         """
-        # A plain ``bool``: ``is_marked_coroutine_function`` is a TypeGuard, and a guard
-        # on it - direct, or through a local, which pyright follows - would re-type
-        # ``self`` as a bare callable.
-        is_async = bool(is_marked_coroutine_function(self))
-        if is_async:
+        if self.async_mode:
             return self.__acall__(request)
         with _request_scope(request):
-            return self.get_response(request)
+            return super().__call__(request)
 
+    @override
     async def __acall__(self, request: HttpRequest) -> HttpResponseBase:
         """Enter the request scope when awaited and keep it through the downstream await."""
         with _request_scope(request):
-            # An async chain: ``__init__`` marked this instance a coroutine function
-            # only when ``get_response`` is one, and only such an instance reaches here.
-            response = self.get_response(request)
-            if not is_awaitable(response):
-                raise TypeError(
-                    "an async middleware chain's get_response must return an awaitable, "
-                    f"got {introspection.kind(response)}",
-                )
-            return await response
+            return await super().__acall__(request)
 
     def process_view(
         self,
