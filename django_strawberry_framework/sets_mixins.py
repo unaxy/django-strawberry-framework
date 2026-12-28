@@ -1,8 +1,9 @@
 """Mixins and lifecycle machinery shared by the ``FilterSet`` and ``OrderSet`` families.
 
-Ported from ``django_graphene_filters/mixins.py`` and adapted to Strawberry
-and the package's dependencies. The filter and order families share input naming,
-related declaration resolution and expansion lifecycle here. Each family owns its
+``ClassBasedTypeNameMixin`` and ``LazyRelatedClassMixin`` are ported from
+``django_graphene_filters/mixins.py``. The filter and order families also share
+related declaration collection and its refusals, the ``Meta.fields`` and
+``Meta.exclude`` gates and the expansion lifecycle here. Each family owns its
 apply pipeline. The permission mixin delegates gate calls to
 ``utils/permissions.py``. The expansion helpers share class-local caching,
 reentry guards and the reset slots consumed by
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from dataclasses import dataclass
+from itertools import permutations, product
 from typing import TYPE_CHECKING, ClassVar, Generic, TypeVar, cast
 
 from django.db.models.constants import LOOKUP_SEP
@@ -43,12 +45,15 @@ from .utils.input_values import (
 )
 from .utils.inputs import is_re_readable_field_declaration
 from .utils.permissions import (
+    _named_segments,
+    _set_model,
     declared_relation_segments,
     flat_path_gates,
     invoke_permission_method,
+    relation_spellings,
     request_from_info,
 )
-from .utils.relations import is_model_class
+from .utils.relations import is_model_class, relation_path_target
 from .utils.strings import pascal_case
 
 #: Django's ``import_string``: django-stubs types its result ``Any``; a lazy reference names
@@ -57,6 +62,8 @@ _import_object: Callable[[str], object] = import_string
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
+
+    from django.db import models
 
     from .filters.sets import FilterSetMetaclass
     from .orders.sets import OrderSetMetaclass
@@ -80,9 +87,8 @@ class ClassBasedTypeNameMixin:
       ``"FilterInputType"`` -> ``FooFilterBarFilterInputType``).
 
     A single implementation handles both the root name (``field_path is None``)
-    and a ``LOOKUP_SEP``-separated nested path. Centralising it here means the
-    shipped ``OrderSet`` and future ``AggregateSet`` reuse the exact same naming
-    rule with their own suffixes instead of re-deriving the convention inline.
+    and a ``LOOKUP_SEP``-separated nested path, so every set family shares one
+    naming rule. ``OrderSet`` keeps both default suffixes.
 
     Port of ``django_graphene_filters/mixins.py::ClassBasedTypeNameMixin``,
     using this package's ``utils/strings.py::pascal_case`` in place of
@@ -185,14 +191,13 @@ class RelatedSetTargetMixin(LazyRelatedClassMixin, Generic[_SetT_co]):
     ``ConfigurationError`` for anything outside the family, else the set class
     it proved). Firing it inside ``_resolved_target`` -- not inline in each
     family's property getter -- means each new target is family-checked
-    at the one seam all of them share (the Layer-5 BFS enqueue in
+    at the one seam all of them share (the BFS enqueue in
     ``utils/inputs.py::GeneratedInputArgumentsFactory._ensure_built``, the
     families' expansions, the finalizer's target audit, the permission
-    traversal). Without the gate the mis-wiring survives declaration, binding
-    and expansion and first detonates inside a consumer (the BFS builder's
-    ``target.type_name_for()``) as a raw ``AttributeError``, or, for a target
-    shaped like the twin family, walks the twin's fields through the wrong
-    input builder.
+    traversal). Without the gate a wrong target, the twin family's set included,
+    raises a raw ``AttributeError`` that names no declaration: in the filter
+    family's expansion, or, since the order family's expansion passes over it, in
+    that family's input build.
 
     Subclasses keep their family-named target property (``.filterset`` /
     ``.orderset``) as a thin wrapper over ``_resolved_target`` / ``_set_target``.
@@ -234,7 +239,7 @@ class RelatedSetTargetMixin(LazyRelatedClassMixin, Generic[_SetT_co]):
         return validated
 
     def _family_class(self) -> type[_SetT_co]:
-        """Family hook: return the family's set base for the target gate."""
+        """Return the family's set base for the target gate; each family supplies it."""
         raise NotImplementedError(f"{introspection.kind(self)} must supply `_family_class()`.")
 
     def _validate_target(self, resolved: object) -> type[_SetT_co]:
@@ -276,8 +281,8 @@ class RelatedSetTargetMixin(LazyRelatedClassMixin, Generic[_SetT_co]):
 def declaration_map(stored: object, declaration_type: type[_D], /) -> dict[str, _D]:
     """Return a set class's stored declaration map as a name-keyed ``dict`` of ``declaration_type``.
 
-    The set metaclasses store the map ``collect_related_declarations`` builds under a class
-    attribute the type system cannot see; a value that is not a mapping of names to
+    ``collect_related_declarations`` stores the map under a class attribute its caller
+    names, so a reader gets it back untyped; a value that is not a mapping of names to
     ``declaration_type`` instances raises ``TypeError``.
     """
     return {
@@ -307,9 +312,9 @@ def collect_related_declarations(
     declaration map, so a non-related declaration shadows a related one) or holds it as
     any other class attribute, which removes the declaration.
 
-    A set declares each relation once (``reject_shared_relations``); a longer
-    relation overlapping a shorter branch is checked once targets resolve
-    (``reject_captured_branches``).
+    A set declares each relation once (``reject_shared_relations``); declarations
+    whose relations overlap are compared again once targets resolve, in every
+    spelling they answer for (``reject_captured_branches``).
     """
     own = dict(own_items)
 
@@ -350,14 +355,14 @@ def collect_related_declarations(
 
 def reject_shared_relations(
     owner_name: str,
-    relations: Iterable[tuple[str, RelatedSetTargetMixin[object], tuple[str, ...]]],
+    relations: Iterable[tuple[str, object, tuple[str, ...]]],
 ) -> None:
     """Raise when two declarations claim the same relation segments.
 
-    The collector supplies declared paths. ``FilterSet.get_filters`` also checks
-    the resolved runtime paths its branches reach after descendant continuation.
-    A flat filter leaf, an order term and a flat-path permission gate carry only
-    that ORM path, and ``utils/permissions.py::walk_declared_relation_path`` reads it as the one
+    The collector supplies the declared paths, ``reject_captured_branches`` every
+    path two overlapping declarations answer for. A flat filter leaf, an order term
+    and a flat-path permission gate carry only that ORM path, and
+    ``utils/permissions.py::walk_declared_relation_path`` reads it as the one
     declaration on the relation, so a second declaration on the same relation
     would leave the flat spelling reading the other one's target visibility,
     ``queryset=`` and gate.
@@ -410,38 +415,68 @@ def reject_captured_branches(
     related_attr: str,
     target_attr: str,
     reached_paths: Callable[[type[_FamilyT]], Iterable[str]],
+    copies_continue: bool,
 ) -> None:
-    """Raise when a longer declaration's relation captures paths through a shorter branch.
+    """Raise when the relation-path walk would read one declaration's paths as another's.
 
-    ``utils/permissions.py::walk_declared_relation_path`` reads the longest
-    declaration a path starts with, so beside ``shelf`` a declaration on
-    ``shelf__branch`` takes every path through ``shelf`` that continues into
-    ``branch``: a flat filter leaf expanded from ``shelf``, or a nested order term
-    under it, would read the longer declaration's target visibility, ``queryset=``
-    and gate instead of ``shelf``'s. The pair is refused when ``shelf``'s target
-    set reaches that continuation, through a path of its own (``reached_paths``)
-    or through its related declarations, recursively; an overlap the target set
-    never reaches (kanban's ``target_version`` beside
-    ``target_version__milestone``) reads unambiguously and stays allowed. Runs
-    when the set expands, since it reads resolved targets; ``related`` is the
-    set's own declarations, the targets' are read under ``related_attr``. A target that
-    is not a ``family`` class generates no input, so no path runs through it.
+    ``utils/permissions.py::walk_declared_relation_path`` matches a path on every
+    spelling a declaration answers for (``utils/permissions.py::relation_spellings``)
+    and reads the longest. Two declarations answering for one spelling are one relation
+    declared twice (``reject_shared_relations``).
+
+    Beside ``shelf`` a declaration on ``shelf__branch`` takes each path the walk reads
+    through ``shelf`` into ``branch``. A flat filter leaf expanded from ``shelf`` would
+    be scoped by the longer declaration's target visibility and ``queryset=``, not by
+    ``shelf``'s ``queryset=``, and would fire that declaration's gates beside its own; an
+    order term nested under ``shelf`` would be scoped by that target visibility. A nested
+    filter branch, the gates of a nested order term and a flat leaf the child set runs
+    (``filters/base.py::ProjectedChildFilter``) read their own declarations.
+
+    The pair is refused when ``shelf``'s target set reaches that continuation, through a
+    path of its own (``reached_paths``) or through its related declarations, recursively.
+    That holds for a ``flat=False`` ``shelf`` too, though no flat leaf is expanded from it,
+    so this refusal never depends on ``shelf``'s flag. An overlap the target set never
+    reaches (kanban's ``target_version`` beside ``target_version__milestone``) stays allowed:
+    no flat leaf or order term meets it, and the ``RelatedFilter`` heads a raw form can name
+    have a check of their own (``filters/sets.py::_refuse_captured_head``).
+
+    ``copies_continue`` says which spellings of a branch are compared as the shorter
+    one: the filter family's flat copies walk the continued spelling and are published
+    under the declared one, so both; an order term keeps the declared one alone.
+
+    Runs when the set expands, since it reads resolved targets, only those of
+    declarations whose relations overlap; ``related`` is the set's own declarations,
+    the targets' are read under ``related_attr``. A target that is not a ``family``
+    class generates no input, so no path runs through it.
     """
-    relations = [
-        (name, declaration, declared_relation_segments(name, declaration))
+    model = _set_model(set_cls)
+    declared = {
+        name: next(relation_spellings(model, name, declaration, target_attr))
         for name, declaration in related.items()
-    ]
-    for short_name, short, short_relation in relations:
-        for long_name, long_declaration, long_relation in relations:
-            if (
-                len(long_relation) <= len(short_relation)
-                or long_relation[: len(short_relation)] != short_relation
-            ):
+    }
+    # The second spelling resolves the target, so it is read only where relations overlap.
+    spellings = {
+        name: tuple(relation_spellings(model, name, related[name], target_attr))
+        if any(
+            other != name and path[: len(relation)] == relation[: len(path)]
+            for other, path in declared.items()
+        )
+        else (relation,)
+        for name, relation in declared.items()
+    }
+    reject_shared_relations(
+        set_cls.__qualname__,
+        ((name, related[name], path) for name, paths in spellings.items() for path in paths),
+    )
+    for (name, own), (other_name, others) in permutations(spellings.items(), 2):
+        for relation, longer in product(own if copies_continue else own[:1], others):
+            if longer[: len(relation)] != relation:
                 continue
-            target = read_attr(short, target_attr)
-            remainder = long_relation[len(short_relation) :]
+            target = read_attr(related[name], target_attr)
+            remainder = longer[len(relation) :]
             if not (is_class(target) and issubclass(target, family)) or not _target_reaches(
                 target,
+                _reached_model(model, relation),
                 remainder,
                 family=family,
                 related_attr=related_attr,
@@ -450,18 +485,29 @@ def reject_captured_branches(
             ):
                 continue
             raise ConfigurationError(
-                f"{set_cls.__qualname__}: {introspection.kind(long_declaration)} "
-                f"{long_name!r} declares the relation {LOOKUP_SEP.join(long_relation)!r}, "
-                f"which continues the relation {LOOKUP_SEP.join(short_relation)!r} of "
-                f"{short_name!r} into {LOOKUP_SEP.join(remainder)!r}, a path the target "
-                f"{target.__qualname__} of {short_name!r} reaches. Every "
-                f"path through {short_name!r} into it would read {long_name!r} instead; drop "
-                "one of them.",
+                f"{set_cls.__qualname__}: {introspection.kind(related[other_name])} "
+                f"{other_name!r} declares the relation {LOOKUP_SEP.join(longer)!r}, "
+                f"which continues the relation {LOOKUP_SEP.join(relation)!r} of "
+                f"{name!r} into {LOOKUP_SEP.join(remainder)!r}, a path the target "
+                f"{target.__qualname__} of {name!r} reaches. A flat filter or an order term "
+                "read by its relation path takes the longest declared relation the path starts "
+                f"with, so {name!r} and {other_name!r} cannot share a set; drop one of them.",
             )
+
+
+def _reached_model(
+    model: type[models.Model] | None,
+    relation: tuple[str, ...],
+) -> type[models.Model] | None:
+    """Return the model ``relation`` reaches from ``model``, ``None`` when it reaches none."""
+    if not is_model_class(model):
+        return None
+    return relation_path_target(model, LOOKUP_SEP.join(relation))
 
 
 def _target_reaches(
     target: type[_FamilyT],
+    reached: type[models.Model] | None,
     remainder: tuple[str, ...],
     *,
     family: type[_FamilyT],
@@ -471,19 +517,26 @@ def _target_reaches(
 ) -> bool:
     """Return whether a path ``target`` exposes starts with the ``remainder`` segments.
 
-    A path of ``target``'s own (``reached_paths``) starting with them, a related
-    declaration with a target whose relation they start with or that starts
-    them, recursing into its target for the rest; each recursion consumes at
-    least one segment.
+    A path of ``target``'s own (``reached_paths``) counts, and so does one through a
+    related declaration whose target is a ``family`` class: a relation starting with
+    ``remainder`` reaches it, and a shorter relation ``remainder`` starts with reaches
+    it when the declaration's target reaches the segments left. Each recursion
+    consumes at least one segment.
+
+    Every path is spelled by its fields' own names from ``reached``, the model the
+    branch's relation reaches, as the walk reads it. ``target`` may be over another
+    model of that one's inheritance chain, whose ``pk`` is another field: a path
+    ``pk`` of a ``SelfServeDesk`` set reads ``venue_ptr`` below a relation reaching
+    ``LendingDesk``, never ``lendingdesk_ptr``.
     """
     if any(
-        tuple(path.split(LOOKUP_SEP))[: len(remainder)] == remainder
+        _named_segments(reached, path)[: len(remainder)] == remainder
         for path in reached_paths(target)
     ):
         return True
     related: Mapping[str, object] = getattr(target, related_attr, {})
     for name, declaration in related.items():
-        relation = declared_relation_segments(name, declaration)
+        relation = next(relation_spellings(reached, name, declaration, target_attr))
         if relation[: len(remainder)] != remainder[: len(relation)]:
             continue
         child = read_attr(declaration, target_attr)
@@ -492,6 +545,7 @@ def _target_reaches(
             continue
         if len(relation) >= len(remainder) or _target_reaches(
             child,
+            _reached_model(reached, relation),
             remainder[len(relation) :],
             family=family,
             related_attr=related_attr,
@@ -512,16 +566,14 @@ def expanded_once(
 ) -> _T:
     """Run ``build()`` under a class-level expansion cache + reentry guard.
 
-    ``build`` re-runs on every call while it declines the cache write (a lazy
+    ``build`` re-runs on every call while it declines the cache write (a string
     related target keeps ``should_cache_expansion`` false).
 
     The control-flow skeleton shared by ``FilterSet.get_filters`` / ``OrderSet.get_fields``:
 
     - Return ``cls.__dict__[cache_attr]`` when populated. Read from the class's
-      OWN ``__dict__`` (NOT ``getattr``) so a subclass never inherits a parent's
-      completed expansion cache via MRO, and so an in-flight class cannot serve
-      a half-built result (on the filter side the upstream ``super().__new__``
-      triggers ``get_filters()`` before ``related_filters`` is stamped).
+      OWN ``__dict__`` (NOT ``getattr``) so a subclass never serves its parent's
+      completed expansion.
     - ``on_reentry`` (filter side only): when set AND ``cls`` is already mid-
       expansion (``guard_attr`` truthy in its own ``__dict__``), return
       ``on_reentry()`` -- the result for a call reading ``cls`` again while its
@@ -533,13 +585,13 @@ def expanded_once(
       owns the family-specific expansion AND the cache-write decision), and
       clear the guard in a ``finally``.
 
-    Single-threaded contract: ``guard_attr`` is a class-level flag, not a
-    thread-local one. Expansion runs during ``finalize_django_types()``
-    (single-threaded) and once per class; parallel test runs that exercise the
-    same set class from different threads can race the flag (the second thread
-    short-circuits via ``on_reentry``, so it repeats the build's work unpublished,
-    and the order side's second thread builds once more). Do not introduce a
-    ``threading.local`` here without a real consumer call path requiring it.
+    ``guard_attr`` is a class-level flag, not a thread-local one. An expansion
+    runs in ``finalize_django_types()`` for a set it reaches, on first use for any
+    other set (a ``FilterSet`` constructed in a view, say, on a request's thread),
+    and while django-filter creates a ``FilterSet`` class. A second thread arriving
+    mid-build gets ``on_reentry()``'s unpublished result on the filter side; on the
+    order side it runs ``build()`` too. Either way it reads the same surface, built
+    from the same declarations.
     """
     own = class_namespace(cls)
     cached = own.get(cache_attr)
@@ -560,7 +612,8 @@ def should_cache_expansion(cls: type[object], *, related_attr: str, target_slot:
     Cache eligibility has two conditions:
 
     1. The class owns its related declaration map. The set metaclass
-       installs this map after the base class construction returns.
+       installs this map after the base class construction returns, so the
+       expansion django-filter runs while it creates the class is never cached.
     2. No raw target slot holds a real string. Target validation belongs to the related declaration.
 
     The cached expansion is rooted at this class, so the result is
@@ -589,7 +642,7 @@ def require_field_names(
     Both set families re-run their expansion: ``FilterSetOptions`` stores
     ``Meta.fields`` verbatim and upstream ``get_fields`` consumes it into a
     fresh ``OrderedDict`` per call, and ``OrderSet._expand_meta_fields`` re-runs
-    whenever a lazy related target keeps ``should_cache_expansion`` from writing
+    whenever a string related target keeps ``should_cache_expansion`` from writing
     the cache. A one-shot declaration therefore expands correctly on the first
     walk and silently to an EMPTY or partial field set on every later one, which
     is why the shape is rejected before the first iteration rather than after
@@ -645,8 +698,8 @@ def require_lookup_names(set_cls: type[object], field_name: str, lookups: object
     becomes the lookup ``"e"``), ``None`` / a number / bytes or a non-string member
     reach a raw ``TypeError``, and a one-shot iterator is consumed by the first
     expansion and publishes no filters on every later one. The value must be the
-    per-field ``"__all__"`` shorthand (a lazy translation string spelling it
-    included, which upstream compares as the text it stands for) or a re-readable
+    per-field ``"__all__"`` shorthand, which ``FilterSet.get_fields`` expands (a
+    lazy translation string spelling it included), or a re-readable
     collection (``utils/inputs.py::is_re_readable_field_declaration``) of exact
     ``str`` lookup names; ``utils/inputs.py::plain_set_meta_fields`` has already
     read every ``str`` subclass member (a ``StrEnum`` lookup) as its text.
@@ -755,11 +808,10 @@ def require_sweep_model(
 class SetLifecycleAttrs:
     """The class-level lifecycle attribute names a set family resets / caches under.
 
-    Single source for the attr-name strings otherwise re-spelled across a
-    family's class body, its ``get_filters`` / ``get_fields`` expansion, and the
-    ``registry.clear()`` binding-state reset (the tuple
-    ``utils/inputs.py::make_set_input_namespace``'s clear consumes). Each family
-    declares ONE instance on its set class.
+    ``expanded_once`` and the ``registry.clear()`` binding-state reset
+    (``utils/inputs.py::make_set_input_namespace``) read a family's slot names
+    here instead of spelling them. Each family declares ONE instance on its set
+    class, beside the slots themselves; its build writes the cache slot by name.
     """
 
     owner: str  # the finalizer-bound owner-definition slot (``_owner_definition``).
@@ -815,13 +867,15 @@ class ActiveInputPermissionAttrs:
 
 
 class ActiveInputPermissionMixin:
-    """spec-027 / spec-028 Decision 8 permission facade shared by ``FilterSet`` and ``OrderSet``.
+    """Permission facade shared by ``FilterSet`` and ``OrderSet`` (spec-027 and spec-028 Decision 8).
 
     Subclasses declare one ``_permission: ActiveInputPermissionAttrs`` and
     inherit the request / branch / active-field / run surface that
     ``_run_permission_checks`` re-enters. Family-only work stays
     on overridable hooks:
 
+    - ``_permission_fields`` -- the active fields of one input level; order
+      builds its field specs there when it has none.
     - ``_permission_fallback_path`` -- filter reads a head's gate path from
       its lookup table; order uses the python attr verbatim.
     - ``_check_permission_depth`` -- filter caps logical-branch nesting;
@@ -838,9 +892,9 @@ class ActiveInputPermissionMixin:
       related branch; filter reads its quantifiers and null flag, order takes
       the branch's value as the one child input.
 
-    Apply pipelines stay family-owned: filters still derive related
-    visibility and validate a django-filter form; orders still flatten to
-    ``OrderBy``. Those contracts do not share a driver.
+    Apply pipelines stay family-owned: filters derive related visibility and
+    validate a django-filter form; orders flatten to ``OrderBy``. Those contracts
+    do not share a driver.
     """
 
     # Read off ``cls`` on every walk, never cached, so a subclass override reaches both the
@@ -890,12 +944,11 @@ class ActiveInputPermissionMixin:
 
     @classmethod
     def _gate_path_spells_relations(cls, _gate_path: str) -> bool:
-        """Whether ``gate_path`` is an ORM path whose declared hops fire their gates. Default: yes.
+        """Return whether a gate path is an ORM path whose hops fire their gates. Default: yes.
 
-        ``_run_permission_checks`` walks each
-        gate path that answers yes (``flat_path_gates``). An order
-        term's source path is its ORM path; ``FilterSet`` answers no for a
-        declared head, whose gate path is its name.
+        ``_run_permission_checks`` walks each gate path that answers yes
+        (``flat_path_gates``). An order term's source path is its ORM path;
+        ``FilterSet`` answers no for a declared head, whose gate path is its name.
         """
         return True
 
@@ -947,15 +1000,15 @@ class ActiveInputPermissionMixin:
         return
 
     @classmethod
-    def _prepare_permission_input(cls, _input_value: object) -> None:
-        """Populate family-specific provenance before traversal. Default no-op.
+    def _permission_fields(cls, input_value: object) -> list[ActiveField]:
+        """Return the active fields of one input level, the gates' one read of it.
 
-        A direct ``apply`` / permission call can reach the facade before the
-        family's field-spec ledger has been built for this class, so the
-        traversal would read empty provenance. Families that build their specs
-        lazily populate them here; the facade itself stays single-sourced.
+        Default: the family traversal's walk. A direct ``apply`` / permission call can
+        reach the facade before the family's field-spec ledger has been built for this
+        class; ``OrderSet``, which builds its specs lazily, answers with the walk that
+        builds them.
         """
-        return
+        return iter_active_fields(cls, input_value, cls._permission.traversal) or []
 
     @classmethod
     def _run_permission_checks(
@@ -969,13 +1022,12 @@ class ActiveInputPermissionMixin:
     ) -> None:
         """Fire ``check_<field>_permission(request)`` for fields in the input.
 
-        Active-input-only: a declared ``check_*`` gate that is not exercised
-        by this call leaves the queryset untouched. Recurses into each child
+        Active-input-only: a declared ``check_*`` gate whose field the input
+        leaves out does not fire. Recurses into each child
         input of each active related branch (``_branch_gate_inputs``) so the
         cookbook's nested-permission contract holds. Filter-only logical ``and``
         / ``or`` / ``not`` recursion is the ``_run_logic_permission_checks`` hook.
-        Family provenance that the traversal depends on is populated first via
-        ``_prepare_permission_input``.
+        ``_permission_fields`` reads each input level.
 
         ``_depth`` is the one traversal budget the logical and the related
         recursion share: a related branch re-enters the child set's
@@ -983,13 +1035,13 @@ class ActiveInputPermissionMixin:
         ``assert_set_traversal_depth`` (``_MAX_LOGIC_DEPTH`` when the set defines
         one, ``DEFAULT_SET_INPUT_TRAVERSAL_DEPTH`` otherwise), so a self-referential
         branch raises a typed ``ConfigurationError`` instead of recursing input-deep.
-        The child-set recursion and the parent's per-branch gate key different
-        per-class dedup sets, so both fire once. A flat relation-traversal leaf
+        The child set's gates and the parent's per-branch gate are deduplicated
+        per class, so both fire once; on a self-referential branch the two classes
+        are one, and so is a gate both levels name. A flat relation-traversal leaf
         fires the gates ``flat_path_gates`` reads off its gate path (when
         ``_gate_path_spells_relations`` answers yes) and the gates
         ``_permission_walk_gates`` names for its nested twin.
         """
-        cls._prepare_permission_input(input_value)
         if is_inactive_value(input_value):
             return
         cls._check_permission_depth(_depth)
@@ -1002,7 +1054,7 @@ class ActiveInputPermissionMixin:
         # branches and the leaves whose ORM paths fire their twins' gates for this
         # level, rather than separate full walks of the same input. Gates key on the
         # SOURCE FIELD (one fire per field across all its lookups).
-        fields = iter_active_fields(cls, input_value, cls._permission.traversal) or []
+        fields = cls._permission_fields(input_value)
         field_paths, related_branches = cls._active_permission_targets(fields)
         for field_path in field_paths:
             invoke_permission_method(bare, field_path, request, fired=class_fired)

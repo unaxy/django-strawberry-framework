@@ -47,6 +47,9 @@ key when it applies, while the annotation's own refusal of a lookup stays Django
 ``FieldError``.
 A raw key starting at a ``FilteredRelation`` alias the set's ``filter_queryset`` adds reads
 the visibility of the shelf the alias joins and of the branch past it, under every driver.
+A head copied from two branches down keeps its own branches' scopes: a set declaring a longer
+branch its path starts with is refused at every construction, and a set whose other branch
+goes elsewhere, or whose ``flat=False`` keeps the head off the form, answers each key.
 A raw key past a self relation reads the parent type's annotation of its name while the set's
 ``filter_queryset`` annotates the same name on the rows it filters, under every driver.
 """
@@ -235,6 +238,76 @@ def _range_own_parent(*, flat: bool) -> type[FilterSet]:
             fields = {"name": ["exact"]}
 
     return RangeOwnPeriodicalSet
+
+
+class _FaultSet(FilterSet):
+    class Meta:
+        model = library_models.KioskFault
+        fields = {"note": ["exact"]}
+
+
+class _BareFaultSet(FilterSet):
+    """A fault set publishing no filter of its own, so only its head is copied."""
+
+    class Meta:
+        model = library_models.KioskFault
+        fields = ()
+
+
+class _BadgeSet(FilterSet):
+    class Meta:
+        model = library_models.VenueBadge
+        fields = {"code": ["exact"]}
+
+
+class _DeskSet(FilterSet):
+    class Meta:
+        model = library_models.LendingDesk
+        fields = {"window_count": ["exact"]}
+
+
+_TICKET_DESK = "lead_ticket__venue__lendingdesk"
+_TICKET_KIOSK_FAULTS = f"{_TICKET_DESK}__selfservedesk__faults"
+
+
+def _lead_ticket_parent(
+    *,
+    faults: RelatedFilter,
+    kiosk_codes: bool = True,
+    lead_flat: bool = True,
+    longer_first: bool = False,
+    longer: tuple[type[FilterSet], str] = (_FaultSet, _TICKET_KIOSK_FAULTS),
+    longer_name: str = "longer",
+) -> type[FilterSet]:
+    """A ``Venue`` set reaching ``faults`` through its lead ticket's kiosk, beside ``longer``.
+
+    The set orders its branches as they are created, ``longer`` ahead of ``lead`` when
+    ``longer_first``.
+    """
+
+    class LeadKioskSet(FilterSet):
+        class Meta:
+            model = library_models.SelfServeDesk
+            fields = {"kiosk_code": ["exact"]} if kiosk_codes else {}
+
+        named_faults = faults
+
+    class LeadTicketSet(FilterSet):
+        venue = RelatedFilter(LeadKioskSet, field_name="venue")
+
+        class Meta:
+            model = library_models.RepairTicket
+            fields = {"code": ["exact"]}
+
+    def lead() -> dict[str, RelatedFilter]:
+        return {"lead": RelatedFilter(LeadTicketSet, field_name="lead_ticket", flat=lead_flat)}
+
+    def other() -> dict[str, RelatedFilter]:
+        return {longer_name: RelatedFilter(longer[0], field_name=longer[1])}
+
+    meta = type("Meta", (), {"model": library_models.Venue, "fields": ()})
+    branches = {**other(), **lead()} if longer_first else {**lead(), **other()}
+    return type("LeadVenueSet", (FilterSet,), {"Meta": meta, **branches})
 
 
 class _RangeOverRelationSet(FilterSet):
@@ -653,6 +726,37 @@ class _LateParentTwiceSet(FilterSet):
         return super().filter_queryset(queryset.annotate(twice=F("signed_big") * 3))
 
 
+#: The sets a longer branch captures a copied head on: the fault branch's target and flag, the
+#: longer branch and its name. The ``bare-kiosk`` one's kiosk set publishes no filter either, and
+#: the copied head takes the ``key-of-the-longer`` one's own key.
+_CAPTURED_HEADS: dict[str, tuple[type[FilterSet], bool, tuple[type[FilterSet], str], str]] = {
+    "flat-off": (
+        _FaultSet,
+        False,
+        (_FaultSet, _TICKET_KIOSK_FAULTS),
+        "longer",
+    ),
+    "bare-target": (
+        _BareFaultSet,
+        True,
+        (_FaultSet, _TICKET_KIOSK_FAULTS),
+        "longer",
+    ),
+    "bare-kiosk": (
+        _FaultSet,
+        False,
+        (_DeskSet, _TICKET_DESK),
+        "longer",
+    ),
+    "key-of-the-longer": (
+        _FaultSet,
+        False,
+        (_FaultSet, _TICKET_KIOSK_FAULTS),
+        "lead__venue__named_faults",
+    ),
+}
+
+
 #: The raw sets the driver routes build, by route name.
 _RAW_SETS: dict[str, type[FilterSet]] = {
     "book-filter": BookFilter,
@@ -691,6 +795,30 @@ _RAW_SETS: dict[str, type[FilterSet]] = {
     "filter-override-with-no-queryset": _QuerysetlessOverrideSet,
     "late-annotation": _late_annotated_set(),
     "late-parent-twice": _LateParentTwiceSet,
+    **{
+        f"captured-head-{shape}-{order}": _lead_ticket_parent(
+            faults=RelatedFilter(target, field_name="faults", flat=flat),
+            kiosk_codes=longer[1] != _TICKET_DESK,
+            longer_first=order == "longer-first",
+            longer=longer,
+            longer_name=longer_name,
+        )
+        for shape, (
+            target,
+            flat,
+            longer,
+            longer_name,
+        ) in _CAPTURED_HEADS.items()
+        for order in ("lead-first", "longer-first")
+    },
+    "copied-head-beside-another-path": _lead_ticket_parent(
+        faults=RelatedFilter(_FaultSet, field_name="faults", flat=False),
+        longer=(_BadgeSet, "lead_ticket__venue__venuebadge"),
+    ),
+    "head-kept-off-the-form": _lead_ticket_parent(
+        faults=RelatedFilter(_FaultSet, field_name="faults", flat=False),
+        lead_flat=False,
+    ),
 }
 
 
@@ -3499,6 +3627,8 @@ _WALKED_KEYS: dict[str, tuple[dict[str, str], list[str], list[str]]] = {
 
 _RAW_DRIVERS = ["direct", "backend", "filter-view"]
 
+_NOT_A_CHOICE = "Select a valid choice. That choice is not one of the available choices."
+
 
 def _seen_by(viewer: str, anonymous: list[str], staff: list[str]) -> list[str]:
     """The titles ``viewer`` reads: ``anonymous``'s or ``staff``'s."""
@@ -3597,6 +3727,175 @@ def test_a_raw_name_past_a_self_relation_reads_the_parent_types_annotation(
     _register_doubling_type()
     expected = [saved_pk(models.ScalarSpecimen.objects.get(label=label)) for label in labels]
     assert _raw_set_ids(Client(), driver, "late-parent-twice", query) == expected
+
+
+def _register_fault_types() -> None:
+    """Serve the kiosk chain through types, the fault type hiding a ``hidden`` fault."""
+
+    class HidingFaultType(DjangoType):
+        class Meta:
+            model = library_models.KioskFault
+            fields = ("id", "note")
+
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[library_models.KioskFault],
+            info: object,
+        ) -> QuerySet[library_models.KioskFault]:
+            del cls, info
+            return queryset.exclude(note="hidden")
+
+    class KioskRowType(DjangoType):
+        class Meta:
+            model = library_models.SelfServeDesk
+            fields = ("name",)
+
+    class TicketRowType(DjangoType):
+        class Meta:
+            model = library_models.RepairTicket
+            fields = ("id", "code")
+
+    class BadgeRowType(DjangoType):
+        class Meta:
+            model = library_models.VenueBadge
+            fields = ("id", "code")
+
+    del HidingFaultType, KioskRowType, TicketRowType, BadgeRowType
+    finalize_django_types()
+
+
+class _LeadWorld(NamedTuple):
+    """The keys of one led venue's chain."""
+
+    venue: int
+    ticket: int
+    fault: int
+    badge: int
+
+
+def _every_venue() -> list[int]:
+    """The keys of every venue, the kiosks' own among them."""
+    return [saved_pk(venue) for venue in library_models.Venue.objects.order_by("pk")]
+
+
+#: How each driver refuses a key its form does not offer: a bare ``.qs`` applies nothing, DRF
+#: answers 400 and the strict ``FilterView`` no row.
+_HIDDEN_HEAD_ANSWERS: dict[str, Callable[[], tuple[int, object]]] = {
+    "direct": lambda: (200, _every_venue()),
+    "backend": lambda: (400, {"lead__venue__named_faults": [_NOT_A_CHOICE]}),
+    "filter-view": lambda: (200, []),
+}
+
+
+def _lead_world() -> dict[str, _LeadWorld]:
+    """A venue led by the ticket of a kiosk with a ``shown`` fault, and one with a ``hidden``."""
+    world: dict[str, _LeadWorld] = {}
+    for note in ("shown", "hidden"):
+        kiosk = library_models.SelfServeDesk.objects.create(name=f"kiosk {note}", kiosk_code=note)
+        fault = library_models.KioskFault.objects.create(kiosk=kiosk, note=note)
+        badge = library_models.VenueBadge.objects.create(venue=kiosk, code=note)
+        ticket = library_models.RepairTicket.objects.create(code=note, venue=kiosk)
+        venue = library_models.Venue.objects.create(name=f"led {note}", lead_ticket=ticket)
+        world[note] = _LeadWorld(
+            *(
+                saved_pk(row)
+                for row in (
+                    venue,
+                    ticket,
+                    fault,
+                    badge,
+                )
+            ),
+        )
+    return world
+
+
+def _construction_refusal(driver: str, name: str) -> str:
+    """The text ``driver`` refuses to build the set ``name`` with, for a request naming no key."""
+    with pytest.raises(ConfigurationError) as refused:
+        _ = _raw_set_ids(Client(), driver, name, {})
+    return str(refused.value)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("order", ["lead-first", "longer-first"])
+@pytest.mark.parametrize("shape", sorted(_CAPTURED_HEADS))
+@pytest.mark.parametrize("driver", _RAW_DRIVERS)
+def test_a_raw_set_whose_longer_branch_would_read_a_copied_head_is_refused(
+    driver: str,
+    shape: str,
+    order: str,
+) -> None:
+    """``lead__venue__named_faults`` is refused where its path would be read as ``longer``'s.
+
+    ``longer`` spells out the parent links down which the kiosk's faults are reached, and the
+    head is all the kiosk set copies on that path: its branch is ``flat=False``, or its target
+    publishes no filter. One ``longer`` is declared under the very key the head then holds.
+    Every construction is refused, in either declaration order, whatever the request sends.
+    """
+    _target, _flat, (_longer, relation), longer_name = _CAPTURED_HEADS[shape]
+    refusal = (
+        "FilterSet LeadVenueSet: a raw form's key 'lead__venue__named_faults' belongs to "
+        f"RelatedFilter 'lead' and walks {_TICKET_KIOSK_FAULTS!r}, but RelatedFilter "
+        f"{longer_name!r} answers for the relation {relation!r}. A path is read as the longest "
+        f"relation a declaration answers for, so the key would be scoped by {longer_name!r}; "
+        "drop one of them, or mark 'lead' flat=False, which keeps its copies off the form."
+    )
+    _register_fault_types()
+    name = f"captured-head-{shape}-{order}"
+
+    first, second = _construction_refusal(driver, name), _construction_refusal(driver, name)
+    assert (first, second) == (refusal, refusal)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("driver", _RAW_DRIVERS)
+def test_a_raw_set_reads_a_copied_head_beside_a_branch_on_another_path(driver: str) -> None:
+    """A copied head answers its own branches' rows beside a branch its path does not start with."""
+    _register_fault_types()
+    world = _lead_world()
+    client = Client()
+    name = "copied-head-beside-another-path"
+    head = {"lead__venue__named_faults": str(world["shown"].fault)}
+
+    assert _raw_set_ids(client, driver, name, head) == [world["shown"].venue]
+    assert _raw_set_ids(client, driver, name, {"longer": str(world["hidden"].badge)}) == [
+        world["hidden"].venue,
+    ]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("driver", _RAW_DRIVERS)
+def test_a_raw_set_refuses_a_hidden_row_under_a_copied_head_beside_another_path(
+    driver: str,
+) -> None:
+    """A hidden fault's key is no choice of the copied head, whose own type hides the fault."""
+    _register_fault_types()
+    world = _lead_world()
+    head = {"lead__venue__named_faults": str(world["hidden"].fault)}
+
+    answer = _raw_set_answer(Client(), driver, "copied-head-beside-another-path", head)
+    assert answer == _HIDDEN_HEAD_ANSWERS[driver]()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("driver", _RAW_DRIVERS)
+def test_a_raw_set_keeping_copied_heads_off_its_form_answers_beside_a_longer_branch(
+    driver: str,
+) -> None:
+    """``flat=False`` on the shorter branch copies no head, so each branch's own key answers."""
+    _register_fault_types()
+    world = _lead_world()
+    client = Client()
+    name = "head-kept-off-the-form"
+    shown = world["shown"]
+
+    assert _raw_set_ids(client, driver, name, {"lead": str(shown.ticket)}) == [shown.venue]
+    assert _raw_set_ids(client, driver, name, {"longer": str(shown.fault)}) == [shown.venue]
+    unknown = {"lead__venue__named_faults": str(shown.fault)}
+    assert _raw_set_ids(client, driver, name, unknown) == _every_venue()
 
 
 #: (raw key over the alias and value, the titles each viewer's request answers)

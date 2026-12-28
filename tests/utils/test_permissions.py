@@ -1312,7 +1312,7 @@ def test_a_set_with_no_related_collection_has_no_branch_to_gate() -> None:
 
 
 def test_run_permission_checks_caps_related_recursion() -> None:
-    """A self-referential related branch is capped with a typed error (report Defect 5).
+    """A self-referential related branch is capped with a typed error.
 
     The shared core threads a depth budget and refuses to recurse past the set's
     cap (``_MAX_LOGIC_DEPTH`` when defined, ``DEFAULT_SET_INPUT_TRAVERSAL_DEPTH``

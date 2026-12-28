@@ -103,7 +103,6 @@ from django_strawberry_framework.sets_mixins import (
     declaration_map,
     expanded_once,
     reject_captured_branches,
-    reject_shared_relations,
     reject_unknown_exclude_names,
     require_field_names,
     require_lookup_names,
@@ -2093,7 +2092,7 @@ def _branch_relation(owner: type[FilterSet], related_filter: RelatedFilter) -> s
     reached.
     """
     return descendant_relation_path_of(
-        owner,
+        _set_model(owner),
         _declared_field_name(related_filter),
         related_filter,
         "filterset",
@@ -2308,12 +2307,91 @@ def _filter_paths(filterset: type[FilterSet]) -> Iterator[str]:
     continues across included: that is the path its walk reads.
 
     A ``RelatedFilter`` (declared, or copied by an expansion) yields no path:
-    ``reject_captured_branches`` reads the declared ones apart, and a raw form's
-    walk of a head (``FilterSet._flat_leaf_walk``) captures no branch.
+    ``reject_captured_branches`` reads the declared ones apart, and the heads a raw form
+    can name have a check of their own (``_refuse_captured_head``).
     """
     for filter_instance in filterset._filter_table().values():
         if not isinstance(filter_instance, RelatedFilter):
             yield _filterset_walked_lookup(filterset, filter_instance)[0]
+
+
+def _refuse_captured_head(
+    owner: type[FilterSet],
+    name: str,
+    head: Filter,
+    placed: Filter | None,
+) -> None:
+    """Refuse a head whose path continues its branch's relation and starts with another's longer one.
+
+    A raw form names every ``RelatedFilter`` head in ``owner``'s table: each branch's own
+    (``shelf``) and those its expansion copied (``shelf__branch``; none under ``flat=False``).
+    A head's path is walked from ``owner`` (``FilterSet._flat_leaf_walk``), each hop the
+    longest relation a declaration answers for. The path of a copied head, or of a branch's
+    own whose ``lookup_expr`` crosses a relation, can go past the branch's relation and start
+    with another declaration's longer one: that declaration's target visibility and
+    ``queryset=`` would then scope the key, not those of the branch and the ones below it.
+
+    A head holding a ``filter`` of its own walks nothing, and one whose path meets a
+    ``RelatedFilter(None)`` in both readings, through its own branch and through the longer
+    declaration, runs as declared either way.
+
+    ``placed`` is what the expansion put under ``name``, before a ``get_filters()`` override:
+    a declared branch's own head, unless a copy took its key (``shelf__branch`` declared
+    beside ``shelf``). A head carrying that copy's record, or one of this expansion's copies
+    under a name no branch declares, belongs to the branch its record names. Any other head
+    under a declared name is judged as that branch's own while it is on the branch's relation;
+    a branch an override publishes otherwise is left to
+    ``filters/inputs.py::_refuse_undeclared_branch``.
+    """
+    if (
+        not isinstance(head, RelatedFilter)
+        or len(owner.related_filters) == 1
+        or _own_filter(head) is not None
+    ):
+        return
+    branch, record = name, _expansion_record(head)
+    declaration = owner.related_filters.get(name)
+    if declaration is not None and (placed is declaration or _expansion_record(placed) != record):
+        relation = _declared_field_name(declaration)
+        if _declared_field_name(head) != relation:
+            return
+    elif record is not None and record.holds_in(owner):
+        branch = record.branch
+        declaration = owner.related_filters[branch]
+        relation = _branch_relation(owner, declaration)
+    else:
+        return
+    path = _filterset_walked_lookup(owner, head)[0]
+    below = path.removeprefix(f"{relation}{LOOKUP_SEP}")
+    # The path is the branch's own relation, which no other branch answers for, or starts
+    # elsewhere, as a copy's does once an override moves it.
+    if below == path:
+        return
+    hops = walk_declared_relation_path(owner, path)[0]
+    taker = hops[0]
+    if taker.declared_attr == branch:
+        return
+    target = declaration.filterset
+    own_hops = () if target is None else walk_declared_relation_path(target, below)[0]
+    # A walk ends at a declaration with no target, and the head it reads runs as declared.
+    if hops[-1].target is None and (target is None or (own_hops and own_hops[-1].target is None)):
+        return
+    # The taker's declared relation, or that path continued down the parent links if walked.
+    taken = _hop_relation(taker)
+    if not f"{path}{LOOKUP_SEP}".startswith(f"{taken}{LOOKUP_SEP}"):
+        taken = _declared_field_name(_filter_declaration(taker)[1])
+    remedy = (
+        ""
+        if branch == name
+        else f", or mark {branch!r} flat=False, which keeps its copies off the form"
+    )
+    raise ConfigurationError(
+        f"FilterSet {owner.__qualname__}: a raw form's key {name!r} belongs to RelatedFilter "
+        f"{branch!r} and walks {path!r}, but RelatedFilter {taker.declared_attr!r} answers for "
+        f"the relation {taken!r}. A path is read as the longest relation a declaration "
+        "answers for, so the key would be scoped by "
+        f"{taker.declared_attr!r}; drop one of them{remedy}.",
+    )
 
 
 @dataclass
@@ -4026,17 +4104,6 @@ class FilterSet(
                     # The metaclass stores ``related_filters`` from
                     # ``sets_mixins.py::collect_related_declarations`` (``RelatedFilter`` only).
                     related_filters_val = _own_related_filters(cls)
-                    reject_shared_relations(
-                        cls.__qualname__,
-                        (
-                            (
-                                name,
-                                declaration,
-                                tuple(_branch_relation(cls, declaration).split(LOOKUP_SEP)),
-                            )
-                            for name, declaration in related_filters_val.items()
-                        ),
-                    )
                     reject_captured_branches(
                         cls,
                         related_filters_val,
@@ -4044,6 +4111,7 @@ class FilterSet(
                         related_attr="related_filters",
                         target_attr="filterset",
                         reached_paths=_filter_paths,
+                        copies_continue=True,
                     )
                     # Publish every target's own filters too, before this set's: a
                     # projected leaf runs in a child filter set instance, which
@@ -4107,7 +4175,8 @@ class FilterSet(
         ``field_name`` and ``lookup_expr`` as text (``_declared_as_text``), so
         every check below, the input build, a walked hop and django-filter's own
         ``filter`` read one name. A projected copy the set does not hold is
-        refused first (``_reject_foreign_projection``), and so are a GlobalID or
+        refused first (``_reject_foreign_projection``), then a raw form's head
+        ``_refuse_captured_head`` finds another branch would scope, and so are a GlobalID or
         model-choice filter on a relation no row identity is compared on
         (``filters/base.py::refuse_identityless_relation``) and a leaf running a shipped
         ``filter`` (``_runs_shipped_filter``) whose ``field_name`` names a relation Django
@@ -4133,6 +4202,12 @@ class FilterSet(
         )
         for filter_name, filter_instance in table.items():
             cls._reject_foreign_projection(filter_name, filter_instance)
+            _refuse_captured_head(
+                cls,
+                filter_name,
+                filter_instance,
+                expansion.get(filter_name),
+            )
             # An expanded copy is its declaring set's filter, refused when that set published.
             if _expansion_record(filter_instance) is None:
                 shipped = _runs_shipped_filter(filter_instance)

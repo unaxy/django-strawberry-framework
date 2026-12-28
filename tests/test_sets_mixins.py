@@ -8,7 +8,8 @@ express: FilterSet/OrderSet MRO, unbound-method single-sourcing, per-family
 ``_permission`` config, expansion-cache write/reentry gates, related-set
 target bind/validate, metaclass collect/bind (including diamond tombstones),
 ``type_name_for`` suffix rules and empty-path ``ConfigurationError``, lazy
-class-ref resolution, ``Meta.fields`` re-readability, and the family
+class-ref resolution, the one-declaration-per-relation and captured-branch
+refusals, the ``Meta.fields`` and ``Meta.exclude`` gates, and the family
 ``_permission.traversal`` identity. Wire-visible filter/order apply, permission
 denial (active field, inactive quiet, nested/flat related branches,
 ``iContains`` lookup gating), ``and``/``or``/``not``, list ``orderBy``, and
@@ -33,7 +34,7 @@ from apps.library.filters import BookFilter
 from django.db.models import Model
 from django.utils.functional import SimpleLazyObject
 from django.utils.translation import gettext_lazy
-from django_filters import CharFilter
+from django_filters import CharFilter, Filter, NumberFilter
 from typing_extensions import override
 
 import django_strawberry_framework.filters.sets as filter_sets
@@ -41,6 +42,7 @@ import django_strawberry_framework.orders.inputs as order_inputs
 import django_strawberry_framework.sets_mixins as sm
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet, RelatedFilter
+from django_strawberry_framework.filters.factories import FilterArgumentsFactory
 from django_strawberry_framework.filters.inputs import _field_specs as _filter_specs
 from django_strawberry_framework.filters.provenance import _expansion_record
 from django_strawberry_framework.orders import OrderSet, RelatedOrder
@@ -57,8 +59,13 @@ from django_strawberry_framework.sets_mixins import (
     should_cache_expansion,
 )
 from django_strawberry_framework.utils._narrowing import is_mapping, read_attr, require
-from django_strawberry_framework.utils.input_values import SetInputTraversal, iter_active_fields
+from django_strawberry_framework.utils.input_values import (
+    ActiveField,
+    SetInputTraversal,
+    iter_active_fields,
+)
 from django_strawberry_framework.utils.inputs import GeneratedInputFieldSpec
+from django_strawberry_framework.utils.permissions import walk_declared_relation_path
 from tests._idioms import definition_raises
 
 _SHARED_PERMISSION_METHODS = (
@@ -99,7 +106,7 @@ def test_permission_facade_methods_are_single_sourced_on_the_mixin() -> None:
 
 
 def test_permission_family_config_stays_on_each_set_class() -> None:
-    """Per-family ``_permission`` slots (label, target attr, list vs object).
+    """Each family's ``_permission`` names its own label, target attr and list grammar.
 
     Wire grammar those slots produce (``and``/``or``/``not`` vs list
     ``orderBy``) is live; this pin is the config object itself.
@@ -166,7 +173,7 @@ def test_sets_mixins_all_exports_are_complete() -> None:
 
 
 def test_should_cache_expansion_gates_on_dict_and_unresolved_strings() -> None:
-    """Cache-write gate: inherited map, unresolved string target, resolved class.
+    """Only a class owning its related map, with no string target left, may cache its expansion.
 
     Expansion cache is class-creation state; a request cannot see whether a
     half-resolved related target was cached.
@@ -223,7 +230,7 @@ def test_should_cache_expansion_gates_on_dict_and_unresolved_strings() -> None:
 
 
 def test_class_based_type_name_mixin() -> None:
-    """Configurable suffixes plus empty-path ``ConfigurationError``.
+    """A subclass's suffixes shape its names; a path with no word characters is refused.
 
     Shipped root names are live (``BranchFilterInputType``,
     ``BranchOrderInputType``, ``CardOrderInputType``). Custom suffixes and a
@@ -284,10 +291,11 @@ def test_lazy_related_class_mixin() -> None:
 
 
 def test_related_set_target_mixin() -> None:
-    """Idempotent owner-bind, resolved-target read, and ``_set_target`` store.
+    """The first owner bind holds, and a read resolves the target ``_set_target`` last stored.
 
-    Bind/lazy machinery has no wire shape; family type gates are the next two
-    rows and the shipped ``RelatedFilter`` / ``RelatedOrder`` overrides.
+    Bind/lazy machinery has no wire shape. The type gate is pinned by
+    ``test_related_set_target_mixin_gates_resolved_targets_at_the_seam``, the
+    families' hooks by ``test_both_families_supply_their_own_family_class``.
     """
 
     class _TargetStub:
@@ -339,7 +347,7 @@ def test_related_set_target_mixin_hook_is_abstract_without_a_family_class() -> N
     """The base ``_family_class`` fails loud: a hookless subclass cannot read targets.
 
     The resolution seam is the one site every consumer's resolved target flows
-    through (the Layer-5 BFS enqueue reads the family property, which resolves
+    through (the input build's BFS enqueue reads the family property, which resolves
     through ``_resolved_target``), so the family TYPE gate reads the hook
     there: a future set family that forgets to supply it fails at first
     resolved read instead of silently accepting any target.
@@ -618,7 +626,7 @@ def test_active_input_permission_mixin_hooks() -> None:
         )
 
     # Hooks execute cleanly as no-ops
-    _ProbePermissionSet._prepare_permission_input(None)
+    assert _ProbePermissionSet._permission_fields(None) == []
     _ProbePermissionSet._check_permission_depth(0)
     _ProbePermissionSet._run_logic_permission_checks(
         None,
@@ -824,6 +832,20 @@ def test_family_input_traversal_is_derived_from_the_permission_config() -> None:
     assert order_traversal.field_specs is _order_specs
 
 
+class _ReadOnceShelfOrder(OrderSet):
+    class Meta:
+        model = library_models.Shelf
+        fields = ["code"]
+
+
+class _ReadOnceBookOrder(OrderSet):
+    shelf = RelatedOrder(_ReadOnceShelfOrder, field_name="shelf")
+
+    class Meta:
+        model = library_models.Book
+        fields = ["title"]
+
+
 def test_order_normalizer_consumes_the_family_permission_traversal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -864,6 +886,42 @@ def test_order_normalizer_consumes_the_family_permission_traversal(
     assert config.handle_top_level_list is True
     assert config.field_specs == {(OrderSet, "a"): spec_a}
     assert config.logic_keys == frozenset({"custom_op"})
+
+
+@pytest.mark.parametrize(
+    ("order_input", "levels"),
+    [
+        ([{"title": "ASC"}], ["_ReadOnceBookOrder"]),
+        (
+            [{"title": "ASC"}, {"shelf": {"code": "ASC"}}],
+            ["_ReadOnceBookOrder", "_ReadOnceShelfOrder"],
+        ),
+    ],
+)
+def test_the_order_gates_read_each_input_level_once(
+    monkeypatch: pytest.MonkeyPatch,
+    order_input: list[dict[str, object]],
+    levels: list[str],
+) -> None:
+    """With its field specs built, the permission pass walks each input level once.
+
+    A request cannot observe how often its input is walked.
+    """
+    _ReadOnceBookOrder._run_permission_checks(order_input, None)
+    reads: list[str] = []
+
+    def _spy(
+        set_cls: type[object],
+        input_value: object,
+        config: SetInputTraversal,
+    ) -> list[ActiveField] | None:
+        reads.append(set_cls.__name__)
+        return iter_active_fields(set_cls, input_value, config)
+
+    monkeypatch.setattr(sm, "iter_active_fields", _spy)
+    monkeypatch.setattr(order_inputs, "iter_active_fields", _spy)
+    _ReadOnceBookOrder._run_permission_checks(order_input, None)
+    assert reads == levels
 
 
 def test_filter_normalizer_consumes_the_family_permission_traversal(
@@ -944,7 +1002,7 @@ def test_related_filters_on_one_resolved_descendant_relation_are_refused(
 
     A callable target stays lazy during class creation. Both declarations reach
     the same ``SelfServeDesk`` relation once their targets resolve, so the
-    existing duplicate-relation refusal names both and the effective path.
+    duplicate-relation refusal names both and the effective path.
     """
     calls: list[None] = []
 
@@ -979,6 +1037,903 @@ def test_related_filters_on_one_resolved_descendant_relation_are_refused(
         "since its flat leaves, order terms and permission gates read a relation path as "
         "the one declaration on it; keep one of them."
     )
+
+
+#: The relation of ``RepairTicket`` to its venue, then that path continued down the parent links.
+_VENUE = "venue"
+_DESK = "venue__lendingdesk"
+_KIOSK = "venue__lendingdesk__selfservedesk"
+
+#: One branch: its relation, then its target set's model and ``Meta.fields`` names.
+_Branch = tuple[str, type[Model], list[str]]
+
+_VENUE_BRANCH: _Branch = (_VENUE, library_models.Venue, ["name"])
+_VENUE_TO_DESK: _Branch = (_VENUE, library_models.LendingDesk, ["window_count"])
+_VENUE_TO_KIOSK: _Branch = (_VENUE, library_models.SelfServeDesk, ["kiosk_code"])
+_VENUE_TO_FAULTS: _Branch = (_VENUE, library_models.SelfServeDesk, ["faults__note"])
+_DESK_BRANCH: _Branch = (_DESK, library_models.LendingDesk, ["window_count"])
+_DESK_INTO_KIOSK: _Branch = (_DESK, library_models.LendingDesk, ["selfservedesk__kiosk_code"])
+_DESK_TO_KIOSK: _Branch = (_DESK, library_models.SelfServeDesk, ["kiosk_code"])
+_KIOSK_BRANCH: _Branch = (_KIOSK, library_models.SelfServeDesk, ["kiosk_code"])
+_FAULTS_BRANCH: _Branch = (f"{_KIOSK}__faults", library_models.KioskFault, ["note"])
+_DESK_TO_KIOSK_KEY: _Branch = (_DESK, library_models.SelfServeDesk, ["pk"])
+_DESK_PARENT: _Branch = (f"{_DESK}__venue_ptr", library_models.Venue, ["name"])
+_DESK_KEY: _Branch = (f"{_DESK}__pk", library_models.Venue, ["name"])
+_FAULT_VENUE_KEY: _Branch = ("kiosk", library_models.Venue, ["pk"])
+_FAULT_DESK_KEY: _Branch = ("kiosk", library_models.LendingDesk, ["pk"])
+_FAULT_DESK: _Branch = ("kiosk__lendingdesk_ptr", library_models.LendingDesk, ["window_count"])
+_FAULT_VENUE: _Branch = ("kiosk__venue_ptr", library_models.Venue, ["name"])
+_SHELF_BRANCH: _Branch = ("shelf", library_models.Shelf, ["code"])
+_SHELF_COLUMN: _Branch = ("shelf_id", library_models.Shelf, ["code"])
+_SHELF_INTO_BRANCH_COLUMN: _Branch = ("shelf", library_models.Shelf, ["branch_id"])
+_SHELF_BRANCH_BRANCH: _Branch = ("shelf__branch", library_models.Branch, ["name"])
+
+
+def _filter_set(target: type[Model], names: list[str]) -> type[FilterSet]:
+    """Build a filter set over ``target`` with an exact lookup on each of ``names``.
+
+    ``["pk"]`` is one declared filter, since ``Meta.fields`` refuses the alias.
+    """
+    if names == ["pk"]:
+
+        class _Keyed(FilterSet):
+            key = NumberFilter(field_name="pk")
+
+            class Meta:
+                model = target
+                fields = []
+
+        return _Keyed
+
+    class _Target(FilterSet):
+        class Meta:
+            model = target
+            fields = {name: ["exact"] for name in names}
+
+    return _Target
+
+
+def _order_set(target: type[Model], names: list[str]) -> type[OrderSet]:
+    """Build an order set over ``target`` publishing ``names``."""
+
+    class _Target(OrderSet):
+        class Meta:
+            model = target
+            fields = names
+
+    return _Target
+
+
+def _filter_pair(owner: type[Model], one: _Branch, two: _Branch) -> type[FilterSet]:
+    """Expand a filter set over ``owner`` declaring ``one`` as ``first``, ``two`` as ``second``."""
+
+    class _Owner(FilterSet):
+        first = RelatedFilter(_filter_set(one[1], one[2]), field_name=one[0])
+        second = RelatedFilter(_filter_set(two[1], two[2]), field_name=two[0])
+
+        class Meta:
+            model = owner
+            fields = []
+
+    _ = _Owner.get_filters()
+    return _Owner
+
+
+def _order_pair(owner: type[Model], one: _Branch, two: _Branch) -> type[OrderSet]:
+    """Expand an order set over ``owner`` declaring ``one`` as ``first``, ``two`` as ``second``."""
+
+    class _Owner(OrderSet):
+        first = RelatedOrder(_order_set(one[1], one[2]), field_name=one[0])
+        second = RelatedOrder(_order_set(two[1], two[2]), field_name=two[0])
+
+        class Meta:
+            model = owner
+            fields = []
+
+    _ = _Owner.get_fields()
+    return _Owner
+
+
+#: What expands a pair of branches on one set, per family.
+_ExpandPair = Callable[[type[Model], _Branch, _Branch], type[FilterSet] | type[OrderSet]]
+
+_both_families = pytest.mark.parametrize(
+    "expand",
+    [_filter_pair, _order_pair],
+    ids=["filters", "orders"],
+)
+_either_order = pytest.mark.parametrize("swapped", [False, True], ids=["as-listed", "swapped"])
+
+
+@_both_families
+@pytest.mark.parametrize(
+    ("owner", "branches", "relation"),
+    [
+        pytest.param(
+            library_models.RepairTicket,
+            (_VENUE_TO_KIOSK, _KIOSK_BRANCH),
+            _KIOSK,
+            id="continued-onto-declared",
+        ),
+        pytest.param(
+            library_models.RepairTicket,
+            (_VENUE_TO_DESK, _DESK_TO_KIOSK),
+            _DESK,
+            id="continued-onto-a-continuing-one",
+        ),
+        pytest.param(
+            library_models.RepairTicket,
+            (_VENUE_TO_KIOSK, _DESK_TO_KIOSK),
+            _KIOSK,
+            id="both-continued",
+        ),
+        pytest.param(
+            library_models.Book,
+            (_SHELF_BRANCH, _SHELF_COLUMN),
+            "shelf",
+            id="named-by-its-column",
+        ),
+    ],
+)
+@_either_order
+def test_two_branches_answering_for_one_relation_are_refused(
+    expand: _ExpandPair,
+    owner: type[Model],
+    branches: tuple[_Branch, _Branch],
+    relation: str,
+    *,
+    swapped: bool,
+) -> None:
+    """Both families refuse two branches the relation-path walk matches on one relation.
+
+    A branch answers for its ``field_name`` and, into a set over a multi-table descendant,
+    for that path continued down the parent links; a relation's column names the relation.
+    The declaration order never decides which branch a path reads.
+    """
+    one, two = reversed(branches) if swapped else branches
+    with pytest.raises(ConfigurationError) as excinfo:
+        _ = expand(owner, one, two)
+    assert (
+        f"'first' and 'second' both declare the relation {relation!r}. A set declares each "
+        "relation once"
+    ) in str(excinfo.value)
+
+
+@_both_families
+@pytest.mark.parametrize(
+    ("owner", "branches", "refusal"),
+    [
+        pytest.param(
+            library_models.RepairTicket,
+            (_DESK_INTO_KIOSK, _VENUE_TO_KIOSK),
+            f"declares the relation {_KIOSK!r}, which continues the relation {_DESK!r} of "
+            "{taken!r} into 'selfservedesk', a path the target",
+            id="by-a-continued-branch",
+        ),
+        pytest.param(
+            library_models.Book,
+            (_SHELF_INTO_BRANCH_COLUMN, _SHELF_BRANCH_BRANCH),
+            "declares the relation 'shelf__branch', which continues the relation 'shelf' of "
+            "{taken!r} into 'branch', a path the target",
+            id="through-a-relation-column",
+        ),
+        pytest.param(
+            library_models.RepairTicket,
+            (_DESK_TO_KIOSK_KEY, _DESK_PARENT),
+            f"declares the relation '{_DESK}__venue_ptr', which continues the relation {_DESK!r} "
+            "of {taken!r} into 'venue_ptr', a path the target",
+            id="through-the-key-of-a-descendants-set",
+        ),
+        pytest.param(
+            library_models.KioskFault,
+            (_FAULT_VENUE_KEY, _FAULT_DESK),
+            "declares the relation 'kiosk__lendingdesk_ptr', which continues the relation 'kiosk' "
+            "of {taken!r} into 'lendingdesk_ptr', a path the target",
+            id="through-the-key-of-an-ancestors-set",
+        ),
+    ],
+)
+@_either_order
+def test_a_branch_taking_another_ones_paths_in_any_spelling_is_refused(
+    expand: _ExpandPair,
+    owner: type[Model],
+    branches: tuple[_Branch, _Branch],
+    refusal: str,
+    *,
+    swapped: bool,
+) -> None:
+    """A branch is refused beside one whose paths it would take, however either is spelled.
+
+    The taking branch may reach its relation down the parent links, and the path taken may
+    name a relation by its column or by ``pk``: the key of the model the branch's relation
+    reaches, whichever model of its inheritance chain the target set is over.
+    """
+    one, two = reversed(branches) if swapped else branches
+    taken, taking = ("second", "first") if swapped else ("first", "second")
+    with pytest.raises(ConfigurationError) as excinfo:
+        _ = expand(owner, one, two)
+    assert f"{taking!r} {refusal.format(taken=taken)}" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("taking", [_DESK_PARENT, _DESK_KEY], ids=["parent-link", "pk"])
+@pytest.mark.parametrize("shape", ["own-key", "order-on-the-key", "key-two-branches-down"])
+@_either_order
+def test_a_related_order_taking_the_key_below_a_branch_is_refused(
+    shape: str,
+    taking: _Branch,
+    *,
+    swapped: bool,
+) -> None:
+    """A kiosk set's ``pk`` below a branch reaching the desk is the desk's own parent link.
+
+    The kiosk set names the key, declares a ``RelatedOrder`` on it, or is itself reached
+    through another branch. The taking branch may spell the key ``pk`` too, which only the
+    order family accepts.
+    """
+    key_set = _order_set(library_models.SelfServeDesk, ["pk"])
+
+    class _KioskOrder(OrderSet):
+        desk = RelatedOrder(_order_set(library_models.LendingDesk, ["name"]), field_name="pk")
+
+        class Meta:
+            model = library_models.SelfServeDesk
+            fields = []
+
+    class _VenueOrder(OrderSet):
+        desk = RelatedOrder(key_set, field_name="lendingdesk")
+
+        class Meta:
+            model = library_models.Venue
+            fields = []
+
+    relation, target = {
+        "own-key": (_DESK, key_set),
+        "order-on-the-key": (_DESK, _KioskOrder),
+        "key-two-branches-down": (_VENUE, _VenueOrder),
+    }[shape]
+    taken = RelatedOrder(target, field_name=relation)
+    parent = RelatedOrder(_order_set(taking[1], taking[2]), field_name=taking[0])
+
+    class _TicketOrder(OrderSet):
+        first, second = (parent, taken) if swapped else (taken, parent)
+
+        class Meta:
+            model = library_models.RepairTicket
+            fields = []
+
+    with pytest.raises(ConfigurationError) as excinfo:
+        _ = _TicketOrder.get_fields()
+    assert (
+        f"declares the relation '{_DESK}__venue_ptr', which continues the relation {relation!r} of "
+    ) in str(excinfo.value)
+
+
+@_either_order
+def test_a_related_filter_taking_a_branches_continued_copies_is_refused(*, swapped: bool) -> None:
+    """A filter branch's flat copies carry the continued path, so a branch taking it is refused."""
+    branches = (_VENUE_TO_FAULTS, _FAULTS_BRANCH)
+    one, two = reversed(branches) if swapped else branches
+    taken, taking = ("second", "first") if swapped else ("first", "second")
+    with pytest.raises(ConfigurationError) as excinfo:
+        _ = _filter_pair(library_models.RepairTicket, one, two)
+    assert (
+        f"{taking!r} declares the relation '{_KIOSK}__faults', which continues the relation "
+        f"{_KIOSK!r} of {taken!r} into 'faults', a path the target"
+    ) in str(excinfo.value)
+
+
+@_both_families
+@pytest.mark.parametrize(
+    (
+        "owner",
+        "one",
+        "two",
+        "paths",
+    ),
+    [
+        pytest.param(
+            library_models.RepairTicket,
+            _VENUE_BRANCH,
+            _KIOSK_BRANCH,
+            ("venue__name", f"{_KIOSK}__kiosk_code"),
+            id="venue-and-kiosk",
+        ),
+        pytest.param(
+            library_models.RepairTicket,
+            _VENUE_TO_DESK,
+            _KIOSK_BRANCH,
+            (f"{_DESK}__window_count", f"{_KIOSK}__kiosk_code"),
+            id="desk-and-kiosk",
+        ),
+        pytest.param(
+            library_models.RepairTicket,
+            _VENUE_BRANCH,
+            _DESK_BRANCH,
+            ("venue__name", f"{_DESK}__window_count"),
+            id="venue-and-desk",
+        ),
+        pytest.param(
+            library_models.RepairTicket,
+            _DESK_TO_KIOSK,
+            _DESK_PARENT,
+            (f"{_KIOSK}__kiosk_code", f"{_DESK}__venue_ptr__name"),
+            id="a-column-and-the-parent-link",
+        ),
+        pytest.param(
+            library_models.KioskFault,
+            _FAULT_DESK_KEY,
+            _FAULT_VENUE,
+            ("kiosk__pk", "kiosk__venue_ptr__name"),
+            id="the-key-and-another-parent-link",
+        ),
+    ],
+)
+def test_overlapping_branches_whose_paths_never_meet_each_read_their_own(
+    expand: _ExpandPair,
+    owner: type[Model],
+    one: _Branch,
+    two: _Branch,
+    paths: tuple[str, str],
+) -> None:
+    """A pair is accepted when the walk reads each branch's paths as that branch's."""
+    expanded = expand(owner, one, two)
+    walked = [walk_declared_relation_path(expanded, path)[0] for path in paths]
+    assert [[hop.declared_attr for hop in hops] for hops in walked] == [["first"], ["second"]]
+
+
+def _head_filterset(
+    name: str,
+    model: type[Model],
+    base: type[FilterSet] = FilterSet,
+    /,
+    **branches: RelatedFilter,
+) -> type[FilterSet]:
+    """Build a filter set over ``model`` publishing ``branches`` and no filter of its own."""
+    meta = type("Meta", (), {"model": model, "fields": {}})
+    return type(name, (base,), {"Meta": meta, **branches})
+
+
+def _branch_placeholder(method: Callable[..., object] | None = None) -> RelatedFilter:
+    """Build a ``RelatedFilter(None)`` on ``branch`` a raw form can still name."""
+    queryset = library_models.Branch.objects.all()
+    return RelatedFilter(None, field_name="branch", queryset=queryset, method=method)
+
+
+def _ordered(pair: dict[str, RelatedFilter], *, swapped: bool) -> dict[str, RelatedFilter]:
+    """Return ``pair`` in its declaration order, reversed when ``swapped``.
+
+    django-filter orders a set's declarations by ``creation_counter``, so that is reversed too.
+    """
+    if not swapped:
+        return pair
+    counters = [declaration.creation_counter for declaration in pair.values()]
+    for declaration, counter in zip(pair.values(), reversed(counters), strict=True):
+        declaration.creation_counter = counter
+    return dict(reversed(pair.items()))
+
+
+def _by_head(queryset: object, _name: str, _value: object) -> object:
+    """Return ``queryset``, as a ``method=`` head's handler applying nothing."""
+    return queryset
+
+
+@_either_order
+def test_a_branch_taking_a_placeholder_head_is_refused(*, swapped: bool) -> None:
+    """A copied ``RelatedFilter(None)`` head runs as declared, so no branch may scope its path."""
+    shelf = _head_filterset("_Shelf", library_models.Shelf, branch=_branch_placeholder())
+    pair = {
+        "shelf": RelatedFilter(shelf, field_name="shelf"),
+        "direct": RelatedFilter(
+            _filter_set(library_models.Branch, ["name"]),
+            field_name="shelf__branch",
+        ),
+    }
+    owner = _head_filterset("_Book", library_models.Book, **_ordered(pair, swapped=swapped))
+    with pytest.raises(ConfigurationError) as excinfo:
+        _ = owner.get_filters()
+    assert (
+        "_Book: a raw form's key 'shelf__branch' belongs to RelatedFilter 'shelf' and walks "
+        "'shelf__branch', but RelatedFilter 'direct' answers for the relation 'shelf__branch'."
+    ) in str(excinfo.value)
+    assert "mark 'shelf' flat=False" in str(excinfo.value)
+
+
+@_either_order
+def test_a_branch_taking_a_heads_crossing_lookup_is_refused(*, swapped: bool) -> None:
+    """A head whose ``lookup_expr`` crosses into another branch's relation is refused beside it.
+
+    ``shelf`` compares a shelf of its own shelf's branch. No flag takes a branch's own head
+    off the form, so the refusal names none.
+    """
+    pair = {
+        "shelf": RelatedFilter(
+            _head_filterset("_Shelf", library_models.Shelf),
+            field_name="shelf",
+            lookup_expr="branch__shelves",
+        ),
+        "direct": RelatedFilter(
+            _head_filterset("_Branch", library_models.Branch),
+            field_name="shelf__branch",
+        ),
+    }
+    owner = _head_filterset("_Book", library_models.Book, **_ordered(pair, swapped=swapped))
+    with pytest.raises(ConfigurationError) as excinfo:
+        _ = owner.get_filters()
+    assert str(excinfo.value).endswith(
+        "'shelf' belongs to RelatedFilter 'shelf' and walks 'shelf__branch__shelves', but "
+        "RelatedFilter 'direct' answers for the relation 'shelf__branch'. A path is read as the "
+        "longest relation a declaration answers for, so the key would be scoped by 'direct'; "
+        "drop one of them.",
+    )
+
+
+@pytest.mark.parametrize(
+    (
+        "owner",
+        "branch",
+        "head",
+        "taken",
+    ),
+    [
+        pytest.param(
+            library_models.RepairTicket,
+            (_DESK, library_models.LendingDesk),
+            ("selfservedesk", library_models.SelfServeDesk),
+            (_VENUE, _KIOSK),
+            id="continued",
+        ),
+        pytest.param(
+            library_models.Venue,
+            ("lead_ticket", library_models.RepairTicket),
+            ("venue", library_models.Venue),
+            ("lead_ticket__venue", "lead_ticket__venue"),
+            id="declared",
+        ),
+    ],
+)
+@_either_order
+def test_a_refused_head_names_the_path_its_taker_answers_for(
+    owner: type[Model],
+    branch: tuple[str, type[Model]],
+    head: tuple[str, type[Model]],
+    taken: tuple[str, str],
+    *,
+    swapped: bool,
+) -> None:
+    """The refusal names the path the walk matched ``kiosk`` on, in either spelling.
+
+    ``kiosk`` answers for its declared relation and for that path continued down the parent
+    links to its target's model. ``taken`` holds the relation declared and the path matched.
+    """
+    link = RelatedFilter(None, field_name=head[0], queryset=head[1]._default_manager.all())
+    pair = {
+        "near": RelatedFilter(
+            _head_filterset("_Near", branch[1], link=link),
+            field_name=branch[0],
+        ),
+        "kiosk": RelatedFilter(
+            _head_filterset("_Kiosk", library_models.SelfServeDesk),
+            field_name=taken[0],
+        ),
+    }
+    refused = _head_filterset("_Owner", owner, **_ordered(pair, swapped=swapped))
+    with pytest.raises(ConfigurationError) as excinfo:
+        _ = refused.get_filters()
+    assert str(excinfo.value).endswith(
+        f"'near__link' belongs to RelatedFilter 'near' and walks '{branch[0]}__{head[0]}', but "
+        f"RelatedFilter 'kiosk' answers for the relation {taken[1]!r}. A path is read as the "
+        "longest relation a declaration answers for, so the key would be scoped by 'kiosk'; drop "
+        "one of them, or mark 'near' flat=False, which keeps its copies off the form.",
+    )
+
+
+_Reshape = Callable[[OrderedDict[str, Filter]], None]
+
+
+def _reshaped(reshape: _Reshape) -> type[FilterSet]:
+    """Build a base publishing what ``reshape`` makes of a set declaring ``shelf``."""
+
+    class _Reshaped(FilterSet):
+        @classmethod
+        @override
+        def get_filters(cls) -> OrderedDict[str, Filter]:
+            filters = super().get_filters()
+            if "shelf" in filters:
+                reshape(filters)
+            return filters
+
+    return _Reshaped
+
+
+def _crossing_shelf() -> RelatedFilter:
+    """Build a ``shelf`` head whose ``lookup_expr`` crosses into the shelf's branch."""
+    return RelatedFilter(
+        _head_filterset("_Shelf", library_models.Shelf),
+        field_name="shelf",
+        lookup_expr="branch__shelves",
+    )
+
+
+def _copying_shelf() -> RelatedFilter:
+    """Build a ``shelf`` whose set declares a placeholder, so its owner copies a head."""
+    return RelatedFilter(
+        _head_filterset("_Shelf", library_models.Shelf, branch=_branch_placeholder()),
+        field_name="shelf",
+    )
+
+
+def _crossing_direct() -> RelatedFilter:
+    """Build a ``direct`` branch on the shelf's branch, its ``lookup_expr`` crossing back."""
+    return RelatedFilter(
+        _head_filterset("_Branch", library_models.Branch),
+        field_name="shelf__branch",
+        lookup_expr="shelves__branch",
+    )
+
+
+def _copy_shelf(filters: OrderedDict[str, Filter]) -> None:
+    filters["shelf"] = copy.deepcopy(filters["shelf"])
+
+
+def _rename_shelf(filters: OrderedDict[str, Filter]) -> None:
+    filters["by_shelf"] = filters.pop("shelf")
+
+
+def _replace_shelf(filters: OrderedDict[str, Filter]) -> None:
+    filters["shelf"] = filters["direct"]
+
+
+def _replace_direct(filters: OrderedDict[str, Filter]) -> None:
+    if "shelf__branch" in filters:
+        filters["direct"] = filters.pop("shelf__branch")
+
+
+def _drop_shelf(filters: OrderedDict[str, Filter]) -> None:
+    del filters["shelf"]
+
+
+def _move_copied_branch(filters: OrderedDict[str, Filter]) -> None:
+    if "shelf__branch" in filters:
+        filters["shelf__branch"].field_name = "genres"
+
+
+@_either_order
+def test_a_copy_of_a_refused_head_is_refused(*, swapped: bool) -> None:
+    """A copy a ``get_filters()`` override publishes under the branch's name is its head."""
+    pair = {"shelf": _crossing_shelf(), "direct": _crossing_direct()}
+    owner = _head_filterset(
+        "_Book",
+        library_models.Book,
+        _reshaped(_copy_shelf),
+        **_ordered(pair, swapped=swapped),
+    )
+    with pytest.raises(ConfigurationError, match="a raw form's key 'shelf' belongs to"):
+        _ = owner.get_filters()
+
+
+@pytest.mark.parametrize(
+    (
+        "shelf",
+        "reshape",
+        "key",
+        "why",
+    ),
+    [
+        pytest.param(
+            _crossing_shelf,
+            _rename_shelf,
+            "by_shelf",
+            "where the class declares no RelatedFilter",
+            id="renamed",
+        ),
+        pytest.param(
+            _crossing_shelf,
+            _replace_shelf,
+            "shelf",
+            "in place of the RelatedFilter the class declares there",
+            id="replaced",
+        ),
+        pytest.param(
+            _copying_shelf,
+            _replace_direct,
+            "direct",
+            "in place of the RelatedFilter the class declares there",
+            id="replaced-by-a-copied-head",
+        ),
+    ],
+)
+@_either_order
+def test_a_branch_published_undeclared_is_refused_for_that_alone(
+    shelf: Callable[[], RelatedFilter],
+    reshape: _Reshape,
+    key: str,
+    why: str,
+    *,
+    swapped: bool,
+) -> None:
+    """No key another branch would scope is claimed for a head its branch does not declare."""
+    pair = {"shelf": shelf(), "direct": _crossing_direct()}
+    owner = _head_filterset(
+        "_Book",
+        library_models.Book,
+        _reshaped(reshape),
+        **_ordered(pair, swapped=swapped),
+    )
+    assert key in owner.get_filters()
+    with pytest.raises(ConfigurationError) as excinfo:
+        _ = FilterArgumentsFactory(owner).arguments
+    assert f"its get_filters() publishes a RelatedFilter under {key!r}, {why}" in str(
+        excinfo.value,
+    )
+
+
+@pytest.mark.parametrize(
+    ("base", "shelf", "direct"),
+    [
+        pytest.param(
+            FilterSet,
+            lambda: RelatedFilter(
+                _head_filterset("_Shelf", library_models.Shelf, branch=_branch_placeholder()),
+                field_name="shelf",
+                flat=False,
+            ),
+            lambda: _filter_set(library_models.Branch, ["name"]),
+            id="a-branch-copying-no-head",
+        ),
+        pytest.param(
+            FilterSet,
+            _copying_shelf,
+            lambda: None,
+            id="two-placeholders",
+        ),
+        pytest.param(
+            FilterSet,
+            lambda: RelatedFilter(
+                _head_filterset(
+                    "_Shelf",
+                    library_models.Shelf,
+                    branch=_branch_placeholder(method=_by_head),
+                ),
+                field_name="shelf",
+            ),
+            lambda: _filter_set(library_models.Branch, ["name"]),
+            id="a-method-head",
+        ),
+        pytest.param(
+            _reshaped(_drop_shelf),
+            _crossing_shelf,
+            lambda: _filter_set(library_models.Branch, ["name"]),
+            id="a-dropped-head",
+        ),
+        pytest.param(
+            _reshaped(_move_copied_branch),
+            _copying_shelf,
+            lambda: _filter_set(library_models.Branch, ["name"]),
+            id="a-moved-copy",
+        ),
+    ],
+)
+@_either_order
+def test_a_head_no_other_branch_scopes_is_accepted(
+    base: type[FilterSet],
+    shelf: Callable[[], RelatedFilter],
+    direct: Callable[[], type[FilterSet] | None],
+    *,
+    swapped: bool,
+) -> None:
+    """A longer branch stays allowed where it would scope no key that is another branch's.
+
+    A ``flat=False`` branch copies no head, a head read as another placeholder runs as declared
+    either way, a ``method=`` head walks nothing, and a ``get_filters()`` override may drop a
+    branch's head or move a copied one to another relation.
+    """
+    queryset = library_models.Branch.objects.all()
+    pair = {
+        "shelf": shelf(),
+        "direct": RelatedFilter(direct(), field_name="shelf__branch", queryset=queryset),
+    }
+    owner = _head_filterset("_Book", library_models.Book, base, **_ordered(pair, swapped=swapped))
+    assert "direct" in owner.get_filters()
+
+
+def _genres() -> RelatedFilter:
+    """Build a branch on the book's genres, where no ``shelf`` path leads."""
+    return RelatedFilter(_filter_set(library_models.Genre, ["name"]), field_name="genres")
+
+
+def _nested_shelf() -> RelatedFilter:
+    """Build a ``shelf`` copying a head from two branches down, the shelves of its branch."""
+    shelves = library_models.Shelf.objects.all()
+    branch = _head_filterset(
+        "_Branch",
+        library_models.Branch,
+        shelves=RelatedFilter(None, field_name="shelves", queryset=shelves),
+    )
+    shelf = _head_filterset(
+        "_Shelf",
+        library_models.Shelf,
+        branch=RelatedFilter(branch, field_name="branch"),
+    )
+    return RelatedFilter(shelf, field_name="shelf")
+
+
+def _shelves_branch() -> RelatedFilter:
+    """Build a branch on the shelves of the shelf's branch."""
+    return RelatedFilter(
+        _filter_set(library_models.Shelf, ["code"]),
+        field_name="shelf__branch__shelves",
+    )
+
+
+def _crossing_branch_shelf() -> RelatedFilter:
+    """Build a ``shelf`` copying a ``branch`` head whose ``lookup_expr`` crosses back."""
+    branch = RelatedFilter(
+        _head_filterset("_Branch", library_models.Branch),
+        field_name="branch",
+        lookup_expr="shelves__branch",
+    )
+    return RelatedFilter(
+        _head_filterset("_Shelf", library_models.Shelf, branch=branch),
+        field_name="shelf",
+    )
+
+
+def _branch_of_the_shelf() -> RelatedFilter:
+    """Build a branch on the shelf's branch."""
+    return RelatedFilter(_filter_set(library_models.Branch, ["name"]), field_name="shelf__branch")
+
+
+@pytest.mark.parametrize(
+    ("declare", "taker"),
+    [
+        pytest.param(
+            lambda: {"shelf": _copying_shelf(), "shelf__branch": _branch_of_the_shelf()},
+            "shelf__branch",
+            id="on-its-path",
+        ),
+        pytest.param(
+            lambda: {"shelf": _crossing_branch_shelf(), "shelf__branch": _shelves_branch()},
+            "shelf__branch",
+            id="on-a-longer-path",
+        ),
+        pytest.param(
+            lambda: {
+                "shelf": _copying_shelf(),
+                "shelf__branch": _genres(),
+                "direct": _branch_of_the_shelf(),
+            },
+            "direct",
+            id="beside-a-third-branch",
+        ),
+        pytest.param(
+            lambda: {"shelf": _nested_shelf(), "shelf__branch__shelves": _shelves_branch()},
+            "shelf__branch__shelves",
+            id="two-branches-down",
+        ),
+    ],
+)
+@_either_order
+def test_a_copied_head_holding_a_declared_branches_key_is_refused(
+    declare: Callable[[], dict[str, RelatedFilter]],
+    taker: str,
+    *,
+    swapped: bool,
+) -> None:
+    """A copy that takes the key of a branch declared under it stays the head it was copied from."""
+    declared = declare()
+    key = next(name for name in declared if name.startswith("shelf__"))
+    owner = _head_filterset("_Book", library_models.Book, **_ordered(declared, swapped=swapped))
+    with pytest.raises(ConfigurationError) as excinfo:
+        _ = owner.get_filters()
+    message = str(excinfo.value)
+    assert f"a raw form's key {key!r} belongs to RelatedFilter 'shelf' and walks" in message
+    assert f"but RelatedFilter {taker!r} answers for the relation" in message
+
+
+@_either_order
+def test_a_borrowed_copy_declared_under_its_old_key_is_its_own_branch(*, swapped: bool) -> None:
+    """A copy a class body declares is a branch of that set, whatever its record still names.
+
+    ``shelf`` copies nothing over it, so its crossing lookup is refused as its own.
+    """
+    shelf = _copying_shelf()
+    donor = _head_filterset("_Donor", library_models.Book, shelf=shelf)
+    borrowed = copy.deepcopy(donor.get_filters()["shelf__branch"])
+    assert isinstance(borrowed, RelatedFilter)
+    borrowed.field_name, borrowed.lookup_expr = "genres", "books__shelf__branch"
+    books = _head_filterset("_Books", library_models.Book)
+    declared = {
+        "shelf": RelatedFilter(shelf.filterset, field_name="shelf", flat=False),
+        "shelf__branch": borrowed,
+        "books": RelatedFilter(books, field_name="genres__books"),
+    }
+    owner = _head_filterset("_Book", library_models.Book, **_ordered(declared, swapped=swapped))
+    with pytest.raises(ConfigurationError) as excinfo:
+        _ = owner.get_filters()
+    assert (
+        "a raw form's key 'shelf__branch' belongs to RelatedFilter 'shelf__branch' and walks "
+        "'genres__books__shelf__branch', but RelatedFilter 'books' answers for"
+    ) in str(excinfo.value)
+
+
+@_either_order
+def test_a_branches_head_put_back_on_a_key_a_copy_took_is_its_own(*, swapped: bool) -> None:
+    """An override may return the declaration to its key; its crossing lookup is refused as its own."""
+    returned = RelatedFilter(
+        _head_filterset("_Branch", library_models.Branch),
+        field_name="shelf__branch",
+        lookup_expr="shelves__branch",
+    )
+
+    def put_back(filters: OrderedDict[str, Filter]) -> None:
+        filters["shelf__branch"] = returned
+
+    declared = {"shelf": _copying_shelf(), "shelf__branch": returned, "shelves": _shelves_branch()}
+    owner = _head_filterset(
+        "_Book",
+        library_models.Book,
+        _reshaped(put_back),
+        **_ordered(declared, swapped=swapped),
+    )
+    with pytest.raises(ConfigurationError) as excinfo:
+        _ = owner.get_filters()
+    assert (
+        "a raw form's key 'shelf__branch' belongs to RelatedFilter 'shelf__branch' and walks "
+        "'shelf__branch__shelves__branch', but RelatedFilter 'shelves' answers for"
+    ) in str(excinfo.value)
+
+
+@_either_order
+def test_a_copied_head_holding_a_declared_branches_key_is_accepted_where_none_scopes_it(
+    *,
+    swapped: bool,
+) -> None:
+    """The head a key holds is judged, never the name: no branch answers for this one's path."""
+    declared = {"shelf": _copying_shelf(), "shelf__branch": _genres()}
+    owner = _head_filterset("_Book", library_models.Book, **_ordered(declared, swapped=swapped))
+    assert owner.get_filters()["shelf__branch"].field_name == "shelf__branch"
+
+
+def test_a_related_order_beside_a_branch_on_the_continued_path_reads_its_own() -> None:
+    """An order term keeps its branch's declared path, so the continued one takes none of it."""
+    owner = _order_pair(library_models.RepairTicket, _VENUE_TO_FAULTS, _FAULTS_BRANCH)
+    walked = [
+        walk_declared_relation_path(owner, path)[0]
+        for path in ("venue__faults__note", f"{_KIOSK}__faults__note")
+    ]
+    assert [[hop.declared_attr for hop in hops] for hops in walked] == [["first"], ["second"]]
+
+
+def test_an_order_set_resolves_only_the_targets_of_overlapping_branches() -> None:
+    """Expanding an order set leaves a branch no other one overlaps unresolved."""
+    resolved: list[str] = []
+
+    def lazily(name: str, target: type[Model], names: list[str]) -> Callable[[], type[OrderSet]]:
+        def resolve() -> type[OrderSet]:
+            resolved.append(name)
+            return _order_set(target, names)
+
+        return resolve
+
+    class _BookOrder(OrderSet):
+        genres = RelatedOrder(lazily("genres", library_models.Genre, ["name"]))
+        shelf = RelatedOrder(lazily("shelf", library_models.Shelf, ["code"]))
+        shelf_branch = RelatedOrder(
+            lazily("shelf_branch", library_models.Branch, ["name"]),
+            field_name="shelf__branch",
+        )
+
+        class Meta:
+            model = library_models.Book
+            fields = ["title"]
+
+    assert set(_BookOrder.get_fields()) == {
+        "title",
+        "genres",
+        "shelf",
+        "shelf_branch",
+    }
+    assert resolved == ["shelf", "shelf_branch"]
 
 
 def test_two_related_orders_on_one_relation_are_refused() -> None:
@@ -1075,7 +2030,7 @@ def test_a_longer_related_filter_capturing_a_branches_flat_leaves_is_refused() -
 
     The flat leaf ``public_shelf__branch__name`` carries the path
     ``shelf__branch__name``, which the relation-path walk reads through the longer
-    declaration, so ``public_shelf``'s ``queryset=`` and gate would never apply.
+    declaration, so ``public_shelf``'s ``queryset=`` would never apply to it.
     """
 
     class _BranchFilter(FilterSet):

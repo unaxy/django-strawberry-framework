@@ -107,6 +107,7 @@ if TYPE_CHECKING:
 
     from django_strawberry_framework.types.base import DjangoType
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
+    from django_strawberry_framework.utils.input_values import ActiveField
     from django_strawberry_framework.utils.permissions import DeclaredHop
     from django_strawberry_framework.utils.typing import ModelField
 
@@ -342,6 +343,7 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
                 related_attr="related_orders",
                 target_attr="orderset",
                 reached_paths=lambda target: target._expand_meta_fields().keys(),
+                copies_continue=False,
             )
 
             if should_cache_expansion(cls, related_attr="related_orders", target_slot="_orderset"):
@@ -500,15 +502,13 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
 
     @classmethod
     @override
-    def _prepare_permission_input(cls, _input_value: object) -> None:
-        """Initialize direct-call provenance before active permission traversal.
+    def _permission_fields(cls, input_value: object) -> list[ActiveField]:
+        """Return the input level's fields, building this class's field specs if it has none.
 
         The order family builds its field specs lazily, so a direct call can
-        reach the shared facade before this class has any. Implemented as the
-        mixin's family hook rather than an override so the facade itself stays
-        single-sourced on ``ActiveInputPermissionMixin``.
+        reach the shared facade before this class has any.
         """
-        _ = _ensure_field_specs(cls, _input_value)
+        return _ensure_field_specs(cls, input_value)
 
     @classmethod
     def get_flat_orders(

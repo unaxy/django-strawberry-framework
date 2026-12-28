@@ -66,7 +66,7 @@ from .relations import (
 from .strings import flatten_lookup_path
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, MutableMapping
+    from collections.abc import Iterator, Mapping, MutableMapping
 
     from django.db import models
 
@@ -496,15 +496,16 @@ def walk_declared_relation_path(
     (``relation_path_gates``) and a flat filter leaf applies each hop's target visibility
     along them (``filters/sets.py::FilterSet._flat_leaf_walk``), so both see the same chain.
 
-    Each hop is matched on a declaration's ``field_name`` (the ORM accessor, NOT the public
-    attribute name) in the current set's related collection (``related_attr`` of
-    ``owning_cls._permission``; the walk moves only to sets of its family). Path and
-    ``field_name`` are read by each field's own name (``utils/relations.py::field_named_path``),
-    so ``shelf_id`` walks the branch on ``shelf``. A set declares each relation once
-    (``sets_mixins.py::collect_related_declarations``), so no two declarations claim one. A
-    declaration whose target set is over a multi-table-inheritance descendant of the model
-    reached also matches the path continued down the parent links
-    (``descendant_relation_path_of``), the longer spelling winning where the path spells it.
+    Each hop is matched on the spellings a declaration answers for (``relation_spellings``)
+    in the current set's related collection (``related_attr`` of
+    ``owning_cls._permission``; the walk moves only to sets of its family): its
+    ``field_name`` (the ORM accessor, NOT the public attribute name) and, where its target
+    set is over a multi-table-inheritance descendant of the model reached, that path
+    continued down the parent links, the longer spelling winning where the path spells it.
+    Path and spelling are read by each field's own name
+    (``utils/relations.py::field_named_path``), so ``shelf_id`` walks the branch on
+    ``shelf``. A set declares each relation once (``sets_mixins.py::reject_shared_relations``),
+    so no two declarations of an expanded set answer for one spelling.
     A ``field_name`` of several segments (``target_version__milestone``) is one hop and wins
     over a shorter overlapping declaration (``target_version``); a set where a path through
     the shorter continues into the longer is refused when it expands
@@ -538,22 +539,15 @@ def walk_declared_relation_path(
         named = _named_segments(set_model, LOOKUP_SEP.join(left))
         for key, related_obj in related.items():
             declared_attr = require_instance(key, str)
-            field_name = declared_relation_text(declared_attr, related_obj)
-            field_segments = _named_segments(set_model, field_name)
-            if named[: len(field_segments)] != field_segments:
-                continue
-            # The descendant spelling continues ``field_name``, so only a path it starts
-            # can spell it; the longer spelling it matches is the one the path walks.
-            relation = descendant_relation_path_of(
-                current_cls,
-                field_name,
-                related_obj,
-                target_attr,
-            )
-            extended = _named_segments(set_model, relation)
-            if named[: len(extended)] == extended:
-                field_segments = extended
-            matches.append((len(field_segments), declared_attr, related_obj))
+            matched = 0
+            # Each spelling continues the one before, so the first the path does not start
+            # with ends the match; the longest it starts with is the one the path walks.
+            for spelling in relation_spellings(set_model, declared_attr, related_obj, target_attr):
+                if named[: len(spelling)] != spelling:
+                    break
+                matched = len(spelling)
+            if matched:
+                matches.append((matched, declared_attr, related_obj))
         if not matches:
             break
         consumed, declared_attr, related_obj = max(matches, key=lambda match: match[0])
@@ -620,13 +614,35 @@ def _named_segments(model: type[models.Model] | None, path: str) -> tuple[str, .
     return tuple(named.split(LOOKUP_SEP))
 
 
+def relation_spellings(
+    model: type[models.Model] | None,
+    name: str,
+    declaration: object,
+    target_attr: str,
+) -> Iterator[tuple[str, ...]]:
+    """Yield the paths from ``model`` that ``declaration`` answers for, each by its fields' names.
+
+    Its ``field_name``, then, for a target set over a multi-table-inheritance descendant of
+    the model reached, that path continued to the descendant
+    (``descendant_relation_path_of``). ``walk_declared_relation_path`` matches a path on
+    these spellings and ``sets_mixins.py::reject_captured_branches`` compares a set's
+    declarations by them, so the refusal covers each spelling the walk reads. Asking for
+    the second spelling resolves the declaration's target.
+    """
+    field_name = declared_relation_text(name, declaration)
+    yield _named_segments(model, field_name)
+    continued = descendant_relation_path_of(model, field_name, declaration, target_attr)
+    if continued != field_name:
+        yield _named_segments(model, continued)
+
+
 def descendant_relation_path_of(
-    owner: type[object],
+    model: type[models.Model] | None,
     field_name: str,
     related_obj: object,
     target_attr: str,
 ) -> str:
-    """Return the ORM path a declaration's relation reaches its target set's rows by, from ``owner``.
+    """Return the ORM path a declaration's relation reaches its target set's rows by, from ``model``.
 
     ``field_name``, continued down the parent links to a target set over a
     multi-table-inheritance descendant of the model it reaches
@@ -636,7 +652,6 @@ def descendant_relation_path_of(
     for a set or target with no model.
     """
     target_cls: object = getattr(related_obj, target_attr, None)
-    model = _set_model(owner)
     target = _set_model(target_cls) if is_class(target_cls) else None
     if not is_model_class(model) or not is_model_class(target):
         return field_name

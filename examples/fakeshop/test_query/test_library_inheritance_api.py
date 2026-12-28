@@ -36,6 +36,13 @@ query shape, off the SQL the request emitted:
   ``venueSelfservedesk``) with the rows its nested spelling does, generated or overridden
   at class level, in one statement; ``venueWindowCount`` keeps the ``Decimal`` input its
   declaration's spelling types, and the set's plain django-filter ``.qs`` builds.
+- A ``RelatedOrder`` set over such a descendant: a ``venue`` term sorts by the kiosk's own
+  and its inherited columns, and beside a branch declared on the kiosk's ``faults`` down the
+  parent links each term reads the rows of its own branch's type, each sync and async.
+- A key below a branch whose set is over another model of the inheritance chain: the kiosk's
+  ``pk`` under ``venue__lendingdesk`` and the venue's under ``kiosk`` read the branch's own
+  type, sync and async, and a second branch on the parent link that key is fails the build,
+  in either spelling and either declaration order.
 - A consumer ``Prefetch("venue")`` over the multi-table child ``LendingDesk`` is not sealed
   through the ``Venue`` type's hook: its statement runs as written, and each ticket's venue is
   read through the hook, sync and async.
@@ -3320,6 +3327,301 @@ def test_related_order_joins_descendant_columns_and_keeps_inherited_orders(
             "inherited": [{"code": code} for code in expected_inherited],
         },
     }, reply
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_a_related_order_reads_its_own_type_beside_a_branch_on_the_continued_path(
+    transport: str,
+) -> None:
+    """``venue: {faults}`` and a branch on the kiosk's ``faults`` each read their own type's rows.
+
+    ``venue`` targets a set over the third level, whose rows sit down the parent links the
+    second branch spells out. A term keeps the path its branch declares, so the two never meet:
+    the fault one type hides orders its ticket last there, and first where the other type
+    shows it.
+    """
+    for code, note in (("late", "z"), ("early", "a hidden one")):
+        kiosk = models.SelfServeDesk.objects.create(name=code, kiosk_code=code)
+        _ = models.KioskFault.objects.create(kiosk=kiosk, note=note)
+        _ = models.RepairTicket.objects.create(code=code, venue=kiosk)
+
+    class ShownFaultOrder(OrderSet):
+        class Meta:
+            model = models.KioskFault
+            fields = ("note",)
+
+    class ShownFaultType(DjangoType):
+        class Meta:
+            model = models.KioskFault
+            fields = ("note",)
+            orderset_class = ShownFaultOrder
+            primary = True
+
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.KioskFault],
+            info: strawberry.Info,
+        ) -> QuerySet[models.KioskFault]:
+            del cls, info
+            return queryset.exclude(note__contains="hidden")
+
+    class EveryFaultOrder(OrderSet):
+        class Meta:
+            model = models.KioskFault
+            fields = ("note",)
+
+    class EveryFaultType(DjangoType):
+        class Meta:
+            model = models.KioskFault
+            fields = ("note",)
+            orderset_class = EveryFaultOrder
+
+    class KioskOrder(OrderSet):
+        faults = RelatedOrder(ShownFaultOrder, field_name="faults")
+
+        class Meta:
+            model = models.SelfServeDesk
+            fields = ("kiosk_code",)
+
+    class KioskType(DjangoType):
+        class Meta:
+            model = models.SelfServeDesk
+            fields = ("kiosk_code",)
+            orderset_class = KioskOrder
+
+    class TicketOrder(OrderSet):
+        venue = RelatedOrder(KioskOrder, field_name="venue")
+        every_fault = RelatedOrder(
+            EveryFaultOrder,
+            field_name="venue__lendingdesk__selfservedesk__faults",
+        )
+
+        class Meta:
+            model = models.RepairTicket
+            fields = ("code",)
+
+    class TicketType(DjangoType):
+        class Meta:
+            model = models.RepairTicket
+            fields = ("code",)
+            orderset_class = TicketOrder
+
+    @strawberry.type
+    class Query:
+        tickets: list[TicketType] = DjangoListField(TicketType)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, types=(KioskType, ShownFaultType, EveryFaultType))
+    reply = _branch_reads(
+        schema,
+        """
+        {
+          shown: tickets(orderBy:[{venue:{faults:{note:ASC_NULLS_LAST}}}]) { code }
+          every: tickets(orderBy:[{everyFault:{note:ASC_NULLS_LAST}}]) { code }
+        }
+        """,
+        transport,
+    )
+
+    assert reply == {
+        "data": {
+            "shown": [{"code": "late"}, {"code": "early"}],
+            "every": [{"code": "early"}, {"code": "late"}],
+        },
+    }, reply
+
+
+def _hide_last(
+    _cls: type[DjangoType],
+    queryset: QuerySet[Model],
+    _info: object,
+) -> QuerySet[Model]:
+    return queryset.exclude(name="Last")
+
+
+def _wire_kiosk_key_order(*parent_links: str, parent_first: bool = False) -> type[DjangoType]:
+    """Build a ticket type ordering by the kiosk's key, beside a venue branch on each parent link.
+
+    The kiosk type hides the venue named ``Last``; the venue type hides nothing.
+    """
+
+    class KioskOrder(OrderSet):
+        class Meta:
+            model = models.SelfServeDesk
+            fields = ("pk",)
+
+    class VenueOrder(OrderSet):
+        class Meta:
+            model = models.Venue
+            fields = ("name",)
+
+    kiosk = {"kiosk": RelatedOrder(KioskOrder, field_name="venue__lendingdesk")}
+    parents = {
+        f"parent_{link}": RelatedOrder(VenueOrder, field_name=f"venue__lendingdesk__{link}")
+        for link in parent_links
+    }
+    meta = type("Meta", (), {"model": models.RepairTicket, "fields": ("code",)})
+    branches = {**parents, **kiosk} if parent_first else {**kiosk, **parents}
+    ticket_order = type("TicketOrder", (OrderSet,), {"Meta": meta, **branches})
+    for name, model, orderset, hooks in (
+        (
+            "KioskType",
+            models.SelfServeDesk,
+            KioskOrder,
+            {"get_queryset": classmethod(_hide_last)},
+        ),
+        (
+            "PlainVenueType",
+            models.Venue,
+            VenueOrder,
+            {},
+        ),
+    ):
+        _ = make_django_type(
+            name,
+            model,
+            ("name",),
+            meta_extra={"orderset_class": orderset},
+            namespace_extra=hooks,
+        )
+    return make_django_type(
+        "TicketType",
+        models.RepairTicket,
+        ("code",),
+        meta_extra={"orderset_class": ticket_order},
+    )
+
+
+def _wire_venue_key_filter(*desk_links: str, desk_first: bool = False) -> type[DjangoType]:
+    """Build a fault type filtering by its venue's key, beside a desk branch on each parent link.
+
+    The venue type hides the venue named ``Last``; the desk type hides nothing.
+    """
+    venue_filter = _key_filterset(
+        "VenueFilter",
+        models.Venue,
+        {},
+        key=NumberFilter(field_name="pk"),
+    )
+    desk_filter = _key_filterset("DeskFilter", models.LendingDesk, {"name": ["exact"]})
+    venue = {"venue": RelatedFilter(venue_filter, field_name="kiosk")}
+    desks = {
+        f"desk_{link}": RelatedFilter(desk_filter, field_name=f"kiosk__{link}")
+        for link in desk_links
+    }
+    branches = {**desks, **venue} if desk_first else {**venue, **desks}
+    for name, model, filterset, hooks in (
+        (
+            "HiddenVenueType",
+            models.Venue,
+            venue_filter,
+            {"get_queryset": classmethod(_hide_last)},
+        ),
+        (
+            "DeskType",
+            models.LendingDesk,
+            desk_filter,
+            {},
+        ),
+    ):
+        _ = make_django_type(
+            name,
+            model,
+            ("name",),
+            meta_extra={"filterset_class": filterset},
+            namespace_extra=hooks,
+        )
+    return _key_type(
+        "FaultType",
+        models.KioskFault,
+        _key_filterset("FaultFilter", models.KioskFault, {}, **branches),
+        fields=("note",),
+    )
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_an_order_by_the_key_below_a_branch_reads_the_branches_own_type(transport: str) -> None:
+    """``kiosk: {pk}`` sorts a hidden kiosk's ticket last, though its key is the greatest."""
+    for code, name in (("late", "Middle"), ("early", "Last")):
+        kiosk = models.SelfServeDesk.objects.create(name=name, kiosk_code=code)
+        _ = models.RepairTicket.objects.create(code=code, venue=kiosk)
+    schema = _key_schema(_wire_kiosk_key_order())
+
+    reply = _branch_reads(
+        schema,
+        "{ rows(orderBy:[{kiosk:{pk:DESC_NULLS_LAST}}]) { edges { node { code } } } }",
+        transport,
+    )
+
+    assert reply == {
+        "data": {"rows": {"edges": [{"node": {"code": "late"}}, {"node": {"code": "early"}}]}},
+    }, reply
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_a_filter_by_the_key_below_a_branch_reads_the_branches_own_type(transport: str) -> None:
+    """A venue's key matches its fault flat and nested, and a hidden venue's key matches none."""
+    shown, hidden = (
+        models.SelfServeDesk.objects.create(name=name, kiosk_code=name)
+        for name in ("Middle", "Last")
+    )
+    _ = models.KioskFault.objects.create(kiosk=shown, note="shown")
+    _ = models.KioskFault.objects.create(kiosk=hidden, note="hidden")
+    schema = _key_schema(_wire_venue_key_filter())
+    kept = {
+        f"{{venueKey: {{exact: {shown.pk}}}}}": ["shown"],
+        f"{{venue: {{key: {{exact: {shown.pk}}}}}}}": ["shown"],
+        f"{{venueKey: {{exact: {hidden.pk}}}}}": [],
+        f"{{venue: {{key: {{exact: {hidden.pk}}}}}}}": [],
+    }
+
+    assert {where: _key_rows(schema, where, transport, field="note") for where in kept} == kept
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize("parent_link", ["venue_ptr", "pk"])
+@pytest.mark.parametrize("parent_first", [False, True], ids=["kiosk-first", "parent-first"])
+def test_a_related_order_on_the_key_another_branch_reaches_is_refused_at_finalize(
+    parent_link: str,
+    *,
+    parent_first: bool,
+) -> None:
+    """``kiosk: {pk}`` would order by the hidden kiosk's key through the venue type's rows."""
+    _ = _wire_kiosk_key_order(parent_link, parent_first=parent_first)
+    with pytest.raises(
+        ConfigurationError,
+        match=(
+            rf"'parent_{parent_link}' declares the relation 'venue__lendingdesk__venue_ptr', "
+            r"which continues the relation 'venue__lendingdesk' of 'kiosk' into 'venue_ptr'"
+        ),
+    ):
+        finalize_django_types()
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize("desk_first", [False, True], ids=["venue-first", "desk-first"])
+def test_a_related_filter_on_the_key_another_branch_reaches_is_refused_at_finalize(
+    *,
+    desk_first: bool,
+) -> None:
+    """``venueKey`` would match a hidden venue's key through the desk type's rows."""
+    _ = _wire_venue_key_filter("lendingdesk_ptr", desk_first=desk_first)
+    with pytest.raises(
+        ConfigurationError,
+        match=(
+            r"'desk_lendingdesk_ptr' declares the relation 'kiosk__lendingdesk_ptr', "
+            r"which continues the relation 'kiosk' of 'venue' into 'lendingdesk_ptr'"
+        ),
+    ):
+        finalize_django_types()
 
 
 class _KeyedDesk(NamedTuple):
