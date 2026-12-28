@@ -1,203 +1,38 @@
 """The sync + async form-mutation resolver pipeline.
 
-The form-flavor write runtime, the sibling of ``mutations/resolvers.py`` (the
-``036`` model pipeline). The pipeline is (spec-038 Decision 8):
+The form flavor of ``mutations/resolvers.py::run_write_pipeline_sync``. The locate, the
+authorization, the transaction, the re-fetch and the payload are that skeleton's; this module
+supplies the decode step and the write step (spec-038 Decision 8):
 
     (update) locate -> authorize -> decode -> construct + validate-once
             -> write -> (ModelForm) re-fetch -> payload
 
-**Authorize runs BEFORE the relation decode** (matching the ``036`` model path):
-the decode issues visibility-scoped ``get_queryset`` queries, so running it
-pre-auth would let an unauthorized caller probe related-object visibility by id
-(a write-auth denial ``GraphQLError`` vs an in-band relation ``FieldError`` is an
-observable distinction). For ``update`` the locate must precede authorize (object
--level perms need the instance), exactly as the model path locates first.
+**Authorize runs BEFORE the relation decode**: the decode issues visibility-scoped ``get_queryset``
+queries, so running it pre-auth would let an unauthorized caller probe related-object visibility by
+id. For ``update`` the locate comes first, since object-level permissions need the instance.
 
-and the form-specific invariants this module owns:
+- **Decode** (``_decode_form_data``): form-keyed data, and uploads apart from it. Every relation
+  id, a GlobalID or a raw pk, single or in a list, is checked against the rows the related primary
+  type's ``get_queryset`` shows the caller, before any form sees it, and a hidden row answers as a
+  missing one. The form's own queryset is only a second guard.
+- **Construct and validate** (``_bound_form_or_field_errors``): the form is built once and
+  ``is_valid()`` runs once, each value bound under the keys the form's widgets read
+  (``_bind_under_form_keys``). An update disables each field its input omitted and nothing bound,
+  file fields excepted (``_disable_omitted``), so Django validates the whole row from its stored
+  values. The column then keeps the stored value where only the field's own cleaning changed it
+  (``_keep_disabled_columns``), and Django's refusal of a value the request did not send does not
+  quote it (``_withhold_value``); a message a consumer's own ``clean`` hook raises is sent as
+  worded. A ``clean_<field>``, form ``clean()`` or model ``clean()`` value equal to the field's
+  own cleaning cannot be told from it, so a consumer ``save()`` is where such a value is written.
+- **Write** (``_modelform_save_or_field_errors``): an update, and a create over a client-assigned
+  key, call the form's ``save()`` with ``commit=False``, so work an override does only when
+  committing does not run there. A plain form runs ``perform_mutate``.
 
-- **The decode produces a FORM-field-keyed ``provided_data`` + a separate
-  ``provided_files``** (spec-038 Decision 8). A bound Django form is keyed by FORM
-  field name (``ItemModelForm(data={"category": pk})``, never ``{"category_id":
-  pk}``) and reads uploads from ``files=``, never ``data=``. The reverse
-  map (``mutation_cls._input_field_specs``, a list of
-  ``utils/inputs.py::InputFieldSpec``, read once per request as the executing schema
-  named it, ``utils/inputs.py::published_input_specs``) routes each provided input attr
-  to its form field name + decode ``kind`` (``SCALAR`` / ``RELATION_SINGLE`` /
-  ``RELATION_MULTI`` / ``FILE``). An update binds an explicit ``null`` file as
-  Django's clear sentinel ``False`` (``_file_clears``), and as ``""`` for a bound field
-  other than a ``FileField``; a required ``FileField`` cannot clear, so that ``null`` is
-  its ``required`` error (``_required_file_clears``).
+The ``ModelForm`` re-fetch is by pk WITHOUT the visibility filter and, under the mutation
+operation, introduces no ``.only(...)`` on a queryset that carries none (spec-038 Decision 9).
 
-- **The dedicated form relation decoder visibility-checks EVERY branch**
-  (spec-038 Decision 7 / Decision 8, the decode). Every model-choice field the input
-  carries is a relation id (the build refuses one over a column that is no relation,
-  ``forms/inputs.py::require_column_kind_agreement``). Each relation id - a GlobalID string
-  *or* a raw pk, by target - is type-checked (``decode_model_global_id`` for the Relay
-  branch, ``coerce_relation_pk_or_none`` for the raw-pk branch), then **resolved
-  to the visible object through the related primary ``DjangoType.get_queryset``**
-  (``apply_type_visibility_sync(initial_queryset(...))``). A list is one batched
-  ``decode_visible_relation_ids`` (one visibility query, as in the model flavor), each
-  visible object projected to its form key (``_form_key_of``). A hidden / wrong-model /
-  uncoercible id is a field-keyed ``FieldError`` (hidden and missing
-  indistinguishable, no existence leak), and so is a visible row whose stored key
-  (the column a ``to_field`` relation stores) is ``NULL``, whatever column the form
-  field is keyed by. The visible object is converted to the form-key value by
-  ``to_field_name`` (``obj.serializable_value(field.to_field_name)``, or ``obj.pk``
-  when the field sets none; the input build admits only ``pk`` or a concrete field of
-  the target unique on its own, ``forms/inputs.py::require_readable_choice_keys``) so
-  the bound form validates by the same key it was built on; a field that is no
-  model-choice field (a scalar field over a relation column) gets the key the relation
-  stores (``_form_key_of``). The bound form's own field,
-  which an ``__init__`` or ``get_form`` override may rebuild, must query the target model
-  (or a subclass) by the same key column, or the request is a ``ConfigurationError``
-  before ``is_valid()`` (``_assert_bound_choice_agreement``); a class-level field over
-  another model, on a form that binds its class-level fields under the default
-  ``get_form``, is refused at schema build instead when every write binds it (any update,
-  a create whose input makes it required: ``forms/inputs.py::require_class_choice_models``).
-  A single relation whose
-  form-key value the field cleans to empty is refused as that field's ``invalid_choice``
-  error rather than bound as a clear. Only a whole single or list value in the field's
-  ``empty_values`` is a clear; an M2M list element never is, so every element, ``""``
-  included, is decoded.
-
-- **``update`` disables every declared field its input omitted** (spec-038 Decision 8)
-  after ``get_form`` (``_disable_omitted``), unless a hook bound a value for it or it is a
-  file field, which stays enabled (``_omitted_unbound``): Django
-  then cleans the field's initial, the stored value ``ModelForm`` builds through
-  ``model_to_dict`` or a consumer's ``initial`` (under a ``SplitArrayWidget``, the list the
-  widget reads back for it, padded to its ``size``), never bound data, and the whole form
-  validates in one pass. A ``forms.JSONField`` sent a JSON value binds its
-  ``prepare_value`` of it, the JSON text an HTML form posts
-  (``_bind_provided_presentations``). An omitted value that no longer satisfies the
-  current form blocks the mutation, and its error never quotes that value
-  (``_withhold_value``); the framework never silently excludes an untouched field from
-  validation.
-
-- **The form is constructed once via the overridable ``get_form`` /
-  ``get_form_kwargs`` hooks** (spec-038 Decision 8 / Decision 6); ``form.is_valid()``
-  runs once. Each value is bound under the keys the bound form reads it from: a prefixed
-  form (a class-level ``prefix``, a ``get_form_kwargs`` ``prefix=``, a ``get_form``
-  passing the package's mapping or a copy with a prefix) reads ``form.add_prefix(name)``,
-  and a field whose widget reads several keys (a ``MultiWidget``, such as
-  ``SplitDateTimeField``'s; PostgreSQL's ``SplitArrayWidget``, ``SplitArrayField``'s)
-  reads its parts under that name's ``<key>_0`` .. keys. A bound ``data`` mapping holding
-  bare field names and none of those keys is re-keyed: each value whole under
-  ``form.add_prefix(name)``, its parts under the widget's keys (a ``MultiWidget`` splits a
-  value with its own ``decompress``: one it answers no list or tuple for, or overflows on,
-  is a ``ConfigurationError`` before ``is_valid()``, any other exception it raises, such as
-  the ``AttributeError`` a hook's text for a ``SplitDateTimeField``'s datetime meets,
-  propagates, and an aware datetime whose wall clock in the current time zone leaves years 1..9999 is the
-  field's ``invalid`` error there (``UNREPRESENTABLE_IN_ZONE_MESSAGE``), on an update
-  omitting the field over such a stored value too; a
-  ``SplitArrayWidget`` gets one element per index, padded to its ``size`` with ``None``); a
-  bound ``files`` mapping is re-keyed under the prefix; one already holding a key the form
-  reads is left as bound (``_bind_under_form_keys``), a multi-key widget field's whole
-  value it holds under ``form.add_prefix(name)`` with none of the widget's part keys still
-  getting its parts beside it (``_kept_whole_values``). A ``disabled`` field reads no data
-  and is bound whole. A list longer than a ``SplitArrayWidget``'s ``size``, which the
-  widget would truncate, is that field's ``max_length`` error before ``is_valid()``.
-  Every later read or write of the bound values goes through the same keys
-  (``_bound_form_value`` / ``_bind_form_values``). A
-  failure maps ``form.errors`` onto the ``FieldError`` envelope via
-  the reused ``validation_error_to_field_errors(ValidationError(
-  form.errors.as_data()), key_map)``: each exposed form field maps to its
-  schema-published GraphQL input name (``category`` -> ``categoryId``) through the
-  shared ``build_error_key_map``. An unexposed field keeps its form name, and the form's
-  ``NON_FIELD_ERRORS`` bucket lands on the ``"__all__"`` sentinel - the same
-  keying a model ``full_clean()`` failure gets. A valid ``ModelForm`` whose instance
-  holds a date, datetime, time or duration the pinned alias cannot store (or, on
-  PostgreSQL, read back), or a decimal past PostgreSQL ``numeric``'s format its column's
-  own validators accept, answers that column's ``invalid`` error before the save
-  (``_unstorable_value_errors``), whether a form field cleaned it or a ``clean_<field>``,
-  form ``clean()`` or model ``clean()`` set it. Inside ``is_valid()`` the same rule holds
-  each column before the instance's ``clean_fields()`` converts it and before its
-  ``validate_unique()`` / ``validate_constraints()`` bind it in a query, so a refused
-  column is the field's ``invalid`` error beside the form's other errors and never reaches
-  the conversion's ``OverflowError`` (an aware datetime a hook sets on a ``DateField``) or
-  the database's own refusal in a uniqueness query
-  (``_unstorable_values_kept_from_checks``).
-
-- **Write via the ``ModelForm``'s save / ``perform_mutate`` (plain), wrapped by
-  the reused save-time mappers** (``save_or_field_errors``; a ``ModelForm`` update
-  ``forced_save_or_field_errors``) (spec-038 Decision 8), never a top-level
-  ``GraphQLError`` at the write: an ``IntegrityError``
-  is the ``"__all__"`` envelope, and a Django ``ValidationError`` raised by
-  consumer save-time code (a ``save()`` / ``perform_mutate`` override, a model
-  ``save()``, a signal receiver) is mapped through the flavor's key map - the
-  form field name for the plain form, every name Django keys the backing model
-  field by for the ``ModelForm`` (``save_time_error_key_map``). Before the save, an
-  explicit ``null`` on a ``null=False`` column that the column's own form field cleaned
-  to a storable value instead of ``None`` (a ``BooleanField``'s ``False``, a ``blank=True``
-  text or text-choice column's ``""``, a ``JSONField``'s ``""``) is that column's
-  field-keyed ``null`` error, as on the model flavor, and nothing is written
-  (``_coerced_null_fields``). On a ``null=True`` column, that cleaning (a checkbox
-  ``BooleanField``'s ``False``, an ``ArrayField``'s ``[]``, a consumer ``CharField``'s
-  ``""`` over a numeric, temporal or UUID column) of an explicit ``null``, or of a create's
-  omission of a column with no ``default``, is written as ``NULL``, the value the model
-  flavor stores on a ``blank=True`` column and Django's own form field cleans to there; a
-  text column (``empty_strings_allowed``) keeps a ``""``, Django's empty value for it, and
-  a model ``clean()``'s value is written.
-  An update changes a column or relation only when the request or consumer code gave it a
-  value: a many-to-many nothing gave one is left to what the save's own code made of it
-  (``_save_update``), and a ``disabled`` column keeps its stored value, an omitted field's
-  included, sent or omitted: Django cleans the field's initial, the stored value, never a value
-  bound for it, and a ``DateTimeInput`` / ``TimeInput`` presents a stored ``datetime`` /
-  ``time`` there with its microseconds zeroed. A value a ``get_form`` hook binds, a
-  ``clean_<field>`` or form ``clean()`` sets, or a model ``clean()`` sets for the field
-  is the consumer's and is written; a ``clean_<field>``, form ``clean()`` or model
-  ``clean()`` value equal to the form field's own cleaning of the
-  stored value cannot be told from it and keeps the stored value, so a consumer
-  ``save()`` is where such a value is written.
-  The ``ModelForm`` save adds the one failure a valid ``ModelForm`` reaches on its own: a
-  ``null=False`` column cleaned to an empty value no model validation reads and it
-  cannot store (``None``, refused by the database's ``NOT NULL`` ``IntegrityError``, or ``""`` on
-  a column that stores no empty string: a non-text choice column, refused by
-  ``save()`` with a ``ValueError`` / ``ValidationError``, or an ``ArrayField``,
-  refused by PostgreSQL with a ``DataError``) and written by the refused save (its
-  ``update_fields``) maps to that column's field-keyed ``null`` error
-  (``_modelform_save_or_field_errors``), and a ``""`` consumer code sets on a
-  ``null=True`` column maps to the column's own ``to_python`` refusal (code ``invalid``)
-  where it raises one; any other ``ValueError`` or ``DataError`` propagates, another
-  column's own preparation refusal raised inside the save included. On a
-  ``ModelForm`` update, and a create over a
-  client-assigned key, the form's ``save()`` is called with ``commit=False``, the
-  package saves the row it returned and calls ``form.save_m2m()``, as Django's
-  admin does, so work a ``ModelForm.save()`` override does only when committing
-  does not run there. A create INSERTs it (``mutations/resolvers.py::save_new_row``,
-  whose ``force_insert`` the model's ``save()`` receives): a row committed under
-  that key between ``is_valid()`` and the save is the ``"__all__"`` ``constraint``
-  envelope, never overwritten. An update UPDATEs it
-  (``mutations/resolvers.py::save_located_row``, whose ``force_update`` the model's
-  ``save()`` receives, inside ``forced_save_or_field_errors``): a located row a
-  concurrent transaction deleted after the locate is the ``conflict`` envelope on
-  ``id``, never re-INSERTed. A bound form that fails over such a row (an omitted
-  M2M's initial read from the now-empty database, an omitted relation's stored key whose
-  target cascaded away with it) is the same envelope, not ``form.errors``: the
-  shared skeleton probes the located row on a step failure
-  (``mutations/resolvers.py::run_write_pipeline_sync``). Every other create is one
-  ``form.save()``.
-
-- **The ``ModelForm`` re-fetch rides the ``036`` ``refetch_optimized`` path**
-  (Decision 9): by pk WITHOUT the visibility filter, routed through
-  ``apply_connection_optimization`` so the plan keeps ``select_related`` /
-  ``prefetch_related`` and, under the mutation operation, introduces no
-  ``.only(...)`` on a queryset that carries none - no new optimizer code.
-
-- **One ``transaction.atomic()`` boundary; the async path runs the sync body in
-  one ``sync_to_async(thread_sensitive=True)`` call** (Decision 8) - both form
-  flavors ride ``run_write_pipeline_sync`` for that boundary, the same skeleton
-  the model / serializer / delete paths use.
-
-- **``SyncMisuseError`` discipline** is inherited from
-  ``apply_type_visibility_sync``: a sync form mutation meeting an ``async def
-  get_queryset`` (a relation decode or the update locate) closes the coroutine and
-  raises.
-
-Single-sourced: the locate / authorize / id-decode / re-fetch / payload /
-validation-mapper / save-mapper are the model flavor's public helpers, CALLED
-not re-implemented. The form-specific code is the visibility-on-every-branch
-relation decoder, the ``kind``-split decode, and an update's disabling of the
-fields its input omitted.
+The async path runs this sync body in one ``sync_to_async(thread_sensitive=True)`` call, so an
+``async def get_queryset`` raises ``SyncMisuseError`` on either path.
 """
 
 from __future__ import annotations
@@ -355,13 +190,9 @@ else:
 def _stored_key_is_form_key(link: ForeignKeyField, form_field: _ModelChoiceFieldAny) -> bool:
     """Return whether a FK column already stores the key ``form_field`` resolves its choice by.
 
-    The column holds the value of ``ForeignKey.target_field``: the related pk, or the
-    ``to_field``. The bound ``ModelChoiceField`` looks its choice up by
-    ``to_field_name or "pk"`` (``ModelChoiceField.to_python``). The stored value is the
-    form key exactly when both name the same related column. A generated field always
-    does (``ForeignKey.formfield`` passes the target's name as ``to_field_name``); a
-    declared field keyed by another column does not, a ``to_field_name``-less field over
-    a ``to_field`` FK included.
+    The column holds the value of ``ForeignKey.target_field``, and the bound field looks its choice
+    up by ``to_field_name or "pk"``. A generated field always names the same column; a declared one
+    keyed by another does not, a ``to_field_name``-less field over a ``to_field`` FK included.
     """
     key = form_field.to_field_name or "pk"
     target = link.target_field
@@ -394,18 +225,15 @@ def _unrepresentable_choice(
 ) -> ValidationError | None:
     """Return the field's ``invalid_choice`` error when ``form_key`` names no row through it.
 
-    The one representability check every single-relation form key passes before a form is
-    bound with it. ``ModelChoiceField.to_python`` answers ``None`` for any value in the
-    field's ``empty_values`` before it looks a choice up, so a related row whose form-key
-    value is one of them (a ``to_field_name`` column holding ``""``, a text key ``""``, a
-    nullable column other than the one the relation stores holding ``NULL``) cannot be named
-    through the field: binding the key clears an optional relation or reports a required
-    one as missing. ``form_key`` is
-    ``None`` when no related row resolves (a dangling stored key), which is refused the same
-    way. Either is the field's own ``invalid_choice`` error with ``value`` as its parameter,
-    never a clear and never a reinterpreted key. Only single relations reach it: a
-    ``ModelMultipleChoiceField`` looks every member key up, an empty-valued key included,
-    so ``_decode_form_relation_multi`` binds a member keyed ``""`` as is.
+    ``ModelChoiceField.to_python`` answers ``None`` for any value in the field's ``empty_values``
+    before it looks a choice up, so a related row keyed by one (a ``to_field_name`` column holding
+    ``""`` or ``NULL``) cannot be named through the field: binding the key would clear an optional
+    relation or report a required one as missing. ``form_key`` is ``None`` when no related row
+    resolves (a dangling stored key), which is refused the same way. ``value`` is the error's
+    parameter.
+
+    Only single relations reach it: a ``ModelMultipleChoiceField`` looks every member key up, so
+    ``_decode_form_relation_multi`` binds a member keyed ``""`` as is.
     """
     if not is_instance(form_field, _MODEL_CHOICE_FIELD) or form_key not in form_field.empty_values:
         return None
@@ -427,44 +255,21 @@ def _decode_form_relation_single(
 ) -> tuple[object, FieldError | None]:
     """Decode ONE relation id to its form-key value, visibility-checked.
 
-    The form coloring of the shared
-    ``utils/write_values.py::decode_visible_relation`` spine:
-    type-check + pk coercion -> visible object (a hidden / missing / wrong-model
-    / uncoercible id is the uniform field-keyed ``FieldError``, closing the
-    raw-pk visibility gap) -> the form-key projection (``_form_key_of``: a model-choice
-    field's ``prepare_value``, any other field the key the relation stores). The
-    ``related_model`` is the target the build recorded on the reverse-map spec
-    (``InputFieldSpec.related_model``), from the SAME basis the generated id type used (the backing column's
-    ``related_model`` for a ``ModelForm`` column, else the form field's
-    ``queryset.model``). It is NOT re-derived from ``form_field.queryset.model``
-    here: the decode reads the CLASS-level ``base_fields`` field, whose
-    ``queryset`` is ``None`` under the request-scoped-choices idiom (a FK declared
-    ``ModelChoiceField(queryset=None)`` that assigns the queryset in ``__init__``),
-    which would crash with a bare ``AttributeError`` on ``None.model``. The
-    ``form_field`` is still consulted for ``empty_values`` (the skip) and for the
-    projection, which its class picks (``_form_key_of``), both class-level and
-    queryset-independent.
+    The form coloring of ``utils/write_values.py::decode_visible_relation``, which owns the type
+    check and the visibility read: a hidden, missing, wrong-model or uncoercible id, and a visible
+    row whose stored key (``key_attname``) is ``NULL``, are its field-keyed ``FieldError``, and a
+    hidden row is not told from a missing one.
 
-    An explicit ``null`` (or any of the form field's ``empty_values``) as the WHOLE
-    single-relation value is NOT an id to decode: it is a clear / no-value, skipped
-    through UNCHANGED so the
-    bound form's OWN validation decides - a required ``ModelChoiceField`` raises
-    its field-keyed required error via ``form.is_valid()``, an optional one clears
-    to the empty value (spec-038 Decision 7: the relation decode skips a clear).
-    Treating it as a raw pk instead would mis-report a decode-level "Invalid id for
-    relation" error and block a legitimate nullable-FK clear.
+    ``related_model`` is the target the build recorded on the reverse-map spec, never
+    ``form_field.queryset.model``: ``form_field`` is the class-level field, whose ``queryset`` is
+    ``None`` when the form assigns it in ``__init__``.
 
-    A visible row whose stored key (``key_attname``, the column a ``to_field`` relation
-    stores) is ``NULL`` names no row, whatever column the form field is keyed by: the
-    descriptor would store ``NULL`` and clear the relation. It is the uniform relation
-    error the spine answers for a hidden or missing row.
+    A value in the field's ``empty_values`` (``null`` included) is a clear, not an id: it passes
+    through unchanged, so the bound form's own validation decides whether the relation is required.
 
-    A visible row whose form-key value the field cleans to empty (a ``to_field_name``
-    column holding ``""``) cannot be linked through a single ``ModelChoiceField``: binding
-    that key would clear the relation the client named. It is the field's own
-    ``invalid_choice`` error keyed to ``graphql_name`` (``_unrepresentable_choice``, the
-    check an omitted relation's stored key passes in ``_disable_omitted``), and no
-    form is bound.
+    A visible row whose form key the field cleans to empty is the field's own ``invalid_choice``
+    error (``_unrepresentable_choice``), and no form is bound: binding that key would drop the
+    relation the client named.
     """
 
     def skip(candidate: object) -> bool:
@@ -499,35 +304,19 @@ def _decode_form_relation_multi(
 ) -> tuple[list[object] | None, FieldError | None]:
     """Decode an M2M ``list[<id>]`` to a list of form-key values, visibility-checked.
 
-    Every member is type-checked, visibility-checked and projected to its form key
-    (``_form_key_of``) by the shared ``decode_visible_relation_ids``, in one visibility
-    query whatever the list's length; the first member in list order that fails answers for
-    the list, a text error keyed to its element (``boundWith.1``). An empty list is a valid
-    clear.
+    One visibility query whatever the list's length (``decode_visible_relation_ids``). The first
+    member in list order that fails answers for the list, a text error keyed to its element
+    (``boundWith.1``).
 
-    **A list element is never a clear.** The ``empty_values`` skip applies to the whole
-    value only (below); an element in ``empty_values`` (a raw text pk ``""``) is an id like
-    any other and gets the full decode, so a hidden or missing row is the uniform
-    relation error. Skipped undecoded, it would be bound as is and the
-    ``ModelMultipleChoiceField`` would look it up as a real key: linking a row its
-    related type's ``get_queryset`` hides, or reading a pk as the ``to_field_name``
-    value of another row. A visible member keyed ``""`` decodes to ``""`` and is
-    linked, since the field looks every member key up.
+    **A list element is never a clear.** Only the whole value is tested against ``empty_values``.
+    An element such as a raw text pk ``""`` gets the full decode: bound undecoded, the
+    ``ModelMultipleChoiceField`` would look it up as a real key and could link a row its related
+    type's ``get_queryset`` hides.
 
-    An explicit ``null`` (or any of the form field's ``empty_values``, including
-    the empty list) clears the M2M: return ``[]`` so the bound form decides
-    required-ness (required -> a field-keyed error via ``form.is_valid()``;
-    optional -> clear) and ``None`` is NEVER iterated - iterating it would raise a
-    top-level ``TypeError`` instead of the field-keyed envelope
-    (spec-038 Decision 7: the relation decode skips a clear).
-
-    This DIVERGES, deliberately, from the model ``DjangoMutation`` path, which
-    rejects an explicit ``null`` M2M with a field-keyed error
-    (``mutations/resolvers.py::_decode_relation_id_list`` - "use ``[]`` to clear, not
-    ``null``"). A bound ``ModelForm`` follows Django form semantics, where an empty
-    value clears an optional M2M (and a required one errors), so the form flavor
-    honors the form's own required-ness rather than imposing the model path's
-    stricter "null is never a valid replace-set" stance (spec-038 Decision 7).
+    An explicit ``null`` and an empty list decode to ``[]``, and the bound form decides whether the
+    field is required. This differs on purpose from the model flavor, which refuses a ``null`` M2M
+    (``mutations/resolvers.py::_decode_relation_id_list``): in a Django form an empty value clears
+    an optional M2M.
     """
     if values in form_field.empty_values:
         return [], None
@@ -552,31 +341,14 @@ def _decode_form_data(
 ) -> _DecodedForm | StepFailure:
     """Run the form ``decode_step``: ``(provided_data, provided_files, omitted)``.
 
-    Walks the provided input fields (``UNSET`` stripped) and, using the
-    per-field reverse map ``specs`` (``mutation_cls._input_field_specs`` named as
-    the executing schema published them, ``utils/inputs.py::published_input_specs``,
-    keyed by input attr), routes each value by ``kind`` to the right FORM-keyed
-    place:
+    Both mappings are keyed by form field name. ``specs`` are the reverse-map records as the
+    executing schema published them, and each provided value goes by its ``kind``: an upload to
+    ``provided_files``, since a bound Django form reads uploads from ``files=`` and never
+    ``data=``, everything else to ``provided_data``.
 
-    - ``SCALAR`` -> ``provided_data[target_name]``, through the shared
-      scalar leaf ``decode_scalar_leaf`` (text storability preflight +
-      choice-enum unwrap).
-    - ``RELATION_SINGLE`` / ``RELATION_MULTI`` -> the visibility-checked,
-      form-key relation value(s) (``_form_key_of``) under ``target_name``.
-    - ``FILE`` -> ``provided_files[target_name]`` (NEVER ``data=`` - a bound
-      Django form reads uploads from ``files=``).
-
-    ``omitted`` names the declared fields an update's input omitted; a create (no
-    ``instance``) and a plain form have none. The write step checks those names against the
-    actual bound form and disables eligible fields so Django validates their initials. A
-    relation decode ``FieldError`` short-circuits as the ``StepFailure`` the shared pipeline
-    maps into the error envelope before a form is bound. The reverse-map build + the
-    ``UNSET``-strip walk + the kind dispatch are single-sited in
-    ``utils/write_values.py::decode_provided_fields``; the SCALAR / RELATION /
-    FILE store-into-dest handlers are the shared ``decode_field_handlers``
-    factories. Flavor coloring stays in the relation decoders (``empty_values``
-    skip + the ``_form_key_of`` projection) and in ``file_dest=provided_files`` (Django
-    ``files=``, never ``data=``).
+    ``omitted`` names the declared fields an update's input left out, those ``Meta.fields`` /
+    ``Meta.exclude`` keep out of the input included; a create and a plain form have none. The first
+    decode ``FieldError`` is returned as the ``StepFailure``, before any form is bound.
     """
     form_fields = dict(mutation_cls.get_form_fields())
 
@@ -649,14 +421,11 @@ def _form_errors_to_field_errors(
 ) -> list[FieldError]:
     """Map form-field-keyed errors onto the ``FieldError`` envelope.
 
-    Form validation supplies ``form.errors.as_data()``. Binding errors collected before
-    validation use the same shape. Pass either to ``validation_error_to_field_errors``
-    as a ``ValidationError(errors)``, so ``NON_FIELD_ERRORS`` maps to ``"__all__"``
-    as it does for ``full_clean()`` (spec-038 Decision 8). Each exposed form field maps
-    to its schema-published GraphQL input name, whether or not the request supplied
-    the field. The map uses published ``specs`` through ``build_error_key_map``. A field
-    outside the input keeps its form name. ``withheld`` names the fields whose errors never
-    quote the value they refuse (``_withhold_value``).
+    ``errors`` has the ``form.errors.as_data()`` shape, binding errors collected before validation
+    included. Each name becomes the GraphQL input name ``specs`` publish, whether or not the
+    request sent the field; a field outside the input keeps its form name, and ``NON_FIELD_ERRORS``
+    is ``"__all__"``. ``withheld`` names the fields whose errors must not quote the value they
+    refuse (``_withhold_value``).
     """
     for name in withheld:
         for error in errors.get(name, ()):
@@ -694,29 +463,21 @@ def _assert_bound_choice_agreement(
 ) -> None:
     """Refuse a bound model-choice field that resolves its key other than the decode did.
 
-    The decode resolves each relation id against the input's target model (the backing
-    column's related model, else the class-level field's ``queryset.model``:
-    ``forms/inputs.py::relation_target_model``) and binds the value the class-level
-    field's ``to_field_name`` reads off that row (``ModelChoiceField.prepare_value``); an update
-    cleans an omitted relation's stored key, its initial, the same way (``_disable_omitted``).
-    The bound form looks that value up through ITS field, which an ``__init__`` or ``get_form``
-    override may have rebuilt. For every bound name whose class-level and bound fields are
-    both model-choice fields and whose bound field has a queryset, the bound queryset's model
-    must be the target or a subclass of it, and the bound key must resolve to the same
-    column (``_choice_key_identity``). Otherwise the form would read the key under another
-    column or model and link a row the decode never admitted, a row the target's visibility
-    query hides included, so the request is a ``ConfigurationError`` before ``is_valid()``
-    and nothing is written. On a form that binds its class-level fields under the default
-    ``get_form``, the build already refused such a column-backed field wherever every write
-    binds it (``forms/inputs.py::require_class_choice_models``), so the model refusal
-    reaches only an optional field a create sends.
-    Reassigning the queryset over the same model and key (the
-    request-scoped choices idiom) agrees. A bound field that is no longer a model-choice
-    field, one whose queryset is ``None``, and a name the bound form does not declare are
-    left to the form's own validation. The build names a target for every model-choice field
-    an operation binds (``forms/inputs.py::require_column_kind_agreement`` refuses one over a
-    column that is no relation, and a column-less one needs a class-level queryset), so the
-    target is always a model here.
+    The decode reads each relation key off a row of the input's target model through the
+    class-level field's ``to_field_name``. The bound form looks that key up through ITS field,
+    which an ``__init__`` or ``get_form`` override may have rebuilt. So for every name of
+    ``form_data`` (an update's omitted names included) whose two fields are both model-choice
+    fields, the bound queryset must be over the target or a subclass of it, and both keys must
+    name one column (``_choice_key_identity``).
+    Otherwise the form could link a row the decode never admitted, one the target's visibility
+    query hides included: the request is a ``ConfigurationError`` before ``is_valid()``, nothing
+    written.
+
+    The target is the backing column's related model, else the class-level field's queryset
+    model, and the check needs one. Reassigning the queryset over the same model and key
+    agrees. With a target known, a bound field with no queryset is left to the form's own
+    validation, as are one that is no longer a model-choice field and a name the form does not
+    declare.
     """
     form_class = require(mutation_cls._mutation_meta.form_class, _is_form_class)
     basis = dict(mutation_cls.get_form_fields())
@@ -789,14 +550,9 @@ def _bound_form_value(form: forms.BaseForm, name: str, *, files: bool = False) -
     """Return the value the bound form holds for its field ``name``, else ``_UNBOUND``.
 
     Read from ``form.files`` when ``files`` is set, else ``form.data``, under
-    ``form.add_prefix(name)``: the key the package binds the field's whole value under, so
-    a form prefix and a consumer ``add_prefix`` override are both honoured. A widget
-    reading that one key reads the value there; one reading other keys (a ``MultiWidget``,
-    a ``SplitArrayWidget``) reads its parts from them, bound beside the whole value
-    (``_bind_under_form_keys``), so an explicit ``null`` reads as ``None`` here for every
-    widget.
-    A ``MultiValueDict`` (a ``QueryDict`` a ``get_form`` override binds) answers its last
-    value, any other mapping its value.
+    ``form.add_prefix(name)``, the key the package binds a field's whole value under. The parts a
+    multi-key widget reads are bound beside it (``_bind_under_form_keys``), so an explicit ``null``
+    reads as ``None`` here for every widget. A ``MultiValueDict`` answers its last value.
     """
     bound: Mapping[str, object] = form.files if files else form.data
     key = form.add_prefix(name)
@@ -810,18 +566,13 @@ def _widget_parts(
 ) -> tuple[str, dict[str, object]] | ValidationError:
     """Return ``(form.add_prefix(name), parts)``: how the bound form's field ``name`` reads ``value``.
 
-    ``parts`` are the form-data entries the field's widget reads ``value`` from under
-    ``form.add_prefix(name)`` (``utils/widgets.py::widget_entries``): that one key for a
-    widget reading one, each part under its own key for a ``MultiWidget`` /
-    ``SplitArrayWidget``. A value the widget cannot read (a list longer than a
-    ``SplitArrayWidget``'s ``size``) answers Django's ``ArrayMaxLengthValidator``
-    ``ValidationError`` instead, and so does an aware datetime a ``SplitDateTimeWidget``
-    cannot split into the current time zone's wall clock (its ``invalid`` error); one a
-    ``MultiWidget``'s ``decompress`` answers no list or tuple for, or overflows on, raises
-    ``ConfigurationError``, and any other exception ``decompress`` raises (the text a hook
-    binds for a datetime) propagates. A ``disabled`` field
-    reads no data (Django cleans its initial), so its value is bound whole under that one
-    key, never split nor refused.
+    ``parts`` are the form-data entries the field's widget reads ``value`` from under that key
+    (``utils/widgets.py::widget_entries``). A value the widget cannot read answers its
+    ``ValidationError`` instead: a list longer than a ``SplitArrayWidget``'s ``size``, an aware
+    datetime a ``SplitDateTimeWidget`` cannot split in the current time zone. Any other exception
+    propagates, the ``ConfigurationError`` of a ``decompress`` that answers no list or tuple
+    included. A ``disabled`` field reads no data, so its value is bound whole under the one key,
+    never split nor refused.
     """
     key = form.add_prefix(name)
     field = form.fields[name]
@@ -841,16 +592,11 @@ def _bind_form_values(
 ) -> None:
     """Bind ``values`` (keyed by field name) whole under ``form.add_prefix(name)``.
 
-    Into ``form.files`` when ``files`` is set, else ``form.data``. Each value is one a
-    widget reading that one key reads there, where ``_bound_form_value`` reads it: the
-    JSON text presentation of a field reading JSON text (``_bind_provided_presentations``),
-    or an update's file clear (``_bound_form_or_field_errors``). The bound mapping is
-    replaced, never mutated: a ``MultiValueDict`` (a ``QueryDict`` a ``get_form`` override
-    binds, immutable or not) is copied and each value set as its list of values
-    (``setlist``), since unpacking it into a ``dict`` would bind every other field's raw
-    value list. The copy is shallow, a mutable one of its own type (``QueryDict.copy()``
-    deep-copies every value, which a ``TemporaryUploadedFile`` refuses). Any other mapping is
-    merged into a ``dict``. No ``values`` leaves the bound mapping as it is.
+    Into ``form.files`` when ``files`` is set, else ``form.data``, where ``_bound_form_value``
+    reads them. The bound mapping is replaced, never mutated. A ``MultiValueDict`` is copied and
+    each value set as its value list, since unpacking one into a ``dict`` would bind every other
+    field's raw value list. The copy is shallow: ``QueryDict.copy()`` deep-copies every value,
+    which a ``TemporaryUploadedFile`` refuses.
     """
     if not values:
         return
@@ -869,39 +615,23 @@ def _bind_form_values(
 def _bind_under_form_keys(form: forms.BaseForm) -> dict[str, list[ValidationError]]:
     """Re-key bare field-keyed ``form.data`` / ``form.files`` under the keys the form reads.
 
-    The package binds by bare field name, and a form reads a field from the keys its
-    widget reads under ``form.add_prefix(name)``: ``<prefix>-<name>`` for a prefixed form,
-    and for a widget reading several keys (a ``MultiWidget``: ``SplitDateTimeWidget``'s
-    ``<name>_0`` / ``<name>_1``; PostgreSQL's ``SplitArrayWidget``: ``<name>_0`` ..
-    ``<name>_<size - 1>``) each of those keys. A form whose prefix comes from the form
-    class, a ``get_form_kwargs`` ``prefix=``, or a ``get_form`` that passes the package's
-    mapping (or a copy of it) with a prefix, and a field over such a widget, would read
-    none of the client's values: a required field answers ``required``, an optional one
-    its empty value. The re-key runs on the built form, before the package or
-    ``is_valid()`` reads it, through the bound form's own fields; the form's own
-    ``__init__`` sees the field-keyed mapping. The rule is by content, each mapping on
-    its own: a mapping holding a form field's bare name that the form reads under other
-    keys, and none of those keys, is re-keyed; a mapping already holding one was keyed by
-    its builder, wholly or partly, and is left as bound. Only those field names move,
-    each bound whole under ``form.add_prefix`` (what ``_bound_form_value`` reads) and in
-    parts under the keys its widget reads (``_widget_parts``): any other key (a CSRF
-    token, an extra value a consumer ``clean()`` reads) stays as bound, as a prefixed
-    Django form leaves it. The bound mapping is never mutated: a re-keyed copy replaces
-    it, a ``MultiValueDict`` (a ``QueryDict``, immutable or not) as a copy of its own type
-    keeping each moved name's value list under its prefixed name and giving each part its
-    one entry (a moved field's value is its one value, or the list of its several:
-    ``_bound_value``), other data
-    as a ``dict``, and a files ``dict`` as a ``MultiValueDict`` holding each value as its
-    one entry, so ``get`` answers it unchanged; ``form.files`` is re-keyed under the prefix
-    alone. A ``data`` mapping kept as bound still gets the parts of a multi-key widget
-    field whose whole value it holds under ``form.add_prefix(name)`` with none of its part
-    keys (``_kept_whole_values``). A ``disabled`` field reads no data, so it is bound whole
-    and never split. Nothing Django's form ``__init__`` derives from the bound data changes:
-    ``is_bound`` reads only whether either mapping was passed.
+    The package binds by bare field name, but a form reads a field from the keys its widget reads
+    under ``form.add_prefix(name)``: a prefixed form, and a widget reading several keys
+    (``SplitDateTimeWidget``'s ``<name>_0`` / ``<name>_1``), would otherwise read none of the
+    client's values. It runs on the built form, before the package or ``is_valid()`` reads it; the
+    form's own ``__init__`` sees the field-keyed mapping.
 
-    Returns the errors of each field whose value its widget cannot read (a list longer
-    than a ``SplitArrayWidget``'s ``size``, a datetime a ``SplitDateTimeWidget`` cannot split
-    into the current time zone's wall clock), keyed by field name.
+    The rule is by content, each mapping on its own. One holding the bare name of a field the form
+    reads under other keys, and none of those keys, is re-keyed: each such value whole under
+    ``form.add_prefix(name)`` and in parts under its widget's keys (``_widget_parts``). One already
+    holding such a key was keyed by its builder, wholly or partly, and is left as bound, except
+    that a multi-key widget's missing parts are bound beside the whole value
+    (``_kept_whole_values``). ``form.files`` is re-keyed under the prefix alone. Any other key (a
+    CSRF token, an extra value a consumer ``clean()`` reads) stays. The bound mapping is replaced
+    by a copy, never mutated, and ``is_bound`` is unaffected: it reads only whether a mapping was
+    passed.
+
+    Returns the errors of each field whose value its widget cannot read, by field name.
     """
     moved = {
         name: keys
@@ -951,8 +681,8 @@ def _form_keys(form: forms.BaseForm, name: str) -> list[str]:
 def _widget_keys(form: forms.BaseForm, name: str) -> list[str]:
     """Return the keys the bound form's field ``name`` reads under ``form.add_prefix(name)``.
 
-    Every key its widget reads (``utils/widgets.py::widget_keys``). A ``disabled`` field's
-    keys are listed too; ``_widget_parts`` binds its value whole under the first of them.
+    Every key its widget reads (``utils/widgets.py::widget_keys``). A ``disabled`` field's keys are
+    listed too, though ``_widget_parts`` binds its value whole under ``form.add_prefix(name)``.
     """
     return widget_keys(read_attr(form.fields[name], "widget"), form.add_prefix(name))
 
@@ -1025,20 +755,15 @@ def _require_backing_row(
 ) -> models.Model:
     """Return the ``ModelForm`` flavor's form instance, refusing one of another model.
 
-    A ``ModelForm`` saves whatever row its ``instance`` holds, so a form ``get_form``
-    builds over another model would write that model's table: a coincident pk then
-    answers success with another row's data. The instance must be an instance of the
-    mutation's backing model by its real class (``is_real_instance``, so a lazy proxy is
-    refused unevaluated: an MTI child or a proxy subclass
-    passes; a concrete base of a proxy-backed mutation, a sibling proxy and an MTI parent
-    do not), the truth the save writes by, never the form class's ``Meta.model`` (a
-    ``ModelForm`` over another model handed the located row writes the located row's
-    table). Read before ``is_valid()`` (``saved=False``), so a wrong form is a
-    ``ConfigurationError`` with nothing written; and after the save (``saved=True``), the
-    serializer flavor's post-save model check
-    (``rest_framework/resolvers.py::_checked_saved_result``), so a consumer ``save()``
-    that swapped ``form.instance`` fails inside the pipeline transaction and its write
-    rolls back.
+    A ``ModelForm`` saves the row its ``instance`` holds, so a form over another model would write
+    that model's table, and a coincident pk would answer success with another row's data. The check
+    is the instance's real class, which a lazy proxy fails unevaluated, never the form class's
+    ``Meta.model``: a ``ModelForm`` over another model handed the located row writes the located
+    row's table. An MTI child or a proxy subclass passes.
+
+    Read before ``is_valid()`` (``saved=False``), so a wrong form is a ``ConfigurationError`` with
+    nothing written, and again after the save (``saved=True``), so a consumer ``save()`` that
+    swapped ``form.instance`` fails inside the pipeline transaction and its write rolls back.
     """
     model = mutation_cls._mutation_meta.backing_model
     instance = read_attr(form, "instance", None)
@@ -1082,38 +807,20 @@ def _bound_form_or_field_errors(
 ) -> tuple[_FormT, None] | tuple[None, list[FieldError]]:
     """Construct the bound form and run ``is_valid()`` once (both form flavors).
 
-    Returns ``(form, None)`` on success or ``(None, errors)`` on a validation
-    failure, the errors keyed through the request's published ``specs``. A value the bound
-    form's widget cannot read (a list longer than a ``SplitArrayWidget``'s ``size``, sent
-    or an omitted field's initial, ``_disable_omitted``; a datetime a
-    ``SplitDateTimeWidget`` cannot split into the current time zone's wall clock) is that
-    field's error before ``is_valid()`` runs (``_bind_under_form_keys``). An update's
-    explicit ``null`` file the form still holds as ``False`` is bound ``""`` for a field
-    other than a ``FileField`` (``_file_clears``). ``holder``
-    is the ``mutation_cls`` instance whose ``get_form`` hook builds the form. On the
-    ``ModelForm`` flavor the built form's ``instance`` must be a row of the mutation's
-    model (or a subclass), or the request is a ``ConfigurationError`` before any bind or
-    ``is_valid()``, nothing written (``_require_backing_row``). A form ``get_form`` returns
-    already validated (``cleaned_data`` set: ``is_valid()``, ``errors``, ``add_error()`` or
-    rendering a visible field) is a ``ConfigurationError`` before any bind, nothing
-    written: a veto belongs in the form's ``clean()``. On an update, a column
-    the input omitted, or a ``disabled`` field's, keeps its stored value where the form
-    field's cleaning of it is the form field's own (``_keep_disabled_columns``). Each field
-    object an update disables is appended to ``disabled``, for the caller to enable again
-    once the write is done.
+    Returns ``(form, None)``, or ``(None, errors)`` keyed through the request's published
+    ``specs``. ``holder`` is the mutation instance whose ``get_form`` hook builds the form. A form
+    ``get_form`` returns already validated (``cleaned_data`` set) is a ``ConfigurationError``
+    before any bind: a veto belongs in the form's ``clean()``. So is a ``ModelForm`` whose
+    ``instance`` is no row of the mutation's model (``_require_backing_row``).
 
-    Django's model validation converts a ``ModelForm``'s cleaned values and binds them in
-    queries inside ``is_valid()`` (``_post_clean``: ``construct_instance``, then the
-    instance's ``clean_fields()``, ``validate_unique()`` and ``validate_constraints()``), so
-    each column the write-side rule refuses is the field's ``invalid`` error, beside the
-    errors the form collects, before any of them converts or binds it
-    (``_unstorable_values_kept_from_checks``). Any exception ``is_valid()`` raises (a hook's
-    own ``OverflowError`` or ``ValueError``, a plain form's) is the application's and
-    propagates.
+    On an update, the omitted fields nothing was bound for are disabled, file fields excepted
+    (``_omitted_unbound``, ``_disable_omitted``) and their columns keep the stored value where only
+    the field's own cleaning changed it (``_keep_disabled_columns``). Each field object disabled
+    here is appended to ``disabled``, for the caller to enable again once the write is done;
+    ``field_cleaning`` receives what the fields' own cleaning did (``_observe_field_cleaning``).
 
-    The persist hook (``form.save`` vs ``perform_mutate``) stays at the caller so
-    ModelForm can return ``form.instance`` while a plain ``Form`` has no instance
-    slot.
+    A value its widget cannot read is that field's error before ``is_valid()`` runs. Any exception
+    ``is_valid()`` raises is the application's and propagates.
     """
     form_data, provided_files, omitted = decoded
     # Read before ``get_form``: a hook may set a field in the mapping it is handed.
@@ -1216,20 +923,16 @@ def _bound_form_or_field_errors(
 def _omitted_unbound(form: forms.BaseForm, name: str, sent_keys: Container[str]) -> bool:
     """Whether the update binds nothing for its omitted field ``name`` on the bound form.
 
-    Such a field is disabled (``_disable_omitted``), except a file field, the schema's upload
-    kind (``converter.form_field_kind``: a ``FileField``, or any field whose widget is a
-    ``forms.FileInput``): Django cleans a disabled one's initial, the stored ``FieldFile``,
-    through ``to_python`` (a storage ``size()`` read, an ``ImageField``'s Pillow open) or hands
-    it to a custom field's ``clean()``, so it stays enabled and cleans the omitted upload's
-    ``None``. Django's ``FileField`` cleans that to the stored file; any other file field
-    keeps its stored file where it cleans empty (``_keep_disabled_columns``).
-    Not when the bound form no longer declares it, nor a field the consumer declared
-    ``disabled``, and not when a ``get_form`` /
-    ``get_form_kwargs`` hook or the form's ``__init__`` bound a value for it under any key
-    it reads (``_binds_nothing``): the decode binds nothing for an omitted field, so such a
-    key is the consumer's, unless a sent field reads it too (``sent_keys``: a declared
-    ``value_year`` beside a ``SelectDateWidget``'s ``value``), whose value the decode put
-    there. Key presence decides, never ``value_omitted_from_data``.
+    Such a field is disabled (``_disable_omitted``), except a file field
+    (``converter.form_field_kind``), which stays enabled and cleans the omitted upload's ``None``:
+    Django would clean a disabled one's initial, the stored ``FieldFile``, with a storage
+    ``size()`` read, or hand it to a custom field's ``clean()``.
+
+    ``False`` for a field the form no longer declares or the consumer declared ``disabled``, and
+    for one a hook or the form's ``__init__`` bound a value for under any key it reads
+    (``_binds_nothing``). A key a sent field reads too (``sent_keys``) is not the consumer's: a
+    declared ``value_year`` beside a ``SelectDateWidget``'s ``value``. Key presence decides, never
+    ``value_omitted_from_data``.
     """
     field = form.fields.get(name)
     return (
@@ -1240,32 +943,25 @@ def _omitted_unbound(form: forms.BaseForm, name: str, sent_keys: Container[str])
 def _disable_omitted(form: forms.BaseForm, name: str) -> dict[str, list[ValidationError]]:
     """Disable the omitted field ``name`` so Django cleans its initial, the stored value.
 
-    ``form.fields`` is the form's own deep copy, so the class is untouched, and the write step
-    enables the field again once the write is done (``_modelform_write_step``), so a field
-    object a ``get_form`` hook shares across forms is never left disabled. Django hands a
-    disabled field's ``clean()`` its initial as the Python value, never the text
-    ``prepare_value`` presents, so the field must clean that value (Django's own fields do:
-    ``forms.JSONField`` returns it as is, ``MultiValueField`` splits one that is no list by
-    its widget's ``decompress`` and cleans the parts), except under a
-    ``SplitArrayWidget``: ``SplitArrayField.clean`` indexes ``size`` elements and never
-    pads, so its ``BoundField.initial`` is the list the widget reads back for the initial
-    (``utils/widgets.py::split_array_reading``), ``form.initial`` keeping the value. A single
-    ``ModelChoiceField`` over a stored foreign key passes the check a sent key passes
-    (``_unrepresentable_choice``): its form key is the stored key when the field resolves
-    its choice by the column the key is stored in, else the related row's
-    ``prepare_value``, set as the initial; one the field cleans to empty, or a dangling key,
-    is the field's ``invalid_choice`` error, returned in the ``form.errors.as_data()`` shape.
-    An initial its widget could not present (``utils/widgets.py::widget_entries``: a list
-    longer than a ``SplitArrayWidget``'s ``size``) is that error instead, as a sent one is.
-    A field over an editable column, or over a non-editable M2M the save writes
-    (``_form_writes``; ``forms/inputs.py::backing_column``), the
-    ``model_to_dict`` initial has no entry for (``Meta.fields`` / ``Meta.exclude`` keep the
-    column out, or the field is named by a foreign key's ``attname``), with no initial of its
-    own or the consumer's, gets the column's stored value as ``model_to_dict`` reads it;
-    over a forward M2M, a field that is no model-choice field gets each related row's stored
-    key, never the row (``_form_key_of``). One field object the form holds under another
-    name too is a ``ConfigurationError``: disabling it would disable that field as well and
-    drop a value sent for it.
+    Returns the field's error, in the ``form.errors.as_data()`` shape, when that initial cannot be
+    cleaned: one its widget cannot present (``utils/widgets.py::widget_entries``), or a stored
+    foreign key ``_unrepresentable_choice`` refuses.
+
+    The initial is set here where ``ModelForm`` does not leave one the field can clean:
+
+    - A column that is editable, or that the form writes (``_form_writes``), with no initial of its
+      own or the consumer's, gets its stored value.
+    - A forward M2M under a field that is no model-choice field gets each related row's stored key,
+      never the row (``_form_key_of``).
+    - Under a ``SplitArrayWidget`` the ``BoundField.initial`` is the list the widget reads back,
+      since ``SplitArrayField.clean`` indexes ``size`` elements and never pads; ``form.initial``
+      keeps the value.
+    - A foreign key whose initial is still the stored key, under a model-choice field that looks
+      it up by another column, gets the related row's ``prepare_value``.
+
+    One field object the form holds under another name too is a ``ConfigurationError``: disabling
+    it would drop a value sent for the other name. ``form.fields`` is the form's own copy, so the
+    class is untouched.
     """
     form_field = form.fields[name]
     aliases = [other for other, field in form.fields.items() if field is form_field]
@@ -1283,8 +979,7 @@ def _disable_omitted(form: forms.BaseForm, name: str) -> dict[str, list[Validati
     no_initial = name not in form.initial and read_attr(form_field, "initial") is None
     if column is not None and no_initial and (column.editable or _form_writes(form, column)):
         _put_initial(form, name, object_result(column.value_from_object, instance))
-    # ``model_to_dict`` reads an M2M as its related rows; a field that is no model-choice
-    # field reads keys, so it gets each row's key, as a sent value decodes to (``_form_key_of``).
+    # ``model_to_dict`` reads an M2M as its related rows.
     stored = form.initial.get(name)
     if is_forward_many_to_many(column) and is_list_or_tuple(stored):
         members = _member_initial(form_field, column, stored)
@@ -1367,38 +1062,24 @@ def _unstorable_values_kept_from_checks(
 ) -> Generator[None]:
     """Fail each column the write alias cannot store before model validation converts or binds it.
 
-    ``clean_fields()`` converts each column's value (``DateField.to_python`` raises
-    ``OverflowError`` making an aware datetime a hook answers naive in the default time
-    zone) and ``validate_unique()`` / ``validate_constraints()`` bind each checked column's
-    value in a query, where a value the database refuses raises its own error (SQLite's
-    adapter ``ValueError`` for an aware time, or an aware datetime under ``USE_TZ = False``;
-    an ``OverflowError`` projecting one onto the connection's time zone or binding a
-    duration past 64 bits of microseconds; PostgreSQL's ``DataError`` for a decimal past
-    ``numeric``'s format), which ``ModelForm`` does not catch and a conditional
-    ``UniqueConstraint`` swallows as a violation. For the length of ``is_valid()`` each of
-    the three methods on ``form.instance`` (a model's own override included) is shadowed on
-    the instance: before the original runs, each column outside its ``exclude`` that the
-    form cleaned and whose value on the instance the pipeline's pinned alias refuses
-    (``_unstorable_value_errors``) is added as the form field's ``invalid`` error
-    (``form.add_error``, so ``ModelForm._update_errors`` never swaps in the form field's own
-    ``invalid`` message), and every column refused so far joins ``exclude``: the order the
-    model flavor keeps (``mutations/resolvers.py::_full_clean_or_field_errors``). A column
-    an update keeps (``kept``: one its input omitted, or a ``disabled`` field's, sent or not,
-    whose value there is the form field's cleaning of the stored value, put back after
-    ``is_valid()`` by ``_keep_disabled_columns`` and held again after it) joins ``exclude``
-    without an error, and so does a column the form declares no field for (a form
-    ``clean()`` setting it, checked by a ``validate_unique()`` called with no ``exclude``),
-    which the check after ``is_valid()`` answers. A ``""`` in a column that stores no empty
-    string (``_refuses_blank``: a consumer ``CharField``'s cleaning of a ``null``) reads as
-    ``None`` while the two querying checks run, the value the column stores for it, since a
-    lookup refuses the ``""`` with an exception of its own. The first check, which
-    ``ModelForm`` runs right after ``construct_instance``, first writes the empty values that
-    function leaves out (``_write_empty_values``). Each ``unique_for_date`` /
-    ``unique_for_year`` date check runs under ``utils/query_bind.py::date_checks_guarded``:
-    a year the current time zone cannot bound is added as the date field's ``invalid``
-    error (the validated field's, when the input omits the date field), never the query's
-    ``OverflowError``. A column ``clean_fields()`` refuses leaves ``observed``, as one its form
-    field refused never joins it. The instance's own attributes are put back after ``is_valid()``.
+    ``clean_fields()`` converts each value and ``validate_unique()`` / ``validate_constraints()``
+    bind it in a query, where the refusal is no ``ValidationError`` (an ``OverflowError``, SQLite's
+    ``ValueError``, PostgreSQL's ``DataError``): ``ModelForm`` does not catch it, and a conditional
+    ``UniqueConstraint`` swallows it as a violation. So for the length of ``is_valid()`` each of
+    the three is shadowed on ``form.instance``, a model's own override included, and the instance's
+    own attributes are put back after.
+
+    Before the original runs, each cleaned column outside its ``exclude`` whose value
+    ``_unstorable_value_errors`` refuses is added as the form field's ``invalid`` error and joins
+    ``exclude``. It is added with ``form.add_error``, so ``ModelForm._update_errors`` never swaps
+    in the form field's own ``invalid`` message. A column in ``kept``, and one the form declares no
+    field for, join without an error: the check after ``is_valid()`` answers them.
+
+    While the two querying checks run, a ``""`` in a column that stores no empty string
+    (``_refuses_blank``) reads as ``None``, the value the column stores for it, since a lookup
+    refuses the ``""`` with an exception of its own. ``_write_empty_values`` runs before the first
+    check, and date checks run under ``utils/query_bind.py::date_checks_guarded``. A column
+    ``clean_fields()`` refuses leaves ``observed``, as one its form field refused never joins it.
     """
     instance = form.instance
     namespace = instance_state(instance)
@@ -1634,21 +1315,18 @@ def _keep_disabled_columns(
 ) -> None:
     """Write each kept column's ``stored`` value back where the form field's cleaning made it.
 
-    Django cleans a disabled field's initial, which ``ModelForm`` builds from
-    ``form.instance``, and ``construct_instance`` writes the form field's cleaning of it (a
-    ``CharField``'s ``strip``, its ``""`` for ``NULL``, a ``DateTimeInput``'s zeroed
-    microseconds, a consumer ``ModelChoiceField``'s row for a stored ``NULL``). The instance
-    gets the stored value back through ``Field.save_form_data``, a foreign key's non-null
-    stored key through its ``attname`` (``ForeignKey.save_form_data`` takes a row); an
-    initial consumer code sets is the consumer's value. An omitted file field other than
-    a ``FileField``, nothing bound, is enabled and cleans the omitted upload's ``None``:
-    where its cleaned value is empty (a ``CharField`` with a ``FileInput`` cleans ``""``,
-    which ``FileField.save_form_data`` stores as a clear) and the instance still holds that
-    empty value, the instance gets the stored file back as it was read; a non-empty value
-    its cleaning, a ``clean_<field>`` or a form ``clean()`` makes, and a value a model
-    ``clean()`` sets on the instance, is written. A ``FileField`` is never in ``stored``
-    here: it cleans the omitted upload to the stored file, so an empty value is a
-    ``clean_<field>``'s and is written.
+    ``construct_instance`` writes the form field's own cleaning of a disabled field's initial (a
+    ``CharField``'s ``strip``, its ``""`` for ``NULL``, a ``DateTimeInput``'s zeroed microseconds),
+    which is no value anyone sent. Where the instance still holds that cleaning it gets the stored
+    value back, a foreign key's non-null key through its ``attname`` because
+    ``ForeignKey.save_form_data`` takes a row. Any other value is consumer code's, one cleaned
+    from an initial it set included, and is written.
+
+    A file field other than a ``FileField`` that nothing bound is enabled and cleans ``None``: it
+    gets its stored file back only where the cleaned value and the instance's are both empty, so a
+    non-empty value a hook or a model ``clean()`` sets is written. A ``FileField`` is never in
+    ``stored``: it cleans the omitted upload to the stored file itself, so an empty value there is
+    a ``clean_<field>``'s and is written.
     """
     instance = form.instance
     for field, value in stored.items():
@@ -1731,63 +1409,23 @@ def _unstorable_cleaned_fields(
 ) -> list[_FieldAny]:
     """Return the columns the refused save of ``form.instance`` wrote and cannot store.
 
-    ``model`` is the mutation's model and ``error`` the caught exception; the refused save
-    is the save of a row of ``model`` (its own, a proxy's or a multi-table child's) that
-    raised it (``utils/write_values.py::refused_save``), read only when it is a save of
-    ``form.instance``, whatever row a consumer ``save()`` bound there before saving it.
-    Only a column that save writes
-    counts: a save with ``update_fields`` (a model ``save()`` narrowing its write, or a
-    deferred-load row's loaded fields) leaves every column outside it untouched, so its
-    value cannot be what the database refused, and it is never read (a deferred column is
-    never loaded). No such save (a consumer ``save()`` that raised before saving the
-    row, a failure after its save completed, a refused save of the row the consumer caught
-    before another write raised, a save of another row, or a write that runs no
-    ``save_base``: ``bulk_create``, ``QuerySet.update()``) names no column.
+    ``model`` is the mutation's model and ``error`` the caught exception. Only the save that raised
+    it counts, and only when it saved ``form.instance`` (``utils/write_values.py::refused_save``);
+    with no such save the answer is empty. A save with ``update_fields`` leaves every other column
+    unread, so a deferred one is never loaded. It reads the instance, never the database, so it is
+    safe after a failed write left the transaction unusable.
 
-    Reads the instance the save was attempted on, never the database, so it is safe
-    after a failed write left the transaction unusable. An optional form field cleans an
-    omitted or explicit ``null`` to its empty value, ``ModelForm._post_clean`` writes it
-    onto ``form.instance``, and no model validation reads it: ``Model.clean_fields`` skips
-    every ``blank=True`` column whose value is an empty value ("the developer is
-    responsible for making sure they have a valid value"), and
-    ``BaseModelForm._get_validation_exclusions`` leaves a ``blank=False`` column out of
-    ``full_clean`` when its form field is optional and cleaned to one of its
-    ``empty_values`` (a consumer form declaring the field ``required=False``). Two values
-    qualify on a ``null=False`` column, a concrete, editable, non-primary-key one the form
-    declares; the row's empty columns are named only when the refused save's own exception
-    (``refused_save``) is one of them refusing its value
-    (``utils/write_values.py::refused_as_prepared``), and then every one is, so another
-    column's own ``ValueError`` / ``ValidationError`` / ``DataError`` raised inside the save
-    names none:
+    An optional form field cleans a ``null`` or an omission to its empty value, and no model
+    validation reads it: ``Model.clean_fields`` skips a ``blank=True`` column's empty value, and
+    ``BaseModelForm._get_validation_exclusions`` leaves out a ``blank=False`` column whose form
+    field is optional. The walk over ``None``, and the rule that columns are named only when the
+    save's own exception is one of them refusing its value, are
+    ``utils/write_values.py::unstorable_columns``. This flavor adds a ``""``:
 
-    - ``None`` on a ``null=False`` column, from a ``ModelChoiceField``, ``IntegerField``,
-      ``DateField``, ...: the database refuses it with a ``NOT NULL`` ``IntegrityError``,
-      unless the column's own preparation sends a value for it.
-      The column's ``attname`` is read, so a foreign key with no related row reads
-      ``None`` instead of raising.
-    - ``""`` on a ``null=False`` column that stores no empty string (``_is_unstorable_blank``).
-      Django's ``Field.formfield`` keeps ``TypedChoiceField(empty_value="")`` on a
-      ``null=False`` choice column whatever the column type, and a ``ChoiceField``,
-      ``TypedChoiceField`` or ``CharField`` a consumer form declares cleans to ``""`` too
-      (over an ``ArrayField``, with a ``clean_<field>``, if any, that wraps only a
-      non-empty value), so a non-text column carries a value only ``save()`` refuses,
-      for example the ``ValueError`` of an integer / float column's ``get_prep_value``
-      ("expected a number but got ''"), the ``ValidationError`` of a decimal / date /
-      UUID / boolean column's ``to_python``, or PostgreSQL's ``DataError`` (malformed
-      array literal) on an ``ArrayField``.
-
-    A ``null=True`` column holding ``""`` (consumer code set it: a ``clean_<field>``, a
-    ``get_form_kwargs`` binding; the form
-    field's own cleaning of a client's ``null`` or create omission is stored as ``NULL``
-    before the save, ``_coerced_null_fields``) is named only where the column's own
-    ``to_python`` refuses ``""`` with a ``ValidationError`` (``_blank_type_errors``), and
-    answered with that error, never ``null``. A column whose ``to_python`` accepts ``""``
-    (a ``DurationField``'s zero duration) or raises anything else is not named.
-
-    A column that stores ``""`` is never named: a text column (a legitimate clear), a
-    ``JSONField`` (the JSON string) or an ``HStoreField`` (the empty hstore). The walk and
-    the ``None`` rule are the model flavor's too (``utils/write_values.py::unstorable_columns``);
-    the ``""`` rules are this flavor's, since only a form field cleans to it.
+    - on a ``null=False`` column that stores no empty string (``_is_unstorable_blank``);
+    - on a ``null=True`` column whose ``to_python`` refuses it (``_blank_type_errors``). Only
+      consumer code leaves one there: a client's ``null`` is stored as ``NULL``
+      (``_coerced_null_fields``).
     """
     refused = refused_save(model, error)
     if refused is None or refused[0] is not form.instance:
@@ -1806,13 +1444,11 @@ def _unstorable_cleaned_fields(
 def _blank_type_errors(field: _FieldAny, value: object) -> list[ValidationError]:
     """Return the ``ValidationError`` a ``null=True`` column's ``to_python`` raises for ``""``.
 
-    Django's own verdict on the value: ``to_python("")`` of an integer, float, decimal,
-    date, datetime, time or UUID column raises the column's ``invalid`` error (its code,
-    ``error_messages["invalid"]`` and ``params``, so a custom or translated message is
-    sent as is). Empty for any other value, a ``null=False`` column (its ``""`` is the
-    ``null`` error, ``_is_unstorable_blank``), a column whose ``to_python`` accepts
-    ``""``, and one whose ``to_python`` raises anything else (an ``ArrayField``'s or
-    ``HStoreField``'s ``json.loads``), which must not replace the save's own exception.
+    Django's own verdict on the value, so the column's code, message and ``params`` are sent as is,
+    a custom or translated message included. Empty for any other value, for a ``null=False`` column
+    (its ``""`` is the ``null`` error, ``_is_unstorable_blank``), for a column whose ``to_python``
+    accepts ``""``, and for one whose ``to_python`` raises anything else (an ``ArrayField``'s
+    ``json.loads``), which must not replace the save's own exception.
     """
     if value != "" or not field.null:
         return []
@@ -1841,11 +1477,9 @@ def _refuses_blank(field: _FieldAny, value: object) -> bool:
 def _is_unstorable_blank(field: _FieldAny, value: object) -> bool:
     """Whether ``value`` is the ``""`` a ``null=False`` column storing no empty string refuses.
 
-    A ``null=True`` column is never named, the ``None`` rule's ``null`` gate
-    (``utils/write_values.py::unstorable_columns``): the form field's own empty cleaning of a
-    client's ``null`` or create omission is stored as ``NULL`` before the save
-    (``_coerced_null_fields``), and a ``""`` consumer code sets there answers the column's own
-    ``to_python`` refusal (``_blank_type_errors``).
+    A ``null=True`` column is never named: a client's ``null`` or create omission is stored there
+    as ``NULL`` before the save (``_coerced_null_fields``), and a ``""`` consumer code sets answers
+    the column's own ``to_python`` refusal (``_blank_type_errors``).
     """
     return not field.null and _refuses_blank(field, value)
 
@@ -1853,13 +1487,9 @@ def _is_unstorable_blank(field: _FieldAny, value: object) -> bool:
 def _binds_nothing(form: forms.BaseForm, name: str, *, ignored: Container[str] = ()) -> bool:
     """Whether the bound form holds nothing, in ``data`` or ``files``, for its field ``name``.
 
-    Every key the field reads counts: ``form.add_prefix(name)`` and each key its widget
-    reads (``_widget_keys``), so parts a ``get_form`` / ``get_form_kwargs`` hook binds under
-    a multi-key widget's own keys (a ``SplitDateTimeWidget``'s ``_0`` / ``_1``, a
-    ``SelectDateWidget``'s ``_year`` / ``_month`` / ``_day``) are a value, and an upload
-    bound through ``files=`` is never an omission. Not the widget's
-    ``value_omitted_from_data``: ``CheckboxInput`` answers ``False`` for an absent key. A key
-    in ``ignored`` does not count.
+    Every key the field reads counts (``_form_keys``), so parts a hook binds under a multi-key
+    widget's own keys are a value. A key in ``ignored`` does not count. Not the widget's
+    ``value_omitted_from_data``: ``CheckboxInput`` answers ``False`` for an absent key.
     """
     return not any(
         key in form.data or key in form.files
@@ -1876,46 +1506,25 @@ def _coerced_null_fields(
 ) -> list[_FieldAny]:
     """Return the columns whose bound ``None`` or omitted key their form field cleaned to a value.
 
-    ``form.data`` is what ``get_form`` bound (after any override of the hook), read under
-    the field's prefixed name (``_bound_form_value``). It holds ``None`` under a column's
-    form field for an explicit ``null``; an update's omitted field is ``disabled``
-    (``_disable_omitted``), and its stored ``NULL`` is kept by ``_keep_disabled_columns``.
-    A ``creating`` form binds nothing under any key the
-    field's widget reads for a field the input omitted (``_binds_nothing``); on a
-    ``null=True`` column with no ``default`` that absent key
-    counts as the ``None``. A value a hook binds under the widget's own part keys, and an
-    upload bound through ``files=``, are never an omission. The column's
-    form field may clean that ``None`` or absent key to a value instead of ``None``:
-    ``CheckboxInput`` reads it as ``False``, a ``CharField`` /
-    ``ChoiceField`` / ``TypedChoiceField`` (Django's own on a text column, a consumer's on
-    any column) cleans it to its ``empty_value`` ``""``, and PostgreSQL's
-    ``SimpleArrayField`` / ``SplitArrayField`` and ``HStoreField`` form fields to an empty
-    list or mapping (a ``SplitArrayField`` keeping trailing nulls to a list of ``size``
-    ``None`` elements). ``ModelForm._post_clean`` writes that value onto ``form.instance``,
-    so the save would store a value the client never sent, or one the column cannot store
-    (``""`` on a numeric, temporal or UUID column). Such a column is named here, from the
-    instance the save would write: the caller refuses a ``null=False`` one with its
-    ``null`` error and stores ``NULL`` in a ``null=True`` one, the ``None`` Django's own
-    ``formfield()`` cleans to there.
+    The form field cleaned an explicit ``null`` to something else (``CheckboxInput``'s ``False``, a
+    ``CharField``'s ``""``, an array field's ``[]``), so the save would store a value the client
+    never sent. The caller refuses a ``null=False`` column named here with its ``null`` error and
+    stores ``NULL`` in a ``null=True`` one. On a ``creating`` form an omitted field counts as the
+    ``None`` when nothing is bound under any key it reads (``_binds_nothing``) and its column is
+    ``null=True`` with no ``default``.
 
-    Only the form field's own cleaning is named. On a ``null=True`` column the instance must
-    still hold it (``_holds_own_cleaning``), so a ``clean_<field>``, form ``clean()`` or model
-    ``clean()`` value is the consumer's and is written; one equal to the field's own
-    cleaning (a ``clean_<field>`` answering ``[]`` for an array column's ``None``) cannot be
-    told from it and is named, so a consumer ``save()``, which runs after, is the place to
-    write such a value. On a ``null=False`` column the cleaned data is compared, so an
-    explicit ``null`` is refused whatever a model ``clean()`` sets, as the model flavor
-    refuses it before any ``clean()``. A ``disabled`` field ignores the bound value; a form
-    field that ``Meta.fields`` / ``Meta.exclude`` leaves out of ``construct_instance`` never
-    writes the column. A ``None`` on the instance is left to the save-time diagnosis
-    (``_unstorable_cleaned_fields``), as is a ``""`` a ``null=False`` column cannot store
-    (``_is_unstorable_blank``), whatever the column's ``blank``: a consumer ``save()`` may
-    still fill either in (django-trac 13776 / 20205), and the diagnosis answers the same
-    ``null`` error. A ``null=True`` text column (``empty_strings_allowed``) keeps a ``""``
-    its form field cleaned the ``None`` to, Django's empty value for it; any other value
-    there is named. An M2M is not a concrete column (an empty value clears it), so it is
-    never named. A form field required by the form never gets here: its own ``required``
-    error fails ``is_valid()`` first.
+    Only the form field's own cleaning is named. On a ``null=True`` column the instance must still
+    hold it (``_holds_own_cleaning``), so a value a ``clean_<field>``, form ``clean()`` or model
+    ``clean()`` sets is written; one equal to the field's own cleaning cannot be told from it and
+    is named, so a consumer ``save()`` is the place to write such a value. On a ``null=False``
+    column the cleaned data is compared instead, so an explicit ``null`` is refused whatever a
+    model ``clean()`` sets, as the model flavor refuses it before any ``clean()``.
+
+    Not named: a ``disabled`` field's column; one ``construct_instance`` never writes; a
+    ``null=True`` text column holding ``""``, Django's empty value for it; and a ``None``, or a
+    ``""`` a ``null=False`` column cannot store, left to the save-time diagnosis
+    (``_unstorable_cleaned_fields``) because a consumer ``save()`` may still fill it in
+    (django-trac 13776 / 20205).
     """
     instance = form.instance
     cleaned_data: Mapping[str, object] = form.cleaned_data
@@ -1954,27 +1563,17 @@ def _unstorable_value_errors(
 ) -> dict[str, list[ValidationError]]:
     """Map each column the form writes a value the write alias cannot store to its error.
 
-    Django's ``forms.DateTimeField`` / ``forms.TimeField`` range-check nothing past what
-    Python parses, and a ``clean_<field>``, form ``clean()`` or model ``clean()`` may set
-    any value (an aware datetime on a ``DateField``, a duration past what the backend's
-    integer binds), so a valid form can carry a value the database refuses at
-    ``save()`` (the adapter's ``OverflowError`` / ``ValueError``) or, on PostgreSQL,
-    stores but cannot load back at the re-fetch; ``forms.DecimalField`` and the model's
-    ``DecimalValidator`` hold no digits for a column with no ``max_digits`` (and count none
-    for a zero's positive exponent), so it can carry a decimal PostgreSQL's ``numeric``
-    refuses at ``save()``, and any bounded column one SQLite stores but the re-fetch cannot
-    read back (an infinity, or a double rounded past its digits). Every concrete column
-    the cleaned data names is read from ``form.instance``, the value the save writes (what
-    ``construct_instance`` set, else the column's stored or default value), and held to
-    ``utils/errors.py::unstorable_value`` on the write pipeline's pinned alias (a date
-    an ``ArrayField`` of datetimes still holds after ``Model.clean_fields`` is read as the
-    midnight Django stores for it). A
-    refused column answers the ``invalid`` ``UNBINDABLE_TEMPORAL_MESSAGE`` error under its
-    form field name, the form-error shape the envelope maps
-    (``_form_errors_to_field_errors``). Inside ``is_valid()`` it answers each column outside
-    ``skip`` before model validation converts or binds it
-    (``_unstorable_values_kept_from_checks``); after it, a value no check held (a form
-    ``clean()`` that skips ``super().clean()`` runs no uniqueness check).
+    Django's form fields do not refuse every value the database does, and a ``clean_<field>``, form
+    ``clean()`` or model ``clean()`` may set any value, so a valid form can carry one the database
+    refuses at ``save()``, or stores but cannot read back. Every concrete column the cleaned data
+    names is read from ``form.instance``, the value the save writes, and held to
+    ``utils/errors.py::unstorable_value`` on the write pipeline's pinned alias; a refused column
+    answers its ``invalid`` error under its form field name.
+
+    Inside ``is_valid()`` it answers the columns outside ``skip``
+    (``_unstorable_values_kept_from_checks``). The call after it answers the columns an update
+    keeps and a value no check held, such as one a model ``clean()`` sets under a form
+    ``clean()`` that skips ``super().clean()``.
     """
     instance = form.instance
     cleaned_data: Mapping[str, object] = form.cleaned_data
@@ -1992,18 +1591,11 @@ def _unstorable_value_errors(
 def _file_clears(provided_files: Mapping[str, object]) -> dict[str, object]:
     """Bind an update's explicit ``null`` file as Django's clear sentinel ``False``.
 
-    A Django ``FileField`` reads ``None`` as "no change" (``clean(None, initial)`` returns
-    the stored file) and ``False`` as "clear", the value ``ClearableFileInput`` returns for
-    its clear checkbox. The input has no checkbox, and an omitted file is never in
-    ``provided_files``, so a ``None`` there is the client's explicit ``null``: bound as
-    ``False``, an optional ``FileField`` cleans it to ``False`` and the model field's
-    ``save_form_data`` stores the empty name. A ``CharField`` with a ``FileInput`` would
-    clean ``False`` to the text ``"False"``, stored as the file's name, so once ``get_form``
-    built the form, a bound field other than a ``FileField`` still holding the ``False`` is
-    bound ``""`` instead (``_bound_form_or_field_errors``) and cleans it its own way: a
-    field cleaning it to ``""`` stores the empty name, one cleaning it to ``None`` keeps the
-    stored file, and one refusing it answers its own error. A create has no stored file to
-    clear and keeps the ``None``.
+    A Django ``FileField`` reads ``None`` as "no change" and ``False`` as "clear". An omitted file
+    is never in ``provided_files``, so a ``None`` there is the client's explicit ``null``. Another
+    file field would clean the ``False`` its own way (a ``CharField`` with a ``FileInput`` to the
+    text ``"False"``, stored as the file's name), so ``_bound_form_or_field_errors`` binds ``""``
+    for one still holding it. A create has no stored file to clear and keeps the ``None``.
     """
     return {name: False if value is None else value for name, value in provided_files.items()}
 
@@ -2011,13 +1603,10 @@ def _file_clears(provided_files: Mapping[str, object]) -> dict[str, object]:
 def _required_file_clears(form: forms.BaseForm) -> dict[str, list[ValidationError]]:
     """Map each required file field the bound form was asked to clear to its ``required`` error.
 
-    A required ``FileField`` cannot clear: ``clean(False, initial)`` validates the
-    ``False`` as ``None``, which returns the stored file, so ``is_valid()`` passes and the
-    save would report success with the file the client asked to remove. ``form.files`` is
-    what ``get_form`` bound (after any override of the hook), read under the field's
-    prefixed name (``_bound_form_value``); a ``disabled`` field ignores it. The error is
-    the form field's own ``error_messages["required"]``, code ``required``, the answer the
-    same ``null`` gets on a create.
+    A required ``FileField`` cannot clear: ``clean(False, initial)`` returns the stored file, so
+    ``is_valid()`` passes and the save would report success with the file the client asked to
+    remove. The error is the form field's own ``required`` message, the answer the same ``null``
+    gets on a create. A ``disabled`` field ignores the bound value.
     """
     errors: dict[str, list[ValidationError]] = {}
     for name, form_field in form.fields.items():
@@ -2032,16 +1621,14 @@ def _required_file_clears(form: forms.BaseForm) -> dict[str, list[ValidationErro
 def _save_update(form: _ModelFormAny, observed: _FieldCleaning) -> None:
     """Save the update's row, then each many-to-many the request or consumer code gave a value.
 
-    The rule ``_keep_disabled_columns`` keeps for a column: a ``disabled`` field (the consumer's,
-    or one the input omitted: ``_disable_omitted``) whose initial is the stored members, or that
-    has none (Django gives a non-editable relation's field none), and whose cleaned value is still
-    the object the field's own cleaning returned, unchanged, gives its relation no value.
-    ``form.save_m2m()`` would set the members read before the save again, undoing what the form's
-    ``save()``, the model's or a signal receiver did to the relation, so it runs with the relation
-    in the ``Meta.exclude`` of this form alone (a copy of the options the form class shares),
-    which Django's ``_save_m2m`` leaves out. ``cleaned_data`` keeps the value for an override of
-    either method. Any other initial, and any value a ``clean_<field>``, a form ``clean()`` or the
-    form's ``save()`` put in ``cleaned_data``, the stored members included, is written.
+    A ``disabled`` field (the consumer's, or one the input omitted) whose initial is the stored
+    members, or that has none (Django gives a non-editable relation's field none), and whose
+    cleaned value is still the object the field's own cleaning returned, unchanged, gives its
+    relation no value. ``form.save_m2m()`` would set the members read before the save again,
+    undoing what the form's ``save()``, the model's or a signal receiver did to the relation, so
+    for that call the relation joins the ``Meta.exclude`` of a copy of the form's options, since
+    the form class shares the original. ``cleaned_data`` keeps the value for an override of either
+    method. Any other value is written, one naming the stored members included.
     """
 
     def untouched(field: _FieldAny) -> bool:
@@ -2082,73 +1669,28 @@ def _modelform_save_or_field_errors(
 ) -> list[FieldError] | None:
     """Run the form's save; map a save-time failure to the envelope else ``None``.
 
-    An update, and a create whose row ``Model.save()`` would write UPDATE-then-INSERT
-    (``mutations/resolvers.py::adds_by_update_first``: a client-assigned key), split the
-    save the way Django's admin does (``ModelAdmin.save_form`` / ``save_model`` /
-    ``save_related``): the form's ``save()`` is called with ``commit=False``, the
-    package saves the row it returned, then calls ``form.save_m2m()``. A create saves
-    it through ``mutations/resolvers.py::save_new_row`` (an INSERT, whose
-    ``force_insert`` the model's ``save()`` receives, so a row a concurrent transaction
-    committed under that key is the ``constraint`` envelope, never overwritten); an
-    update through ``mutations/resolvers.py::save_located_row`` inside
-    ``forced_save_or_field_errors`` (an UPDATE of every table the row spans, whose
-    ``force_update`` the model's ``save()`` receives, so a located row a concurrent
-    transaction deleted is the ``conflict`` envelope, never re-INSERTed). Work a
-    consumer ``ModelForm.save()`` override does only when committing does not run
-    there; an override that saves the instance itself under ``commit=False`` is
-    trusted code and that save is Django's plain ``save()``. Any other create is one
+    An update, and a create over a client-assigned key
+    (``mutations/resolvers.py::adds_by_update_first``), split the save as Django's admin does: the
+    form's ``save()`` runs with ``commit=False``, the package saves the row it returned and calls
+    ``form.save_m2m()``. The create is an INSERT, so a row committed under that key meanwhile is
+    the ``constraint`` envelope, never overwritten; the update is an UPDATE, so a located row
+    deleted meanwhile is the ``conflict`` envelope, never re-INSERTed. Work a ``ModelForm.save()``
+    override does only when committing does not run there, and an override that saves the instance
+    itself under ``commit=False`` makes Django's plain ``save()``. Any other create is one
     ``form.save()``.
 
-    The ``IntegrityError`` -> ``"__all__"`` and consumer ``ValidationError`` mappings
-    are the shared ``save_or_field_errors`` (``forced_save_or_field_errors`` on an
-    update), keyed through
-    ``utils/errors.py::save_time_error_key_map`` over the request's published ``specs``
-    and the backing model: a
-    ``ModelForm`` field is named after its model field, and a model ``save()`` or
-    signal receiver keys its error by the model field name or a forward relation's
-    ``attname``, so both reach the GraphQL input name. On top, the one failure a
-    VALID ``ModelForm`` can reach at ``save()`` on its own: a ``null=False`` column
-    the form cleaned to an empty value the column cannot store (an omitted or
-    explicitly ``null`` optional field with no default to fall back on), which no
-    model validation read (``Model.clean_fields`` skips a ``blank=True`` column's empty
-    value, ``_get_validation_exclusions`` excludes a ``blank=False`` column whose
-    optional form field cleaned empty). ``None`` reaches the database's
-    ``NOT NULL`` ``IntegrityError``; ``""`` on a non-text column is refused by
-    the column's ``get_prep_value`` / ``to_python`` with a ``ValueError`` or
-    ``ValidationError``, and on an ``ArrayField`` (an optional single-value form
-    field's ``empty_value``) by PostgreSQL with a ``DataError``. The exception is the
-    trigger, never the diagnosis: the failure is re-raised as that column's
-    field-keyed ``ValidationError`` only when
-    ``_unstorable_cleaned_fields`` finds such a column on ``form.instance`` when its own
-    save raised the exception (``utils/write_values.py::refused_save``), among the
-    columns that save writes (its ``update_fields``; a save of any row of the mutation's
-    model, a proxy of it or a multi-table child counts, so a consumer ``save()`` that binds
-    ``form.instance`` to such a row is read too), so the
-    error carries the field, code ``null``, path and message the model flavor gives the
-    same input (``mutations/resolvers.py::_explicit_null_error`` for an explicit
-    ``null`` scalar, ``mutations/resolvers.py::_decode_single_relation_id``
-    for an explicit ``null`` foreign key, ``mutations/resolvers.py::_model_write_step``
-    for a column a create omitted): the column's Django ``error_messages["null"]``, so a
-    custom or translated message is sent as is. A ``""`` consumer code set on a
-    ``null=True`` column (a ``clean_<field>``, a ``get_form_kwargs`` binding) is named
-    only where the column's own ``to_python`` refuses it, and answers that
-    ``ValidationError`` (code ``invalid``, Django's message), keyed and pathed alike
-    (``_blank_type_errors``).
-    The diagnosis reads only the in-memory instance, so no query runs on a connection
-    the ``IntegrityError`` / ``DataError`` left unusable; the shared mapper's envelope
-    then rolls the pipeline transaction back (an update's failed save is already
-    contained in ``forced_save_or_field_errors``'s savepoint). An ``IntegrityError`` no
-    such column explains (among them a refused save of ``form.instance`` the consumer
-    caught before another write raised, a failure of another row's save, and a ``""``
-    on a ``null=True`` column whose ``to_python`` refuses it with no ``ValidationError``)
-    reaches the shared mapper unchanged (the ``"__all__"`` envelope), such a ``ValueError`` or
-    ``DataError`` propagates unchanged, and any other ``ValidationError`` is the
-    consumer's own and maps as raised; so does another column's own exception raised
-    inside the save, before the database refused anything, whatever empty value the row
-    holds. Checking the
-    instance AFTER the save attempt, not before, keeps Django's own ``blank=True,
-    null=False`` contract (django-trac 13776 / 20205): a consumer ``save()`` that fills
-    the value in never sees the guard.
+    ``IntegrityError`` and consumer ``ValidationError`` map through the shared save mappers, keyed
+    by ``utils/errors.py::save_time_error_key_map``. On top is the one failure a VALID
+    ``ModelForm`` reaches by itself: a column the form cleaned to an empty value it cannot store.
+    The exception is the trigger, never the diagnosis: only when ``_unstorable_cleaned_fields``
+    names such a column does the failure become that column's ``null`` error, in the column's own
+    message, or, on a ``null=True`` column, its ``to_python`` refusal. Otherwise an
+    ``IntegrityError`` is the ``"__all__"`` envelope and a ``ValueError`` or ``DataError``
+    propagates.
+
+    The instance is read AFTER the save attempt, not before, which keeps Django's
+    ``blank=True, null=False`` contract (django-trac 13776 / 20205): a consumer ``save()`` that
+    fills the value in never sees the guard.
     """
 
     def save() -> None:
@@ -2233,31 +1775,17 @@ def _modelform_write_step(
 ) -> models.Model | StepFailure:
     """Run the ``ModelForm`` ``write_step``: ``get_form`` -> ``is_valid`` -> ``form.save``.
 
-    Constructs the form via the overridable ``get_form`` hook over the decoded bound
-    data (its ``instance`` a row of the mutation's model or a subclass, else a
-    ``ConfigurationError``: ``_require_backing_row``), runs ``is_valid()`` once (a failure
-    maps ``form.errors`` onto the envelope via the reused
-    ``validation_error_to_field_errors``) and, on an update, keeps the stored value of each
-    column the input omitted, and of each ``disabled`` field's column, sent or omitted,
-    where the form field's own cleaning rewrote it (``_keep_disabled_columns``), answers an
-    update's explicit ``null`` on a required file field with its ``required`` error
-    (``_required_file_clears``), refuses
-    an explicit ``null`` a ``null=False`` column's own form field cleaned to a storable
-    value as that column's field-keyed ``null`` error (``_coerced_null_fields``), stores
-    ``NULL`` in a ``null=True`` column whose explicit ``null`` or create omission (no
-    ``default``) its own form field cleaned to a value (through ``Field.save_form_data``, the call
-    ``construct_instance`` made with the cleaned value; a consumer ``save()`` may still
-    write another value), refuses a
-    date, datetime, time, duration or decimal the write alias cannot store as that column's
-    ``invalid`` error (``_unstorable_value_errors``), then writes through
-    ``_modelform_save_or_field_errors`` (the form's save, split around
-    ``commit=False`` on an update and a client-assigned-key create; the reused
-    ``IntegrityError`` / ``ValidationError`` mappers, the update's ``conflict``, plus
-    the unstorable ``null=False`` column ``null`` mapping). Returns the saved instance
-    (the skeleton's ``refetch_optimized`` re-fetches it by pk under the optimizer plan) or a
-    ``StepFailure`` on a validation / write failure. The saved instance is checked again as
-    a row of the mutation's model: a ``save()`` that swapped ``form.instance`` is a
-    ``ConfigurationError`` raised inside the pipeline transaction, so its write rolls back.
+    Between validation and the save come four refusals, each with nothing written: an update's
+    ``null`` on a required file field (``_required_file_clears``), an explicit ``null`` a
+    ``null=False`` column's form field cleaned to a storable value (``_coerced_null_fields``), a
+    value the write alias cannot store (``_unstorable_value_errors``), and a carrier column naming
+    a hidden or missing row (``_hidden_carrier_errors``). A ``null=True`` column
+    ``_coerced_null_fields`` names is set to ``NULL``; a consumer ``save()`` may still write
+    another value.
+
+    Returns the saved instance, which the skeleton re-fetches by pk, or a ``StepFailure``. The
+    instance is checked again after the save, inside the pipeline transaction
+    (``_require_backing_row``).
     """
     mutation_cls = type(mutation)
     if instance is not None:
@@ -2325,12 +1853,9 @@ def _plain_form_write_step(
 ) -> Literal[True] | StepFailure:
     """Run the plain-form ``write_step``: ``get_form`` -> ``is_valid`` -> ``perform_mutate``.
 
-    Same construct/validate helper as ModelForm; the persist hook is
-    ``perform_mutate`` (default ``form.save()`` if present, else no-op), whose
-    ``IntegrityError`` / ``ValidationError`` maps to the envelope through
-    ``save_or_field_errors``; a ``ValidationError`` keys by form field name, the
-    same map ``_form_errors_to_field_errors`` uses. Returns ``True`` on success so
-    the skeleton's model-less tail builds ``{ ok: true }``.
+    An ``IntegrityError`` / ``ValidationError`` from ``perform_mutate`` maps to the envelope
+    through ``save_or_field_errors``, a ``ValidationError`` keyed by form field name. Returns
+    ``True`` on success, which the skeleton's model-less tail answers as ``{ ok: true }``.
     """
     bound = _bound_form_or_field_errors(
         type(mutation),
@@ -2364,21 +1889,11 @@ def _run_form_pipeline_sync(
 ) -> object:
     """Run the form-flavor rider of ``run_write_pipeline_sync`` (both form bases).
 
-    ONE skeleton call serves both bases - the ``transaction.atomic()`` boundary
-    + the locate preamble + the authorize-before-decode security ordering + the
-    payload tail are single-sited in the skeleton, and the two form flavors
-    share the form ``decode_step`` (form decode, naming an update's omitted fields)
-    verbatim. The shared pipeline uses the primary type and operation to decide
-    whether to locate a row. The primary type also selects the payload shape.
-
-    The ``write_step`` dispatches on the mutation instance:
-
-    - the ``ModelForm`` flavor (a real primary type) runs ``get_form`` ->
-      ``is_valid`` -> ``form.save`` and the skeleton's optimizer re-fetch tail;
-    - the plain ``DjangoFormMutation`` (``_primary_type is None``) has no row to
-      locate, no object slot, and no re-fetch - the skeleton skips the locate
-      and builds the ``{ ok, errors }`` payload while this flavor's write step
-      runs ``perform_mutate``.
+    Both flavors share the decode step, and the mutation instance picks the write step. The
+    skeleton reads the primary type: the plain form has none, so it has no locate, no object slot
+    and no re-fetch, and answers ``{ ok, errors }``. The ``ModelForm`` re-fetch keeps
+    ``select_related`` / ``prefetch_related`` and introduces no ``.only(...)``
+    (spec-038 Decision 9).
 
     This is the single sync body the async path wraps in one
     ``sync_to_async(thread_sensitive=True)`` call.
@@ -2411,11 +1926,8 @@ def _run_form_pipeline_sync(
     )
 
 
-# Publish the form entry through the shared ``make_resolver_entry`` factory (spec-038
-# Decision 8). ``resolve_form_sync`` normalizes the ``UNSET``-default kwargs to
-# ``_run_form_pipeline_sync`` (the plain flavor never passes ``id``, so it defaults to
-# ``UNSET`` and the plain body ignores it). Both form bases' ``resolve_sync`` seams
-# delegate here by name.
+# Both form bases' ``resolve_sync`` seams delegate here by name. The plain flavor never
+# passes ``id``, so it defaults to ``UNSET`` and the plain body ignores it.
 resolve_form_sync: _SyncResolverEntry[_FormMutationClass] = make_resolver_entry(
     _run_form_pipeline_sync,
 )
