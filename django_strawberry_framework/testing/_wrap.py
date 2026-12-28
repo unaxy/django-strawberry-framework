@@ -35,30 +35,19 @@ def safe_wrap_connection_method(
 ) -> bool:
     """Wrap a connection method, declining if Django wrapped it first.
 
-    Designed to be called by code that needs to monkey-patch a Django
-    database-connection method (typically ``cursor``,
-    ``chunked_cursor``, or ``create_cursor``) between ``setUpClass``
-    and ``tearDownClass``. Examples include test ``setUp`` methods
-    that swap a cursor for a mock, debug middleware that wraps a
-    cursor to log queries, or instrumentation libraries that intercept
-    SQL.
+    For code that replaces a database-connection method (typically ``cursor``,
+    ``chunked_cursor`` or ``create_cursor``) between ``setUpClass`` and ``tearDownClass``:
+    a test ``setUp`` that mocks a cursor, middleware that logs queries, an instrumentation
+    library.
 
-    The helper checks whether Django's ``_DatabaseFailure`` wrapper is
-    already installed at the named method. If it is, the helper
-    declines to install ``wrapper`` and returns ``False``; the
-    connection method is left untouched. If it isn't, ``wrapper`` is
-    installed and the helper returns ``True``.
+    Django puts a ``_DatabaseFailure`` wrapper on each guarded method of a disallowed
+    connection during class setup and restores it during class cleanup by reading
+    ``method.wrapped``. A plain callable left in its place can raise ``AttributeError``
+    there (Django Trac #37064, <https://code.djangoproject.com/ticket/37064>).
 
-    Django installs a ``_DatabaseFailure`` wrapper on each guarded method
-    of a disallowed connection during class setup. During class cleanup
-    it restores those methods by reading ``method.wrapped``. Replacing
-    Django's wrapper with a plain callable and leaving it in place can
-    raise ``AttributeError`` during cleanup (Django Trac #37064,
-    <https://code.djangoproject.com/ticket/37064>).
-
-    **Restoration semantics.** This helper handles only the wrap step.
-    Consumers who need to restore the original method in ``tearDown``
-    are responsible for saving it beforehand:
+    **Restoration is the caller's.** Django's cleanup restores only its own wrappers, so a
+    wrapper left unrestored stays on the connection for later tests. Save the original
+    first:
 
     .. code-block:: python
 
@@ -85,24 +74,14 @@ def safe_wrap_connection_method(
                     self._connection.cursor = self._original_cursor
                 super().tearDown()
 
-    Django's class cleanup restores only its own ``_DatabaseFailure``
-    wrappers, so a wrapper left unrestored stays on the connection for
-    later tests.
-
     Args:
-        connection: A Django ``BaseDatabaseWrapper`` instance (i.e.
-            ``django.db.connections[alias]``).
-        method_name: The attribute name to replace on ``connection``
-            (e.g. ``"cursor"``, ``"chunked_cursor"``,
-            ``"create_cursor"``).
-        wrapper: The callable that should replace the named method.
-            Will be installed only if Django's ``_DatabaseFailure``
-            wrapper isn't already in place at the named attribute.
+        connection: A Django ``BaseDatabaseWrapper`` (``django.db.connections[alias]``).
+        method_name: The attribute to replace on ``connection``.
+        wrapper: The callable to install there.
 
     Returns:
-        ``True`` if ``wrapper`` was installed; ``False`` if Django's
-        ``_DatabaseFailure`` was in place and the wrap was declined
-        (the connection method is left untouched).
+        ``True`` if ``wrapper`` was installed; ``False`` if Django's ``_DatabaseFailure``
+        was in place, and the method is left untouched.
 
     Raises:
         TypeError: If ``wrapper`` is not callable.

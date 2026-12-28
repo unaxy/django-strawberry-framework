@@ -2,49 +2,33 @@
 
 Spec: ``docs/SPECS/spec-047-resource_policy-0_0_14.md``.
 
-A GraphQL endpoint's cost is not bounded by its schema. A single small document
-can ask for an unbounded number of rows, and a single small *variable* payload
-can ask for an unbounded number of ids, filter terms, or upload bytes. Both
-halves of that are bounded here, by one object rather than by settings reads
-scattered across resolvers:
-
-- the **document budget** - tokens, name length, structural nesting depth, expanded
-  selection and alias counts, and the aggregate collection cost of the document;
-- the **value budget** - total input nodes, container nesting depth, container
-  width, membership-list items, node-refetch ids, per-mutation and per-request
-  relation ids, nested input rows, upload count / per-file bytes / aggregate
-  bytes, and scalar byte size; and
-- the **collection bounds** the fields themselves enforce - maximum page size for
-  a connection, maximum rows for a raw list.
+A GraphQL endpoint's cost is not bounded by its schema: a single small document can ask for
+an unbounded number of rows, and a single small *variable* payload for an unbounded number of
+ids, filter terms, or upload bytes. ``ResourcePolicy`` bounds the document, the input values
+and the collections in one object.
 
 Three properties are contractual:
 
-**Normalized once.** ``resolve_resource_policy`` validates every bound at schema
-construction (``schema.py::DjangoSchema``), so an invalid policy fails when the
-schema is built and no resolver re-reads or re-validates a setting per request.
+**Normalized once.** ``resolve_resource_policy`` validates every bound at schema construction
+(``schema.py::DjangoSchema``), so an invalid policy fails when the schema is built and no
+resolver re-reads or re-validates a setting per request.
 
-**Immutable and armed for the whole operation.** The resolved policy is armed as
-the operation's authoritative budget by ``resource_budget`` and read back
-by ``policy_from_info`` and ``check_deadline``. The authority is a ``ContextVar``
-rather than a request-context key, so a resolver cannot widen the budget by
-REPLACING it, and the policy is a frozen dataclass. The same call publishes the
-policy and its derived deadline under ``DST_RESOURCE_POLICY`` /
-``DST_RESOURCE_DEADLINE``, mirroring the optimizer's ``DST_OPTIMIZER_*`` context
-seam; those keys are a consumer-readable mirror. While a budget is armed the
-policy key decides nothing and the deadline key can only shorten the request.
+**Immutable and armed for the whole operation** (spec-047 Decision 2). ``resource_budget`` arms
+the resolved policy, and ``policy_from_info`` and ``check_deadline`` read it back. The
+authority is a ``ContextVar`` rather than a request-context key, so a resolver cannot widen the
+budget by REPLACING it. The policy and its derived deadline are also published under
+``DST_RESOURCE_POLICY`` / ``DST_RESOURCE_DEADLINE``, a consumer-readable mirror: while a budget
+is armed the policy key decides nothing and the deadline key can only shorten the request.
 
-**Narrowing-only per field.** ``effective_bound`` is how a field applies its own
-declared maximum: the tighter of the field's value and the request policy wins.
-The schema-construction policy IS the trusted declaration - it is the only place
-that may widen a package default - and a per-field value may widen it only under
-an explicit ``trusted=True`` opt-in at the call site.
+**Narrowing-only per field.** ``effective_bound`` applies the tighter of a field's own declared
+maximum and the request policy. Only the schema-construction policy may widen a package
+default; a per-field value may widen the policy only under an explicit ``trusted=True`` opt-in
+at the call site.
 
-Fail-closed defaults. Every bound is a positive integer with a package default;
-there is no "disable this bound" spelling, and where no budget is armed a context
-with no stashed policy reads back the package's own baseline rather than
-"unbounded". The one optional bound is ``execution_deadline_seconds``, which
-defaults to ``None`` because a wall-clock deadline that a deployment did not choose
-is a correctness hazard, not a safety one.
+There is no "disable this bound" spelling, and where no budget is armed a context with no
+stashed policy reads back the package's own baseline rather than "unbounded". The one optional
+bound is ``execution_deadline_seconds``, which defaults to ``None`` because a wall-clock
+deadline that a deployment did not choose is a correctness hazard, not a safety one.
 """
 
 from __future__ import annotations
@@ -239,20 +223,15 @@ class ResourcePolicy:
         ``max_depth`` it protects graphql-core's own recursive parser.
     ``max_depth``
         Maximum structural nesting - ``{``, ``(``, ``[`` - again counted before
-        the parse. Input-object and argument nesting therefore count toward
-        depth alongside selection-set nesting; the bound is deliberately
-        structural rather than selection-only because a bound applied after the
-        parse cannot stop the parse from recursing.
+        the parse. Input-object and argument nesting therefore count toward depth
+        alongside selection-set nesting, because a bound applied after the parse cannot
+        stop the parse from recursing.
     ``max_name_bytes``
         Bytes in the longest name in the raw document - a field, argument, variable,
         operation, type, fragment or directive name, or an enum literal - measured
-        before the parse. A name is ASCII by the GraphQL grammar, so its length is its byte
-        count. Validation copies a name into the message of every error it
-        reports about it, and one undefined variable inside a fragment is
-        reported once for every operation that spreads the fragment, so an
-        unmeasured name is copied into the response up to a hundred times, the
-        error count at which graphql-core's validation stops. Of these names the
-        value bounds measure only the enum literal.
+        before the parse. Validation copies a name into the message of every error it
+        reports about it, so an unmeasured name multiplies into the response (spec-047
+        Decision 3).
     ``max_selections``
         Field selections after fragment expansion, summed across the operation.
         A fragment spread is charged wherever it is spread, so spreading one
@@ -267,14 +246,9 @@ class ResourcePolicy:
         contributes the product of its own page bound and those of its
         ancestors. This is the bound that sees "100 categories x 100 items each",
         and it is the only bound that grows with NESTING rather than with any one
-        collection. It is a SHAPE bound, not a row-count promise: the rows a
-        request can actually return are bounded per collection by
-        ``max_page_size`` / ``max_list_rows``, and this bound exists to stop the
-        product of those from compounding without limit down a deep document. Its
-        default is correspondingly generous - a legitimate four-level document
-        whose pages are all left unspecified already charges 10**8 - because a
-        bound that rejects ordinary documents gets raised to infinity by the
-        first deployment that meets it.
+        collection. It is a SHAPE bound with a generous default, not a row-count
+        promise: the rows a request can actually return are bounded per collection by
+        ``max_page_size`` / ``max_list_rows`` (spec-047 Decision 8).
 
     The collection bounds fields enforce at resolve time:
 
@@ -298,9 +272,7 @@ class ResourcePolicy:
         The deepest chain of nested lists / input objects in one argument value.
         ``max_depth`` bounds nesting spelled out in the document TEXT; a value
         arriving through a variable never passes that scan, so a list-of-list-of-...
-        payload hundreds of levels deep is bounded here or nowhere. It is what stops
-        a value the walker must traverse from being arbitrarily deep even while
-        each level stays narrow and the node total stays small.
+        payload hundreds of levels deep is bounded here or nowhere.
     ``max_membership_items``
         Items in one membership list (an ``in`` lookup and its relatives).
     ``max_node_ids``
@@ -320,47 +292,19 @@ class ResourcePolicy:
         cost is superlinear in their input length.
 
     ``execution_deadline_seconds``
-        Optional wall-clock budget for the operation. Cooperative: every seam
-        that is about to hand work to the database calls ``check_deadline``
-        first - ``_raw_list_bound``, the row bound under ``bounded_rows`` (both raw-list
-        spellings, and the generated many-side relation resolver), the generated forward FK / forward
-        OneToOne and reverse OneToOne relation resolvers
-        (``types/resolvers.py::_make_relation_resolver``) on every call, loaded
-        or not, ``connection.py::DjangoConnection.resolve_connection`` (the head
-        every connection shape passes through), the Relay refetch fields
-        (``relay.py::DjangoNodeField`` / ``DjangoNodesField``) and the
-        ``resolve_nodes`` default installed on every Relay ``DjangoType``
-        (``types/relay.py::_resolve_nodes_default``), which Strawberry's own
-        ``relay.node()`` field and a consumer's ``GlobalID.resolve_node`` reach
-        directly (a single id through Strawberry's ``Node.resolve_node``), the
-        session-auth fields ``login`` / ``logout`` / ``me``
-        (``auth/mutations.py::_make_auth_field``) before the request is
-        resolved, a user authenticated or a session touched, and the write
-        pipelines
-        (``mutations/resolvers.py::run_write_pipeline_sync``, which ``register``
-        rides too) before their own transaction opens. It is not a preemptive
-        timeout and does not claim to be one - nothing in-process can interrupt
-        a query already handed to the database driver, so what the deadline buys
-        is that the request starts no MORE work.
+        Optional wall-clock budget for the operation. Cooperative: every package seam
+        that is about to hand work to the database, ``bounded_rows`` and
+        ``bounded_rows_async`` included, calls ``check_deadline`` first (spec-047
+        Decision 9 enumerates those seams and the ones that need no check). It is not a
+        preemptive timeout: nothing in-process can interrupt a query already handed to
+        the database driver, so what the deadline buys is that the request starts no MORE
+        work.
 
-        Outside that list by audit: the generated file resolver
-        (``types/resolvers.py::_make_file_resolver``), which reads a column the
-        row already loaded; the storage I/O its subfields may do is not database
-        work. Strawberry's ``Node.resolve_id``, which every Relay ``DjangoType``
-        resolves its id through, likewise reads the id column the row already
-        loaded; a consumer ``.only()`` that defers that column is
-        application configuration. The completion-spanning transaction
-        ``schema.py::DjangoMutationExecutionContext`` enters around a generated
-        mutation field before its resolver runs: it reads, locks and writes no
-        row, the pipeline's check is the first statement inside it, and a
-        rejection rolls it back. Application code - hand-written root fields,
-        resolver overrides, and the ``get_queryset`` visibility hooks and
-        consumer ``FilterSet`` / ``OrderSet`` classes the field pipelines run (a
-        connection field's resolver pipeline, ``DjangoListField`` and the
-        many-side relation re-check run them ahead of their check) - is trusted
-        code (``GOAL.md`` "Trust boundary"): a query it issues itself is inside
-        the deadline only where it calls ``check_deadline``, or ``bounded_rows``
-        / ``bounded_rows_async``, itself.
+        Application code - hand-written root fields, resolver overrides, and the
+        ``get_queryset`` visibility hooks and consumer ``FilterSet`` / ``OrderSet`` classes
+        the field pipelines run - is trusted code (``GOAL.md`` "Trust boundary"): a query
+        it issues itself is inside the deadline only where it calls ``check_deadline`` or
+        one of those two helpers itself.
     """
 
     max_document_tokens: int = 4_000
@@ -755,8 +699,7 @@ def check_deadline(info: object) -> None:
     """Raise if the operation's optional wall-clock deadline has already passed.
 
     Cooperative and called first at every seam that is about to hand work to the
-    database (the seams are enumerated at ``ResourcePolicy``'s
-    ``execution_deadline_seconds`` entry). The armed budget is the ceiling: the
+    database (spec-047 Decision 9 enumerates the seams). The armed budget is the ceiling: the
     earliest of it and an exact built-in number a resolver stashed under
     ``DST_RESOURCE_DEADLINE`` decides, so a resolver may SHORTEN its own request and
     cannot lengthen or clear it. A deadline another operation published on a shared
@@ -847,35 +790,21 @@ def _windowed_rows(
 ) -> object:
     """Bound a raw list and window it to coordinates the caller has already validated.
 
-    The seam under ``bounded_rows``: the same ceiling, plus the ``offset`` /
-    ``requested_limit`` pair a ``DjangoListField`` request carries. ``offset``
-    defines the skip (``start``, defaulting to 0) and ``requested_limit`` the
-    returned-row window (defaulting to the effective ``limit``); together they
-    name the slice ``start:stop`` where ``stop = start + window``. Those bounds
-    are an accepted-coordinate ceiling on skipped and returned items, not a
-    guarantee on total physical rows scanned by the underlying database query.
+    The seam under ``bounded_rows``, which says what each shape comes back as: the same
+    ceiling, plus the ``offset`` / ``requested_limit`` pair a ``DjangoListField`` request
+    carries. ``offset`` defines the skip (defaulting to 0) and ``requested_limit`` the
+    returned-row window (defaulting to the effective ``limit``). Those bounds are an
+    accepted-coordinate ceiling on skipped and returned items, not a guarantee on total
+    physical rows scanned by the underlying database query.
 
-    ``[start:stop]`` is reached for a built-in sequence (``list``, ``tuple``,
-    ``str``, ``bytes``, ``bytearray``) and for a ``QuerySet``, whose slice is what
-    pushes ``LIMIT`` into SQL. A manager reaching this seam is coerced
-    through ``utils/querysets.py::normalize_query_source`` first, so it
-    bounds as its queryset. Every other shape - a mapping, a bare iterable, a
-    relation accessor's sequence proxy - is bounded by COUNTING through
-    ``islice`` into a list this package built, and a zero-width window on such a
-    shape is the empty list.
+    A shape that is neither a built-in sequence nor a ``QuerySet`` (a relation accessor's
+    sequence proxy included) is counted, and a zero-width window on it is the empty list.
 
-    A source that arrives evaluated is windowed from the rows it already holds,
-    because ``QuerySet.__getitem__`` reads a populated ``_result_cache`` directly,
-    so the window costs no query.
-
-    Package-private because a coordinate pair is a claim this seam cannot check:
-    a window wider than the request's own ceiling would silently widen the bound
-    ``bounded_rows`` advertises to everyone who imports it.
-    ``list_field.py::_normalize_list_arguments`` is the single owner of that
-    check - it rejects a non-integer, negative, or over-ceiling value with the
-    typed, argument-named error a client can act on, before any of it reaches
-    here - so the exported helper stays coordinate-free and unconditionally
-    bounded rather than growing a second ceiling with a second error contract.
+    Package-private because a coordinate pair is a claim this seam cannot check: a window
+    wider than the request's own ceiling would silently widen the bound ``bounded_rows``
+    advertises. ``list_field.py::_normalize_list_arguments`` is the single owner of that check:
+    it rejects a non-integer, negative, or over-ceiling value with a typed, argument-named
+    error before any of it reaches here.
     """
     limit = _raw_list_bound(info, declared, trusted=trusted)
     if result is None:
@@ -942,42 +871,26 @@ def bounded_rows(
 ) -> object:
     """Apply the request's raw-list row bound to whatever a collection resolver produced.
 
-    The one place a raw (non-Relay) list is bounded, shared by the root
-    ``DjangoListField`` and by the generated many-side relation resolvers, so
-    both spellings of "a list of rows with no cursor" carry the same ceiling.
-    The bound is the tighter of ``ResourcePolicy.max_list_rows`` and the field's
-    own ``declared`` maximum unless the field declared ``trusted=True``. It is an
-    accepted-row ceiling on what the response can carry, not a guarantee on total
-    physical rows scanned by the underlying database query.
+    The one place a raw (non-Relay) list is bounded, shared by the root ``DjangoListField`` and
+    by the generated many-side relation resolvers (spec-047 Decision 6). The bound is the
+    tighter of ``ResourcePolicy.max_list_rows`` and the field's own ``declared`` maximum unless
+    the field declared ``trusted=True``. It is an accepted-row ceiling on what the response can
+    carry, not a guarantee on total physical rows scanned by the underlying database query.
 
-    An unevaluated ``QuerySet`` is bounded by SLICING, so it carries the bound
-    into SQL as ``LIMIT`` and is never evaluated unbounded; a value whose rows
-    are already fetched when it reaches this call - a materialized sequence, a
-    consumer resolver's list return, or the prefetch cache a generated relation
-    resolver hands over - is windowed in Python from the rows it holds, which
-    cannot un-fetch them but does stop the response from serializing them and
-    costs no second query. A queryset a ``DjangoListField`` resolver returns is
-    not such a value even when the resolver evaluated it: the visibility seal in
-    front of the window drops its result cache, so its window is a query.
-    Which operation does the truncating follows from what the value IS: a
-    ``list``, ``tuple``, ``str``, ``bytes`` or ``bytearray`` is sliced, and every
-    other shape - a mapping, a bare iterable - is counted into a fresh list
-    instead. A ``QuerySet`` of a project's own class is sliced too, so it keeps the
-    SQL ``LIMIT`` a counted truncation would lose. A manager a collection
-    resolver produced (``Model.objects``, a related manager) is coerced
-    through its queryset by the one seam every resolver surface shares, so it
-    bounds exactly as that queryset does. The slice answers in the
-    sliced value's own type, except on a
-    queryset whose rows are already fetched: there ``QuerySet.__getitem__``
-    answers from the rows it holds, so the window comes back as a ``list``. A
-    mapping therefore still comes back as a bounded list of its keys.
+    An unevaluated ``QuerySet`` is bounded by SLICING, so it carries the bound into SQL as
+    ``LIMIT`` and is never evaluated unbounded. Rows that are already fetched are windowed in
+    Python, with no second query. A queryset a ``DjangoListField`` resolver returns is not such
+    a value even when the resolver evaluated it: the visibility seal in front of the window
+    drops its result cache, so its window is a query. A manager bounds as its queryset does.
 
-    A raw list is the one collection shape Relay pagination does not bound, so
-    this is the only thing between a client and the whole table. It is
-    unconditional: there is no argument or configuration that turns it off, only
-    values that make it larger. No client value reaches this surface: the page
-    coordinates a ``DjangoListField`` request carries ride on ``_windowed_rows``,
-    below it and behind that field's own validation.
+    A built-in sequence and an unevaluated queryset come back in their own type, and an
+    evaluated queryset as a ``list``. Every other shape is counted into a fresh ``list``, so a
+    mapping comes back as a bounded list of its keys.
+
+    The bound is unconditional: no argument or configuration turns it off, only values that
+    make it larger. No client value reaches this surface: the page coordinates a
+    ``DjangoListField`` request carries ride on ``_windowed_rows``, below it and behind that
+    field's own validation.
     """
     return _windowed_rows(result, info, declared, trusted=trusted)
 

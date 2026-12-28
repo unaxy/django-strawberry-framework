@@ -115,39 +115,17 @@ def get_context_value(context: object, key: str, default: object = None) -> obje
 def stash_on_context(context: object, key: str, value: object) -> None:
     """Stash ``value`` on ``context`` under ``key``; silently skip if impossible.
 
-    Dispatch order mirrors ``get_context_value``: ``dict`` instances are
-    treated as mappings first so a ``dict`` subclass with separate
-    attribute storage round-trips through the same branch the resolver
-    reads from. Non-``dict`` contexts use ``setattr`` first and fall
-    back to ``__setitem__`` for mapping-like objects (Strawberry's
-    default context is an object; some consumers pass a plain dict).
-    Frozen contexts raise on assignment; those stashes are silently
-    skipped - a read-only context must not abort the resolver chain. An
-    attribute write refused with ``AttributeError``, ``TypeError`` or
-    ``ValueError`` (a ``pydantic`` model refuses an undeclared name with
-    ``ValueError``) chains into the item write. The
-    two frozen-shape error modes the dict path must absorb are
-    ``TypeError`` (``MappingProxyType``, frozen dataclasses, ``pydantic``
-    models with ``frozen=True``) and ``AttributeError`` (Django's
-    ``QueryDict`` when locked raises
-    ``AttributeError("This QueryDict instance is immutable")`` from
-    ``__setitem__``; ``QueryDict`` is a ``dict`` subclass so the
-    dict-first dispatch routes it through the mapping write path).
+    A ``dict`` (subclasses included) is written as a mapping, the branch
+    ``get_context_value`` reads it by. Any other context takes ``setattr`` first, then
+    ``__setitem__`` for one that refuses attributes (``__slots__``, a ``pydantic`` model, a
+    bridged context such as ``StrawberryDjangoContext``). ``None`` and a read-only context (a
+    ``MappingProxyType``, a frozen dataclass, a locked ``QueryDict``) are skipped, because a
+    stash must not abort the resolver chain. Any other exception a custom mapping raises
+    propagates.
 
-    A stash that cannot land is not a silent loss of a bound: the budget an
-    operation arms never depends on the stash, and with no budget armed a read
-    that misses returns the package default policy
-    (``resource_policy.py::policy_from_info``), never "unbounded".
-
-    When ``context`` is ``None`` (Strawberry's default when no
-    ``context_value`` is provided), the stash is silently skipped.
-
-    Implementation note: the dict-first decision is expressed as a
-    guard *around* the ``setattr`` block (skip ``setattr`` entirely for
-    ``dict`` instances) rather than as a parallel ``try`` / ``except``
-    path. Both shapes have the same observable behavior, but the
-    guard-and-shared-tail form keeps one mapping-write exception
-    handler instead of duplicating the catch in two branches.
+    A stash that cannot land is not a silent loss of a bound: the budget an operation arms
+    never depends on it, and with no budget armed a read that misses returns the package
+    default policy (``resource_policy.py::policy_from_info``), never "unbounded".
     """
     if context is None:
         return
@@ -155,20 +133,8 @@ def stash_on_context(context: object, key: str, value: object) -> None:
         try:
             setattr(context, key, value)
         except (AttributeError, TypeError, ValueError):
-            # Chain into the dict-write path; covers the ``__slots__`` /
-            # bridged-context case where ``setattr`` fails but
-            # ``__setitem__`` succeeds (e.g., ``StrawberryDjangoContext``
-            # whose attribute writes are blocked while item assignment
-            # routes through ``__setitem__``). Catch-and-chain is the
-            # write-side counterpart to the read-side ``__getitem__``
-            # fallback in ``get_context_value`` (the ``try`` /
-            # ``except (TypeError, KeyError, AttributeError)`` block that
-            # routes through ``context[key]`` when ``getattr`` returns
-            # the ``MISSING`` sentinel) - both paths exist so the
-            # helper round-trips through whichever access mode the
-            # context supports. The trailing dict-write ``except`` below
-            # is the catch-and-return pattern; this one is the
-            # catch-and-chain pattern, intentionally distinct.
+            # ``pydantic`` refuses an undeclared name with ``ValueError``. Fall through to
+            # the mapping write, as ``get_context_value`` falls through to the mapping read.
             pass
         else:
             return
@@ -177,16 +143,8 @@ def stash_on_context(context: object, key: str, value: object) -> None:
         # absorbed below like a frozen mapping's.
         set_item(context, key, value)
     except (TypeError, AttributeError):
-        # ``MappingProxyType`` and other frozen mappings raise ``TypeError``
-        # on ``__setitem__``; Django's locked ``QueryDict`` (a ``dict``
-        # subclass) raises ``AttributeError`` instead. Both are read-only
-        # contexts whose stash failures must be silently skipped per the
-        # docstring contract; neither indicates a programming bug in the
-        # caller. Other exception classes (``KeyError`` from a guarded
-        # mapping, custom ``RuntimeError`` from a TypedDict-like wrapper)
-        # are NOT swallowed - a real ``dict`` never raises ``KeyError``
-        # on assignment, and a custom mapping signalling a guarded write
-        # should surface rather than silently lose the stash.
+        # A locked ``QueryDict`` raises ``AttributeError``, every other frozen mapping
+        # ``TypeError``.
         return
 
 

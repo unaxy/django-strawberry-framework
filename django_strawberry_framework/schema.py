@@ -1,78 +1,44 @@
 """``DjangoSchema`` - the schema whose mutation transactions span response completion.
 
-A generated mutation's write pipeline runs inside
-``transaction.atomic()``, but graphql-core *completes* (serializes) the returned
-payload only after the resolver returns - after a transaction scoped to the resolver
-has already committed. A completion failure (a non-nullable field resolving ``null``,
-a corrupt scalar) would therefore surface as ``data: null`` + a top-level error while
-the write stays committed: the client is told the mutation failed, the database
-says it succeeded.
+A generated mutation's write pipeline runs inside ``transaction.atomic()``, but graphql-core
+*completes* (serializes) the returned payload only after the resolver returns, when a
+transaction scoped to the resolver has already committed. A completion failure (a
+non-nullable field resolving ``null``, a corrupt scalar) would then tell the client that the
+mutation failed while the write stays committed.
 
-``DjangoMutationExecutionContext`` closes the gap at the only layer that sees
-both sides: for each TOP-LEVEL generated mutation field it opens one
-``transaction.atomic(using=<write alias>)`` BEFORE the resolver runs and exits it
-only after graphql-core finished completing that field's value. Any error added
-to the execution during that window - resolver-raised or completion-raised -
-marks the transaction for rollback, so an unserializable payload rolls the write
-back. The window also publishes the managed alias
-(``utils/write_transaction.py::managed_write_transaction``), which the write pipeline
-REQUIRES: a generated mutation executed through a plain ``strawberry.Schema``
-fails before any database work, directing the consumer here.
+``DjangoMutationExecutionContext`` closes the gap. For each TOP-LEVEL generated mutation
+field it opens one ``transaction.atomic(using=<write alias>)`` BEFORE the resolver runs and
+exits it only after graphql-core finished completing that field's value. The window also
+publishes the managed alias (``utils/write_transaction.py::managed_write_transaction``),
+which the write pipeline REQUIRES: a generated mutation executed through a plain
+``strawberry.Schema`` fails before any database work, directing the consumer here.
 
-Execution-mode split:
+Under sync execution the window wraps the field on the calling thread. Under async execution
+each window runs on a private thread, and therefore a private Django connection, so another
+socket's connection hygiene (Channels runs ``close_old_connections`` before every dispatched
+message) never reaches it. The exception is a sync caller blocked in ``async_to_sync``, whose
+thread and transaction the window shares;
+``schema.py::DjangoMutationExecutionContext._execute_mutation_field_async`` has how, and what
+a cancellation does. After an ordinary async completion failure, sibling fields and list items
+that are already running finish inside the same window (``_completion.py``).
 
-- **Sync** (``schema.execute_sync`` / the WSGI view): graphql-core completes the
-  field synchronously inside ``execute_field``, so the context holds the
-  transaction directly around the ``super()`` call on the calling thread.
-- **Async** (``await schema.execute`` / ASGI / Channels): each window is one
-  sync call on a private thread, and therefore a private Django connection. The
-  thread enters the atomic and blocks in ``async_to_sync`` while the event loop
-  resolves and completes the field; asgiref sends every thread-sensitive call
-  made meanwhile (the ORM pipeline's work, completion's nested resolvers) to
-  that blocked thread before it consults any ``ThreadSensitiveContext``, so the
-  window stays private under an outer one (Django's per-request context, or one
-  a consumer shares across concurrent operations). Nothing outside the window
-  reaches its connection: another socket's connection hygiene (Channels runs
-  ``close_old_connections`` before every dispatched message) runs on another
-  thread, and concurrent windows hold independent transactions. The atomic
-  lives on the thread's own stack, so a cancellation cannot strand it: it
-  reaches the completion, the thread exits the atomic, rolled back, and
-  closes its connections, and the cancelled task ends only after that. Under
-  a sync caller blocked in ``async_to_sync`` the window runs on that caller's
-  thread and nests in whatever transaction the caller holds, exactly as sync
-  execution does, unless a ``ThreadSensitiveContext`` given an ``executor``
-  surrounds it: there it is private.
+Both modes apply the same failure rules:
 
-Already-running engine-owned field and list-item siblings finish inside that same
-window after an ordinary async completion failure. Their shared awaitables remain
-available to surviving branches. Caller cancellation cancels those siblings once
-and drains cleanup across repeated cancellation; GeneratorExit propagates directly.
-Nullable errors preserve upstream surviving-sibling completion; queries, unmarked
-mutations and application-created jobs stay stock. The installed upstream methods
-are audited lazily when an async generated-mutation window opens, so a missing or
-changed source body refuses that window without preventing package import or queries.
-The ``APPLY_UPSTREAM_PATCHES`` setting does not control this boundary.
+- Any error added to the execution during the window, resolver-raised or completion-raised,
+  rolls it back.
+- A window whose connection was closed inside it (``close_old_connections`` run by consumer
+  code on the window's own thread, as ``channels.db.database_sync_to_async`` does before and
+  after its body) cannot commit, because Django's atomic skips that commit. The field fails
+  instead of reporting a write that was never stored.
+- What the database router raises as it names the write alias fails the field, located at it.
+- So does what the transaction raises as it ends: a constraint the database checks only at
+  COMMIT, with nothing written, or an ``on_commit`` callback. The callback runs after the
+  COMMIT, so its write is stored, and only ``robust=True`` keeps its error out of the answer.
 
-Both modes apply the same three failure rules. Any error added during the window
-rolls it back. A window whose connection was closed inside it
-(``close_old_connections`` run by consumer code on the window's own thread -
-``channels.db.database_sync_to_async`` runs it before and after its body) cannot
-commit, because Django's atomic skips the commit of a transaction whose
-connection is gone, so the field fails with an error instead of reporting a
-write that was never stored. What the database router raises as it names the write
-alias fails the field too, located at it, and so does what the transaction raises as
-it ends: a constraint the database checks only at COMMIT, with nothing written, or an
-``on_commit`` callback. The callback runs after the COMMIT, so its write is stored,
-and only ``robust=True`` keeps its error out of the answer.
-
-Mutation root fields execute serially (the GraphQL spec's mutation semantics,
-graphql-core's ``execute_fields_serially``), so consecutive top-level mutation
-fields get INDEPENDENT transactions: field two's transaction opens only after
-field one's committed or rolled back.
-
-Only fields whose resolver carries the ``DjangoMutationField`` marker are
-wrapped; every other field (queries, consumer-written mutations, introspection)
-executes exactly as stock graphql-core.
+Mutation root fields execute serially, so consecutive top-level mutation fields get
+INDEPENDENT transactions. Only fields whose resolver carries the ``DjangoMutationField`` marker
+are wrapped; every other field executes exactly as stock graphql-core. The
+``APPLY_UPSTREAM_PATCHES`` setting does not control this boundary.
 """
 
 from __future__ import annotations
@@ -426,106 +392,66 @@ class DjangoSchema(strawberry.Schema):
     """``strawberry.Schema`` with the mutation-transaction execution context installed.
 
     The REQUIRED schema class for any schema exposing generated mutations
-    (``DjangoMutationField`` targets): the write pipeline refuses to run outside
-    the managed transaction this schema's execution context opens. Drop-in
-    otherwise - every constructor argument passes through, with ``extensions``,
-    ``execution_context_class`` and ``config`` taken by keyword only (a ``config=``
-    that enables incremental delivery is refused, below), and a consumer
-    needing a custom execution context subclasses
+    (``DjangoMutationField`` targets): the write pipeline refuses to run outside the managed
+    transaction this schema's execution context opens. Drop-in otherwise - every constructor
+    argument passes through, with ``extensions``, ``execution_context_class`` and ``config``
+    taken by keyword only, and a consumer needing a custom execution context subclasses
     ``DjangoMutationExecutionContext`` and passes it explicitly.
 
-    **The execution resource policy is resolved here, once.** ``resource_policy=``
-    accepts a ``ResourcePolicy`` or a mapping of bound names to values; omitted,
-    the ``DJANGO_STRAWBERRY_FRAMEWORK["RESOURCE_POLICY"]`` setting and then the
-    package defaults apply. The resolved object is validated at construction, so an
-    invalid bound fails the schema build and no operation runs; it is exposed
-    as ``schema.resource_policy``, and is enforced by
-    ``extensions/resource_policy.py::DjangoResourcePolicyExtension``, which every
-    operation's chain carries behind the consumer's own extensions. A schema built
-    through this class is therefore bounded with no opt-in boilerplate, which is the
-    whole point: an endpoint whose only limiter is one a consumer remembered to
-    install is an endpoint with no limiter.
+    **The execution resource policy.** ``resource_policy=`` accepts a ``ResourcePolicy`` or a
+    mapping of bound names to values; omitted, the
+    ``DJANGO_STRAWBERRY_FRAMEWORK["RESOURCE_POLICY"]`` setting and then the package defaults
+    apply. An invalid bound fails the schema build. The resolved policy is exposed as
+    ``schema.resource_policy``, and
+    ``extensions/resource_policy.py::DjangoResourcePolicyExtension`` enforces it on every
+    operation, behind the consumer's own extensions, with nothing to install.
 
-    **The production error policy is resolved here too, and by the same rule.**
-    ``error_policy=`` accepts an ``ErrorPolicy`` or a mapping of option names to
-    values; omitted, the ``DJANGO_STRAWBERRY_FRAMEWORK["ERROR_POLICY"]`` setting
-    and then the package defaults apply. It is validated at construction, exposed
-    as ``schema.error_policy``, and enforced by
-    ``extensions/error_policy.py::DjangoErrorPolicyExtension``, which is FIRST in
-    every operation's chain - the position is load-bearing, see
-    :meth:`get_extensions`. Under ``settings.DEBUG = False`` an unexpected resolver
-    or hook error in a result reaches the client as a stable message plus a
-    correlation identifier rather than as whatever the exception happened to say.
-    Opting out is explicit: ``DjangoSchema(error_policy={"enabled": False})``.
+    **The production error policy.** ``error_policy=`` accepts an ``ErrorPolicy`` or a mapping
+    of option names to values; omitted, the ``DJANGO_STRAWBERRY_FRAMEWORK["ERROR_POLICY"]``
+    setting and then the package defaults apply. It is validated at construction, exposed as
+    ``schema.error_policy``, and enforced by
+    ``extensions/error_policy.py::DjangoErrorPolicyExtension``, which is FIRST in every
+    operation's chain (see :meth:`get_extensions`). Under ``settings.DEBUG = False`` an
+    unexpected resolver or hook error reaches the client as a stable message plus a
+    correlation identifier. Opting out is explicit:
+    ``DjangoSchema(error_policy={"enabled": False})``.
 
-    **Hook failures on ``execute`` and ``execute_sync``.** Strawberry builds the
-    error result after the extension teardowns finish. :meth:`_masked_return`
-    applies the same policy to that result and leaves already-masked errors
-    alone. A plain ``strawberry.Schema`` lacks this final check. An exception
-    escaping extension resolution - an ``extensions=`` factory or class entry
-    failing before Strawberry builds a result - is answered by
-    :meth:`_masked_escape` on the same terms, and a cancelled ``execute`` is
-    never answered that way: cancellation propagates as raised.
+    The schema also masks what that extension cannot see, and a plain ``strawberry.Schema``
+    does not: a hook failure on ``execute`` / ``execute_sync`` (:meth:`_masked_return`), and a
+    plain exception escaping extension resolution or a stream before its first frame
+    (:meth:`_masked_escape`). An exception escaping after the first frame ends the stream
+    without an additional error entry, and a cancelled ``execute`` propagates as raised.
 
-    **Streams.** With masking active, :meth:`_masked_escape` turns a plain
-    exception escaping before the first frame into one masked frame, including
-    one escaping ``stream`` setup itself, before ``_stream`` is entered.
-    Once a frame has been delivered, an escaping exception ends the stream
-    without an additional error entry.
+    **Both authorities are the schema's, not entries in ``extensions=``.** The two arguments
+    above are the only way to configure what enforces a request. A direct
+    ``DjangoResourcePolicyExtension(policy=...)`` entry is read as a declaration of that policy,
+    and declaring the policy twice is refused. A subclass of either enforcement extension, or
+    a factory returning one, is an ordinary consumer entry.
 
-    **Both authorities are the schema's, not entries in ``extensions=``.** They
-    are built per operation from the two policies this constructor resolves, so
-    ``extensions=`` carries the consumer's own extensions and nothing else, and
-    the two arguments above are the only way to configure what enforces a
-    request. Supplying ``DjangoResourcePolicyExtension(policy=...)`` as an entry
-    is read as a declaration of that policy - the entry is
-    folded into the schema's policy rather than kept - and declaring the policy twice is
-    refused here. A subclass of either enforcement extension, or a factory
-    returning one, is an ordinary consumer entry.
+    Each of these raises ``ConfigurationError`` at construction:
 
-    **Incremental delivery is refused at construction.** A ``config=`` with
-    ``enable_experimental_incremental_execution`` set raises
-    ``ConfigurationError`` at construction: masking, the
-    resource bounds and deadline, and the mutation transaction window each hold
-    for one response per operation, and a ``@defer`` / ``@stream`` payload is
-    delivered outside it.
-
-    **A generated type-name clash names its declarations.** Two generated input
-    classes of different fields under one GraphQL type name (two sets, two
-    families, or a model and a form or serializer deriving one name) cannot share
-    a schema; Strawberry refuses the pair with ``DuplicatedTypeName``, and this
-    class restates that refusal as ``ConfigurationError`` naming the two
-    declarations and members that generated them
-    (``utils/inputs.py::generated_type_name_collision``). Any other duplicate name
-    passes through with Strawberry's own error.
-
-    **Two fields this schema names alike are refused.** Strawberry keeps one of
-    two distinct fields its ``NameConverter`` gives one GraphQL name and drops the
-    other with no error; this class raises ``ConfigurationError`` naming the type
-    and both fields and, for two generated input fields, the declaration and the
-    members they are generated from (:func:`_refuse_field_name_collisions`). The name is this
-    schema's, so ``foo_bar`` beside ``fooBar`` is refused under the default
-    ``auto_camel_case=True`` and served as two fields under
-    ``auto_camel_case=False``.
-    This also checks nested generic inputs such as a filter range's
-    ``RangeInput[Decimal]`` and generic inputs taken directly as field
-    arguments. If Strawberry serves one specialisation for another,
-    DjangoSchema names the converter and both type arguments.
-
-    **A connection whose edges hold another node type is refused.** Two node types of one
-    GraphQL name behind connections share a connection name, which Strawberry refuses with
-    ``DuplicatedTypeName``. A ``NameConverter`` naming the types and their connections apart
-    but not their edges raises ``ConfigurationError`` here
-    (``connection.py::refuse_merged_connection_edges``); a plain ``strawberry.Schema`` serves
-    one type's rows as the other.
-
-    **A typed node field that cannot return its target is refused.**
-    ``DjangoNodeField(GenreType)`` / ``DjangoNodesField(GenreType)`` whose published
-    return type cannot hold ``GenreType``, or whose target this schema does not
-    publish, raises ``ConfigurationError`` naming the field
-    (``relay.py::refuse_unreturnable_node_targets``): such a field answers only
-    refusals. A plain ``strawberry.Schema`` builds it and refuses the target's ids
-    at request time.
+    - **Incremental delivery**, a ``config=`` with ``enable_experimental_incremental_execution``
+      set: masking, the resource bounds and deadline, and the mutation transaction window each
+      hold for one response per operation, and a ``@defer`` / ``@stream`` payload is delivered
+      outside it.
+    - **Two generated input classes of different fields under one GraphQL type name.** The error
+      names the two declarations and members that generated them
+      (``utils/inputs.py::generated_type_name_collision``). Any other duplicate name passes
+      through with Strawberry's own ``DuplicatedTypeName``.
+    - **Two distinct fields under one GraphQL name**, of which Strawberry would drop one with
+      no error (:func:`_refuse_field_name_collisions`). The name is this schema's, so
+      ``foo_bar`` beside ``fooBar`` is refused under the default ``auto_camel_case=True`` and
+      served as two fields under ``auto_camel_case=False``. A generic input (a filter range's
+      ``RangeInput[Decimal]``), nested or taken directly as a field argument, is refused when
+      Strawberry would serve another specialisation for it.
+    - **A connection whose edges hold another node type**, from a ``NameConverter`` that names
+      two same-named node types and their connections apart but not their edges
+      (``connection.py::refuse_merged_connection_edges``). A plain ``strawberry.Schema`` serves
+      one type's rows as the other.
+    - **A typed node field that cannot return its target**: ``DjangoNodeField(GenreType)`` /
+      ``DjangoNodesField(GenreType)`` whose published return type cannot hold ``GenreType``, or
+      whose target this schema does not publish (``relay.py::refuse_unreturnable_node_targets``).
+      A plain ``strawberry.Schema`` builds it and refuses the target's ids at request time.
     """
 
     def __init__(

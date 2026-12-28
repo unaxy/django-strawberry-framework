@@ -1,44 +1,27 @@
 """Channels ASGI router: Django owns HTTP, the package composes WebSocket.
 
-``DjangoGraphQLProtocolRouter`` is the package's Channels transport helper - a
-``channels.routing.ProtocolTypeRouter`` subclass whose ``"http"`` value IS the
-consumer's own Django ASGI application, dispatched directly with no wrapper.
-Every HTTP request therefore traverses the project's real ``MIDDLEWARE`` - the
-``ALLOWED_HOSTS`` host check, CSRF, security headers, cache policy, and every
-consumer-authored middleware - exactly as it does under WSGI. The GraphQL HTTP
-endpoint is ``views.py::DjangoGraphQLView`` or ``views.py::AsyncDjangoGraphQLView``,
-declared in the consumer's own URLconf (spec-046 Decisions 2, 3 and 6).
+``DjangoGraphQLProtocolRouter`` is a ``channels.routing.ProtocolTypeRouter`` subclass whose
+``"http"`` value IS the consumer's own Django ASGI application, dispatched directly with no
+wrapper, so every HTTP request traverses the project's real ``MIDDLEWARE``. The GraphQL HTTP
+endpoint is ``views.py::DjangoGraphQLView`` or ``views.py::AsyncDjangoGraphQLView``, declared in
+the consumer's own URLconf (spec-046 Decisions 2, 3 and 6).
 
 The ``"websocket"`` value is the package's Channels composition:
-``consumers.py::DjangoWebSocketHostValidator`` (the Host check, which calls
-Django's own ``HttpRequest.get_host()``; spec-046 Decision 19) wrapping
-``AllowedHostsOriginValidator`` (the Origin check) wrapping
-``AuthMiddlewareStack`` (sessions + ``scope["user"]``) wrapping a ``URLRouter``
-holding one ``re_path`` onto a GraphQL WebSocket consumer, matched by
-``websocket_url_pattern`` - exact at both ends by default (spec-046 Decision 4;
-spec-041 Decision 6). This module composes those wrappers and names them;
-it implements no transport policy of its own - the Host validator lives in
-``consumers.py`` beside the consumer factory, which is the package's WebSocket
-module.
+``consumers.py::DjangoWebSocketHostValidator`` (the Host check; spec-046 Decision 19) wrapping
+``AllowedHostsOriginValidator`` (the Origin check) wrapping ``AuthMiddlewareStack`` (sessions +
+``scope["user"]``) wrapping a ``URLRouter`` holding one ``re_path`` onto a GraphQL WebSocket
+consumer, matched by ``websocket_url_pattern`` (spec-046 Decision 4; spec-041 Decision 6). This
+module composes those wrappers and implements no transport policy of its own.
 
-Which consumer sits at the end of that chain is the ``websocket_consumer_class``
-seam (spec-046 Decision 11): by default ``consumers.py``'s revalidating
-``GraphQLWSConsumer`` subclass, otherwise a consumer class or factory the
-project injects. All three wrappers are the ROUTER's either way, so an injected
-consumer cannot escape the Host check, the Origin check, or authentication. Host
-and Origin are separate checks, in that order, neither standing in for the other.
-Where the installed Strawberry has an Origin check of its own in the consumer, the
-package consumer answers it in Channels' favour (``consumers.py``, "The Host
-boundary") and an injected consumer keeps upstream's answer.
+Which consumer sits at the end of that chain is the ``websocket_consumer_class`` seam (spec-046
+Decision 11). All three wrappers are the ROUTER's either way, so an injected consumer cannot
+escape the Host check, the Origin check, or authentication.
 
-``channels`` is a SOFT dependency (spec-041 Decision 5): importing this module
-is channels-free, and the router class materializes lazily through the PEP 562
-module ``__getattr__`` behind the ``require_channels()`` guard - the
-install-hint ``ImportError`` fires at the consumer's
-``from django_strawberry_framework.routers import DjangoGraphQLProtocolRouter``
-line (their ``asgi.py``), never at ``import django_strawberry_framework``. The
-HTTP half needs none of it: ``views.py`` is channels-free, so a
-WSGI-only project adopts the GraphQL view without the soft dependency.
+``channels`` is a SOFT dependency (spec-041 Decision 5): importing this module is channels-free,
+and the router class materializes lazily through the PEP 562 module ``__getattr__`` behind the
+``require_channels()`` guard. The install-hint ``ImportError`` fires at the consumer's
+``from django_strawberry_framework.routers import DjangoGraphQLProtocolRouter`` line (their
+``asgi.py``), never at ``import django_strawberry_framework``.
 """
 
 from __future__ import annotations
@@ -433,69 +416,50 @@ def _build_router_class_uncached() -> type[ProtocolTypeRouter]:
                 path("graphql/", DjangoGraphQLView.as_view(schema=schema)),
             ]
 
-        ``django_application`` is required and becomes the ``"http"`` value
-        verbatim - no ``URLRouter``, no ``re_path``, no ``AuthMiddlewareStack``,
-        and no GraphQL consumer - so HTTP runs Django's own request lifecycle.
-        Omitting it raises ``TypeError``; ``None`` or any non-callable raises
-        ``ConfigurationError`` naming the setup. The router never calls
-        ``get_asgi_application()`` itself: *when* that runs is load-bearing
-        (it calls ``django.setup()``), so it stays the consumer's explicit,
-        visible decision.
+        ``django_application`` is required and becomes the ``"http"`` value verbatim, so HTTP
+        runs Django's own request lifecycle. Omitting it raises ``TypeError``; ``None`` or any
+        non-callable raises ``ConfigurationError`` naming the setup. The router never calls
+        ``get_asgi_application()`` itself: *when* that runs is load-bearing (it calls
+        ``django.setup()``), so it stays the consumer's explicit, visible decision.
 
-        ``websocket_url_pattern`` governs the WebSocket branch ONLY and is
-        exact at both ends by default (``r"^graphql/?$"``), so - with Channels'
-        leading-slash strip - ``/graphql`` and ``/graphql/`` match while
-        ``/graphql-admin``, ``/graphqlanything``, and ``/graphql/extra`` do not.
-        HTTP path matching belongs entirely to the Django URLconf, so the two
-        declarations are independent by design: a project that moves its GraphQL
-        URL changes both.
+        ``websocket_url_pattern`` governs the WebSocket branch ONLY and is exact at both ends by
+        default (``r"^graphql/?$"``), so - with Channels' leading-slash strip - ``/graphql`` and
+        ``/graphql/`` match while ``/graphql-admin``, ``/graphqlanything``, and
+        ``/graphql/extra`` do not. HTTP path matching belongs to the Django URLconf, so a project
+        that moves its GraphQL URL changes both.
 
-        The WebSocket branch carries ``AuthMiddlewareStack`` (the session
-        machinery and ``scope["user"]``) inside ``AllowedHostsOriginValidator``,
-        which denies cross-origin - and missing-``Origin`` - handshakes against
-        ``ALLOWED_HOSTS``, inside ``consumers.py::DjangoWebSocketHostValidator``,
-        which denies a handshake whose ``Host`` Django's own
-        ``HttpRequest.get_host()`` refuses (spec-046 Decision 19). Those are two
-        separate questions - which server authority the client addressed, and
-        which browser origin initiated the socket - so both run and neither
-        substitutes for the other. ``schema`` passes through untouched, extensions
-        intact.
+        The WebSocket branch carries ``AuthMiddlewareStack`` (the session machinery and
+        ``scope["user"]``) inside ``AllowedHostsOriginValidator``, which denies cross-origin - and
+        missing-``Origin`` - handshakes against ``ALLOWED_HOSTS``, inside
+        ``consumers.py::DjangoWebSocketHostValidator``, which denies a handshake whose ``Host``
+        Django's own ``HttpRequest.get_host()`` refuses (spec-046 Decision 19). Host and Origin
+        are separate checks, so both run and neither substitutes for the other. ``schema`` passes
+        through untouched, extensions intact.
 
-        ``websocket_consumer_class`` is the WebSocket consumer injection seam
-        (spec-046 Decision 11), accepting either a
-        ``strawberry.channels.GraphQLWSConsumer`` subclass - mounted through its
-        own ``as_asgi(schema=schema)`` - or a factory callable invoked as
-        ``factory(schema=schema)`` that returns the ASGI application to mount.
-        Anything else raises ``ConfigurationError`` at construction, and so does a
-        factory that cannot accept that call, or whose result is not callable or is
-        a consumer class or instance: the application ``as_asgi(...)`` returns is
-        what builds one consumer per connection. Any other callable is mounted as
-        given, so an application the project writes itself must keep its own
-        connections apart. Whatever is injected, the three wrappers above are
-        applied by the ROUTER around it, so an injected consumer opts out of the
-        package's revalidation but never out of the Host check, the Origin check,
-        or authentication.
+        ``websocket_consumer_class`` is the WebSocket consumer injection seam (spec-046
+        Decision 11), accepting either a ``strawberry.channels.GraphQLWSConsumer`` subclass -
+        mounted through its own ``as_asgi(schema=schema)`` - or a factory callable invoked as
+        ``factory(schema=schema)`` that returns the ASGI application to mount. Anything else
+        raises ``ConfigurationError`` at construction, and so does a factory that cannot accept
+        that call, or whose result is not callable or is a consumer class or instance: the
+        application ``as_asgi(...)`` returns is what builds one consumer per connection. Any other
+        callable is mounted as given, so an application the project writes itself must keep its
+        own connections apart. An injected consumer opts out of the package's revalidation but
+        never out of the Host check, the Origin check, or authentication, because the router
+        applies those three wrappers around it.
 
         ``None`` (the default) selects the package's own
-        ``consumers.py::GraphQLWebSocketConsumer``, which revalidates the session
-        actor at TWO security checkpoints - operation admission, and every
-        outbound information-bearing frame - because the actor is
-        connection-scoped, not operation-scoped. The first failed validation at
-        either checkpoint therefore closes the whole SOCKET with upstream's own
-        ``4403`` / ``"Forbidden"``, suppressing the pending frame and sending no
-        preceding operation error: the close IS the rejection.
-        ``websocket_revalidation_window`` is the accepted revocation delay in
-        seconds for that consumer: ``0.0`` (the default) revalidates at every
-        checkpoint - every admission and every information-bearing frame - and a
-        positive value lets one session read authorize every checkpoint for that
-        many seconds, during which a revoked session still executes. It
-        configures the package's consumer only, so pairing a positive window with
-        ``websocket_consumer_class`` is a construction error rather than a
-        silently ignored knob. See ``consumers.py``'s module docstring for
-        which frame types are gated, and
-        ``consumers.py::GraphQLWebSocketConsumer`` for the
-        maximum-connection-lifetime statement and the knobs an injected class
-        can set.
+        ``consumers.py::GraphQLWebSocketConsumer``, which revalidates the session actor at every
+        operation admission and every outbound information-bearing frame. The first failed
+        validation closes the whole SOCKET with ``4403`` / ``"Forbidden"`` and sends no operation
+        error first. ``websocket_revalidation_window`` is the accepted revocation delay in seconds
+        for that consumer: ``0.0`` (the default) revalidates at every checkpoint, and a positive
+        value lets one session read authorize every checkpoint for that many seconds, during which
+        a revoked session still executes. Pairing a positive window with
+        ``websocket_consumer_class`` is a construction error. See ``consumers.py``'s module
+        docstring for which frame types are gated, and
+        ``consumers.py::GraphQLWebSocketConsumer`` for the maximum-connection-lifetime statement
+        and the knobs an injected class can set.
         """
 
         def __init__(

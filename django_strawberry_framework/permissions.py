@@ -1,117 +1,75 @@
 """Call-time cascade visibility: ``apply_cascade_permissions`` (sync + async).
 
 A consumer calls ``apply_cascade_permissions(cls, queryset, info)`` inside its
-``DjangoType.get_queryset`` to make every single-column concrete forward
-relation of ``cls``'s model respect its target type's own visibility: the type
-``cls`` publishes the relation as (``published_relation_target``). The walk
-is depth-1; transitive cascade (``Entry -> Item -> Category``) emerges because
-each target's ``get_queryset`` may itself call the helper.
+``DjangoType.get_queryset`` to make every single-column concrete forward relation of ``cls``'s
+model respect its target type's own visibility: the type ``cls`` publishes the relation as
+(``published_relation_target``). The walk is depth-1; transitive cascade
+(``Entry -> Item -> Category``) emerges because each target's ``get_queryset`` may itself call
+the helper.
 
-The traversal contract is fail-closed on every boundary the composed SQL
-depends on:
+The traversal contract is fail-closed on every boundary the composed SQL depends on (spec-034
+Decisions 5, 7, 8 and 10):
 
 - **Immutable traversal state.** A module-level ``ContextVar`` holds a frozen
-  ``_TraversalState`` (root DB alias, active type tuple, edge-path frames).
-  Each installed root, edge, or nested frame has a token reset in a
-  ``finally``. The permitted zero-edge re-entry installs no frame. Request
-  isolation holds under WSGI and ASGI. The async variant's ``sync_to_async``
-  worker sees a copied context. The walk resets its tokens before asgiref
-  restores the worker's resulting context to the awaiting task. On a
-  cancellation asgiref before 3.14.0 restores the worker's context while the
-  walk still runs, so the async wrapper puts its pre-call state back.
-- **Cycles fail closed.** Re-entry into a type already on the active tuple
-  raises a path-rich ``ConfigurationError`` (``AType.b -> BType.a -> AType``),
-  because returning the queryset un-narrowed on re-entry would let a recursive
-  graph skip the re-entered type's *outgoing* visibility edges -- a root row
-  whose hidden relation was only reachable through the re-entry could
-  survive. Recursive graphs are a consumer error; the recourse is
-  ``fields=`` scoping on one participating hook. The one permitted re-entrant
-  shape is an explicit zero-edge scope (``fields=[]``): it walks nothing and
-  composes nothing, so a self-referential type's hook can cascade with
-  ``fields=[]`` and the enclosing edge still binds the hook's direct
-  narrowing.
-- **Every registered target composes.** Each edge a registered type answers
-  contributes a subquery built from every row of that type's model, in the
-  class its default manager returns
-  (``utils/querysets.py::related_queryset``, the rows the edge's forward
-  descriptor loads, so a row the cascade keeps resolves its relation), and
-  run through its ``get_queryset`` -- *including* identity hooks:
-  registration, not a custom hook, puts a target inside the contract, and an
-  identity target's subquery still drops a row whose key names no target row.
-  A filtered ``_default_manager`` is not a visibility policy; a type that
-  needs one declares it in its hook. Only an edge that resolves to no
-  registered type is outside the visibility contract.
-- **Hook returns are validated, then normalized.** The root source must be a
-  ``QuerySet`` over the root type's concrete table, unsliced and without a
-  filter on a window function value; a ``union()`` etc. is walked as its
-  primary-key set, or refused when that set would change its rows. An
-  ``annotate(...)`` / ``alias(...)`` on the root named like a walked edge is
-  refused, since Django would test that alias in place of the key. A target
-  hook may return a ``QuerySet`` or a ``Manager``, which is converted through
-  ``.all()`` before validation. The hook queryset must be over the edge
-  target's concrete table (proxy / concrete siblings are compatible; unrelated
-  models and MTI child querysets are not), without a filter on a window
-  function value (the refusal names the ``pk__in`` remedy), without a
-  field-specific ``distinct(...)`` (likewise), unsliced (a ``union()`` etc. is
-  served or refused as at the root), ungrouped (no aggregate ``annotate`` /
-  ``values()`` grouping), and without an ``annotate(...)`` or
-  ``extra(select=...)`` alias shadowing the target column. Re-projection is
-  only sound where ``.values(...)`` changes the selected column, not the
-  query's semantics. The annotation-alias check is security-critical: Django
-  blocks a bare ``annotate(id=Value(pk))`` but permits
-  ``values("x").annotate(id=Value(pk))`` (ungrouped, since ``Value`` is no
-  aggregate), which would otherwise re-project to the injected constant and
-  let a row pointing at a hidden target survive.
-  The accepted queryset is re-projected to ``.values(target_field.attname)``
-  so the membership test always binds the FK's actual target column --
-  a consumer ``.values("name")`` / ``.values_list(...)`` projection (or a
-  ``ForeignKey(to_field=...)`` edge fed a pk projection) cannot compare the
-  wrong column.
-- **One database.** The root alias is the root queryset's EXPLICIT alias (its
-  ``.using(...)`` routing, or the active write pipeline's alias), never the
-  router's answer to ``queryset.db``: each subquery compiles inline on
-  whatever connection the outer query finally runs on, and Django refuses only
-  an ``__in`` whose explicit alias differs from that connection (never an ``EXISTS``:
-  a cascade of those alone follows a root moved to another alias after the walk). A
-  pinned root seeds every edge base on its alias. An unrouted root (``None``) leaves
-  manager routing in effect. A nested application's prepared source must
-  match the outer root's explicit alias, including ``None``. An unrouted
-  hook return under a pinned root is repinned to that alias. An explicitly
-  routed hook return must match the root alias. Explicit routing under an
-  unrouted root raises ``ConfigurationError`` for either source or return.
+  ``_TraversalState`` (root DB alias, active type tuple, edge-path frames). Each installed
+  frame has a token reset in a ``finally``; the permitted zero-edge re-entry installs none. On
+  a cancellation asgiref before 3.14.0 restores the worker's context while the walk still
+  runs, so the async wrapper puts its pre-call state back.
+- **Cycles fail closed.** Re-entry into a type already on the active tuple raises a path-rich
+  ``ConfigurationError`` (``AType.b -> BType.a -> AType``), because returning the queryset
+  un-narrowed would skip the re-entered type's *outgoing* visibility edges. The recourse is
+  ``fields=`` scoping on one participating hook. An explicit zero-edge scope (``fields=[]``) is
+  the one permitted re-entrant shape: it walks nothing, and the enclosing edge still binds the
+  hook's direct narrowing.
+- **Every registered target composes**, identity hooks included: registration, not a custom
+  hook, puts a target inside the contract. Each edge's subquery is built from every row of the
+  target type's model, in the class its default manager returns
+  (``utils/querysets.py::related_queryset``), and run through that type's ``get_queryset``. An
+  identity target's subquery still drops a row whose key names no target row. A filtered
+  ``_default_manager`` is not a visibility policy; a type that needs one declares it in its
+  hook. Only an edge that resolves to no registered type is outside the contract.
+- **Hook returns are validated, then normalized.** The root must be a ``QuerySet`` over the
+  root type's concrete table, unsliced, without a filter on a window function value, and
+  without an ``annotate(...)`` / ``alias(...)`` named like a walked edge. A target hook may
+  return a ``QuerySet`` or a ``Manager`` over the edge target's concrete table (proxy /
+  concrete siblings are compatible; unrelated models and MTI child querysets are not). It is
+  refused when sliced, filtered on a window function value, grouped, given a field-specific
+  ``distinct(...)``, or carrying an ``annotate(...)`` / ``extra(select=...)`` alias that shadows
+  the target column. On either side a ``union()`` etc. is served as its primary-key set, or
+  refused when that set would change its rows. The annotation-alias check is security-critical:
+  Django blocks a bare ``annotate(id=Value(pk))`` but permits
+  ``values("x").annotate(id=Value(pk))``, which would otherwise re-project to the injected
+  constant and let a row pointing at a hidden target survive. The accepted queryset is
+  re-projected to ``.values(target_field.attname)``, so the membership test always binds the
+  FK's actual target column.
+- **One database.** The root alias is the root queryset's EXPLICIT alias (its ``.using(...)``
+  routing, or the active write pipeline's alias), never the router's answer to ``queryset.db``.
+  A pinned root seeds every edge base on its alias; an unrouted root (``None``) leaves manager
+  routing in effect. A nested application's prepared source must match the root's explicit
+  alias, ``None`` included. A hook return routed explicitly off a pinned root's alias, or routed
+  at all under an unrouted root, raises ``ConfigurationError``; an unrouted return under a
+  pinned root is repinned. Django refuses only an ``__in`` whose explicit alias differs from
+  the outer query's connection, never an ``EXISTS``, so a cascade of those alone follows a root
+  moved to another alias after the walk.
 - **MTI parent links cascade.** The auto-generated ``<parent>_ptr``
-  ``OneToOneField(parent_link=True)`` is a real single-column concrete forward
-  edge; a child row whose MTI parent the parent type hides is dropped
-  (excluding parent links would leave a hidden parent reachable through its
-  child type).
-- **Unsupported forward relations preflight.** A ``GenericForeignKey`` (or a
-  forward ``ForeignObject`` that is not a ``ForeignKey``, of any width) can
-  neither be composed as a single-column subquery nor safely skipped, so a full
-  walk (``fields=None``) over a model carrying one fails before any visibility
-  hook runs, and naming one in ``fields=`` fails at validation. The GFK's
-  *backing* ``content_type`` FK is an ordinary single-column edge and may be
-  selected explicitly; ``object_id`` is a scalar and never an edge. Reverse FK / reverse OneToOne,
-  M2M, and ``GenericRelation`` stay outside parent-row cascade semantics and
-  are skipped.
-- **Only nullable edges get the null disjunct.** ``| Q(<edge>=None)`` (Django's null
-  test of the link, which a target column named ``isnull`` cannot shadow as it shadows
-  ``<edge>__isnull``) is added only when the Django field is nullable. The
-  outermost walk tests such an edge by ``optimizer/predicates.py::link_among``, an
-  ``EXISTS`` unless the hook's rows hold a query of their own or are locked by
-  ``select_for_update()``; every other test is an ``__in``.
+  ``OneToOneField(parent_link=True)`` is a real single-column concrete forward edge; a child
+  row whose MTI parent the parent type hides is dropped.
+- **Unsupported forward relations preflight.** A ``GenericForeignKey`` (or a forward
+  ``ForeignObject`` that is not a ``ForeignKey``, of any width) can neither be composed as a
+  single-column subquery nor safely skipped, so a full walk (``fields=None``) over a model
+  carrying one fails before any visibility hook runs, and naming one in ``fields=`` fails at
+  validation. The GFK's *backing* ``content_type`` FK may be selected explicitly. Reverse FK /
+  reverse OneToOne, M2M, and ``GenericRelation`` are skipped.
+- **Only nullable edges get the null disjunct**, ``| Q(<edge>=None)``, which a target column
+  named ``isnull`` cannot shadow as it shadows ``<edge>__isnull``. The outermost walk tests such
+  an edge by ``optimizer/predicates.py::link_among``, an ``EXISTS`` unless the hook's rows hold a
+  query of their own or are locked by ``select_for_update()``; every other test is an ``__in``.
 
-The per-edge target-hook invocation is delegated to
-``utils/querysets.py::apply_type_visibility_sync`` so the package has ONE place
-that runs a sync ``get_queryset`` and rejects an async hook with
-``SyncMisuseError`` (the coroutine is closed first) -- a visibility-hook-routing
-mistake is a data-leak bug, so the routing is not re-decided here. The async
-twin wraps the single sync walk in one
-``sync_to_async(thread_sensitive=True)`` worker so
-blocking consumer-hook work (e.g. ``user.has_perm(...)`` permission-table
-reads) stays off the event loop; there is no second async walk implementation.
-An ``async def`` target hook therefore raises ``SyncMisuseError`` from both
-variants -- inside the wrapped worker thread there is still no awaiting
-context.
+``utils/querysets.py::apply_type_visibility_sync`` runs each target hook, so the package has ONE
+place that runs a sync ``get_queryset`` and rejects an async hook with ``SyncMisuseError``. The
+async twin runs the same sync walk in one ``sync_to_async(thread_sensitive=True)`` worker, which
+keeps blocking hook work (e.g. ``user.has_perm(...)``) off the event loop, so an ``async def``
+target hook raises from both variants.
 """
 
 from __future__ import annotations
@@ -259,29 +217,20 @@ def _edge_plan(model: type[models.Model]) -> _EdgePlan:
 def _validate_fields(model: type[models.Model], fields: Iterable[str] | None) -> set[str] | None:
     """Resolve ``fields`` to the set of edge names to walk, validating loudly.
 
-    ``None`` returns ``None`` (a sentinel meaning "walk every cascadable edge",
-    distinct from ``fields=[]`` which returns an empty set -- a defined no-op). A
-    bare string is rejected up front: a string iterates as its characters, so
-    ``fields="item"`` would otherwise validate ``'i'``, ``'t'``, ``'e'``,
-    ``'m'`` and surface a misleading per-character error that hides the missing
-    brackets. The refusal covers every text atom (``utils/_narrowing.py::is_text_atom``):
-    text, a bytes-like value, and a lazy translation ``Promise`` such as
-    ``gettext_lazy("item")``, which walks its text the same way; every ``Promise``
-    counts whatever result class it wraps, so a ``lazy(..., list)`` value is
-    refused too. A ``SimpleLazyObject`` is judged as the object it stands for
-    (``utils/lazy.py::unwrap_lazy_object``), so one over a list is that list and
-    one over text the bare-string refusal. A non-iterable value (``fields=1``) or a non-string entry
-    (``fields=[1]`` / ``fields=[["item"]]``) likewise raises ``ConfigurationError``
-    naming the field-name-iterable contract rather than escaping as a raw
-    ``TypeError`` from ``set(...)``. The iterator ``iter()`` returns is the consumer's
-    and runs untouched: whatever it raises, a ``TypeError`` included, propagates.
-    Otherwise every supplied name must be a cascadable edge. A name matching an
-    *unsupported* forward relation (``GenericForeignKey`` / ``ForeignObject``) raises
-    the dedicated no-cascade-semantics error; other unknown or
-    known-but-non-cascadable names raise ``ConfigurationError`` naming the
-    offending entry, the model, and the cascadable set. A cascadable name whose
-    edge resolves to no registered type validates clean here and is skipped by the
-    walk's per-edge gate (spec-034 Decision 9).
+    ``None`` returns ``None`` (a sentinel meaning "walk every cascadable edge"), distinct from
+    ``fields=[]``, which returns an empty set, a defined no-op.
+
+    ``ConfigurationError`` refuses a bare string, which would otherwise be read as its
+    characters; a non-iterable value or a non-string entry; an *unsupported* forward relation
+    (``GenericForeignKey`` / ``ForeignObject``), with an error of its own; and any other name
+    that is not a cascadable edge (spec-034 Decision 9). Every text atom counts as a bare string
+    (``utils/_narrowing.py::is_text_atom``), a lazy ``Promise`` included whatever result class it
+    wraps. A ``SimpleLazyObject`` is judged as the object it stands for
+    (``utils/lazy.py::unwrap_lazy_object``).
+
+    The iterator ``iter()`` returns is the consumer's and runs untouched: whatever it raises, a
+    ``TypeError`` included, propagates. A cascadable name whose edge resolves to no registered
+    type validates clean here and is skipped by the walk's per-edge gate.
     """
     unwrapped = unwrap_lazy_object(fields)
     if unwrapped is None:
@@ -462,40 +411,21 @@ def _validated_target_subquery(
 ) -> models.QuerySet[models.Model, dict[str, object]]:
     """Validate a hook return's SQL composability and normalize it to the edge's target column.
 
-    The hook return becomes the rows of the edge's membership test -- a row-visibility
-    predicate -- so a shape that would compare the wrong column is re-projected
-    to the right one or fails closed here, before composition. The shared visibility boundary
-    (``utils/querysets.py::_normalized_visibility_result``, reached through
-    ``apply_type_visibility_sync`` with the cascade's error renderer) already
-    owns the shape / concrete-table contract, the alias contract of a pinned
-    root, and the composability answers that are not re-projection-specific: it
-    refuses ``sliced`` under ``_CASCADE_SEAL_POLICY`` and, under every policy,
-    ``windowed`` and ``distinct_on``, and it rewrites a combinator to its
-    primary-key set, or refuses it as ``combined`` when that set would change
-    its rows. ``_walk`` refuses an explicitly routed return under an unrouted
-    root. By the time a return reaches this function it is a real ``QuerySet``
-    on the target's concrete table, on the root's explicit alias, unsliced,
-    unwindowed, without ``DISTINCT ON`` and never a combinator. What this
-    function adds is the RE-PROJECTION battery, the rejections that exist only
-    because it calls ``.values(...)``. The accepted queryset is re-projected to
-    ``.values(field.target_field.attname)`` so the membership test always
-    binds the FK's actual target column: a consumer ``.values(...)`` /
-    ``.values_list(...)`` projection is overridden rather than trusted, and a
-    ``ForeignKey(to_field=...)`` edge compares its ``to_field`` column, never
-    a stray pk projection.
+    What arrives has passed the shared visibility boundary
+    (``utils/querysets.py::_normalized_visibility_result`` under ``_CASCADE_SEAL_POLICY``) and
+    ``_walk``'s routing check: a real ``QuerySet`` on the target's concrete table, on the root's
+    explicit alias, unsliced, unwindowed, without ``DISTINCT ON`` and never a combinator.
 
-    Re-projection is only sound where ``.values(...)`` merely changes the
-    selected column. Shapes where it changes *semantics* are rejected instead
-    of "repaired": a grouped queryset (aggregate ``annotate`` / ``values()``
-    grouping) would gain a different ``GROUP BY``, which can widen the
-    visible set; an ``extra(select={...})`` or ``annotate(...)`` alias shadowing
-    the target column would make ``.values(...)`` select the alias expression, not
-    the model column. The combined-queryset case is answered one layer up, in the
-    seal, because a combinator also blocks the cascade's ``.filter(...)``
-    narrowing at the root: the seal hands the cascade the combinator's
-    primary-key set, whose ``.values(...)`` re-projection binds one column of
-    one table, and refuses a combinator whose row set that rewrite would
-    change.
+    The accepted queryset is re-projected to ``.values(field.target_field.attname)`` so the
+    membership test always binds the FK's actual target column: a consumer ``.values(...)`` /
+    ``.values_list(...)`` projection is overridden rather than trusted, and a
+    ``ForeignKey(to_field=...)`` edge compares its ``to_field`` column.
+
+    Shapes where ``.values(...)`` would change the query's *semantics* are rejected (spec-034
+    Decision 5). A grouped queryset (aggregate ``annotate`` / ``values()`` grouping) would gain
+    a different ``GROUP BY``, which can widen the visible set. An ``extra(select={...})`` or
+    ``annotate(...)`` alias shadowing the target column would be selected in place of the model
+    column.
     """
     if target_qs.query.group_by is not None:
         raise ConfigurationError(
