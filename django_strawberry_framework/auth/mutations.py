@@ -93,7 +93,6 @@ from django_strawberry_framework.utils.write_values import unstorable_text_error
 from django_strawberry_framework.write_mixins import (
     DjangoMutationMetaclass,
     _validate_permission_classes,
-    backing_model_of,
     make_declaration_registry,
 )
 
@@ -1270,7 +1269,7 @@ def _synthesize_register_rider(
             ``RegisterInput``. Stashes specs with ``password`` as kind ``EXCLUDED``
             (spec-040 Decision 6) so the shared model decode captures it out of construction.
             """
-            model = backing_model_of(meta)
+            model = meta.backing_model
             shape = mutation_input_shape(model, CREATE, fields=meta.fields)
             pinned = shape._replace(type_name=_REGISTER_INPUT_NAME)
             input_cls = build_mutation_input(model, pinned)

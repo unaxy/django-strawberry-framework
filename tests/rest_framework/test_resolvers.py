@@ -2106,7 +2106,7 @@ def _saved_result_fixture() -> type[object]:
     return type(
         "SavedMut",
         (),
-        {"_mutation_meta": SimpleNamespace(model=product_models.Item)},
+        {"_mutation_meta": SimpleNamespace(backing_model=product_models.Item)},
     )
 
 

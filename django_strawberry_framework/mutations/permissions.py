@@ -196,9 +196,9 @@ class DjangoModelPermission:
         """Return whether the request user is signed in and holds the perm for ``operation``.
 
         ``mutation`` is the ``DjangoMutation`` subclass. The checked model is the
-        one the class validated at declaration (``write_mixins.py::backing_model_of``
-        over its frozen ``_mutation_meta`` snapshot), the model every write-side read
-        of the pipeline uses; the form / serializer flavors resolve it through their
+        one the class validated at declaration
+        (``write_mixins.py::_ValidatedMutationMeta.backing_model``), the model every
+        write-side read of the pipeline uses; the form / serializer flavors resolve it through their
         ``_resolve_model`` override at class creation, so they authorize through
         the same default. ``data`` and ``instance`` are accepted for the spec
         signature (an object-level subclass can inspect them); the default
@@ -209,10 +209,7 @@ class DjangoModelPermission:
         user = read_attr(request, "user", None)
         if not is_authenticated_actor(user):
             return False
-        # Deferred: ``write_mixins`` imports this module at module scope for the default class.
-        from django_strawberry_framework.write_mixins import backing_model_of  # noqa: PLC0415 - import cycle
-
-        model = backing_model_of(mutation._mutation_meta)
+        model = mutation._mutation_meta.backing_model
         action = _OPERATION_PERMISSION_ACTION[operation]
         opts = model._meta
         codename = f"{opts.app_label}.{get_permission_codename(action, opts)}"

@@ -955,7 +955,7 @@ aggregate fakeshop default surface under the one-declaration-per-process rule
 **`DjangoModelPermission` is refused on the model-less auth fields at factory time,
 unless the class overrides `has_permission`.** Its `has_permission` reads the model the
 mutation validated at declaration
-([`write_mixins.py`][write-mixins]`::backing_model_of`) and
+([`write_mixins.py`][write-mixins]`::_ValidatedMutationMeta.backing_model`) and
 `_OPERATION_PERMISSION_ACTION[operation]`
 ([`mutations/permissions.py`][mutations-permissions]), and the holder's snapshot
 carries no model and no `"login"` / `"logout"` action mapping, so on `login` /

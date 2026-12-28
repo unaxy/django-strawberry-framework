@@ -12,8 +12,7 @@ own allowed keys. The shared machinery covers:
   composes (``COMMON_WRITE_META_KEYS`` / ``MODEL_BACKED_WRITE_META_KEYS``,
   ``normalize_meta_field_selection``, the ``require_*`` gates, ``_validate_permission_classes``,
   ``validate_select_for_update``, ``model_backed_permission_and_lock``);
-- the validated ``Meta`` snapshot (``_ValidatedMutationMeta``) and the read of its
-  model (``backing_model_of``);
+- the validated ``Meta`` snapshot (``_ValidatedMutationMeta``) and its ``backing_model``;
 - the reads of a form or serializer flavor's backing class and that class's model
   (``own_backing_class`` / ``resolve_meta_model`` / ``resolve_backed_model_or_raise``);
 - the declaration-ledger factory and the ``Meta``-validating metaclass
@@ -235,18 +234,6 @@ def require_model_class(name: str, model: object, *, base_label: str) -> type[mo
     raise ConfigurationError(
         f"{base_label} {name} resolved model must be a Django model class; got {model!r}.",
     )
-
-
-def backing_model_of(meta: _ValidatedMutationMeta) -> type[models.Model]:
-    """Return a model-backed mutation snapshot's validated model.
-
-    The snapshot's ``model`` slot is optional because the model-less form flavor
-    (``DjangoFormMutation``) has none. Every model-backed flavor
-    (``DjangoMutation``, ``DjangoModelFormMutation``, ``SerializerMutation``) gates
-    it through ``require_model_class`` at class creation, so on their snapshots it
-    is always a model class; a model-less snapshot here is a ``TypeError``.
-    """
-    return require(meta.model, is_model_class)
 
 
 def own_backing_class(cls: type[object], key: str) -> object:
@@ -500,6 +487,18 @@ class _ValidatedMutationMeta:
     # ``{field_name: NestedSerializerConfig}`` map naming the nested serializer fields the
     # generated input builds recursively (an un-named nested field fails loud).
     nested_fields: Mapping[str, NestedSerializerConfig] | None = None
+
+    @property
+    def backing_model(self) -> type[models.Model]:
+        """The validated model of a model-backed mutation.
+
+        The ``model`` slot is optional because the model-less form flavor
+        (``DjangoFormMutation``) has none. Every model-backed flavor
+        (``DjangoMutation``, ``DjangoModelFormMutation``, ``SerializerMutation``) gates
+        it through ``require_model_class`` at class creation, so on their snapshots it
+        is always a model class; a model-less snapshot here is a ``TypeError``.
+        """
+        return require(self.model, is_model_class)
 
 
 def _validate_permission_classes(

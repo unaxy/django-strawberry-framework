@@ -60,7 +60,6 @@ from django_strawberry_framework.write_mixins import (
     DeclarationRegistry,
     DjangoMutationMetaclass,
     _validate_permission_classes,
-    backing_model_of,
     bind_write_declarations,
     make_declaration_registry,
     model_backed_permission_and_lock,
@@ -403,7 +402,7 @@ def test_bind_write_declarations_stashes_model_less_payload_and_slots() -> None:
     assert "BindOutputsProbePayload" in _materialized_names
 
 
-def test_backing_model_of_refuses_a_model_less_snapshot() -> None:
+def test_backing_model_refuses_a_model_less_snapshot() -> None:
     """Only a model-backed snapshot names a model; the plain form flavor's is a ``TypeError``."""
 
     class ProbeForm(forms.Form):
@@ -416,7 +415,7 @@ def test_backing_model_of_refuses_a_model_less_snapshot() -> None:
 
     assert ModelLessProbe._mutation_meta.model is None
     with pytest.raises(TypeError, match="expected the type the source guarantees"):
-        _ = backing_model_of(ModelLessProbe._mutation_meta)
+        _ = ModelLessProbe._mutation_meta.backing_model
 
 
 def test_model_and_plain_form_binds_ride_bind_write_declarations() -> None:

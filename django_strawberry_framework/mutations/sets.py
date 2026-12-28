@@ -61,7 +61,6 @@ from django_strawberry_framework.write_mixins import (
     MODEL_BACKED_WRITE_META_KEYS,
     DjangoMutationMetaclass,
     _ValidatedMutationMeta,
-    backing_model_of,
     bind_write_declarations,
     dispatch_resolver_entry,
     make_declaration_registry,
@@ -456,7 +455,7 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         operation_kind = NON_DELETE_OPERATION_INPUT_KIND.get(meta.operation)
         if operation_kind is None:
             return None  # delete: id-only, no input.
-        model = backing_model_of(meta)
+        model = meta.backing_model
         # The descriptor supplies the generated name and the shape portion
         # of the cache key. Pass it to the remainder builder to reuse the
         # selected fields.
@@ -580,7 +579,7 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         override the naming hook. Delete has no ``data:`` argument.
         """
         return mutation_input_shape(
-            backing_model_of(meta),
+            meta.backing_model,
             NON_DELETE_OPERATION_INPUT_KIND[meta.operation],
             fields=meta.fields,
             exclude=meta.exclude,
@@ -721,6 +720,6 @@ def bind_mutations() -> None:
         iterate=iter_mutations,
         resolve_object_type=lambda mutation_cls, meta: _resolve_primary_type(
             mutation_cls,
-            backing_model_of(meta),
+            meta.backing_model,
         ),
     )

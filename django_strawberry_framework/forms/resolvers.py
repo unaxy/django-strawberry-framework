@@ -284,7 +284,6 @@ from django_strawberry_framework.utils.write_values import (
     refused_save,
     unstorable_columns,
 )
-from django_strawberry_framework.write_mixins import backing_model_of
 
 from .converter import form_field_kind
 from .inputs import (
@@ -1043,7 +1042,7 @@ def _require_backing_row(
     that swapped ``form.instance`` fails inside the pipeline transaction and its write
     rolls back.
     """
-    model = backing_model_of(mutation_cls._mutation_meta)
+    model = mutation_cls._mutation_meta.backing_model
     instance = read_attr(form, "instance", None)
     if is_real_instance(instance, model):
         return instance
@@ -2158,7 +2157,7 @@ def _modelform_save_or_field_errors(
     """
 
     def save() -> None:
-        with attempted_saves(backing_model_of(mutation_cls._mutation_meta)) as attempted:
+        with attempted_saves(mutation_cls._mutation_meta.backing_model) as attempted:
             try:
                 if not creating:
                     _save_update(form, field_cleaning)
@@ -2188,7 +2187,7 @@ def _modelform_save_or_field_errors(
                 ) from None
 
     def error_key_map() -> ErrorKeyMap:
-        return save_time_error_key_map(specs, backing_model_of(mutation_cls._mutation_meta))
+        return save_time_error_key_map(specs, mutation_cls._mutation_meta.backing_model)
 
     if creating:
         return save_or_field_errors(save, error_key_map=error_key_map)

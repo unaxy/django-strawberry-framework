@@ -239,7 +239,6 @@ from django_strawberry_framework.utils.write_values import (
     refused_save,
     saves_rows_of,
 )
-from django_strawberry_framework.write_mixins import backing_model_of
 
 from .accessors import (
     bound_fields,
@@ -1246,7 +1245,7 @@ def _checked_saved_result(mutation_cls: type[SerializerMutation], saved: object)
     (a wrong-model, unsaved or lazy-proxy return has no row to re-fetch; a lazy proxy is
     refused without evaluating it).
     """
-    model = backing_model_of(mutation_cls._mutation_meta)
+    model = mutation_cls._mutation_meta.backing_model
     if not is_real_instance(saved, model) or pk_of(saved) is None or saved._state.adding:
         raise ConfigurationError(
             f"SerializerMutation {mutation_cls.__name__}: save() returned "
@@ -1299,7 +1298,7 @@ def _serializer_write_step(
     # skeleton's ``pipeline_alias_guard``, which spans this step and the other phases from
     # the permission check until the pipeline resolver returns; the update locate and its
     # router re-check run before it.
-    with _write_witness(backing_model_of(meta)) as witness:
+    with _write_witness(meta.backing_model) as witness:
         return _guarded_serializer_write(
             mutation,
             info,
@@ -1415,7 +1414,7 @@ def _guarded_serializer_write(
     Create and update alike.
     """
     mutation_cls = type(mutation)
-    model = backing_model_of(mutation_cls._mutation_meta)
+    model = mutation_cls._mutation_meta.backing_model
     pipeline = require_write_pipeline()
     alias = pipeline.alias
     # The authorized pk is an IMMUTABLE snapshot captured by the pipeline skeleton
