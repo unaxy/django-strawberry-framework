@@ -290,6 +290,11 @@ def resolving_filtered_relations(
     conditions. The clone keeps the annotations and selected annotation names
     from ``rows``. Additional source annotations can resolve an ``F()``
     expression and stay unselected.
+
+    Both queries share each condition, and Django resolves a subquery's lookups in place
+    unless it first renames a table alias of that subquery. A condition subquery that joined
+    no table is therefore given its own table's alias, as Django's compiler gives it, so
+    resolving the condition for one query leaves its outer references to the other.
     """
     # Adapted from django/db/models/sql/query.py::Query.split_exclude (BSD; LICENSE.django):
     # Django's own subquery for an exclude across a relation resolves the outer query's
@@ -309,6 +314,10 @@ def resolving_filtered_relations(
     outer = require(source.query.annotations, is_dict)
     state["annotations"] = {**outer, **own}
     _ = query.set_annotation_mask(selected)
+    for relation in state["_filtered_relations"].values():
+        for node in _condition_nodes(require_instance(relation, FilteredRelation).condition):
+            if isinstance(node, Query) and not node.alias_map:
+                _ = node.get_initial_alias()
     return rows
 
 
@@ -381,9 +390,8 @@ def _same_forward_chain(
     return True
 
 
-def _condition_names(condition: Q, query: Query) -> set[str]:
-    """Read annotation names with Django's distinct lookup-key and ``F()`` precedence."""
-    names: set[str] = set()
+def _condition_nodes(condition: Q) -> Iterator[object]:
+    """Yield each node ``Q.flatten`` reaches in ``condition``, a list operand's members included."""
     pending = list_of(call_method(condition, "flatten"))
     while pending:
         node = pending.pop()
@@ -395,7 +403,17 @@ def _condition_names(condition: Q, query: Query) -> set[str]:
                     pending.extend(list_of(object_result(flatten)))
                 else:
                     pending.append(member)
-        elif isinstance(node, F):
+        else:
+            yield node
+
+
+def _condition_names(condition: Q, query: Query) -> set[str]:
+    """Read annotation names with Django's distinct lookup-key and ``F()`` precedence."""
+    names: set[str] = set()
+    pending = list(_condition_nodes(condition))
+    while pending:
+        node = pending.pop()
+        if isinstance(node, F):
             # Adapted from django/db/models/sql/query.py::Query.resolve_ref (BSD; LICENSE.django):
             # first read the exact name, then a leading annotation followed by transforms.
             # Lookup keys instead use refs_expression's prefixes.
@@ -403,8 +421,12 @@ def _condition_names(condition: Q, query: Query) -> set[str]:
             names.add(name if name in query.annotations else name.split(LOOKUP_SEP)[0])
         elif isinstance(node, Query):
             # Q.flatten stops at a ``Subquery``'s ``Query`` (Django refuses a queryset
-            # value here); its outer references read this condition's query.
-            pending.extend(_outer_references(node))
+            # value here); its outer references read this condition's query. One an earlier
+            # use of the alias resolved in place is the annotation ``Query.resolve_ref`` returned.
+            for read in _subquery_nodes(node):
+                if isinstance(read, ResolvedOuterRef):
+                    pending.append(read)
+                names.update(name for name, held in query.annotations.items() if held is read)
         elif isinstance(node, Q):
             # Q.flatten visits nested Q nodes and expressions but drops tuple keys.
             for child in list_of(read_attr(node, "children")):
@@ -416,26 +438,24 @@ def _condition_names(condition: Q, query: Query) -> set[str]:
     return names
 
 
-def _outer_references(query: Query) -> list[ResolvedOuterRef]:
-    """Return each ``ResolvedOuterRef`` ``query`` holds, those of queries nested in it included.
+def _subquery_nodes(query: Query) -> Iterator[object]:
+    """Yield each node ``query`` holds, those of queries nested in it included.
 
     Read from the roots Django's ``Query.get_external_cols`` reads (annotations and
-    ``where``) through ``get_source_expressions``. Django resolves an ``OuterRef`` one
-    nesting level at a time, so each one left unresolved reads the query ``query`` is
-    nested in.
+    ``where``) through ``get_source_expressions``, and in a union's arms. Django resolves an
+    ``OuterRef`` one nesting level at a time, so each ``ResolvedOuterRef`` left reads the
+    query ``query`` is nested in.
     """
-    found: list[ResolvedOuterRef] = []
     pending: list[object] = [query]
     while pending:
         node = pending.pop()
-        if isinstance(node, ResolvedOuterRef):
-            found.append(node)
-        elif isinstance(node, Query):
+        yield node
+        if isinstance(node, Query):
             pending.extend(require(node.annotations, is_dict).values())
             pending.extend(list_of(read_attr(node.where, "children")))
+            pending.extend(node.combined_queries)
         elif callable(sources := read_attr(node, "get_source_expressions", None)):
             pending.extend(list_of(object_result(sources)))
-    return found
 
 
 def _read_tables(expression: object) -> set[str]:

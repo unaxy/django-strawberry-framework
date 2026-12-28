@@ -65,6 +65,7 @@ from django.db.models.functions import (
     Length,
     Upper,
 )
+from django.db.models.lookups import GreaterThan
 from django.forms import CharField as FormCharField
 from django.forms import DurationField as FormDurationField
 from django.forms import Field as FormField
@@ -8677,6 +8678,38 @@ def _loan_branch_reading_its_shelf(rows: QuerySet[Model]) -> QuerySet[Model]:
     )
 
 
+def _bk2_on(shelf: django_models.OuterRef) -> QuerySet[models.Book]:
+    """The book ``bk2`` where it sits on the shelf ``shelf`` names."""
+    return models.Book.objects.filter(title="bk2", shelf_id=shelf)
+
+
+def _two_queries_out(name: str) -> django_models.Exists:
+    """Whether ``bk2`` sits on the shelf the queryset two levels out reads as ``name``.
+
+    The query between them joins no table of its own.
+    """
+    shelf = django_models.OuterRef(django_models.OuterRef(name))
+    return django_models.Exists(
+        models.Shelf.objects.filter(django_models.Exists(_bk2_on(shelf))),
+    )
+
+
+def _genre_shelf_where(
+    condition: Callable[[], django_models.Exists],
+) -> Callable[[QuerySet[Model]], QuerySet[Model]]:
+    """Return a hook annotating each genre's book's shelf, then aliasing it under ``condition``."""
+
+    def alias(rows: QuerySet[Model]) -> QuerySet[Model]:
+        return rows.annotate(want=django_models.F("books__shelf_id")).alias(
+            vb=django_models.FilteredRelation(
+                "books__shelf",
+                condition=django_models.Q(condition()),
+            ),
+        )
+
+    return alias
+
+
 def _first_genre() -> django_models.Subquery:
     return django_models.Subquery(
         models.Genre.objects.filter(books=django_models.OuterRef("pk"))
@@ -9046,6 +9079,14 @@ _ALIAS_CASES: dict[str, _AliasCase] = {
         {"in_": []},
         ["hidden"],
         ["open", "hidden"],
+    ),
+    "to-many-path-read-two-queries-out": _AliasCase(
+        models.Genre,
+        _genre_shelf_where(partial(_two_queries_out, "books__shelf_id")),
+        partial(CharFilter, field_name="vb__code"),
+        "B-2",
+        [],
+        ["hidden", "hidden"],
     ),
 }
 
@@ -9472,6 +9513,35 @@ def _shelf_neighbours_reading_their_branch(rows: QuerySet[Model]) -> QuerySet[Mo
     )
 
 
+def _tableless_subquery() -> django_models.Exists:
+    """Whether the annotation names a shelf, asked in a subquery that joins no table of its own."""
+    return django_models.Exists(
+        models.Shelf.objects.filter(GreaterThan(django_models.OuterRef("want"), 0)),
+    )
+
+
+def _second_union_arm() -> django_models.Exists:
+    """Whether ``bk2`` sits on the annotated shelf, asked in the second arm of a union."""
+    return django_models.Exists(
+        models.Book.objects.filter(title="none").union(
+            _bk2_on(django_models.OuterRef("want")),
+        ),
+    )
+
+
+def _genre_shelf_the_rows_filter_first(rows: QuerySet[Model]) -> QuerySet[Model]:
+    """Filter the rows over the alias themselves, so Django resolves its condition first."""
+    alias = _genre_shelf_where(partial(_two_queries_out, "want"))
+    return alias(rows).filter(vb__code="B-2")
+
+
+_SHELF_REBOUND = (
+    "FilteredRelation alias 'vb' reads annotation 'want', which reads 'library_book'; a "
+    "filter over the alias joins 'library_book' again to reach 'books__shelf', which "
+    "would rebind the annotation to that join, so no filter can scope the alias."
+)
+
+
 class _ReboundCase(NamedTuple):
     """An alias whose condition reads an annotation the filter's own joins would rebind."""
 
@@ -9488,33 +9558,49 @@ _REBOUND_CASES: dict[str, _ReboundCase] = {
         _genre_shelf_reading_its_book,
         "vb__code",
         "name",
-        (
-            "FilteredRelation alias 'vb' reads annotation 'want', which reads 'library_book'; a "
-            "filter over the alias joins 'library_book' again to reach 'books__shelf', which "
-            "would rebind the annotation to that join, so no filter can scope the alias."
-        ),
+        _SHELF_REBOUND,
     ),
     "a-subquery-annotation": _ReboundCase(
         models.Genre,
         _genre_shelf_reading_a_subquery_annotation,
         "vb__code",
         "name",
-        (
-            "FilteredRelation alias 'vb' reads annotation 'want', which reads 'library_book'; a "
-            "filter over the alias joins 'library_book' again to reach 'books__shelf', which "
-            "would rebind the annotation to that join, so no filter can scope the alias."
-        ),
+        _SHELF_REBOUND,
     ),
     "an-annotation-a-condition-subquery-reads": _ReboundCase(
         models.Genre,
         _genre_shelf_reading_an_annotation_in_a_subquery,
         "vb__code",
         "name",
-        (
-            "FilteredRelation alias 'vb' reads annotation 'want', which reads 'library_book'; a "
-            "filter over the alias joins 'library_book' again to reach 'books__shelf', which "
-            "would rebind the annotation to that join, so no filter can scope the alias."
-        ),
+        _SHELF_REBOUND,
+    ),
+    "an-annotation-read-two-queries-out": _ReboundCase(
+        models.Genre,
+        _genre_shelf_where(partial(_two_queries_out, "want")),
+        "vb__code",
+        "name",
+        _SHELF_REBOUND,
+    ),
+    "an-annotation-a-tableless-subquery-reads": _ReboundCase(
+        models.Genre,
+        _genre_shelf_where(_tableless_subquery),
+        "vb__code",
+        "name",
+        _SHELF_REBOUND,
+    ),
+    "an-annotation-a-second-union-arm-reads": _ReboundCase(
+        models.Genre,
+        _genre_shelf_where(_second_union_arm),
+        "vb__code",
+        "name",
+        _SHELF_REBOUND,
+    ),
+    "a-condition-the-rows-resolved-first": _ReboundCase(
+        models.Genre,
+        _genre_shelf_the_rows_filter_first,
+        "vb__code",
+        "name",
+        _SHELF_REBOUND,
     ),
     "a-nested-lookup-key": _ReboundCase(
         models.Genre,
@@ -9617,6 +9703,48 @@ def test_an_alias_condition_reading_an_annotation_its_joins_would_rebind_is_refu
         _post(schema, {"leaf": "bk2"}, transport=transport, selection=selected.column),
         selected.message,
     )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_a_leaf_leaves_its_aliass_condition_for_the_rows_to_read(transport: str) -> None:
+    """A set reading an alias after a leaf over it keeps the rows Django keeps without the leaf.
+
+    The condition reads the joined shelf two queries out. Each genre is read once per book, with
+    that book's shelf, so a condition left bound to the leaf's own join would drop the row
+    whose annotated book is not ``bk2``.
+    """
+    create_users(1)
+    _alias_world()
+    alias = _genre_shelf_where(partial(_two_queries_out, "books__shelf_id"))
+
+    class ReadAgain(FilterSet):
+        leaf = CharFilter(field_name="vb__code")
+
+        class Meta:
+            model = models.Genre
+            fields = []
+
+        @override
+        def filter_queryset(self, queryset: QuerySet[Model]) -> QuerySet[Model]:
+            return super().filter_queryset(queryset).filter(vb__code="B-2")
+
+    payload = _post(
+        _schema(
+            ReadAgain,
+            models.Genre,
+            transport=transport,
+            targets=_alias_targets(),
+            annotated=alias,
+        ),
+        {"leaf": "B-2"},
+        transport=transport,
+        selection="name",
+        client=_alias_client(transport, "staff"),
+    )
+    django_rows = alias(models.Genre.objects.order_by("pk")).filter(vb__code="B-2")
+    assert list(django_rows.values_list("name", flat=True)) == ["hidden", "hidden"]
+    assert payload == {"data": {"rows": [{"name": "hidden"}, {"name": "hidden"}]}}, payload
 
 
 @pytest.fixture
