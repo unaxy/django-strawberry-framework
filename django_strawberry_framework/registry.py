@@ -16,6 +16,8 @@ from __future__ import annotations
 from enum import Enum
 from typing import TYPE_CHECKING, Final, Literal
 
+from strawberry import relay
+
 from .exceptions import ConfigurationError
 from .utils import introspection
 from .utils._narrowing import is_class
@@ -254,6 +256,8 @@ class TypeRegistry:
         can never be the target of a ``GlobalID``) for the spelling the default
         ``NameConverter`` publishes, ``definition.graphql_type_name``. That name honors
         ``Meta.name``, so an ``ItemType`` with ``Meta.name = "Item"`` decodes under ``Item``.
+        The subclass test is the one ``types/relay.py::implements_relay_node`` applies, read
+        off ``strawberry.relay.Node`` directly: ``types`` imports this module at load.
 
         Request-time decode reads the executing schema's published names first
         (``types/relay.py::node_definition_for_published_name``) and falls back to this
@@ -265,13 +269,10 @@ class TypeRegistry:
                 ambiguity).
 
         """
-        # Imported at decode time: ``types.relay`` imports this module at load.
-        from .types.relay import implements_relay_node  # noqa: PLC0415 - import cycle
-
         matches = [
             definition
             for type_cls, definition in self.iter_definitions()
-            if implements_relay_node(type_cls) and definition.graphql_type_name == name
+            if issubclass(type_cls, relay.Node) and definition.graphql_type_name == name
         ]
         if len(matches) == 1:
             return matches[0]
