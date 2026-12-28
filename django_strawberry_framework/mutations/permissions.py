@@ -1,28 +1,13 @@
 """Shared mutation authorization: permission execution, model permissions, and model-less deny-by-default.
 
-The write side's default permission class (spec-036 Decision 15). It is a
-**first-class, separate contract from row visibility** (``get_queryset`` +
-``apply_cascade_permissions``, spec-036 Decision 10): ``get_queryset`` answers "may
-this caller *see* this row", this class answers "may this caller *write* it" -
-"can view" is never "can write". It maps the mutation ``operation`` to a Django
-model permission codename (``create -> add``, ``update -> change``,
-``delete -> delete``) and checks it against ``info.context.request.user`` via
-``user.has_perm``, asked only of an authenticated user: an anonymous one is
-denied whatever the auth backends grant it (the safe default that makes "anonymous
-cannot mutate" derivable from the foundation rather than from per-schema resolver
-workarounds).
+spec-036 Decision 15 owns the contract. It is separate from row visibility: ``get_queryset``
+answers "may this caller see this row", a permission class "may this caller write it", and
+"can view" is never "can write". ``DjangoModelPermission`` is the default of a model-backed
+mutation and ``DenyAll`` a plain form's.
 
-Enforcement is wired into the mutation resolver pipeline: the resolver invokes
-``Meta.permission_classes`` / ``check_permission`` at the authorization step
-(spec-036 Decision 8), so ``has_permission`` runs on every ``/graphql/``
-write. Each hook must be a SYNC method returning a ``bool`` - an ``async def``
-returns a truthy coroutine and any non-bool is truthy too, so both are rejected
-outright rather than silently treated as "allow" (an authorization bypass).
-
-The ``info.context.request.user`` extraction reuses
-``utils/permissions.py::request_from_info`` (the read-side request resolver the
-filter / order permission pipelines use) so user resolution stays single-sited
-across read and write.
+Each hook must be a SYNC method returning a ``bool``. A coroutine and any other truthy value
+would pass a truthiness test, an authorization bypass, so ``_require_sync_bool_auth_result``
+rejects every result that is not a ``bool``.
 """
 
 from __future__ import annotations
@@ -72,16 +57,11 @@ if TYPE_CHECKING:
     WritePermissionClass: TypeAlias = type[_WritePermission]
 
 
-# The recourse appended to a ``SyncMisuseError`` raised when a permission hook
-# (``check_permission`` / a ``permission_classes`` entry's ``has_permission``)
-# returns a coroutine. Write authorization runs synchronously in the same sync
-# pipeline (spec-036 Decision 15), so an async permission hook can never be
-# awaited - and silently treating its truthy coroutine as "allow" is an
-# authorization BYPASS. Mirrors ``utils/permissions.py::_GATE_ASYNC_RECOURSE``
-# (the read-side gate's twin); the two are deliberately NOT computed from a
-# shared template the way the write-pipeline recourses are
-# (``utils/querysets.py::sync_pipeline_recourse``): their clauses differ
-# throughout, so a template would take a parameter per clause and pin nothing.
+# Appended to the ``SyncMisuseError`` a permission hook returning a coroutine raises. Its
+# read-side twin is ``utils/permissions.py::_GATE_ASYNC_RECOURSE``; the two are deliberately NOT
+# computed from a shared template the way the write-pipeline recourses are
+# (``utils/querysets.py::sync_pipeline_recourse``): their clauses differ throughout, so a
+# template would take a parameter per clause and pin nothing.
 _PERMISSION_ASYNC_RECOURSE = (
     "A DjangoMutation runs its permission check synchronously, so it cannot await "
     "an async permission hook; redefine has_permission / check_permission as a sync "
@@ -92,12 +72,11 @@ _PERMISSION_ASYNC_RECOURSE = (
 def _require_sync_bool_auth_result(value: object, *, owner: str, method: str) -> bool:
     """Return a sync authorization bool; reject invalid results.
 
-    The ONE write-authorization result contract every sync permission seam
-    shares: each must return an actual ``bool``; a truthy coroutine or any
-    other non-bool would silently read as "allow" under a truthiness test - an
-    authorization bypass.
-    Async rejection reuses ``reject_async_in_sync_context`` with the shared
-    ``_PERMISSION_ASYNC_RECOURSE`` so the wording cannot drift between seams.
+    The ONE write-authorization result contract every sync permission seam shares: each must
+    return an actual ``bool``; a truthy coroutine or any other non-bool would silently read as
+    "allow" under a truthiness test - an authorization bypass. An awaitable raises
+    ``SyncMisuseError`` (a coroutine is closed first), any other non-``bool``
+    ``ConfigurationError``.
     """
     allowed = reject_async_in_sync_context(
         value,
@@ -135,20 +114,12 @@ def run_permission_classes(
 ) -> bool:
     """Run every ``Meta.permission_classes`` entry; deny as soon as one denies.
 
-    The single body behind the default ``check_permission`` on BOTH write-flavor
-    bases (``DjangoMutation`` and the plain ``DjangoFormMutation``, which is not a
-    ``DjangoMutation`` subclass; the serializer flavor inherits the model's).
-    An authorization-seam fork is the exact "fix one side, miss the other" bug
-    class this single body closes. Each entry's ``has_permission(info, mutation,
-    operation, data, instance)`` result runs through
-    ``_require_sync_bool_auth_result``: an ``async def has_permission`` returns a
-    TRUTHY coroutine, so a naive bool test would silently treat an async
-    deny-check as ALLOW - an authorization bypass; the coroutine is closed and
-    raised as a ``SyncMisuseError`` instead. Returns ``False`` on the first
-    denial, ``True`` only when all allow.
+    The single body behind the default ``check_permission`` of ``DjangoMutation`` and of the plain
+    ``DjangoFormMutation``, which is not its subclass, so one side cannot be fixed without the
+    other. ``_require_sync_bool_auth_result`` holds each result to a real ``bool``. With no entries
+    (``permission_classes = []``) every caller is allowed.
     """
     meta = type(mutation_self)._mutation_meta
-    # The validated permission set is the frozen record's immutable tuple.
     for permission_class in meta.permission_classes:
         allowed = _require_sync_bool_auth_result(
             permission_class().has_permission(
@@ -169,18 +140,14 @@ def run_permission_classes(
 class DjangoModelPermission:
     """Default write-authorization: require the Django ``add`` / ``change`` / ``delete`` perm.
 
-    The default member of ``Meta.permission_classes`` (spec-036 Decision 15) and
-    the documented base consumers subclass for a custom class-based check. The
-    ``has_permission`` signature matches the seam the spec pins
-    (``has_permission(info, mutation, operation, data, instance)``); the
-    resolver invokes it once per operation.
+    The default ``Meta.permission_classes`` entry of a model-backed mutation, and the base to
+    subclass for a custom class-based check (spec-036 Decision 15).
 
-    A caller is authorized only when ``info.context.request.user`` is authenticated
-    (``utils/sessions.py::is_authenticated_actor``) and holds
-    ``<app_label>.<action>_<model_name>`` for the operation's action verb. An
-    anonymous user is denied before ``has_perm`` is asked, so a backend that grants
-    permissions to ``AnonymousUser`` does not open the write; a project that wants
-    anonymous writes declares its own permission class or ``permission_classes = []``.
+    A caller is authorized only when ``info.context.request.user`` is authenticated and holds
+    ``<app_label>.<action>_<model_name>`` for the operation. An anonymous user is denied before
+    ``has_perm`` is asked, so a backend that grants permissions to ``AnonymousUser`` does not open
+    the write; a project that wants anonymous writes declares its own permission class or
+    ``permission_classes = []``.
     """
 
     def has_permission(
@@ -195,14 +162,9 @@ class DjangoModelPermission:
     ) -> bool:
         """Return whether the request user is signed in and holds the perm for ``operation``.
 
-        ``mutation`` is the ``DjangoMutation`` subclass. The checked model is the
-        one the class validated at declaration
-        (``write_mixins.py::_ValidatedMutationMeta.backing_model``), the model every
-        write-side read of the pipeline uses; the form / serializer flavors resolve it through their
-        ``_resolve_model`` override at class creation, so they authorize through
-        the same default. ``data`` and ``instance`` are accepted for the spec
-        signature (an object-level subclass can inspect them); the default
-        model-permission check ignores them.
+        The checked model is the one ``mutation`` validated at declaration
+        (``write_mixins.py::_ValidatedMutationMeta.backing_model``), whichever flavor it is.
+        ``data`` and ``instance`` are there for an object-level subclass; this check ignores them.
         """
         del data, instance  # accepted for the spec signature; unused by the model check.
         request = request_from_info(info, family_label="DjangoMutation")
@@ -226,25 +188,11 @@ class DjangoModelPermission:
 class DenyAll:
     """Deny-by-default write authorization for a model-less plain ``DjangoFormMutation``.
 
-    A plain ``DjangoFormMutation`` has no model, so the
-    ``DjangoModelPermission`` default cannot apply to it: that class reads the
-    model the mutation validated at declaration and maps the operation to an
-    ``add`` / ``change`` / ``delete`` codename, neither of which a model-less
-    ``"form"`` mutation provides (it would raise for every signed-in caller). So an
-    *unset* ``Meta.permission_classes`` on a plain form installs this class
-    instead (spec-038 Decision 11): it **denies every request**, keeping the model
-    flavors' ``DjangoModelPermission`` safe-by-default posture rather than silently
-    shipping an unauthenticated write surface.
+    What an unset ``Meta.permission_classes`` means on a plain form: it has no model for
+    ``DjangoModelPermission`` to check (spec-038 Decision 11). A public plain-form write is the
+    explicit opt-in ``Meta.permission_classes = []``.
 
-    A public plain-form write is the explicit opt-in ``Meta.permission_classes =
-    []`` (the AllowAny posture every flavor shares - an empty class list authorizes
-    every request, because ``check_permission`` iterates no classes). This class inspects
-    **no** model metadata, so it is safe for the model-less flavor; its
-    ``has_permission`` signature matches the seam every permission class exposes.
-
-    Internal-by-design: the plain form installs it as a default, so a consumer
-    never names it (deny is the default; ``[]`` opts in to public). It is not part
-    of the pinned public ``__all__`` surface (which widens only via a spec).
+    Internal: the plain form installs it, so a consumer never names it.
     """
 
     def has_permission(

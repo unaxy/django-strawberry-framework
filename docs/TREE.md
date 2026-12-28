@@ -250,7 +250,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 │   └── request_body.py           # The package's raw-request-body boundary, expressed as a ``MIDDLEWARE`` entry.
 ├── mutations/    # Mutations subsystem - the write side.
 │   ├── fields.py                 # ``DjangoMutationField`` - the write-side field factory.
-│   ├── inputs.py                 # Generated mutation-input namespace, the public ``FieldError`` envelope, and the payload wrapper.
+│   ├── inputs.py                 # Generated mutation-input namespace and the payload wrapper.
 │   ├── operations.py             # Operation vocabulary for generated model-backed mutations.
 │   ├── permissions.py            # Shared mutation authorization: permission execution, model permissions, and model-less deny-by-default.
 │   ├── resolvers.py              # The sync + async create / update / delete write pipeline + the skeleton every flavor rides.
@@ -394,7 +394,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 │   └── request_body.py           # The package's raw-request-body boundary, expressed as a ``MIDDLEWARE`` entry.
 ├── mutations/    # Mutations subsystem - the write side.
 │   ├── fields.py                 # ``DjangoMutationField`` - the write-side field factory.
-│   ├── inputs.py                 # Generated mutation-input namespace, the public ``FieldError`` envelope, and the payload wrapper.
+│   ├── inputs.py                 # Generated mutation-input namespace and the payload wrapper.
 │   ├── operations.py             # Operation vocabulary for generated model-backed mutations.
 │   ├── permissions.py            # Shared mutation authorization: permission execution, model permissions, and model-less deny-by-default.
 │   ├── resolvers.py              # The sync + async create / update / delete write pipeline + the skeleton every flavor rides.

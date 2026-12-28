@@ -1,51 +1,14 @@
 """``DjangoMutationField`` - the write-side field factory.
 
-The write-side sibling of ``connection.py::DjangoConnectionField`` /
-``relay.py::DjangoNodeField`` (every root field the package ships is a factory
-assigned to a class attribute on an ``@strawberry.type``). Two properties make it
-diverge from the read-side factories, both forced by timing, not style:
+The write-side sibling of ``connection.py::DjangoConnectionField`` and
+``relay.py::DjangoNodeField``, assigned with no class-attribute annotation
+(``create_item = DjangoMutationField(CreateItem)``): the payload class exists only after
+finalization, so the field refers to it, and to its input, lazily (spec-036 Decision 7). The
+sync or async pipeline is chosen on each call (Decision 8), and Decision 14 fixes the arguments.
 
-- **No class-attribute annotation** (spec-036 Decision 5 / Decision 7). The
-  read-side factories read a consumer annotation naming a type that already
-  exists at import (``DjangoConnection[CategoryType]``); the mutation payload is
-  generated at ``finalize_django_types`` phase 2.5, AFTER ``@strawberry.type
-  class Mutation`` evaluates its annotations, so there is no importable name to
-  annotate with. The consumer writes ``create_item = DjangoMutationField(
-  CreateItem)`` with no annotation, and this factory types the field itself via a
-  ``strawberry.lazy`` forward-ref to the generated ``<Name>Payload`` on the
-  synthesized resolver's return annotation - resolved at schema build, after the
-  bind materializes the payload class.
-- **Runtime ``async_execution()`` dispatch only** (spec-036 Decision 8). The
-  ``DjangoListField`` async-detection asymmetry is "``is_async_callable``
-  construction-time for a consumer ``resolver=`` / ``async_execution()`` runtime
-  for the default generated resolver". A mutation pipeline is package-owned -
-  there is NO consumer ``resolver=`` seam to inspect at construction - so only the
-  runtime half applies: the single synthesized resolver dispatches per call via
-  ``async_execution()`` (mirroring ``relay.py::DjangoNodesField._resolve``), so
-  on a ``DjangoSchema`` one factory output works under both
-  ``schema.execute_sync`` and ``await schema.execute``.
-
-The per-operation argument signature is ``data: <Model>Input!`` (create), ``id``
-+ ``data: <Model>PartialInput!`` (update), ``id`` only (delete) - spec-036
-Decision 14. The ``id`` argument is the raw ``strawberry.ID`` string - the
-``node(id: ID!)`` Relay-spec signature the shipped ``DjangoNodeField`` also uses
-(relay.py::DjangoNodeField #"the Relay-spec signature"), so the package
-interprets the id **server-side** rather than letting Strawberry's argument
-conversion own it. The SDL renders
-``id: ID!`` by design (the Relay-spec / node-field contract), and
-``resolvers.py::coerce_lookup_id`` reads it by the target primary's Relay shape:
-a Relay-Node primary takes a GlobalID, type-checked against the mutation's target
-model (a malformed / unresolvable / wrong-model id is a ``FieldError`` on ``id``,
-never coerced to a bare pk); a non-Relay primary, which no GlobalID names, takes
-the raw pk (an uncoercible literal is the not-found ``FieldError``). The
-relation ``<field>_id`` inputs follow the same rule by their target: the raw ``ID``
-string for a Relay-Node target, decoded server-side (a malformed, wrong-model or hidden
-*relation* id is the in-band relation ``FieldError``), and the raw pk type for a plain
-target.
-
-The field is assigned with no class-attribute annotation
-(``create_item = DjangoMutationField(CreateItem)``); there is no ``.field()``
-classmethod form on the mutation base.
+``id`` is the raw ``strawberry.ID`` string, which the package decodes itself
+(``mutations/resolvers.py::coerce_lookup_id``), so a malformed one is a ``FieldError`` in the
+payload rather than an error Strawberry raises while it converts the argument.
 """
 
 from __future__ import annotations
@@ -84,33 +47,14 @@ MUTATION_CLASS_MARKER = "_django_mutation_cls"
 def _validate_mutation_target(mutation_cls: object) -> None:
     """Reject a bad ``DjangoMutationField`` target at the construction line (spec-036 / spec-038 Decision 5).
 
-    The target must be a **concrete, validated** member of the mutation / form
-    family: a class (not an instance / arbitrary value) with its own non-``None``
-    ``_mutation_meta`` (the metaclass stamps it at class creation for a concrete
-    subclass; an abstract base carries ``None``) that a declaration ledger records.
+    A valid target is a class with its own ``_mutation_meta`` snapshot that a declaration ledger
+    holds now, by identity. Ledger membership is the family test because the plain
+    ``DjangoFormMutation`` is not a ``DjangoMutation``. A class that only inherits its snapshot, or
+    whose snapshot outlived ``registry.clear()``, is one no finalization will bind. The bind
+    outputs (``_input_class``, ``_payload_type_name``) are not required: the field is built at
+    import, before the bind sets them.
 
-    The family is NOT recognized by ``issubclass(DjangoMutation)`` (spec-038
-    Decision 5): the plain ``DjangoFormMutation`` is model-less and is NOT a
-    ``DjangoMutation`` subclass. Only ``DjangoMutationMetaclass`` registers a class in
-    the two declaration ledgers, so ledger membership is the family test.
-
-    It does NOT require ``_input_class`` / ``_payload_type_name`` - those are BIND
-    outputs populated at ``finalize_django_types``, and the field is constructed at
-    import (when ``@strawberry.type class Mutation`` evaluates) BEFORE the bind
-    runs. A failure raises ``ConfigurationError`` naming ``DjangoMutationField`` so
-    the error fires at the assignment line, not at finalize.
-
-    Concreteness is ownership- and lifecycle-sensitive: ``DjangoMutationMetaclass``
-    stamps the validated snapshot and registers a class for phase-2.5 binding only
-    when that class declares its own ``Meta``. An MRO lookup would let an
-    unregistered child inherit its parent's snapshot, while a stale own snapshot
-    can survive ``registry.clear()`` after its declaration has been drained. Both
-    shapes would create lazy references to payloads that finalization cannot
-    materialize, so this guard requires an own snapshot and current ledger entry.
-
-    The class check reads the candidate's real type (``utils/_narrowing.py::is_class``),
-    the own-namespace snapshot read runs no descriptor, and the ledger check compares by
-    identity.
+    Raises ``ConfigurationError``, here rather than at finalize.
     """
     if not is_class(mutation_cls):
         raise ConfigurationError(
@@ -124,7 +68,6 @@ def _validate_mutation_target(mutation_cls: object) -> None:
             "inherits Meta, and is not registered for finalization. Declare Meta on "
             f"{mutation_cls.__name__}.",
         )
-    # Either phase-2.5 declaration ledger binds it; membership is by identity.
     if not any(entry is mutation_cls for entry in (*iter_mutations(), *iter_form_mutations())):
         raise ConfigurationError(
             f"DjangoMutationField target {mutation_cls.__name__} is not registered for "
@@ -136,16 +79,9 @@ def _validate_mutation_target(mutation_cls: object) -> None:
 def _lazy_ref(type_name: str, module_path: str) -> object:
     """Return ``Annotated[<type_name>, strawberry.lazy(module_path)]``.
 
-    Strawberry resolves the name through the supplied module's namespace at
-    schema build. The phase-2.5 bind publishes mutation input classes in
-    ``mutations.inputs``, ``forms.inputs``, or ``rest_framework.inputs`` and all
-    generated write payloads in ``mutations.inputs`` (spec-038 Decision 5).
-
-    Shared field-factory machinery:
-    the auth fixed-field factories (``login_mutation`` / ``logout_mutation`` /
-    ``current_user``) build their ``strawberry.lazy`` payload / alias return refs
-    through THIS helper rather than re-spelling ``Annotated[..., strawberry.lazy(...)]``
-    in ``auth/``, so the one forward-ref shape stays single-sited.
+    Strawberry resolves the name in ``module_path``'s namespace at schema build, after the
+    phase-2.5 bind has published the class there. The auth field factories build their payload
+    and alias references with it too.
     """
     return Annotated[type_name, strawberry.lazy(module_path)]
 
@@ -156,15 +92,10 @@ def build_lazy_field_signature(
 ) -> inspect.Signature:
     """Build the ``__signature__`` a fixed root-field dispatcher needs.
 
-    Prepend Strawberry's reserved keyword-only ``info`` to the caller's
-    ordered ``(name, annotation)`` pairs. The remaining parameters are
-    keyword-only GraphQL arguments. The caller supplies the return annotation
-    and assigns the result as its dispatcher's ``__signature__``.
-
-    ``DjangoMutationField`` supplies ``strawberry.ID`` or a lazy ``data:`` reference
-    as needed, and a lazy payload return annotation. The auth fixed-field
-    factories supply their own arguments and return annotation. These
-    dispatchers read nothing from a parent, so the signature omits ``root``.
+    Strawberry's reserved ``info`` comes first, then each ``(name, annotation)`` pair as a
+    keyword-only GraphQL argument, in the order given. The caller assigns the result as its
+    dispatcher's ``__signature__``. The dispatchers of ``DjangoMutationField`` and the auth fields
+    read nothing from a parent, so there is no ``root``.
     """
     params: list[inspect.Parameter] = [
         inspect.Parameter("info", inspect.Parameter.KEYWORD_ONLY, annotation=Info),
@@ -179,26 +110,9 @@ def build_lazy_field_signature(
 def _synthesized_mutation_signature(mutation_cls: WriteMutationClass) -> inspect.Signature:
     """Build the per-operation resolver ``__signature__`` (spec-036 Decision 14 / 7).
 
-    ``info`` is Strawberry-reserved (bound without becoming a GraphQL arg); the
-    operation's GraphQL args follow:
-
-    - ``create``: ``data: <Model>Input!`` (non-null, no default).
-    - ``update``: ``id: ID!`` + ``data: <Model>PartialInput!``.
-    - ``delete``: ``id: ID!`` only.
-
-    These are the model input names. Model-form and serializer declarations
-    follow the argument shape for their supported operations. A plain
-    ``DjangoFormMutation`` takes only ``data:`` (spec-038 Decision 5).
-
-    ``id`` uses ``strawberry.ID``. For ``data:``, ``mutation_cls.input_type_name(meta)``
-    and ``mutation_cls.input_module_path`` select a lazy Python reference before
-    finalization. Model, form and serializer declarations use
-    ``mutations.inputs``, ``forms.inputs`` and ``rest_framework.inputs``, respectively.
-    The serializer's Python slot name can differ from the emitted GraphQL name.
-
-    All generated ``<Name>Payload`` return types resolve from ``mutations.inputs``
-    and are non-null. Model-backed payloads have a nullable object slot.
-    Plain-form payloads have ``ok`` and ``errors``.
+    ``data:`` refers to the input by the name and module the mutation class answers, and the
+    payload always to ``mutations.inputs`` (spec-038 Decision 5). A serializer mutation answers a
+    Python slot name, which can differ from the emitted GraphQL name.
     """
     meta = mutation_cls._mutation_meta
     operation = meta.operation
@@ -247,9 +161,6 @@ def DjangoMutationField(  # noqa: N802 - PascalCase like the other field factori
         return mutation_cls.resolve_sync(info, **call_kwargs)
 
     _resolve.__signature__ = _synthesized_mutation_signature(mutation_cls)
-    # The mutation-atomicity marker: ``DjangoMutationExecutionContext`` finds this
-    # through the built field's ``strawberry-definition`` extension and wraps the field's
-    # execution in the completion-spanning transaction.
     setattr(_resolve, MUTATION_CLASS_MARKER, mutation_cls)
     return factory_field(
         "DjangoMutationField",

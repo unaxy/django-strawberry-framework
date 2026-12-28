@@ -1,14 +1,9 @@
-"""Generated mutation-input namespace, the public ``FieldError`` envelope, and the payload wrapper.
+"""Generated mutation-input namespace and the payload wrapper.
 
-This module selects and builds generated model inputs and the shared payload
-types. The phase-2.5 binder publishes both in this module so references such
-as ``strawberry.lazy("django_strawberry_framework.mutations.inputs")`` can resolve.
-The namespace registers its ledger clear for the pre-bind reset and registry
-clear. See ``utils/inputs.py::make_input_namespace`` for the parked module globals.
-
-Scalar and choice columns reuse the read-side converters. Relations use the
-target's ID scalar and collection shape. File and image columns use ``Upload``
-(spec-036 Decision 6 and spec-037 Decision 6).
+The phase-2.5 bind publishes the generated model inputs, and every write flavor's payload, as
+globals of this module, where ``strawberry.lazy(...)`` references find them.
+``utils/inputs.py::make_input_namespace`` states their lifecycle. spec-036 Decision 6 owns the
+column mapping, with spec-037 Decision 6 for file columns, and spec-036 Decision 7 the payload.
 """
 
 from __future__ import annotations
@@ -27,9 +22,6 @@ from django_strawberry_framework.scalars import Upload
 from django_strawberry_framework.types.converters import convert_scalar, scalar_for_field
 from django_strawberry_framework.types.relay import implements_relay_node
 from django_strawberry_framework.utils._narrowing import is_concrete_field, require
-
-# ``FieldError`` and ``NON_FIELD_ERROR_KEY`` are defined in ``utils/errors.py``
-# (below every write flavor, so the shared constructors import nothing upward).
 from django_strawberry_framework.utils.errors import FieldError
 from django_strawberry_framework.utils.inputs import (
     FILE,
@@ -93,15 +85,7 @@ PARTIAL: str = "partial"
 
 
 def _operation_kind_display_word(operation_kind: str) -> str:
-    """Return the human-facing word for an input generator kind.
-
-    ``CREATE`` reads ``"create"``; any other kind (today only ``PARTIAL``)
-    reads ``"update"``. Single-sites the mapping both configuration-error
-    subjects use (the generated input's subject in
-    ``build_mutation_input`` and the empty-input message in
-    ``editable_input_fields``), so a new generator kind updates one body
-    instead of two message sites.
-    """
+    """Return the human-facing word for an input generator kind."""
     return "create" if operation_kind == CREATE else "update"
 
 
@@ -124,57 +108,19 @@ def editable_input_fields(
 ) -> list[ConcreteField]:
     """Return the model's editable, settable input columns (spec-036 Decision 6).
 
-    The write-side counterpart to ``orders/inputs.py::_get_concrete_field_names_for_order``
-    - deliberately the OPPOSITE selection: writes EXCLUDE read-only timestamps
-    (``editable=False`` covers ``auto_now`` / ``auto_now_add``) and a forward
-    ``ForeignObject`` link, and INCLUDE M2M, where the order side does the
-    reverse. So this is a genuinely new selector, not a duplication; this one
-    walks ``model._meta.get_fields()`` and the order side ``model._meta.fields``,
-    and both recognize a forward ``ForeignObject`` through
-    ``utils/relations.py::carrier_backed_link``.
+    The basis is each concrete ``editable`` column and forward many-to-many field, without a key
+    Django assigns itself, a multi-table parent link, or a forward ``ForeignObject`` that is not a
+    ``ForeignKey``, whose carrier columns are inputs on their own terms instead. ``CREATE`` keeps a
+    client-assigned primary key, the one way a create names its row; any other kind drops every
+    primary-key column. ``fields`` / ``exclude`` then narrow the basis, and the result keeps the
+    model's column order whatever order ``fields`` names it in. Deliberately not the rule of
+    ``orders/inputs.py::_get_concrete_field_names_for_order``, which keeps read-only columns and a
+    ``ForeignObject`` link and leaves many-to-many fields out.
 
-    Kept (in declaration order): concrete editable columns whose ``editable``
-    flag is ``True`` and that are not the primary key, plus forward M2M fields,
-    plus - on the ``CREATE`` ``operation_kind`` only - a client-assigned primary
-    key (one Django does not assign: a ``OneToOneField(primary_key=True)``, a
-    text / integer key Django does not assign itself, or each member column of a
-    ``CompositePrimaryKey``), the one way a create names its
-    row; it is required exactly when ``input_field_required`` says so (a key with a
-    ``default`` or a ``db_default`` is optional). Dropped: a primary key Django assigns itself (the
-    ``_meta.auto_field``, ``editable=True`` though it is; FK targets come via
-    ``<field>_id``), every multi-table parent link, the child's key or not, every
-    primary-key column on the ``PARTIAL`` (update) input, a composite key's members
-    included (``is_row_key_column``; the ``id`` argument names the
-    row and an update never writes its key; naming it in ``fields`` raises the
-    shared row-identity error of ``utils/inputs.py::resolve_effective_fields``, and
-    naming it in ``exclude`` is accepted),
-    every ``editable=False`` column (the ``auto_now`` / ``auto_now_add``
-    timestamps and any consumer ``editable=False`` column), reverse
-    relations (no stored column: a reverse FK, OneToOne or M2M accessor), and a forward
-    ``ForeignObject`` that is not a ``ForeignKey`` (one carrier column or
-    several): its value lives in its carrier fields, so the relation has no
-    column of its own to write. Each carrier is an input exactly when this
-    basis keeps it on its own terms, including the editable client-assigned key
-    case on create. Naming the relation in ``fields`` or ``exclude``
-    raises a ``ConfigurationError`` naming its carrier and target columns and,
-    under ``fields``, the carrier fields that are inputs.
-
-    Then narrowed by the mutation's own ``fields`` / ``exclude`` through the
-    shared ``utils/inputs.py::resolve_effective_fields`` spine (at most one may
-    be supplied; ``ConfigurationError`` names any unknown field so a typo fails
-    loud rather than silently dropping a column). Only the BASIS - which columns
-    are editable at all - is this flavor's own; the narrowing rules are the same
-    ones the form and serializer flavors run, the empty-selection refusal included:
-    an empty result (``fields=()``, an ``exclude`` naming every editable column, or
-    a model with no editable columns) raises the flavor's "has no fields"
-    ``ConfigurationError`` here, the one place the model flavor decides emptiness.
-    The result is in the model's column order under every selector: ``fields``
-    selects and the columns order (``utils/inputs.py::in_basis_order``).
-
-    Model declarations and the auth adapter call this selector directly.
-    The selector applies the same sequence validation as
-    ``mutations/sets.py::DjangoMutation._validate_meta`` even when the caller
-    bypasses that method. It rejects a bare string or a duplicate name.
+    Raises ``ConfigurationError`` for both selectors at once, a bare string, a repeated name, a
+    name outside the basis, a primary key named in an update's ``fields``, a ``ForeignObject``
+    named in either selector, and an empty result (spec-055 Decision 10). The auth adapter calls
+    this without ``DjangoMutation._validate_meta``, so each of these is checked here too.
     """
     opts = model._meta
     carrier_links = {
@@ -241,13 +187,8 @@ def editable_input_fields(
                     f"and cannot be generated as a mutation input. {remedy}",
                 )
 
-    # The one empty-input rule of the model flavor: an empty selection would build
-    # an empty ``@strawberry.input``, which Strawberry refuses only at ``Schema(...)``
-    # with a raw ``ValueError`` naming the generated type (spec-036 - empty input
-    # fails at the framework boundary). A consumer ``input_class`` cannot fill an
-    # empty selection: its accepted names are this same selection
-    # (``mutations/sets.py::_validate_input_class``), so the class-creation walk
-    # in ``DjangoMutation._validate_meta`` and the generator both refuse here.
+    # An empty selection is refused here because Strawberry refuses an empty input only at
+    # ``Schema(...)``, with a raw ``ValueError`` naming the generated type.
     effective = resolve_effective_fields(
         by_name,
         fields_ordered=False,
@@ -270,20 +211,9 @@ def editable_input_fields(
 def input_field_required(field: ConcreteField) -> bool:
     """Return whether a create-input field is required.
 
-    A field is required **only when it has no usable default**: no Django
-    ``default`` (``field.has_default()`` is ``False``), no database default
-    (``field.has_db_default()`` is ``False``: an omitted ``db_default`` column is
-    filled by the database on insert), ``null=False``, and - where ``blank`` is a
-    meaningful "may be omitted" signal - ``blank=False``. So ``description``
-    (``blank=True, default=""``) and ``is_private`` (``default=False``) are OPTIONAL
-    even in the create input, matching DRF's "required is derived from ``default`` /
-    ``blank`` / ``null``" rule, while ``name`` / ``category_id`` stay required. The
-    ``db_default`` arm is this package's own extension: DRF never reads ``db_default``. A
-    client-assigned primary key follows the same rule, so a key with a ``default`` or
-    a ``db_default`` is an optional create input.
-
-    The ``update`` / partial input forces every field optional regardless, so
-    this predicate is consulted only by the create-input generator.
+    True only for a column with no ``default``, no ``db_default``, ``null=False`` and
+    ``blank=False`` (spec-036 Decision 6). DRF derives ``required`` the same way but never reads
+    ``db_default``. Only the create input asks, and never for a many-to-many field.
     """
     if field.has_default() or field.has_db_default() or field.null:
         return False
@@ -296,22 +226,13 @@ def relation_id_scalar(
 ) -> object:
     """Return the GraphQL id scalar for a write-input relation to ``related_model``.
 
-    ``strawberry.ID`` when the related model's primary ``DjangoType`` is
-    Relay-Node-shaped (``utils/write_values.py::relation_takes_global_id``); otherwise
-    the scalar of the column storing the related model's primary key via
-    ``scalar_for_field`` (a one-to-one primary key or a parent-link chain is followed to
-    the column it references, ``utils/relations.py::stored_value_link``). This is the
-    one id-type rule the three write flavors share: model-backed
-    ``relation_input_annotation`` and column-less ``annotate_queryset_relation`` (form +
-    serializer). Primary-required vs raw-pk fallback stays at those call sites (the
-    serializer flavor requires a registered primary and raises before calling this,
-    spec-039; form / model pass ``registry.get``, which may be ``None``).
-
-    A Relay relation id is the raw ``ID`` string, never ``relay.GlobalID``, for the
-    reason the root ``id:`` argument is (``mutations/fields.py`` module docstring): the
-    package decodes it server-side (``utils/write_values.py::type_check_relation_id``),
-    so a malformed id is the relation ``FieldError`` in the payload rather than an
-    argument-conversion failure Strawberry raises before the resolver runs.
+    The one id-type rule the three write flavors share. ``strawberry.ID`` when
+    ``utils/write_values.py::relation_takes_global_id`` holds for the related primary: the raw
+    string, never ``relay.GlobalID``, for the reason the root ``id:`` argument is
+    (``mutations/fields.py`` module docstring). Otherwise the scalar of the column storing the
+    related model's primary key, a one-to-one key or parent-link chain followed to the column it
+    references. A flavor that requires a registered primary (the serializer) raises before it
+    calls this.
     """
     if relation_takes_global_id(related_primary_type):
         return strawberry.ID
@@ -324,12 +245,7 @@ def relation_id_annotation(
     *,
     many: bool,
 ) -> object:
-    """Return ``list[id]`` or ``id`` for a write-input relation.
-
-    Cardinality wrap around ``relation_id_scalar``: a multi relation is a
-    list of the same id scalar a single relation uses. Naming (``<name>_id``
-    vs declared name vs id-like-suffix dedupe) stays at each flavor.
-    """
+    """Return ``list[id]`` or ``id`` for a write-input relation."""
     id_scalar = relation_id_scalar(related_model, related_primary_type)
     return GenericAlias(list, (id_scalar,)) if many else id_scalar
 
@@ -337,11 +253,8 @@ def relation_id_annotation(
 def related_model_of_queryset(queryset: object) -> type[models.Model] | None:
     """Return ``queryset.model`` when a relation queryset is typed, else ``None``.
 
-    Column-less write-input relations (form ``ModelChoiceField``, serializer
-    ``PrimaryKeyRelatedField``) type their GraphQL id from the queryset's model.
-    A ``None`` queryset (assigned in ``__init__``) or a queryset with no
-    ``model`` cannot be typed. Schema-time builders raise via
-    ``annotate_queryset_relation``; runtime probes use this non-raising form.
+    A form or serializer may leave the queryset ``None`` until its ``__init__``. Schema-time
+    builders raise through ``annotate_queryset_relation``; runtime probes use this form.
     """
     return getattr(queryset, "model", None)
 
@@ -356,16 +269,10 @@ def annotate_queryset_relation(
 ) -> tuple[str, object, type[models.Model]]:
     """Return ``(python_attr, id-annotation, related_model)`` for a column-less relation.
 
-    Form ``forms/inputs.py::_field_triple_and_spec`` and serializer
-    ``serializer_only_relation_annotation`` both type a relation with no backing
-    model column from ``queryset.model``. This helper owns that shared spine:
-    resolve the related model (fail-loud via ``missing``), apply the flavor's
-    primary lookup, and package ``relation_id_annotation`` with the related
-    model the reverse map records.
-
-    Queryset discovery (form ``field.queryset`` vs serializer
-    ``child_relation``), missing-queryset wording, primary-required vs raw-pk
-    fallback, and naming (``<name>_id`` vs id-like-suffix) stay at each flavor.
+    A form or serializer relation field with no backing model column is typed from
+    ``queryset.model``; ``missing`` builds the error raised when there is none. Finding the
+    queryset, that error's wording, whether a registered primary is required and the input's name
+    stay with each flavor.
     """
     related_model = related_model_of_queryset(queryset)
     if related_model is None:
@@ -377,14 +284,9 @@ def annotate_queryset_relation(
 def model_column_input_attr(field: ModelField) -> str:
     """Return the generated input attr for a model column (the 036 naming scheme).
 
-    A single-valued relation (forward FK / OneToOne) -> ``<field.name>_id``; a scalar,
-    a file or a collection-valued relation -> the plain field name. Which relation is
-    single-valued is ``model_column_write_kind``'s ``relation_single`` rule, read here
-    rather than restated. The model and form generators and the bind-time reverse map
-    (``mutation_input_field_specs``) spell the scheme once: the class-creation
-    validator (``mutations/sets.py::_validate_input_class``) and the relation-override
-    lock already compose the generator by name, and the reverse map is the other half
-    of the same grammar. A scheme change moves this one body; both halves follow.
+    ``<field.name>_id`` for a ``relation_single`` column, else the field name. The model and form
+    generators, the class-creation check of a consumer input and the model flavor's bind-time
+    reverse map all read the scheme here.
     """
     if model_column_write_kind(field) == RELATION_SINGLE:
         return f"{field.name}_id"
@@ -398,22 +300,8 @@ def relation_input_annotation(
 ) -> tuple[str, object]:
     """Map a relation field to its ``(python_attr, annotation)`` pair.
 
-    Forward FK / OneToOne become a single ``<field>_id`` input; M2M becomes
-    ``list[<id>]`` (spec-036 Decision 6). List-vs-single is
-    ``model_column_write_kind``'s collection rule, the same answer the python attr
-    reads. The id type rides
-    ``relation_id_annotation`` (Relay ``ID`` vs raw pk scalar).
-
-    The python attr is ``<field.name>_id`` for FK / OneToOne so the
-    resolver maps it back to the column with no per-field declaration (and a
-    custom ``input_class`` must follow the same scheme); the schema's
-    ``NameConverter`` names the field from it (``categoryId`` by default). M2M
-    keeps the plain field name (``genres``) - it is already a collection of ids.
-
-    ``related_primary_type`` is the resolved primary ``DjangoType`` of the
-    related model (the bind looks it up via ``registry.get`` after the
-    registry is fully populated); ``None`` means no primary is registered, in
-    which case the raw pk scalar is used.
+    ``related_primary_type`` is the related model's primary ``DjangoType``, or ``None`` when none
+    is registered, in which case the id is the raw key's scalar.
     """
     many = model_column_write_kind(field) == RELATION_MULTI
     # A relation field's ``related_model`` is its resolved target model class.
@@ -428,19 +316,12 @@ def relation_input_annotation(
 def model_column_write_kind(field: ModelField) -> str:
     """Return the write-input decode kind for a backing model field.
 
-    ``model_column_input_attr`` (036 naming), ``model_column_write_annotation`` and the
-    form / serializer reverse maps all classify a column the same way: relation
-    -> ``relation_single`` / ``relation_multi``, ``FileField`` / ``ImageField``
-    -> ``file``, else ``scalar``. Naming, source, type-override, and the
-    serializer's required-primary policy stay at each flavor.
-
-    A relation is ``relation_multi`` when its side is collection-valued, the
-    kinds ``utils/relations.py::is_many_side_relation_kind`` renders as GraphQL
-    lists: a many-to-many relation from either side, a reverse FK
-    ``ManyToOneRel`` or a ``GenericRelation``, whose writer assigns a list of
-    related rows. Every other relation (forward FK / OneToOne, a reverse
-    ``OneToOneRel``, a ``GenericForeignKey``) points at one row and is
-    ``relation_single``.
+    Every flavor classifies a column here: ``relation_single`` / ``relation_multi``, ``file`` or
+    ``scalar``. A relation is ``relation_multi`` when its side is collection-valued
+    (``utils/relations.py::is_many_side_relation_kind``): a many-to-many from either side, a
+    reverse ``ManyToOneRel`` or a ``GenericRelation``, whose writer assigns a list of related rows.
+    Every other relation, a reverse ``OneToOneRel`` and a ``GenericForeignKey`` included, points at
+    one row and is ``relation_single``.
     """
     if getattr(field, "is_relation", False):
         many = is_many_side_relation_kind(relation_kind(field))
@@ -459,23 +340,13 @@ def mutation_input_field_specs(
 ) -> tuple[list[InputFieldSpec], ModelFieldIndex]:
     """Build total-coverage reverse-map specs + the Django-field index for ``input_cls``.
 
-    ``selected`` is the shape's selected columns (``MutationInputShape.selected``), the
-    set the input was generated from and the class-creation validator holds a consumer
-    ``input_class`` to. Walks every field of the (possibly merged) input dataclass so
-    ``decode_provided_fields``'s ``spec_by_attr[python_name]`` lookup cannot
-    ``KeyError``. Each attr maps back to its column through ``model_column_input_attr``;
-    an attr no selected column generates (a non-column attr, a ``GenericForeignKey``)
-    is a ``ConfigurationError`` at bind, never a request-time ``KeyError``.
+    ``selected`` is ``MutationInputShape.selected``, the columns the input was generated from.
+    Every field of the (possibly merged) input gets a spec, so the decode's lookup cannot miss; an
+    attr no selected column generates raises ``ConfigurationError`` here, at bind.
 
-    ``excluded_attrs`` is the spec-040 Decision 6 exclusion seam: those python attrs are
-    recorded with kind ``EXCLUDED`` so the decode capture handler runs instead of
-    the column/relation handler. Kind classification is the shared
-    ``model_column_write_kind``. ``target_name`` is
-    the model attr the decode writes (``category_id`` for a forward FK /
-    OneToOne, the field name for a scalar / M2M). ``graphql_name`` is the
-    field's explicit ``name=`` or ``utils/inputs.py::predicted_input_field_name``'s
-    bind-time prediction, which a request replaces with the executing schema's name
-    (``utils/inputs.py::published_input_specs``).
+    ``excluded_attrs`` are recorded with kind ``EXCLUDED``, which the decode captures apart from
+    the model attrs (spec-040 Decision 6). ``utils/inputs.py::InputFieldSpec`` documents the
+    record.
     """
     field_by_attr: ModelFieldIndex = {model_column_input_attr(field): field for field in selected}
     specs: list[InputFieldSpec] = []
@@ -517,12 +388,8 @@ def model_column_write_annotation(
 ) -> object:
     """Return the GraphQL annotation for a backing column, without naming.
 
-    Relation rides ``relation_input_annotation`` (primary lookup via ``primary_of``);
-    file -> ``Upload``; else ``convert_scalar(..., force_nullable=False)``.
-    The form generator pairs it with ``model_column_input_attr``'s 036 ``<name>_id``
-    naming; the serializer overlay uses this for relation / file columns and then applies
-    ``serializer_field_input_attr``. Serializer SCALAR type-override stays at
-    ``_model_backed_scalar_annotation``.
+    A scalar comes back unwidened (``force_nullable=False``): the caller decides requiredness. The
+    serializer flavor uses this for relation and file columns only and types its scalars itself.
     """
     kind = model_column_write_kind(field)
     if kind in (RELATION_SINGLE, RELATION_MULTI):
@@ -607,22 +474,14 @@ def build_mutation_input(
 ) -> type[WithStrawberryObjectDefinition]:
     """Build the ``<Model>Input`` / ``<Model>PartialInput`` ``@strawberry.input`` class.
 
-    ``shape`` is the ``mutation_input_shape`` descriptor: its selected fields and
-    type name are emitted as computed, and its ``operation_kind`` is ``CREATE``
-    (honor the per-field required rule) or ``PARTIAL`` (force every field
-    optional). The relation-id strategy resolves the
-    RELATED model's primary inside ``relation_input_annotation`` via the registry.
+    ``shape`` carries the selected fields, the type name and the kind: ``CREATE`` honors the
+    per-field required rule, ``PARTIAL`` makes every field optional.
 
-    ``overrides`` names python attrs a consumer ``input_class`` supplies
-    (spec-036 relation-override / spec-010 contract). The builder counts their
-    generated names for collision checks and skips annotation conversion for
-    those fields. ``mutations/sets.py`` supplies these names from
-    ``Meta.input_class`` or ``Meta.partial_input_class``.
-    Shape selection refuses an empty input before binding reads any overrides.
-    An empty generated remainder means the consumer supplies every selected field.
+    ``overrides`` names the attrs a consumer ``input_class`` supplies. They are left out of the
+    class, their names still count in the collision check, and a class with no field left means the
+    consumer supplies every selected one.
 
-    Returns an UNMATERIALIZED ``@strawberry.input`` class. The phase-2.5
-    bind calls ``materialize_mutation_input_class`` to pin it as a module global.
+    Returns an UNMATERIALIZED class: the bind publishes it, or the class it merges it into.
     """
     operation_kind = shape.operation_kind
     is_create = operation_kind == CREATE
@@ -639,13 +498,9 @@ def build_mutation_input(
 
         annotation = model_column_write_annotation(field, type_name, primary_of=registry.get)
 
-        # M2M is ALWAYS optional, even in the create input: a parent row cannot
-        # carry M2M rows until it has a pk, and the resolver contract is
-        # "replace-on-provide / clear-on-empty / unchanged-on-omit" -
-        # which requires the M2M input to be omittable. The per-field required
-        # rule (``input_field_required``) is meaningless for M2M (a forward M2M
-        # always reports ``null=False, blank=False, has_default()=False``), so it
-        # is consulted only for scalar / FK columns.
+        # M2M is ALWAYS optional, even in the create input, so that omitting it can mean "leave
+        # it unchanged" (spec-036 Decision 6). ``input_field_required`` would call one declared
+        # without ``blank=True`` required.
         is_m2m = relation_bool(field, "many_to_many")
         required = is_create and not is_m2m and input_field_required(field)
         annotation, field_kwargs = optional_input_field(annotation, widen=not required)
@@ -670,12 +525,7 @@ def build_mutation_input(
 
 
 def payload_object_slot(primary_type: type[DjangoType]) -> str:
-    """Return the uniform payload object-slot name for a primary type.
-
-    ``"node"`` for a Relay-Node-shaped primary type, ``"result"`` otherwise.
-    Single-sited so the payload builder and the resolver agree on the slot
-    without re-deriving the Relay check.
-    """
+    """Return the uniform payload object-slot name for a primary type."""
     return "node" if implements_relay_node(primary_type) else "result"
 
 
@@ -691,11 +541,9 @@ def build_payload_type(
 ) -> type[WithStrawberryObjectDefinition]:
     """Build the shared payload with an explicit published GraphQL name.
 
-    A model-backed payload has a nullable object slot, ``node`` for Relay or
-    ``result`` otherwise, defaulting to ``None``. A model-less payload has an
-    ``ok`` flag defaulting to ``False``. Both give each instance a fresh empty
-    ``errors`` list. Pinning the name prevents Strawberry from recasing a
-    payload class name that contains an underscore.
+    A model-backed payload has the nullable ``payload_object_slot``, a model-less one an ``ok``
+    flag that defaults to ``False``; both have ``errors``. Without the pinned name Strawberry
+    recases a class name that contains an underscore.
     """
     if object_type is None:
         namespace: dict[str, object] = {

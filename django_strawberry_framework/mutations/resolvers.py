@@ -1,105 +1,21 @@
 """The sync + async create / update / delete write pipeline + the skeleton every flavor rides.
 
-The write-side runtime: one pipeline per operation, in a sync and an async form
-(spec-036 Decision 8). The pipeline is
+``run_write_pipeline_sync`` is the one order and transaction of every write flavor. The model's
+own steps are here too (``run_model_write``, ``_run_delete``); the form and serializer flavors
+supply theirs, and ``register`` its own write step. spec-036 Decisions 7 to 10 and 15 own the
+contract, and these must hold:
 
-    (update) locate -> authorize -> decode -> validate -> write -> re-fetch/snapshot -> payload
-
-and the load-bearing invariants this module owns:
-
-- **The resolver's nested atomic block** runs the ORM pipeline on the managed
-  write alias from locate through snapshot. The outer ``DjangoSchema`` mutation
-  transaction also covers response completion. The ``resolve_async`` seam runs the
-  entire synchronous ORM body in one thread-sensitive call.
-- **Relation ``GlobalID`` decode is type-checked against the relation's Django
-  target model**: a Relay target's relation input is the raw ``ID`` string the
-  package decodes, so a malformed id, or a well-formed id for the wrong model, is a
-  ``FieldError`` on that relation field, never coerced cross-model and never a
-  raw ``DoesNotExist``. The type-checked id is then **resolved through the
-  related model's primary ``DjangoType`` visibility ``get_queryset``** (spec-036
-  Decision 10): a row the caller cannot see is the SAME field-keyed
-  ``FieldError`` (hidden and missing indistinguishable, no existence leak), never
-  silently attached. Applies to FK, OneToOne, and each M2M id (the M2M set is
-  checked in one query). A well-formed id whose ``node_id`` is not a valid pk
-  literal for the related column is coerced to "not found" (the same
-  ``FieldError``) by the shared ``decode_model_global_id`` primitive before the
-  query, never a raw Django ``ValueError``.
-- **``update`` / ``delete`` locate runs through the target type's
-  ``get_queryset`` for visibility only** (spec-036 Decision 10): a hidden row is
-  not-found, indistinguishable from a genuinely missing row (no existence leak).
-  The top-level ``id:`` is coerced BEFORE the lookup by the target primary's
-  Relay shape: a Relay-Node primary takes a GlobalID, decoded + type-checked
-  against the mutation's target model (a malformed / unresolvable / wrong-model id
-  is a ``FieldError`` on ``id``, never coerced to a bare pk); a non-Relay primary
-  takes the raw pk. Either way the pk literal is coerced through the target pk
-  field, so an uncoercible literal is not-found, never a raw Django ``ValueError``.
-  A ``FieldError`` on ``id`` keys ``field`` and ``path`` to the name the executing
-  schema published for the argument (``utils/write_transaction.py::lookup_id_name``),
-  ``id`` under the default ``NameConverter``.
-- **Write authorization is a separate seam** (spec-036 Decision 15): the pipeline
-  calls the mutation's ``check_permission`` (which delegates to
-  ``Meta.permission_classes``) and maps a ``False`` return to a top-level
-  ``GraphQLError`` - before validation for ``create``, after the visibility
-  lookup for ``update`` / ``delete``.
-- **``full_clean()`` feeds the ``FieldError`` envelope** (spec-036 Decision 7 /
-  Decision 8): a ``ValidationError`` returns a null-object payload, never
-  an exception at the GraphQL boundary, each error keyed to the GraphQL input
-  field the client sent (the model field name re-keyed through
-  ``utils/errors.py::build_error_key_map``; a field the input does not expose
-  keeps its model field name). Django skips unprovided fields in
-  ``clean_fields()`` and calls the model-wide ``clean()`` without an exclusion
-  argument. The later checks keep an unprovided member of a uniqueness or
-  constraint group that a provided field joins (``CleanExcludes``), so a ``UniqueConstraint``
-  duplicate or a failed ``CheckConstraint`` is caught here as a ``ValidationError``
-  before ``save()``; a multi-field constraint keys to the ``"__all__"`` sentinel. A
-  provided column ``clean_fields()`` or a model ``clean()`` leaves holding a value the
-  write alias cannot store (a ``DurationField``'s text parsed past the backend's integer,
-  an aware datetime a ``clean()`` sets on a ``DateField``) is its ``invalid`` error before
-  the uniqueness query binds it (``_full_clean_or_field_errors``). A
-  concurrent-race ``IntegrityError`` at ``save()`` maps to the same envelope as a
-  documented best-effort fallback: a create INSERTs (``save_new_row``), so a row
-  committed under a client-assigned key between the check and the save is that
-  envelope, never overwritten.
-- **A null on a ``null=False`` column is the field-keyed ``null`` error**, the
-  explicit ``null`` refused at decode before any write, and on a create an omitted
-  ``blank=True`` column with no default (which ``full_clean`` skips) named after its
-  failed INSERT from the in-memory row (``_model_write_step``), so a
-  consumer ``save()`` that fills the value in still writes.
-- **An update UPDATEs** (``save_located_row`` inside
-  ``forced_save_or_field_errors``, shared by the model and ``ModelForm``
-  flavors): a located row a concurrent transaction deleted after the locate is
-  the in-band ``conflict`` envelope on ``id``, never re-INSERTed, on every table
-  a multi-table row spans. A located row's decode / validation / write failure
-  (its field errors, or a ``DoesNotExist`` escaping the step) is the same
-  envelope when a probe then finds the row gone (``located_row_vanished``, run
-  only on such a failure): those errors described a row that no longer exists. A
-  row still present keeps the step's own answer, and its ``DoesNotExist``
-  propagates.
-- **A save-time ``ValidationError`` feeds the same envelope**: a consumer
-  ``Model.save()`` / ``delete()`` override, a ``pre_save`` / ``post_save`` /
-  ``m2m_changed`` / ``pre_delete`` signal receiver, or a plain form's
-  ``perform_mutate`` that raises Django's ``ValidationError`` is mapped by the
-  write wrappers (``save_or_field_errors`` / ``forced_save_or_field_errors`` /
-  ``_delete_or_field_errors``) through the flavor's error key map, and the
-  envelope rolls back whatever the save wrote first. Any other exception (a
-  ``ValueError`` included) propagates.
-- **The post-write re-fetch is by pk WITHOUT the visibility filter** (spec-036 Decision 9)
-  and routes through ``apply_connection_optimization``: the plan keeps
-  ``select_related`` / ``prefetch_related`` and, under the mutation operation,
-  introduces no ``.only(...)`` deferral on a queryset that carries none while it
-  widens one the target type's default manager carries to the selected columns
-  (``OptimizationPlan.introduce_projection``; spec-036 Decision 9). ``delete``
-  materializes the snapshot fully (relations loaded) BEFORE the row is deleted; the
-  deletion runs against the located instance, NOT the returned snapshot, so the
-  snapshot keeps its ``pk`` / ``id`` for the delete payload's cache-eviction contract.
-- **``SyncMisuseError`` discipline** is inherited from
-  ``apply_type_visibility_sync``: a sync mutation meeting an ``async def
-  get_queryset`` closes the coroutine and raises (spec-036 Decision 8).
-
-The ``DjangoMutationField`` factory + signature synthesis are the sibling module
-``fields.py``. The example project owns the live products write surface (a
-products ``Mutation`` + ``config/schema.py`` wiring + the live
-``CaptureQueriesContext`` assertion).
+- **No existence leak.** The addressed row, and a related row whose model has a registered
+  primary type, are looked up through that type's ``get_queryset``; a hidden row and a missing
+  one give the same ``FieldError``. A GlobalID for another model is refused, never used as a
+  bare key.
+- **Authorization is separate from visibility, and runs before the decode.** A denial is a
+  top-level ``GraphQLError``.
+- **An error envelope never commits.** Whatever a failed step wrote is rolled back with it.
+- **A model or ``ModelForm`` create never overwrites a row, and an update never re-inserts
+  one** (``save_new_row``, ``save_located_row``).
+- **The re-fetch skips ``get_queryset``**, because the caller just wrote the row, and
+  introduces no ``.only(...)`` of its own (``refetch_optimized``).
 """
 
 from __future__ import annotations
@@ -302,13 +218,8 @@ if TYPE_CHECKING:
         ) -> object: ...
 
 
-# The async-pipeline recourse appended to a ``SyncMisuseError`` raised when an
-# async ``get_queryset`` is met inside the (sync) ORM pipeline. The whole
-# pipeline runs synchronously even on the async surface (it executes inside one
-# ``sync_to_async`` worker thread), so an ``async def
-# get_queryset`` can never be awaited here regardless of operation context; the
-# recourse is to make the target hook sync. The sentence is single-sourced across
-# the three write flavors via ``sync_pipeline_recourse``.
+# Appended to the ``SyncMisuseError`` an ``async def get_queryset`` raises here: the pipeline
+# runs synchronously on the async surface too, so the hook can never be awaited.
 _MUTATION_ASYNC_RECOURSE = sync_pipeline_recourse("DjangoMutation")
 
 
@@ -316,11 +227,9 @@ _MUTATION_ASYNC_RECOURSE = sync_pipeline_recourse("DjangoMutation")
 class CleanExcludes:
     """The two ``exclude`` sets the model write validates a decoded row with (spec-036 Decision 8).
 
-    ``fields`` lists the unprovided fields passed as ``exclude`` to ``full_clean()``.
-    Django uses it in ``clean_fields()`` and calls the model-wide ``clean()`` without
-    an exclusion argument. ``checks`` omits unprovided co-members of a check a
-    provided field joins, so the later uniqueness and constraint checks can
-    still use those values.
+    ``fields`` is every field the input did not provide, for ``clean_fields()``; the model-wide
+    ``clean()`` takes no exclusion. ``checks`` leaves out of that set each field that shares a
+    check with a provided one, so the uniqueness and constraint checks still read its value.
     """
 
     fields: list[str]
@@ -374,64 +283,26 @@ def run_write_pipeline_sync(
 ) -> object:
     """Run the shared write orchestration every mutation flavor rides.
 
-    The single-sited skeleton the model (create / update / delete), the
-    ``ModelForm``, the serializer, and the model-less plain form all ride, so the
-    ``transaction.atomic()`` boundary + the **authorize-before-decode security
-    ordering** is owned in ONE place. ``decode_step`` / ``write_step`` are the
-    per-flavor middle; ``tail_step`` is the delete seam (snapshot-before-delete
-    already happened in ``write_step``; the default tail is the post-write
-    ``refetch_optimized`` + object-slot payload, or ``{ ok: true }`` when there
-    is no primary type).
+    The order and the transaction are owned here, once, for the model, ``ModelForm``, serializer
+    and plain-form flavors and for delete (spec-036 Decision 8):
 
-    The order is the ``036`` / ``038`` security invariant, in ONE place:
+    1. open the transaction on the managed write alias (``open_write_pipeline``);
+    2. on an update or delete, decode ``id`` and locate the row through the target type's
+       visibility ``get_queryset``;
+    3. **authorize BEFORE decode**: the decode looks related rows up by the client's ids, so an
+       unauthorized caller could otherwise probe which of them are visible;
+    4. ``decode_step(instance)``;
+    5. ``write_step(mutation, instance, decoded)``, which validates and saves;
+    6. ``tail_step(saved)`` when given (delete's snapshot payload), ``{ ok: true }`` for a
+       model-less mutation, else the ``refetch_optimized`` row in the payload's object slot.
 
-    1. open a nested atomic on the managed write alias (via ``open_write_pipeline``);
-    2. (update / delete) ``coerce_lookup_id`` -> ``locate_instance`` ->
-       ``not_found_error`` through the target type's visibility ``get_queryset``
-       (a malformed id is a ``FieldError`` on ``id``; a hidden / missing row is
-       not-found - no existence leak; create and plain form have no locate,
-       ``instance is None``);
-    3. **authorize BEFORE decode** (``authorize_or_raise(... instance=instance)``):
-       the decode issues visibility-scoped relation queries, so running it pre-auth
-       would let an unauthorized caller probe relation visibility by id;
-    4. ``decode_step(instance) -> decoded | StepFailure`` - the flavor's
-       relation-decode + payload build (returns a ``StepFailure`` on a decode
-       failure, mapped to the error envelope here);
-    5. ``write_step(mutation, instance, decoded) -> saved | StepFailure`` - the flavor's
-       construct / validate / ``save()`` (M2M assignment etc.), returning the saved
-       object or a ``StepFailure`` on a validation / write failure;
-    6. success tail - ``tail_step(saved)`` when supplied (delete's snapshot
-       payload); else ``{ ok: true }`` for a model-less mutation; else
-       ``refetch_optimized`` -> the payload over its object slot.
-
-    ``decode_step`` / ``write_step`` (and delete's ``tail_step``) are the ONLY
-    per-flavor seams: the model passes a relation-decode + ``setattr`` / construct
-    step and a ``full_clean`` -> ``save`` -> M2M step; the form passes a form-decode
-    step and a ``get_form`` -> ``is_valid`` -> persist
-    step; the serializer passes a serializer-field-keyed decode step and a
-    ``serializer.is_valid`` -> ``save`` step; delete passes a no-op decode, a
-    snapshot-then-delete write, and a snapshot ``tail_step``. A step returning a
-    ``StepFailure`` short-circuits to the error envelope AND marks the
-    ``transaction.atomic()`` block for rollback - so a ``write_step`` that made a
-    partial write and THEN raised a validation error (a custom
-    ``serializer.save()`` that inserts a row, then raises) never commits the
-    partial write; the error envelope is the no-effect outcome. On a located
-    row (update / delete) a failed step, or a ``DoesNotExist`` escaping one, is
-    first checked against the row (``located_row_vanished``): a row a concurrent
-    transaction removed is the ``conflict`` envelope on ``id`` (the answer the save itself
-    gives such a row) in place of the step's answer, and a row still present keeps it
-    (the exception re-raised).
-    A step that already answered ``conflict`` is not probed again, a create has no
-    located row (its ``DoesNotExist`` propagates unprobed), and a success runs no
-    probe.
+    ``instance`` is ``None`` on a create and on a plain form. Either step may return a
+    ``StepFailure``, which answers the error envelope and rolls back whatever the step wrote. On a
+    located row, a failed step or a ``DoesNotExist`` escaping one answers ``conflict`` instead
+    when the row is found gone (``utils/write_transaction.py::located_row_vanished``).
     """
-    # The cooperative deadline (spec-047 Decision 9) BEFORE the pipeline's own transaction
-    # opens: a write pipeline locates, locks, and writes rows, so an operation
-    # already past its budget must not start one - and refusing before
-    # ``open_write_pipeline`` means the refusal never has a partial write to
-    # unwind. The completion-spanning window ``schema.py`` holds around a
-    # generated mutation field is already open here; it has touched no row,
-    # and the rejection rolls it back.
+    # Before ``open_write_pipeline``, so a refusal never has a partial write to unwind
+    # (spec-047 Decision 9).
     check_deadline(info)
     meta = mutation_cls._mutation_meta
     primary_type = mutation_cls._primary_type
@@ -445,18 +316,12 @@ def run_write_pipeline_sync(
     )
     locate_target = None if target is None or meta.operation not in ID_OPERATIONS else target
 
-    # The managed-transaction gate + the pinned write alias (mutation atomicity): the
-    # completion-spanning ``DjangoSchema`` transaction must already be open on the
-    # router's ONE write alias - a plain ``strawberry.Schema`` execution fails
-    # HERE, before any database work. Every query below (locate, relation
-    # visibility, re-fetch) and the rollback marking are pinned to this alias via
-    # the ``write_pipeline`` context the shared queryset helpers consult.
+    # A plain ``strawberry.Schema`` execution fails HERE, before any database work. The
+    # locate, the relation checks and the re-fetch are all pinned to this alias.
     with open_write_pipeline(mutation_cls) as using:
 
         def _error_payload(errors: list[FieldError]) -> object:
-            # An error envelope never commits: the rollback runs before the payload build
-            # (which runs no query) on every envelope path, so a write step's partial write
-            # (a custom ``serializer.save()`` that inserts, then raises) is discarded.
+            # An error envelope never commits, whatever a failed write step inserted first.
             transaction.set_rollback(True, using=using)
             if target is None:
                 return payload_cls(ok=False, errors=errors)
@@ -475,9 +340,6 @@ def run_write_pipeline_sync(
             )
             if id_error is not None:
                 return _error_payload([id_error])
-            # ``Meta.select_for_update`` (default True): a
-            # base-manager ``SELECT ... FOR UPDATE`` on the update/delete locate, constrained by the
-            # visibility queryset's pk subquery, inside this transaction.
             instance = locate_instance(
                 locate_target.primary_type,
                 node_id,
@@ -491,11 +353,9 @@ def run_write_pipeline_sync(
             # is known cannot be honored mid-pipeline - fail closed before writing.
             check_instance_write_alias(locate_target.model, using, instance)
 
-        # The IMMUTABLE authorization snapshot - captured immediately after the
-        # locate, BEFORE the permission hook can touch the mutable located
-        # instance. Everything downstream that claims "the authorized row"
-        # compares against THIS value, never against the live ``instance.pk`` a
-        # hook could have re-pointed.
+        # Captured BEFORE the permission hook can touch the mutable located instance. Everything
+        # downstream that claims "the authorized row" compares against THIS value, never the
+        # live ``instance.pk`` a hook could have re-pointed.
         authorized_pk = None if instance is None else pk_of(instance)
         pipeline_context.authorized_pk = authorized_pk
 
@@ -506,28 +366,18 @@ def run_write_pipeline_sync(
                 using,
             )
 
-        # The auth machinery (lazy user, permission set) may legitimately read a
-        # DIFFERENT alias than the write alias under a divergent read/write
-        # router. Identify those auth aliases so the authorization phase can
-        # permit their READ-ONLY queries. Gated on the mutation actually HAVING
-        # permission classes - the explicit ``permission_classes = []`` opt-out
-        # promises the pipeline never resolves the lazy user or touches an auth
-        # backend, so it grants no auth-alias access at all.
+        # The aliases the lazy user and permission set are read from, which a read/write router
+        # may keep off the write alias (spec-039 Decision 8). ``permission_classes = []``
+        # promises the pipeline never touches an auth backend, so it grants none.
         auth_aliases = resolve_auth_aliases() if meta.permission_classes else frozenset[str]()
-        # The alias guard spans the phases from the permission check until this
-        # function returns (permission, decode, validation, write, re-fetch,
-        # payload construction); the locate above, which runs the target type's
-        # ``get_queryset``, precedes it, and GraphQL completion of the returned
-        # payload follows it. Inside it
-        # any SQL statement on a non-pinned connection - read or write, with or
-        # without signals - raises before it executes, so a hook in those phases
-        # cannot write (or probe) through another database and escape the
-        # pinned transaction.
+        # From here until this function returns, any SQL statement on a non-pinned connection
+        # raises before it executes (the authorization phase aside), so no hook can write or
+        # probe through another database. The locate above precedes the guard and GraphQL
+        # completion of the payload follows it.
         with pipeline_alias_guard(mutation_cls.__name__, using):
-            # The authorization phase permits read-only auth-alias queries for
-            # exactly this call, then closes: decode / hooks / validation cannot
-            # reach the auth alias, and resolving permissions here fills the
-            # per-user cache so later ``has_perm`` reads stay cache-only.
+            # Read-only auth-alias queries are permitted for exactly this call. Resolving
+            # permissions here fills the per-user cache, so later ``has_perm`` reads stay
+            # cache-only.
             with authorization_phase(auth_aliases):
                 mutation = mutation_cls()
                 authorize_or_raise(
@@ -551,10 +401,9 @@ def run_write_pipeline_sync(
                         ),
                     )
 
-            # A located row a concurrent transaction removed after the locate makes
-            # every later read answer about a row that no longer exists: an omitted
-            # M2M re-read as empty, a stored key whose target cascaded away with the
-            # row, a validator reading the row's relation through its descriptor.
+            # A located row removed since the locate makes later reads answer about a row that
+            # no longer exists: an omitted M2M re-read as empty, a stored key whose target
+            # cascaded away with the row.
             try:
                 decoded = decode_step(instance)
                 saved = (
@@ -584,12 +433,8 @@ def run_write_pipeline_sync(
             # from the corresponding inherited field on the returned instance.
             saved_pk = object_result(target.model._meta.pk.value_from_object, saved_row)
 
-            # The flavor-independent backstop over the snapshot: whatever the
-            # flavor's own validation concluded, an update result whose pk
-            # drifted from the authorized snapshot is never re-fetched into a
-            # success payload. Equality is CANONICAL through the model pk
-            # field's own ``to_python`` (a UUID pk stringifies in more than one
-            # spelling of the same row), never a ``str()`` comparison.
+            # Whatever the flavor's own validation concluded, an update result whose pk drifted
+            # from the authorized snapshot is never re-fetched into a success payload.
             if meta.operation == "update":
                 reject_substituted_row(
                     target.model,
@@ -611,10 +456,8 @@ def run_write_pipeline_sync(
                 alias=using,
             )
             if obj is None:
-                # The written row is gone at the pk re-fetch (a save hook or receiver
-                # deleted it in this transaction): a success payload
-                # would lie, so it is the in-band ``conflict`` envelope - which also
-                # rolls this transaction back (the disappearing-row contract).
+                # The written row is gone: a save hook or receiver deleted it, or another
+                # transaction did after ``save_located_row``'s existence check.
                 return _error_payload([conflict_error()])
             return payload_cls(errors=[], **{target.slot: obj})
 
@@ -628,27 +471,12 @@ def _decode_relations(
 ) -> tuple[dict[str, object], _M2MAssignments, dict[str, object], FieldError | None]:
     """Decode provided input fields into model attrs + M2M key lists.
 
-    The model rider of ``utils/write_values.py::decode_provided_fields`` (spec-036
-    Decision 8's decode): bind-stashed ``InputFieldSpec`` records route each
-    provided attr by ``kind``. Dest policy stays on the handlers:
-
-    - SCALAR / FILE / RELATION_SINGLE -> ``scalar_and_fk_attrs`` (FK as
-      ``<field>_id`` -> the stored key: the related pk, or the ``to_field``
-      value). FILE rides the scalar handler so an explicit
-      ``null`` on a required file column still hits ``_explicit_null_error``
-      (spec-037: no file-specific resolver branch).
-    - RELATION_MULTI -> a separate ``{m2m_name: keys}`` dest; ``.items()``
-      preserves assignment order for the post-save write step.
-    - EXCLUDED (spec-040 Decision 6) -> ``excluded_values``; the raw value never
-      reaches ``model(**scalar_and_fk_attrs)``.
-
-    Relation ids (a GlobalID string or a raw pk, by target) are type-checked +
-    visibility-checked by ``_decode_single_relation_id`` /
-    ``_decode_relation_id_list``. A decode ``FieldError`` short-circuits; the
-    caller discards the dest dicts so the spine's partial-fill-on-error is
-    invisible.
-
-    Returns ``(scalar_and_fk_attrs, m2m_assignments, excluded_values, error)``.
+    The model rider of ``utils/write_values.py::decode_provided_fields``. Returns
+    ``(scalar_and_fk_attrs, m2m_assignments, excluded_values, error)``. A foreign key lands under
+    ``<field>_id`` as the key the relation stores (the related pk, or the ``to_field`` value). A
+    file lands beside the scalars, so an explicit ``null`` meets ``_explicit_null_error`` too
+    (spec-037 Decision 6). An ``EXCLUDED`` value is kept apart and never reaches the model
+    constructor (spec-040 Decision 6). With an ``error`` the other three are empty.
     """
 
     def extra(spec: InputFieldSpec) -> dict[str, object]:
@@ -729,21 +557,13 @@ def _explicit_null_error(
     field_name: str,
     value: object,
 ) -> FieldError | None:
-    """Reject an explicit ``null`` on a non-nullable scalar column.
+    """Reject an explicit ``null`` on a non-nullable column or foreign key.
 
-    A provided ``None`` (``UNSET`` is already stripped) on a ``null=False`` column is
-    a problem ``full_clean`` does NOT reliably catch: Django's ``clean_fields`` SKIPS a
-    ``blank=True`` field whose value is an empty value, and ``None`` is an empty value,
-    so a ``blank=True, null=False`` column (e.g. a ``TextField(blank=True)``) passes
-    validation and reaches the database's NOT NULL ``IntegrityError``, which names no
-    field: an update's is the ``"__all__"`` constraint envelope, and a create's is named
-    only after its failed INSERT (``_model_write_step``). The explicit
-    ``null`` is rejected here, at decode, as a field-keyed ``FieldError``, before
-    validation and before any write. A ``null=True`` column treats ``None`` as a valid
-    clear and is left alone. The message is the column's own ``error_messages["null"]``
-    (``utils/errors.py::null_field_error``).
-    ``django_field`` is the bind-time column from ``_model_fields_by_attr`` (never a
-    live ``get_field``).
+    It is refused at decode because ``full_clean`` skips a ``blank=True`` column holding an empty
+    value, ``None`` included. The database's ``NOT NULL`` error would then come from the write,
+    naming no field on an update, and on a create named only after the failed INSERT. ``None`` on a
+    ``null=True`` column is left to ``full_clean``, which refuses it unless the column is
+    ``blank=True`` too.
     """
     if value is not None:
         return None
@@ -759,13 +579,10 @@ def _duration_overflow_error(
 ) -> FieldError | None:
     """Answer text spelling a span past ``timedelta``'s range as the column's ``overflow`` error.
 
-    A project mapping a ``DurationField`` to a text scalar (a ``SCALAR_MAP`` entry) has
-    ``Model.clean_fields`` parse the text through the column's ``to_python``, which lets
-    ``parse_duration``'s ``OverflowError`` out for a span past ``timedelta``'s range. The
-    form field the column builds (``Field.formfield``, a ``forms.DurationField``) answers
-    that text with its ``overflow`` ``ValidationError``, the error the ``ModelForm`` and
-    serializer flavors give it: that error, Django's own message and code, keyed to the
-    input. Any other text is left to ``clean_fields``, whose ``invalid`` error stands.
+    For a ``DurationField`` a project maps to a text scalar. The column's own ``to_python`` lets
+    ``parse_duration``'s ``OverflowError`` out for such text, so the form field the column builds
+    is asked first (spec-036 Decision 8). Any other text is left to ``clean_fields``, whose
+    ``invalid`` error stands.
     """
     if not (isinstance(django_field, DurationField) and isinstance(value, str)):
         return None
@@ -785,15 +602,9 @@ _DURATION_OVERFLOW_CODE = "overflow"
 def _make_aware_if_naive(value: object) -> object:
     """Make a naive ``datetime`` input timezone-aware under ``USE_TZ``.
 
-    Strawberry's ``DateTime`` scalar parses a naive ISO string into a naive
-    ``datetime``. Under ``USE_TZ=True`` Django emits a naive-datetime
-    ``RuntimeWarning`` at ``save()`` - which a ``-W error`` test config escalates to a
-    top-level GraphQL error, and which otherwise silently stores an ambiguous
-    wall-clock value interpreted as the default timezone. Coerce a naive ``datetime``
-    to the current timezone here (what DRF's ``DateTimeField`` does), so the write is
-    unambiguous and warning-free. A ``date`` / ``time`` value is not a ``datetime``
-    instance (``date`` is the parent, not the child), and an already-aware ``datetime``
-    is left unchanged.
+    It is read in the current time zone, as DRF's ``DateTimeField`` reads one. Left naive, Django
+    warns at ``save()`` (an error under ``-W error``) and reads it in the default time zone.
+    A ``date`` or a ``time`` is returned unchanged.
     """
     if (
         django_setting("USE_TZ")
@@ -815,27 +626,11 @@ def _decode_single_relation_id(
 ) -> tuple[object, FieldError | None]:
     """Decode one FK / OneToOne id via the shared set decoder (spec-036 Decision 8 / 10).
 
-    Wraps the single value in a one-element list, delegates to
-    ``decode_visible_relation_ids`` (type-check + coerce + visibility), and unwraps
-    the single stored key. ``single=True`` tells the set decoder the list is that
-    wrapper, not a client list, so a text error keys to the FK input
-    (``editionId``), never to an element index (``editionId.0``). A raw-pk target's
-    value is coerced and visibility-checked by that compose, the same contract the M2M
-    path uses. The id names the related row by pk; the value
-    returned for the ``<field>_id`` attname is the key the column stores
-    (``ForeignKey.target_field``: the pk, or the ``to_field`` value the spec's
-    ``key_attname`` names), read by the same visibility query.
-
-    An explicit ``None`` is the clear signal for a **nullable** FK / OneToOne and
-    returns ``(None, None)`` without a membership query. On a ``null=False`` relation
-    the same ``None`` is rejected by the scalar ``_explicit_null_error`` guard as a
-    field-keyed ``null`` ``FieldError`` (GraphQL name, e.g. ``categoryId``), before
-    validation and before any write. Django's ``full_clean`` SKIPS a ``blank=True`` empty
-    value, so a ``blank=True, null=False`` FK reaches the database's NOT NULL
-    ``IntegrityError``, which names no field: an update's is the ``"__all__"`` constraint
-    envelope, and a create's is named only after its failed INSERT
-    (``_model_write_step``). ``relation_field`` is the bind-time Django field
-    from ``extra(spec)`` (``null`` lives on the field, not on ``InputFieldSpec``).
+    Returns the key the column stores (the related pk, or the ``to_field`` value) for the row
+    ``decode_visible_relation_ids`` admits. ``single=True`` keys a text error to the input itself
+    (``editionId``), not to an element of the one-element list built here. An explicit ``None``
+    decodes to ``None`` without a query on a nullable relation and is ``_explicit_null_error``'s
+    error on any other.
     """
     if value is None:
         return None, _explicit_null_error(relation_field, graphql_name, value)
@@ -864,17 +659,10 @@ def _decode_relation_id_list(
 ) -> tuple[list[object], FieldError | None]:
     """Decode an M2M ``list[<id>]`` to stored keys: null-reject, then the shared set decoder.
 
-    The list is the replace-set the post-save step assigns. An explicit
-    ``null`` (reachable because the generated optional M2M field is
-    ``list[<id>] | None``) is NOT a valid replace-set - it returns a ``FieldError``
-    on ``graphql_name`` (the valid "clear" signal is an empty list ``[]``), rather
-    than iterating ``None`` into a resolver exception. A non-null list
-    delegates to ``decode_visible_relation_ids`` (the same type-check + coerce +
-    one-query visibility contract the FK path uses; spec-036 Decision 10).
-    ``key_attname`` names the key the through row stores for each target (``None``
-    for the target pk, else the column the through table's target-side foreign key
-    references), which is what ``_assign_m2m``'s ``.set()`` reads a non-instance member
-    as; M2M nullability is the list contract, not ``relation_field.null``.
+    The list replaces the whole set, so ``[]`` is the clear, and an explicit ``null``, which the
+    generated optional field admits, is a ``FieldError``. Each key is what the through row stores
+    for that target (its pk, or a ``to_field`` value), the value ``_assign_m2m``'s ``.set()``
+    takes.
     """
     del relation_field  # M2M nullability is the list contract, not the field's ``null``.
     if value is None:
@@ -906,28 +694,17 @@ def locate_instance(
 ) -> models.Model | None:
     """Locate an update / delete row through the visibility ``get_queryset`` (spec-036 Decision 10).
 
-    The same visibility hook every read surface uses, pinned to the pipeline's write
-    ``alias`` - a hook that explicitly re-routed to a different alias fails
-    closed (``pin_write_queryset``). A miss (``DoesNotExist``), and a row ``node_id``
-    matches only through the key column's collation
-    (``utils/querysets.py::names_row``), return ``None``;
-    the caller maps it to a not-found ``FieldError`` on ``id``, indistinguishable
-    from a hidden row (no existence leak). An ``async def get_queryset`` met here
-    raises ``SyncMisuseError`` (``apply_type_visibility_sync`` closes the
-    coroutine first). The row is read through the model's base manager constrained by
-    the visibility queryset reduced to a pk subquery (``base_visible_queryset``), so a
-    visible row is located once however many times the hook's joins yield it.
+    Returns ``None`` for a hidden row, for a missing one, and for one ``node_id`` matches only
+    through the key column's collation (``utils/querysets.py::names_row``), so the caller answers
+    all three alike. An ``async def get_queryset`` raises ``SyncMisuseError``, and a hook that
+    re-routes away from ``alias`` is refused (``pin_write_queryset``).
 
-    **Row lock (``Meta.select_for_update``, default True).**
-    The lock is ``SELECT ... FOR UPDATE`` on that base-manager read (``base_locked_queryset``) -
-    never ``select_for_update()`` attached to the consumer's own queryset, whose joins /
-    unions / annotations a ``FOR UPDATE`` cannot legally carry. Visibility is still enforced
-    (a hidden row is absent from the subquery: not locked, not found), and the lock is
-    acquired inside the pipeline's transaction. A row the lock
-    waited on is confirmed by a fresh visibility read (``rows_visible_after_lock``), so a row a
-    concurrent commit hid during the wait is not found either. On a backend without
-    ``SELECT ... FOR UPDATE`` support (e.g. sqlite) Django silently skips the clause, so this is
-    safe regardless of backend; ``Meta.select_for_update = False`` opts into weaker concurrency.
+    The row is read through the model's base manager over the visibility queryset reduced to a pk
+    subquery. The ``Meta.select_for_update`` lock rides that read, never the consumer's queryset,
+    whose joins, unions or annotations a ``FOR UPDATE`` cannot carry (``base_locked_queryset``).
+    A locked row is confirmed by a fresh visibility read (``rows_visible_after_lock``), so one a
+    concurrent commit hid while the lock waited is not found either. On a backend without
+    ``FOR UPDATE``, such as SQLite, Django skips the clause silently.
     """
     model = model_for(target_type)
     visible = pin_write_queryset(
@@ -968,13 +745,9 @@ def _column_field_names(model: type[models.Model]) -> set[str]:
 def _unprovided_exclude(row: models.Model, provided_attrs: AbstractSet[str]) -> list[str]:
     """Compute the ``validate_unique`` / ``validate_constraints`` exclude for a decoded row.
 
-    The set of model fields the ``PartialInput`` did NOT provide, **minus any
-    unprovided field co-participating in a constraint, a ``unique_together`` entry
-    or a ``unique`` check with a *provided* field** (``_constraint_groups``). So a
-    ``name``-only update still validates ``unique_item_per_category`` (the unprovided
-    ``category`` is co-constrained with the provided ``name``, so it is NOT excluded),
-    while a genuinely-unrelated unprovided field stays excluded (DRF ``partial=True``
-    parity - an unsent, unconstrained field never raises a spurious ``FieldError``).
+    Every field the input did not provide, **minus any that shares a check with a provided one**
+    (``_constraint_groups``): a ``name``-only update still validates ``unique_item_per_category``
+    against the row's own ``category`` (spec-036 Decision 8).
 
     ``pk`` is never excluded: Django names a composite key's check by its member columns
     and skips it when either ``pk`` or a member is excluded.
@@ -1078,12 +851,9 @@ def _member_field_names(declarer: type[models.Model], names: Iterable[str]) -> s
 def _assign_m2m(instance: models.Model, m2m_assignments: _M2MAssignments) -> None:
     """Assign provided M2M relations on a saved instance.
 
-    For each provided ``(m2m_field_name, [key, ...])``: ``instance.<m2m>.set([
-    ...])`` replaces the entire relation set (a provided empty list clears it);
-    an omitted M2M field is never in ``m2m_assignments`` so it is left unchanged.
-    The keys are the through-row values decoded from the input (the target pk, or the
-    ``to_field`` value the through table's target-side foreign key stores). Runs
-    inside the transaction, after ``save()``.
+    ``.set()`` replaces a relation's whole set, so an empty list clears it; an omitted relation is
+    not in ``m2m_assignments`` and is left unchanged. The keys are the values the through rows
+    store, which is how ``.set()`` reads a member that is no model instance.
     """
     for m2m_name, keys in m2m_assignments:
         _ = call_method(read_attr(instance, m2m_name), "set", keys)
@@ -1098,33 +868,17 @@ def refetch_optimized(
 ) -> models.Model | None:
     """Re-fetch the written row by pk + optimizer plan (spec-036 Decision 9).
 
-    ``qs = initial_queryset(target_type).filter(pk=pk)`` - **by pk, WITHOUT the
-    visibility ``get_queryset`` filter** - the one deliberate exception to the
-    visibility contract: the actor just wrote the row, so round-tripping their own
-    write back to them is not an existence leak. A row the model's default manager
-    hides (an archived row under a manager listing the live ones) is read from every
-    row of the model instead, without what that manager adds: a filtered default
-    manager is not a visibility rule. Routes through ``apply_connection_optimization`` so
-    the active optimizer plans the response selection: ``select_related`` /
-    ``prefetch_related`` load the relations, and because the operation is a
-    ``MUTATION`` the plan introduces no ``.only(...)`` on a queryset that carries
-    none, while a projection the target type's default manager carries is widened
-    to every selected column (``OptimizationPlan.introduce_projection``).
+    **By pk, WITHOUT the visibility ``get_queryset`` filter**: the actor just wrote the row, so
+    returning it is not an existence leak. A row the model's default manager hides is read from
+    every row of the model instead, without what that manager adds: a filtered default manager is
+    not a visibility rule. Because the operation is a ``MUTATION``, the plan introduces no
+    ``.only(...)``; it widens one the default manager carries to every selected column.
 
-    ``QuerySet.first()`` evaluates the queryset, loading ``select_related`` joins and
-    populating ``_prefetched_objects_cache`` for ``prefetch_related`` children, so the
-    delete path's snapshot, taken BEFORE the row is deleted, keeps its relations.
-
-    The response selection nests the node type under the payload's ``node`` /
-    ``result`` slot, so the optimizer's selection extractor is the slot-aware
-    ``mutation_payload_child_selections(slot)`` rather than the connection
-    ``edges { node }`` navigator - so the walker plans ``select_related`` /
-    ``prefetch_related`` for the actual response shape.
-
-    ``alias`` pins the re-fetch to the pipeline's write alias (mutation atomicity): the row
-    was just written inside the transaction on that alias, so reading it anywhere
-    else would miss the uncommitted write. Django asks the router again for each prefetch
-    below the row, so those are pinned too (``utils/_queryset_private.py::unshared_lookups``).
+    The planned relations are loaded before this returns, so a delete's snapshot keeps them once
+    the row is gone. The row and those relations are read from ``alias``, where the uncommitted
+    write is. Django asks the router again for each prefetch, so each is pinned too
+    (``utils/_queryset_private.py::unshared_lookups``); Decision 9 lists the reads that stay with
+    the router.
     """
     slot = payload_object_slot(target_type)
 
@@ -1150,15 +904,7 @@ def _run_pipeline_sync(
     data: object,
     id_: object,
 ) -> object:
-    """Run the synchronous model write in the shared pipeline's nested atomic.
-
-    The ``resolve_async`` seam submits this same ORM body in one thread-sensitive call.
-    Dispatches on ``meta.operation``: create / update
-    ride ``run_model_write`` with the model write step;
-    delete rides ``run_write_pipeline_sync`` with a snapshot-before-delete ``write_step``
-    and a snapshot ``tail_step`` (no data, no decode, the re-fetch happens
-    BEFORE the row is deleted).
-    """
+    """Run the synchronous model write in the shared pipeline's nested atomic."""
     meta = mutation_cls._mutation_meta
 
     if meta.operation == "delete":
@@ -1224,31 +970,15 @@ def _model_decode_step(
 ) -> _ModelDecoded | StepFailure:
     """Run the model ``decode_step``: relation-decode + construct / ``setattr``.
 
-    Decodes the input via ``_decode_relations`` (the ``036`` contract: type-check
-    + visibility on every relation branch, riding ``decode_provided_fields``),
-    then either CONSTRUCTS a fresh ``model(**attrs)`` (create, ``instance is
-    None``) or sets the provided attrs on the located row (update). Returns the
-    ``_ModelDecoded`` the write step reads, or a ``StepFailure`` on a decode failure
-    (the skeleton maps it to a null-object payload). Create and update both compute
-    the same two exclusion lists. Field cleaning skips unsent columns. Uniqueness
-    and constraint checks keep co-members of a provided field and read their current
-    row values, including changes from the model-wide ``clean()``.
+    A create builds a fresh row from the decoded attrs; an update sets them on the located row.
 
-    A forward ``ForeignObject`` that is not a ``ForeignKey`` is written through its
-    carrier columns, which decode as scalars; once the row holds them, each such link a
-    sent carrier belongs to is read through its target's visibility
-    (``_hidden_carrier_link_errors``), so a permitted writer can never attach a row they
-    could not see through carriers either.
+    A forward ``ForeignObject`` that is not a ``ForeignKey`` is written through its carrier
+    columns, which decode as scalars. Once the row holds them, each such link a sent carrier
+    belongs to is read through its target's visibility (``_hidden_carrier_link_errors``), so a
+    permitted writer cannot attach a row they could not see through carriers either.
 
-    Specs with kind ``EXCLUDED`` are the spec-040 Decision 6 exclusion seam (the register
-    flavor's ``password``): those provided attrs are captured OUT of the model
-    construction by the EXCLUDED handler (the raw value never becomes a model
-    attr) **with their provided-marker preserved** - the captured names are folded
-    back into the ``provided`` set below, so the excluded column still
-    participates in ``full_clean`` validation (naively popping it pre-walk would
-    mark it unprovided and silently drop it from the exclude calculation). Bind
-    writes the kind (register's ``build_input`` stashes ``password`` as
-    ``EXCLUDED``); ``excluded_values`` is empty for a bind that stashed none.
+    An ``EXCLUDED`` value stays off the row but still counts as provided, so ``full_clean``
+    validates its column (spec-040 Decision 6).
     """
     scalar_and_fk_attrs, m2m_assignments, excluded_values, decode_error = _decode_relations(
         data,
@@ -1277,8 +1007,7 @@ def _model_decode_step(
 
     # FK attrs map back through the bind-time index (``category_id`` -> ``category``); a blind
     # ``_id`` suffix strip would mangle a scalar such as ``library.TaggedItem.object_id``, so its
-    # column would read as unprovided and skip ``full_clean`` validation. The exclusion seam
-    # preserves the provided-marker: an excluded input WAS provided and counts toward ``exclude``.
+    # column would read as unprovided and skip ``full_clean`` validation.
     provided = {model_fields[attr].name for attr in (*scalar_and_fk_attrs, *excluded_values)} | {
         name for name, _keys in m2m_assignments
     }
@@ -1325,34 +1054,18 @@ def _model_write_step(
 ) -> models.Model | StepFailure:
     """Run the model ``write_step``: ``full_clean`` -> ``save`` -> M2M.
 
-    From validation onward create and update run an IDENTICAL tail: the two-exclude
-    ``full_clean`` sequence mapped to the envelope, ``save()`` (a race
-    ``IntegrityError`` or a consumer save-time
-    ``ValidationError`` into the envelope), then the M2M ``.set(...)`` assignment
-    (the same two mappings). ``specs`` are the request's published specs
-    (``utils/inputs.py::published_input_specs``) every error of the step is keyed through, beside
-    ``mutation_cls``'s bind-time Django-field index. ``instance`` (the located update
-    row, ``None`` for create) selects the save mode: a create INSERTs the
-    ``decoded`` target (``save_new_row``: a concurrently committed row under a
-    client-assigned key is the ``constraint`` envelope, never overwritten), an update
-    UPDATEs it (``save_located_row`` inside ``forced_save_or_field_errors``: a located
-    row a concurrent transaction deleted is the ``conflict`` envelope, never
-    re-INSERTed).
+    ``instance`` (the located row, ``None`` on a create) picks the save: ``save_new_row`` or
+    ``forced_save_or_field_errors``. ``specs`` are the request's published specs: a validation
+    error on a field the input exposes is keyed to the name its spec carries.
 
-    ``decoded``'s ``excluded_values`` are never read: an excluded value
-    (spec-040 Decision 6) is by definition one this generic tail cannot write - only a
-    flavor that knows what the value MEANS can. The register flavor writes its hashed
-    ``password`` onto the target before it calls this
-    (``auth/mutations.py::_register_write_step``); the model flavor's bind stashes no
-    ``EXCLUDED`` spec.
+    ``decoded``'s ``excluded_values`` are never read: only a flavor that knows what such a value
+    means can write it, and it does so before it calls this
+    (``auth/mutations.py::_register_write_step``).
     """
     target, m2m_assignments, exclude = decoded.target, decoded.m2m_assignments, decoded.exclude
 
-    # ``full_clean`` and a save-time ``ValidationError`` key through one map, built
-    # only on a failure path. Django keys an error by model field name (or, for a
-    # constraint, a forward relation's ``attname``), so each published input name is
-    # keyed by ``model_field_error_names`` of its bind-time column: ``categoryId`` by
-    # both ``category`` and ``category_id``.
+    # ``full_clean`` and a save-time ``ValidationError`` key through one map, built only on a
+    # failure path.
     def error_key_map() -> ErrorKeyMap:
         model_fields = _bound_model_fields(mutation_cls)
         return build_error_key_map(
@@ -1373,11 +1086,9 @@ def _model_write_step(
     # under the pipeline's phased alias guard.
     with pipeline_write_phase():
         if instance is None:
-            # A failed INSERT names each omitted ``blank=True, null=False`` column it
-            # sent as ``NULL``. Only a refusal of ``target``'s own save is read, so a failure
-            # a consumer ``save()`` raises from another write (another row, an M2M row,
-            # raw SQL), or after swallowing a refused save of ``target``, is never read
-            # as ``target``'s column.
+            # A failed INSERT names each omitted ``blank=True, null=False`` column it sent as
+            # ``NULL``, but only when ``target``'s own save was refused, never another write a
+            # consumer ``save()`` ran.
             write_error = save_or_field_errors(
                 lambda: save_new_row(target),
                 error_key_map=error_key_map,
@@ -1388,11 +1099,6 @@ def _model_write_step(
                 ),
             )
         else:
-            # A direct model UPDATE saves through ``save_located_row``: a located
-            # row a concurrent transaction deleted would otherwise be silently
-            # re-INSERTed by ``save()``'s update-else-insert fallback, reporting
-            # success for a write the deleter never sees. The zero-row update maps
-            # to the in-band ``conflict`` envelope.
             write_error = forced_save_or_field_errors(target, error_key_map=error_key_map)
         if write_error is None:
             write_error = save_or_field_errors(
@@ -1407,21 +1113,15 @@ def _model_write_step(
 def save_new_row(row: models.Model) -> None:
     """Persist a create's freshly built ``row``, never as an UPDATE of an existing row.
 
-    When ``adds_by_update_first(row)`` holds, a plain ``Model.save()`` runs
-    UPDATE-then-INSERT, so a row a concurrent transaction committed under the same
-    key between the create's uniqueness check and this save would be overwritten
-    and reported as created. That row saves with ``force_insert``, the INSERT a
-    create means (as ``QuerySet.create`` and DRF's ``ModelSerializer.create`` do):
-    the competing row is an ``IntegrityError``, which ``save_or_field_errors`` returns
-    as the ``"__all__"`` ``constraint`` envelope with the write rolled back. The
-    ``(Model,)`` tuple extends the INSERT to every multi-table parent, which
-    ``force_insert=True`` leaves on UPDATE-then-INSERT. A consumer ``save()``
-    override receives the keyword and passes it through, per Django's documented
-    override contract (an update hands it ``force_update=True`` the same way). Any
-    other row takes a plain ``save()``, so an override that saves twice (the second
-    save updating the row the first inserted) keeps working on a key Django assigns
-    or defaults; on a client-assigned key the second save is that same
-    ``constraint`` envelope, as under ``QuerySet.create``.
+    When ``adds_by_update_first(row)`` holds, a plain ``Model.save()`` tries an UPDATE first, so it
+    would overwrite a row another transaction committed under the same key and report it as
+    created. That row saves with ``force_insert``, which makes the competing row an
+    ``IntegrityError``. The ``(Model,)`` tuple extends the INSERT to every multi-table parent,
+    which ``force_insert=True`` leaves on UPDATE-then-INSERT.
+
+    A consumer ``save()`` override must pass the keyword through. Any other row takes a plain
+    ``save()``, so an override that saves twice keeps working on a key Django assigns or defaults;
+    on a client-assigned key its second save is that ``IntegrityError``.
     """
     if adds_by_update_first(row):
         row.save(force_insert=(Model,))
@@ -1432,31 +1132,19 @@ def save_new_row(row: models.Model) -> None:
 def save_located_row(row: models.Model) -> None:
     """Persist an update's located ``row``, never as an INSERT of a row that vanished.
 
-    A plain ``Model.save()`` on a loaded row runs UPDATE-then-INSERT, so a row a
-    concurrent transaction deleted between the locate and this save would be
-    re-INSERTed and reported as updated. The row saves with ``force_update=True``,
-    the UPDATE an update means: zero matched rows raise Django's zero-row signal,
-    which ``forced_save_or_field_errors`` returns as the ``conflict`` envelope.
-    ``force_update`` covers the row's own table only: ``Model._save_parents`` saves
-    each multi-table parent without it, so a vanished parent row would be
-    re-INSERTed and the child INSERTed after it. A multi-table row therefore also
-    names its loaded columns in ``update_fields`` (``located_row_update_fields``),
-    Django's documented update-only save, which ``_save_parents`` hands every parent
-    table and which Django already makes for a deferred row: the statements are the
-    UPDATEs of a plain forced save, and a table matching no row raises the same
-    zero-row signal. A table that contributes no column to that set (a child
-    declaring no field of its own, or a chain with no non-key column at all, which
-    saves with ``force_update`` alone since an empty ``update_fields`` skips the
-    save) runs no UPDATE Django could count, so Django treats it as updated: for
-    such a row the save is preceded by one base-manager ``exists()`` of the row on
-    its database, and an absent row raises the zero-row signal before ``save()``
-    runs, so no ``pre_save`` / ``post_save`` receiver fires on it. The window after
-    that check is the post-write re-fetch's, which answers a row gone by then with
-    the same envelope. A single-table row, a proxy of one included, keeps
-    ``update_fields=None`` and runs no extra query, so its ``save()`` override and
-    ``pre_save`` / ``post_save`` receivers see exactly a plain forced save. A
-    consumer ``save()`` override receives the keywords and passes them through, per
-    Django's documented override contract.
+    A plain ``Model.save()`` would re-INSERT a row another transaction deleted since the locate and
+    report it as updated. ``force_update`` makes zero matched rows Django's zero-row signal, which
+    ``forced_save_or_field_errors`` answers as ``conflict``. It covers the row's own table only, so
+    a multi-table row also names its loaded columns in ``update_fields``
+    (``located_row_update_fields``), which ``Model._save_parents`` hands every parent table.
+
+    Django counts a table that contributes no column to that set as updated, without a statement.
+    Such a row is therefore checked for existence first, before ``save()`` and its signals; one
+    deleted after the check is left to the post-write re-fetch. When no table contributes a
+    column the row saves with ``force_update`` alone, since an empty ``update_fields`` skips the
+    save. A single-table row keeps ``update_fields=None`` and runs no extra query.
+
+    A consumer ``save()`` override must pass on the keywords it receives.
     """
     update_fields = located_row_update_fields(row)
     tables = _tables_of(row)
@@ -1487,14 +1175,10 @@ def _tables_of(row: models.Model) -> tuple[type[models.Model], ...]:
 def located_row_update_fields(row: models.Model) -> tuple[str, ...]:
     """Return the columns an update of the multi-table ``row`` names in ``update_fields``.
 
-    Empty for a single-table row, a proxy of one included (``force_update`` alone
-    covers its one table). For a row a parent link joins to a second table, every
-    concrete column of every table it spans, its own and each parent's, minus each
-    table's primary-key columns (a parent link serving as the child's primary key
-    among them), generated columns and deferred columns: the loaded-column set
-    ``Model.save()`` computes itself for a deferred row, so the UPDATE statements are
-    those of a plain forced save. A table none of whose columns is in the set is the
-    one ``save_located_row`` checks for existence before the save.
+    Every concrete column of every table the row spans, minus key, generated and deferred ones:
+    the set ``Model.save()`` computes itself for a deferred row, so the statements are those of a
+    plain forced save. Empty for a single-table row, a proxy of one included, whose one table
+    ``force_update`` covers.
     """
     tables = _tables_of(row)
     if len(tables) == 1:
@@ -1510,13 +1194,10 @@ def located_row_update_fields(row: models.Model) -> tuple[str, ...]:
 def adds_by_update_first(row: models.Model) -> bool:
     """Return whether saving the added ``row`` would try an UPDATE on one of its tables.
 
-    ``row`` is a create's freshly built, unsaved row. Django's documented
-    UPDATE-versus-INSERT rule for a row being added, read per table the row spans
-    (its own and every multi-table parent's) the way ``Model._save_table`` applies
-    it: the key is set and not every key column has a ``default`` / ``db_default`` -
-    a client-assigned text key or a ``OneToOneField(primary_key=True)``. A
-    multi-table parent link is skipped: it takes its parent's key in
-    ``Model._save_parents``, so the parent table answers for it.
+    Django's documented rule for a row being added, read per table the way ``Model._save_table``
+    applies it: the key is set, and not every key column has a ``default`` / ``db_default``. A
+    multi-table parent link is skipped: it takes its parent's key in ``Model._save_parents``, so
+    the parent table answers for it.
     """
     for model in (type(row), *type(row)._meta.all_parents):
         pk_fields = model._meta.pk_fields
@@ -1537,30 +1218,17 @@ def forced_save_or_field_errors(
 ) -> list[FieldError] | None:
     """Save the located ``target`` as an update; map races to the envelope else ``None``.
 
-    ``save_callable`` runs the write: by default ``save_located_row(target)`` (the
-    model flavor); the ``ModelForm`` flavor passes its ``form.save(commit=False)`` ->
-    ``save_located_row`` -> ``form.save_m2m()`` split over the located row the form
-    is bound to. The save runs through ``save_or_field_errors`` (a constraint race is
-    the ``"__all__"`` ``IntegrityError`` envelope, caught there before the Django 5.2
-    untyped ``DatabaseError`` catch here; a save-time ``ValidationError`` maps through
-    ``error_key_map``), with the disappearing-row contract on top: a zero-row forced
-    update, on any table of a multi-table row (a table contributing no column is
-    checked for existence before the save, ``save_located_row``), runs through the
-    version-compat conflict disambiguation (``located_row_vanished``: usable transaction +
-    demonstrably absent row -> ``conflict`` envelope, any other database error, a failed
-    probe included, propagates and rolls back). Django 6.0 raises the typed ``Model.NotUpdated``;
-    5.2 a bare ``DatabaseError`` (``not_updated_exceptions``).
+    ``save_or_field_errors`` with the disappearing-row contract on top: a zero-row forced update is
+    the ``conflict`` envelope when ``located_row_vanished`` finds the row gone, and otherwise its
+    error propagates. ``save_callable`` replaces the default ``save_located_row(target)``
+    for a flavor that wraps more around that save (the ``ModelForm``'s ``commit=False`` split).
     """
     alias = require_write_pipeline().alias
 
     def save() -> None:
-        # The save gets its OWN savepoint: Django's ``save_base`` runs the write under
-        # ``atomic(savepoint=False)`` (multi-table) or ``mark_for_rollback_on_error``
-        # (one table), so the zero-row exception escaping it
-        # flags ``needs_rollback`` on the PIPELINE transaction - which would both
-        # poison the absence probe (queries refuse to run) and misread as "the
-        # transaction is unusable". Containing the failure to a savepoint keeps
-        # the outer transaction healthy for the disambiguation below.
+        # The save gets its OWN savepoint: without one, the zero-row exception escaping Django's
+        # ``save_base`` flags ``needs_rollback`` on the PIPELINE transaction, and the absence
+        # probe below could not run.
         with transaction.atomic(using=alias):
             if save_callable is None:
                 save_located_row(target)
@@ -1582,11 +1250,8 @@ def _run_delete(
 ) -> object:
     """Delete rider of ``run_write_pipeline_sync``: snapshot-before-delete via ``tail_step``.
 
-    Locate / authorize / alias-guard / rollback envelope are the shared skeleton.
-    This rider supplies a no-op decode, the snapshot-then-delete ``write_step``,
-    and a ``tail_step`` that returns the pre-delete snapshot (the row is gone, so
-    the default post-write refetch would miss it). ``data`` is ``None``:
-    a delete takes no input for the permission checks to read.
+    The tail returns the snapshot because the default re-fetch would find no row. ``data`` is
+    ``None``: a delete takes no input for the permission checks to read.
     """
     primary_type = mutation_cls._primary_type
     payload_cls = payload_cls_for(mutation_cls)
@@ -1615,21 +1280,10 @@ def _delete_write_step(
 ) -> models.Model | StepFailure:
     """Snapshot the authorized row, then delete it (spec-036 snapshot-before-delete).
 
-    The snapshot is the optimizer-planned re-fetch fully materialized (relations
-    loaded into the instance) BEFORE the row is deleted, so the detached in-memory
-    instance's relations survive the row's deletion. The re-fetch is by pk without
-    the visibility filter, consistent with create / update.
-
-    The deletion runs against the **located instance**, not the returned
-    snapshot: Django's ``Model.delete()`` sets ``instance.pk = None`` on the
-    object it is called on, so deleting via ``instance`` leaves the snapshot's
-    ``pk`` / ``id`` intact for the delete payload's cache-eviction contract
-    (the deleted id must survive in the payload). ``instance`` is
-    the visibility-located row (guaranteed present here); the snapshot is only the
-    optimizer-shaped response object. ``_delete_or_field_errors`` maps the delete
-    result and supported exceptions to field errors; a failure has a null payload
-    object. A missing snapshot means the located row has vanished, so report
-    a conflict before calling even a delete override that reports no count.
+    The deletion runs against the **located instance**, not the returned snapshot:
+    ``Model.delete()`` sets ``pk`` to ``None`` on the object it is called on, and the payload must
+    keep the deleted id for the client's cache eviction. A missing snapshot means the located row
+    has vanished, which is a ``conflict`` before any ``delete()`` override runs.
     """
     pipeline_context = require_write_pipeline()
     snapshot = refetch_optimized(
@@ -1652,29 +1306,16 @@ def _delete_write_step(
 def _delete_or_field_errors(instance: models.Model) -> list[FieldError] | None:
     """Delete the located instance and return its field errors, or ``None`` on success.
 
-    The collector may read related rows before ``PROTECT`` or ``RESTRICT`` stops
-    the operation ahead of delete writes. The refusal uses the model-level
-    ``__all__`` bucket. Other ``IntegrityError`` exceptions use the shared
-    constraint envelope.
+    A delete ``PROTECT`` or ``RESTRICT`` refuses is the ``protected`` envelope, any other
+    ``IntegrityError`` the ``constraint`` one, and a ``ValidationError`` from consumer code keeps
+    its keys verbatim, since a delete has no input fields (spec-036 Decision 8).
 
-    A ``ValidationError`` out of a consumer ``delete()`` override or a
-    ``pre_delete`` / ``post_delete`` receiver maps to the envelope through the
-    shared mapper with no key map (a delete has no input fields, so every key is
-    reported verbatim), exactly as a save-time one does on create / update.
-
-    **Zero-target-row delete is a ``conflict``.** ``Model.delete()``
-    reports how many rows each model lost; the TARGET model's own count being
-    zero means a concurrent transaction removed the row between the locate and
-    the ``DELETE`` (unreachable while the default locate lock holds, reachable
-    under ``Meta.select_for_update = False`` or a lockless backend). A success
-    payload would claim a deletion that did not happen, so it is the in-band
-    ``conflict`` envelope instead - which the caller's centralized envelope
-    also rolls back. The count is read only from Django's own return, an
-    exact ``(total, per_model)`` pair whose second member is a ``dict``: a
-    consumer ``delete()`` override returning anything else (a soft-delete
-    mixin's ``None``) reports no count, so a return without raising is
-    success. A row-existence probe is no substitute: a hard-deleting override
-    returning ``None`` would read as a false conflict.
+    **Zero-target-row delete is a ``conflict``**: a zero count for the target model in Django's own
+    ``(total, per_model)`` return means another transaction removed the row, and a success would
+    claim a deletion that did not happen. A consumer ``delete()`` override returning anything else
+    (a soft-delete mixin's ``None``) reports no count, so a return without raising is success. A
+    row-existence probe is no substitute: a hard-deleting override returning ``None`` would read
+    as a false conflict.
     """
     try:
         result: object = instance.delete()
@@ -1709,21 +1350,10 @@ def authorize_or_raise(
 ) -> None:
     """Run ``check_permission``; a ``False`` return raises a top-level ``GraphQLError``.
 
-    Delegates to the mutation's ``check_permission`` method (which iterates
-    ``Meta.permission_classes``); the resolver only maps a denial to a raised
-    ``GraphQLError`` (the spec-036 Decision 15 authorization-failure surface,
-    distinct from the field-keyed validation envelope). The mutation instance
-    is constructed once so an object-level ``check_permission`` override can hold
-    per-request state.
-
-    A coroutine return - an ``async def check_permission`` override - is NOT
-    silently treated as "allow": a coroutine is truthy, so ``if not coroutine``
-    would never deny, letting an async deny-check pass (an authorization bypass).
-    It is closed and raised as a ``SyncMisuseError`` via
-    ``_require_sync_bool_auth_result`` (the shared write-auth result contract;
-    the async hook can never be awaited in this sync pipeline). The
-    async-``has_permission`` case is rejected one level down, in
-    ``check_permission`` itself.
+    A denial is never a ``FieldError`` (spec-036 Decision 15). Any return that is not a ``bool``, a
+    coroutine included, is refused by ``_require_sync_bool_auth_result`` instead of being read as
+    "allow". A caller that already holds the ``mutation`` instance passes it, so a
+    ``check_permission`` override can keep per-request state; otherwise one is built here.
     """
     holder = mutation_cls() if mutation is None else mutation
     allowed = _require_sync_bool_auth_result(
@@ -1732,11 +1362,8 @@ def authorize_or_raise(
         method="check_permission",
     )
     if not allowed:
-        # The model / ``ModelForm`` flavor names its target model; a plain
-        # ``DjangoFormMutation`` carries ``_primary_type is None`` (no object to
-        # return - spec-038 Decision 6), so fall back to the mutation class name,
-        # keeping ONE auth gate for both flavors (spec-038 plain-form auth-message
-        # discretion).
+        # The message names the primary type, or the class itself where there is none (a plain
+        # form, the auth ``logout`` holder).
         primary_type = mutation_cls._primary_type
         target_name = introspection.name(mutation_cls if primary_type is None else primary_type)
         raise GraphQLError(f"Not authorized to {operation} {target_name}.")
@@ -1750,29 +1377,16 @@ def _full_clean_or_field_errors(
 ) -> list[FieldError] | None:
     """Run ``Model.full_clean``'s sequence with two excludes; return the mapped errors or ``None``.
 
-    ``instance.full_clean(exclude=exclude.fields, validate_unique=False,
-    validate_constraints=False)`` passes every unprovided field to ``clean_fields()``
-    under Django's implementation and still calls ``clean()`` model-wide. The model's
-    own ``full_clean`` override remains in effect. A provided column that then holds
-    a value the write alias cannot store reports ``invalid``. Next,
-    ``validate_unique()`` and ``validate_constraints()`` run with ``exclude.checks``
-    plus every field an earlier step failed, exactly as ``Model.full_clean`` adds them,
-    and the errors merge through ``ValidationError.update_error_dict`` in the order
-    ``full_clean`` merges them. For an audited date-check implementation,
-    ``utils/query_bind.py::date_checks_guarded`` maps an unbindable year lookup to
-    an ``invalid`` error on the provided date field or, if it was omitted, on the
-    field being checked. Other date-check implementations run without that guard.
-    An unprovided co-member can participate in a check without being cleaned by
-    ``clean_fields()``.
-    A ``UniqueConstraint`` duplicate or failed ``CheckConstraint`` is therefore caught
-    here as a ``ValidationError`` BEFORE ``save()``; its field-keyed messages populate
-    the envelope (multi-field constraint -> ``"__all__"`` sentinel), each model field
-    name re-keyed to the GraphQL input field the client sent through
-    ``error_key_map()`` (``_model_write_step``'s: ``category`` or ``category_id`` ->
-    ``categoryId``; a field the input does not expose keeps its model field name). The
-    key map is built only on this failure path. Returns the ``list[FieldError]`` (the
-    model ``write_step`` short-circuits to a null-object payload through the shared
-    skeleton) so the payload build stays single-sited in ``run_write_pipeline_sync``.
+    1. ``full_clean(exclude=exclude.fields)`` without its uniqueness and constraint checks, so the
+       model's own ``full_clean`` override and its model-wide ``clean()`` still run.
+    2. A provided column that then holds a value the write alias cannot store is ``invalid``,
+       before a uniqueness query binds it.
+    3. ``validate_unique()`` and ``validate_constraints()`` with ``exclude.checks`` plus every
+       field an earlier step failed, the errors merged as ``Model.full_clean`` merges them.
+
+    ``utils/query_bind.py::date_checks_guarded`` guards the date checks of an audited Django body
+    and no other. ``error_key_map`` is called only on a failure. spec-036 Decision 8 says why there
+    are two excludes.
     """
     errors: dict[str, list[ValidationError]] = {}
     unprovided = set(exclude.fields)
@@ -1791,8 +1405,6 @@ def _full_clean_or_field_errors(
             )
         except ValidationError as exc:
             errors = exc.update_error_dict(errors)
-        # ``clean_fields()`` and ``clean()`` may leave a provided column holding a value the
-        # decode never saw: hold it to the same storability rule before a query binds it.
         errors |= unstorable_value_errors(
             ValidationError,
             (
@@ -1837,40 +1449,21 @@ def save_or_field_errors(
 ) -> list[FieldError] | None:
     """Run ``save_callable()``; map a save-time failure to the envelope else ``None``.
 
-    Wraps a zero-arg callable rather than a fixed ``instance.save()`` so ONE
-    save-time catch serves every save path: the ``036`` model pipeline passes
-    a create's ``save_new_row`` and its M2M assignment; the form pipeline passes
-    a ``ModelForm`` create's save / a bound ``perform_mutate`` (the plain flavor,
-    spec-038 Decision 8); the serializer passes its savepointed
-    ``serializer.save()`` closure. An update of the model or ``ModelForm``
-    flavor goes through ``forced_save_or_field_errors``, which wraps this. Two failures map, and nothing
-    else:
+    The one save-time catch of every write flavor (spec-036 Decision 8). A model or
+    ``ModelForm`` update goes through ``forced_save_or_field_errors``, which wraps this. Two
+    failures map, and nothing else:
 
-    - a post-validation ``IntegrityError`` (a race, or a constraint validation
-      did not cover) returns ``integrity_errors(exc)`` with the caught exception: the
-      ``"__all__"`` ``integrity_error_field_errors`` envelope when no ``integrity_errors``
-      is given, else the caller's diagnosis of the row whose save raised ``exc``
-      (``utils/write_values.py::refused_save``) from in-memory state (the model create's
-      ``_model_write_step``, the serializer write's
-      ``rest_framework/resolvers.py::_attempted_row_integrity_errors``);
-    - a Django ``ValidationError`` raised by consumer save-time code (a
-      ``Model.save()`` / ``ModelForm.save()`` override, a signal receiver, a
-      ``perform_mutate``) returns ``validation_error_to_field_errors`` keyed
-      through ``error_key_map()``, the flavor's validator-name -> GraphQL input
-      name map, built only on this failure path (``None`` keys every name
-      verbatim). The mapper never raises on a key the map lacks: it keeps the
-      validator-side name. A Django error names no model or nested item, so
-      each map reads every name one level, against one field set: the backing
-      model's on a model-backed flavor (``_model_write_step``,
-      ``utils/errors.py::save_time_error_key_map``), the form's on the
-      model-less plain form (``build_error_key_map`` over its specs).
+    - an ``IntegrityError`` (a race, or a constraint validation did not cover) returns
+      ``integrity_errors(exc)``, the caller's diagnosis of the refused row, or the ``"__all__"``
+      ``constraint`` envelope when no ``integrity_errors`` is given. The diagnosis must read
+      memory only, since the failed connection may refuse a query;
+    - a Django ``ValidationError`` raised by consumer save-time code returns
+      ``validation_error_to_field_errors`` keyed through ``error_key_map()``, built only on this
+      failure path (``None`` keys every name verbatim).
 
-    Neither is a top-level ``GraphQLError`` at the write. The skeleton's error
-    envelope marks the pipeline's ``transaction.atomic()`` for rollback, so a
-    save that wrote rows and then raised commits nothing; no query runs between
-    the catch and that rollback, so a connection the failure left flagged
-    ``needs_rollback`` is never used. Any other exception, a ``ValueError``
-    included, propagates.
+    Any other exception, a ``ValueError`` included, propagates. The caller must roll back on a
+    returned error, as the skeleton's envelope does: the save may have written rows before it
+    raised, and may have left the connection flagged ``needs_rollback``.
     """
     try:
         _ = save_callable()
@@ -1891,62 +1484,23 @@ def coerce_lookup_id(
 ) -> tuple[object, FieldError | None]:
     """Coerce the update/delete ``id:`` to a pk: GlobalID for a Relay primary, raw pk otherwise.
 
-    ``DjangoMutationField`` declares ``id`` as ``strawberry.ID`` - the
-    ``node(id: ID!)`` Relay-spec signature the shipped ``DjangoNodeField`` uses
-    (relay.py::DjangoNodeField #"the Relay-spec signature"), so the package
-    owns the id's interpretation **server-side** rather than letting Strawberry's
-    argument coercion own it. Which interpretation applies is the target primary's
-    Relay shape (``types/relay.py::implements_relay_node``, the same predicate that
-    picks the payload's ``node`` / ``result`` slot):
+    Returns ``(pk, None)`` on success or ``(None, FieldError)`` otherwise, the error keyed to the
+    argument's published name. The target primary's Relay shape picks the reading, never the value:
 
-    **Relay-Node primary** - the wire value is a base64 GlobalID run through the
-    shared ``decode_model_global_id`` primitive against the mutation's target
-    model: the same decode + model-check + pk-coercion contract the relation
-    ``<field>_id`` decode uses, and the identity guard the typed ``DjangoNodeField``
-    applies (``relay.py::_check_typed_match``). The :class:`GlobalIDDecode` status
-    maps to this surface's two error shapes:
+    - **Relay-Node primary**, through ``decode_model_global_id`` against the mutation's target
+      model. A malformed id, a raw pk string or a well-formed id for another model is ``invalid``
+      before any query, never coerced to a bare pk that would target the same-pk row of the right
+      model. A node id that is no valid pk literal, or an id whose ``relay.NodeID`` attribute is no
+      model field, is ``not_found``. ``schema`` is the executing schema, which a
+      ``type``-strategy id's published name is resolved through.
+    - **Any other primary**, through ``coerce_relation_pk_or_none``. A value the pk column cannot
+      hold is ``not_found``, and text the database cannot encode is ``invalid``
+      (``unstorable_text_error``), each before the locate query would raise the backend's raw
+      error. The pk field's own validators are not run, so an id they would refuse still locates a
+      row that holds it.
 
-    - ``DECODE_FAILED`` (malformed / unresolvable type, or a raw pk string with no
-      GlobalID shape) and ``WRONG_MODEL`` (a well-formed id for the *wrong* model)
-      are an **invalid-id** ``FieldError`` on ``id`` BEFORE any pk lookup - no DB
-      read, no existence leak, never coerced to a bare pk that would target the
-      same-pk row of the right model;
-    - ``UNCOERCIBLE_PK`` (a right-type id whose ``node_id`` is not a valid pk
-      literal, e.g. ``"abc"`` for an integer pk) is the **not-found** ``FieldError``
-      on ``id`` - identifies no row, exactly like the node field returns ``null``,
-      never the raw Django ``ValueError`` that would leak the pk column type.
-      An id whose ``relay.NodeID`` attribute is no model field takes the same error,
-      since a write finds its row by a column.
-
-    The decode's NodeID-to-real-pk lookup reads through the mutation's write alias
-    because the caller runs inside ``open_write_pipeline``, which pins it
-    (``types/relay.py::_real_pk_source``). ``schema`` is the
-    executing Strawberry schema (``strawberry_schema_from_info(info)``): a
-    ``type``-strategy id carries the name that schema published for its type,
-    so the decode resolves it through that schema's own type map.
-
-    **Non-Relay primary** - no GlobalID names such a type, so the wire value is the raw
-    pk, coerced through the target model's pk field by the same
-    ``utils/write_values.py::coerce_relation_pk_or_none`` primitive a raw-pk relation id
-    uses (``to_python``, then the bind and the column's storage domain; the pk field's own
-    validators are not run, so an id they would refuse still locates a row that holds
-    it). An uncoercible or out-of-range literal is the **not-found** ``FieldError`` on
-    ``id`` before any query, never a raw ``ValueError`` / backend ``OverflowError``; a
-    coerced pk still meets ``locate_instance``'s visibility ``get_queryset``, so a
-    hidden row and a missing row stay indistinguishable. A GlobalID string sent here is
-    just an uncoercible literal. A coerced pk holding unencodable text (a lone surrogate
-    in the id of a text-keyed primary, which coerces cleanly through its text pk field)
-    is the text preflight's ``invalid`` ``FieldError`` on ``id``
-    (``unstorable_text_error``) before the locate query, which would otherwise raise a
-    raw backend ``UnicodeEncodeError``. A text id holding an embedded NUL, raw or a
-    ``GlobalID``'s decoded node id, is the **not-found** ``FieldError`` on ``id`` before
-    any query: the coercion (``utils/querysets.py::coerce_field_value_or_none``) answers
-    it as naming no row, since no write stores a NUL and PostgreSQL refuses to bind one.
-
-    Each ``FieldError`` on ``id`` keys to the argument's published name
-    (``utils/write_transaction.py::lookup_id_name``), the name the client sent.
-
-    Returns ``(pk, None)`` on success or ``(None, FieldError)`` otherwise.
+    A text key holding an embedded NUL is ``not_found`` under either reading, since no write stores
+    one.
     """
     target_model = model_for(target_type)
     if not implements_relay_node(target_type):
@@ -2006,12 +1560,8 @@ def make_resolver_entry(
 ) -> _SyncResolverEntry[_MutationClassT]:
     """Return a write flavor's module-level resolver entry over ``sync_body``.
 
-    The entry normalizes the ``UNSET``-default ``data`` / ``id`` kwargs to ``sync_body``'s
-    positional args. The model flavor (``_run_pipeline_sync``), the form flavor
-    (``_run_form_pipeline_sync``) and the serializer flavor
-    (``_run_serializer_pipeline_sync``) each publish one; the bases' ``resolve_async``
-    seams run the ``resolve_sync`` seam, and so this entry, in one
-    ``sync_to_async(thread_sensitive=True)`` call.
+    The entry hands its keyword ``data`` and ``id``, ``UNSET`` when absent, to ``sync_body``
+    positionally. The flavors' ``resolve_sync`` seams call it, under either execution mode.
     """
 
     def resolve_sync(
