@@ -2,7 +2,7 @@
 
 Every flavor that writes a model answers a refused save's ``None`` on a ``blank=True,
 null=False`` input column as that column's field-keyed ``null`` error, read from the
-recorded save the caught exception propagated out of
+save the caught exception propagated out of
 (``django_strawberry_framework/utils/write_values.py::refused_save``): the model create's
 own row, the ``ModelForm``'s ``form.instance``, any backing-model row of the
 serializer. A refused save consumer code caught and swallowed (Django's
@@ -42,12 +42,12 @@ failure a receiver raises after a family row's save completed.
 
 A failure one of the row's own ``pre_save`` / ``post_save`` receivers raises is not that
 row's refusal, whatever order the receiver was connected in. A ``post_save`` receiver
-connected before the request's save recorders (at startup) that fails after the row's
+connected at startup that fails after the row's
 INSERT, by another write refused or an ``IntegrityError`` it raises (also after a
 refused nested save of the row it swallowed in a savepoint), is the envelope; its
 ``DataError`` / ``ValueError`` propagates and its ``ValidationError`` is the field-error
-envelope. A ``pre_save`` receiver consumer code connects during the write, after the
-recorder, that fails before the write is the envelope. A nested save of the row such a
+envelope. A ``pre_save`` receiver consumer code connects during the write
+that fails before the write is the envelope. A nested save of the row such a
 receiver runs that the database refuses is that save's ``null``.
 """
 
@@ -798,7 +798,7 @@ def test_a_sibling_hold_refused_inside_the_rows_save(
 
     The row's own save succeeds and a project ``post_save`` receiver then saves a second
     hold holding ``None`` on ``item``, refused inside the row's save. The innermost
-    recorded save the exception left is the sibling's: the serializer reads any
+    save the exception left is the sibling's: the serializer reads any
     backing-model row and names its ``itemId``; the model and ``ModelForm`` read only
     their own row, so the sibling is the envelope.
     """
@@ -910,7 +910,7 @@ def test_startup_post_save_failure_reads_only_the_attempt_that_failed(
         del kwargs
         events.append("later")
 
-    # Both project receivers precede the request's save recorders, as at startup.
+    # Both project receivers are connected before the request, as at startup.
     post_save.connect(startup_receiver, sender=product_models.ItemHold, weak=False)
     post_save.connect(later_receiver, sender=product_models.ItemHold, weak=False)
     try:
@@ -948,10 +948,10 @@ def test_a_pre_save_receiver_connected_during_the_write_failing_is_the_envelope(
     flavor: str,
     failure: str,
 ) -> None:
-    """A ``pre_save`` receiver connected after the save recorder fails before the write.
+    """A ``pre_save`` receiver connected during the write fails before the row is written.
 
-    The consumer's ``save()`` / ``create()`` / ``update()`` connects it, so it runs after
-    the row's save was recorded: it clears ``item`` and fails (another write refused, or
+    The consumer's ``save()`` / ``create()`` / ``update()`` connects it, so it runs
+    once the row's save starts: it clears ``item`` and fails (another write refused, or
     an ``IntegrityError`` it raises). The row's own write never ran, so it is the envelope.
     """
     seed_data(1)
@@ -967,7 +967,7 @@ def test_a_pre_save_receiver_connected_during_the_write_failing_is_the_envelope(
 def _post_under_a_failing_startup_receiver(flavor: str, failure: str) -> JSONObject:
     """Post ``flavor``'s write under a startup ``post_save`` receiver failing as ``failure``.
 
-    The receiver runs before the request's save recorders, clears ``item`` in memory and
+    The receiver clears ``item`` in memory and
     fails: it raises a ``DataError``, a ``ValueError`` or a ``ValidationError``, or saves the
     row again in a savepoint, swallows that save's refusal and raises an
     ``IntegrityError``. Nothing the receiver attempted is written.
@@ -1009,7 +1009,7 @@ def _post_under_a_failing_startup_receiver(flavor: str, failure: str) -> JSONObj
 def test_a_startup_post_save_receiver_failure_answers_as_raised(failure: str) -> None:
     """A receiver connected at startup fails after the row's INSERT: never the row's ``null``.
 
-    It runs before the request's save recorders, clears ``item`` in memory and raises a
+    It clears ``item`` in memory and raises a
     ``DataError`` or ``ValueError``, which propagates as raised, nothing written. A
     ``ValidationError`` or an ``IntegrityError`` it raises is an envelope
     (``test_a_startup_post_save_receiver_validation_or_integrity_failure_is_its_envelope``).
@@ -1072,8 +1072,7 @@ async def test_a_swallowed_refused_save_over_the_async_view_is_the_envelope(
 ) -> None:
     """Over the async view a swallowed refused save, then another write's failure, is the envelope.
 
-    The write step runs in one ``sync_to_async`` call, so the recorded saves and the
-    caught exception share its thread.
+    The write step runs in one ``sync_to_async`` call, saves and handler alike.
     """
     await sync_to_async(seed_data)(1)
     root, document = _DOCUMENTS[flavor]

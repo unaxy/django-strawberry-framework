@@ -106,7 +106,7 @@ The serializer-specific invariants this module owns:
   no nested item; the integrity mapper, which answers a refused row's ``None`` on a
   ``blank=True, null=False`` input column as that column's field-keyed ``null`` error,
   read from the backing-model row (the model's own, a proxy's or a multi-table
-  child's) whose save the write witness saw raise the caught exception
+  child's) whose save raised the caught exception
   (``_attempted_row_integrity_errors``)),
   never a top-level ``GraphQLError``. A
   nested item fails at save time through a DRF ``ValidationError`` in the nested
@@ -147,7 +147,6 @@ flattener.
 from __future__ import annotations
 
 import copy
-import dataclasses
 import functools
 import threading
 from contextlib import contextmanager
@@ -177,7 +176,6 @@ from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
     is_dict,
     is_list,
-    is_list_or_tuple,
     is_mapping,
     is_real_instance,
     is_str,
@@ -228,7 +226,6 @@ from django_strawberry_framework.utils.write_transaction import (
     require_write_pipeline,
 )
 from django_strawberry_framework.utils.write_values import (
-    attempted_saves,
     decode_field_handlers,
     decode_provided_fields,
     decode_visible_relation,
@@ -237,7 +234,6 @@ from django_strawberry_framework.utils.write_values import (
     hidden_carrier_errors,
     refused_null_errors,
     refused_save,
-    saves_rows_of,
 )
 
 from .accessors import (
@@ -271,7 +267,6 @@ if TYPE_CHECKING:
     from django_strawberry_framework.utils.errors import ErrorKeyMap
     from django_strawberry_framework.utils.inputs import InputFieldSpec
     from django_strawberry_framework.utils.typing import ConcreteField
-    from django_strawberry_framework.utils.write_values import AttemptedSave
 
     from .serializer_converter import DRFField, DRFSerializer
     from .sets import SerializerMutation
@@ -602,7 +597,11 @@ def _error_leaf(errors: object, prefix: str) -> FieldError:
     path directly - preserving each DRF ``ErrorDetail.code`` alongside the message
     and the structured path (derived inside ``field_error`` from the dotted key).
     """
-    leaf_codes = _error_detail_codes(errors)
+    # DRF reads ``None`` as its own default detail; a detail made with no code answers ``None``.
+    codes: object = ()
+    if errors is not None:
+        codes = call_forwarded(DRFValidationError, (errors,), {}).get_codes()
+    leaf_codes = [code for code in list_of(codes) if code]
     if (
         errors
         in (
@@ -615,21 +614,6 @@ def _error_leaf(errors: object, prefix: str) -> FieldError:
     ):
         return empty_validation_error(prefix)
     return field_error(prefix, errors, codes=leaf_codes)
-
-
-def _error_detail_codes(errors: object) -> list[str]:
-    """Extract DRF ``ErrorDetail.code``s from a ``serializer.errors`` leaf.
-
-    A DRF leaf is a list of ``ErrorDetail`` (a ``str`` subclass carrying ``.code``), or a
-    bare ``ErrorDetail`` / plain string; the codes are read off each element's ``.code`` (a
-    plain ``str`` has none -> dropped). Passed to the shared ``field_error`` leaf so the
-    serializer envelope carries structured codes a client can branch on (``required`` /
-    ``invalid`` / ``unique`` / ``blank`` / ...) without parsing localized human text.
-    """
-    if is_list_or_tuple(errors):
-        return [code for code in (getattr(item, "code", None) for item in errors) if code]
-    code = getattr(errors, "code", None)
-    return [code] if code else []
 
 
 def _serializer_kwargs(
@@ -1085,54 +1069,26 @@ def _scope_specs_over_serializer(
         relation.queryset = scoped  # pyright: ignore[reportAttributeAccessIssue]
 
 
-@dataclasses.dataclass(frozen=True)
-class _Witness:
-    """What ``_write_witness`` observed of the backing model's row saves on the owning thread.
-
-    ``written`` holds one ``(instance, pk_at_write, created, using)`` record per
-    completed save (its ``post_save``); ``attempted`` is the
-    ``utils/write_values.py::attempted_saves`` record of the saves that started and whose
-    ``post_save`` it has not received (a save that completed but an earlier ``post_save``
-    receiver failed among them), so after a failed ``serializer.save()`` it holds the row
-    whose save raised the caught exception, if a backing-model save raised it, and the
-    columns that save wrote (``_attempted_row_integrity_errors``). A backing-model save is
-    one of a row of the model, a proxy of it or a multi-table child
-    (``utils/write_values.py::saves_rows_of``).
-    """
-
-    written: list[_WrittenRow]
-    attempted: list[AttemptedSave]
-
-
 @contextmanager
-def _write_witness(model: type[models.Model]) -> Generator[_Witness, None, None]:
-    """Observe the ORM writes of the consumer-controlled write phase.
+def _write_witness(model: type[models.Model]) -> Generator[list[_WrittenRow], None, None]:
+    """Record the rows of ``model`` written in the consumer-controlled write phase.
 
-    Two receivers scoped to the write phase (hooks, validation, and ``serializer.save()``),
-    on THIS thread only (concurrent requests in other threads are untouched - each request
-    installs its own witness). Cross-alias enforcement is the pipeline skeleton's
+    A ``post_save`` receiver scoped to the write phase (hooks, validation, and
+    ``serializer.save()``), on THIS thread only (concurrent requests in other threads are
+    untouched - each request installs its own witness). Cross-alias enforcement is the pipeline skeleton's
     ``pipeline_alias_guard`` (``utils/write_transaction.py``), which refuses a cross-alias
-    save at its first statement, so that save stays recorded as attempted:
+    save at its first statement.
 
-    - a ``pre_save`` recorder for the mutation's backing model
-      (``utils/write_values.py::attempted_saves``): the yielded witness's ``attempted``
-      list holds every instance whose save started and whose ``post_save`` it has not
-      received, with that save's ``update_fields`` and the call that sent its
-      ``pre_save`` (``post_save`` takes it back out), so the save-time
-      ``IntegrityError`` diagnosis reads the row whose save raised the caught exception
-      and the columns it wrote (``utils/write_values.py::refused_save``);
-    - a ``post_save`` recorder for the mutation's backing model: the yielded witness's
-      ``written`` list collects
-      ``(instance, pk_at_write, created, using)`` for every row the ORM actually wrote.
-      On UPDATE, a ``created=True`` record of the located row's
-      own table under the authorized pk is the update-else-insert re-INSERT of a row
-      that vanished after the locate, which ``_guarded_serializer_write`` returns as
-      the ``conflict`` envelope (``_inserted_authorized_row``).
+    The yielded list collects
+    ``(instance, pk_at_write, created, using)`` for every row the ORM actually wrote.
+    On UPDATE, a ``created=True`` record of the located row's
+    own table under the authorized pk is the update-else-insert re-INSERT of a row
+    that vanished after the locate, which ``_guarded_serializer_write`` returns as
+    the ``conflict`` envelope (``_inserted_authorized_row``).
 
-    Both recorders hear a save of any row of the backing model: Django sends
-    ``pre_save`` / ``post_save`` with the saved instance's own class, so they connect
-    without a sender and keep a save whose sender is the model, a proxy of it or a
-    multi-table child (``utils/write_values.py::saves_rows_of``), the classes the
+    A save of any row of the backing model is recorded: Django sends ``post_save``
+    with the saved instance's own class, so the receiver connects without a sender and
+    keeps an instance of the model, a proxy of it or a multi-table child, the classes the
     saved-result check accepts a returned row of. A save of the concrete base under a
     proxy model, of a sibling proxy, of a multi-table parent or of an unrelated model
     is not recorded.
@@ -1152,8 +1108,8 @@ def _write_witness(model: type[models.Model]) -> Generator[_Witness, None, None]
         using: str | None,
         **kwargs: object,
     ) -> None:
-        del kwargs
-        if threading.get_ident() != owner or not saves_rows_of(model, sender):
+        del sender, kwargs
+        if threading.get_ident() != owner or not isinstance(instance, model):
             return
         written.append(
             (
@@ -1166,8 +1122,7 @@ def _write_witness(model: type[models.Model]) -> Generator[_Witness, None, None]
 
     post_save.connect(_record, weak=False)
     try:
-        with attempted_saves(model) as attempted:
-            yield _Witness(written=written, attempted=attempted)
+        yield written
     finally:
         _ = post_save.disconnect(_record)
 
@@ -1263,14 +1218,14 @@ def _serializer_write_step(
     # skeleton's ``pipeline_alias_guard``, which spans this step and the other phases from
     # the permission check until the pipeline resolver returns; the update locate and its
     # router re-check run before it.
-    with _write_witness(meta.backing_model) as witness:
+    with _write_witness(meta.backing_model) as written:
         return _guarded_serializer_write(
             mutation,
             info,
             instance,
             provided_data,
             serializer_class=serializer_class,
-            witness=witness,
+            written=written,
             specs=specs,
         )
 
@@ -1328,15 +1283,14 @@ def _unstorable_value_errors(
 
 
 def _attempted_row_integrity_errors(
-    attempted: list[AttemptedSave],
+    model: type[models.Model],
     error: BaseException,
     error_key_map: ErrorKeyMap,
 ) -> list[FieldError]:
     """Map a failed ``serializer.save()``'s ``IntegrityError``, naming each input column left null.
 
-    ``attempted`` is the write witness's record of the saves of backing-model rows (the
-    model's own, a proxy's or a multi-table child's) that started and whose ``post_save`` it
-    has not received, and ``error`` the caught exception: the row read is the one whose save
+    ``model`` is the backing model and ``error`` the caught exception: the row read is the
+    one (the model's own, a proxy's or a multi-table child's) whose save
     raised it (``utils/write_values.py::refused_save``), never a save the consumer's
     ``create()`` / ``update()`` caught and swallowed before another write raised. A
     ``blank=True, null=False`` column with no default skips ``Model.clean_fields`` on an
@@ -1354,7 +1308,7 @@ def _attempted_row_integrity_errors(
     model's, the concrete base's under a proxy model or a multi-table parent's included,
     an M2M row, raw SQL, or no write at all) is the ``"__all__"`` ``constraint`` envelope.
     """
-    return refused_null_errors(refused_save(attempted, error), error_key_map)
+    return refused_null_errors(refused_save(model, error), error_key_map)
 
 
 def _guarded_serializer_write(
@@ -1364,7 +1318,7 @@ def _guarded_serializer_write(
     provided_data: dict[str, object],
     *,
     serializer_class: type[DRFSerializer],
-    witness: _Witness,
+    written: Sequence[_WrittenRow],
     specs: Sequence[InputFieldSpec],
 ) -> models.Model | StepFailure:
     """Run the write-step body inside the ``_write_witness`` guards.
@@ -1374,8 +1328,8 @@ def _guarded_serializer_write(
     (``utils/inputs.py::published_input_specs``).
 
     A save-time ``IntegrityError`` is diagnosed from the row the database refused, the
-    backing-model row (the model's own, a proxy's or a multi-table child's) in
-    ``witness.attempted`` whose save raised it (``_attempted_row_integrity_errors``).
+    backing-model row (the model's own, a proxy's or a multi-table child's)
+    whose save raised it (``_attempted_row_integrity_errors``).
     Create and update alike.
     """
     mutation_cls = type(mutation)
@@ -1502,7 +1456,7 @@ def _guarded_serializer_write(
             _savepointed_save,
             error_key_map=_error_key_map,
             integrity_errors=lambda exc: _attempted_row_integrity_errors(
-                witness.attempted,
+                model,
                 exc,
                 _error_key_map(),
             ),
@@ -1521,7 +1475,7 @@ def _guarded_serializer_write(
         model,
         authorized_pk,
         alias,
-        witness.written,
+        written,
     ):
         return StepFailure([conflict_error()])
     # The saved result is validated BEFORE the pipeline re-fetches it: a persisted row of the

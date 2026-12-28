@@ -10,12 +10,10 @@ relation ids, batched ``pk__in`` cost, duplicate members, and empty M2M clears l
 
 import datetime
 import importlib
-import inspect
 import sys
 from collections.abc import Callable
 from enum import Enum
 from functools import wraps
-from types import FrameType
 from typing import TYPE_CHECKING, NoReturn
 from unittest import mock
 
@@ -28,6 +26,7 @@ from django.core.validators import MinValueValidator
 from django.db import DataError, IntegrityError, connection, models, transaction
 from django.db import Error as DjangoDatabaseError
 from django.db.models import Model
+from django.db.models.signals import pre_save
 from django.dispatch import Signal
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
@@ -41,7 +40,6 @@ from django_strawberry_framework.rest_framework import resolvers as serializer_r
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.types.base import DjangoType
 from django_strawberry_framework.types.finalizer import finalize_django_types
-from django_strawberry_framework.utils import write_values
 from django_strawberry_framework.utils.errors import FieldError, field_error
 from django_strawberry_framework.utils.inputs import (
     FILE,
@@ -53,7 +51,6 @@ from django_strawberry_framework.utils.inputs import (
 from django_strawberry_framework.utils.typing import object_result
 from django_strawberry_framework.utils.write_transaction import write_pipeline
 from django_strawberry_framework.utils.write_values import (
-    attempted_saves,
     coerce_relation_pk_or_none,
     decode_field_handlers,
     decode_provided_fields,
@@ -72,8 +69,6 @@ from tests._info import make_info, unread_info
 
 if TYPE_CHECKING:
     from typing import TypeAlias
-
-    from django_strawberry_framework.utils.write_values import AttemptedSave
 
     _FieldHandler: TypeAlias = Callable[[InputFieldSpec, object], FieldError | None]
 
@@ -1275,22 +1270,14 @@ def test_decode_field_handlers_extra_handlers_override_the_scalar_kind() -> None
 
 
 # ===========================================================================
-# refused_save: the recorded save a caught exception propagated out of
+# refused_save: the save a caught exception propagated out of
 # ===========================================================================
 
 
-def _refuse() -> NoReturn:
-    msg = "refused"
-    raise IntegrityError(msg)
-
-
-def _innermost_frame(error: BaseException) -> FrameType:
-    """Return the frame ``error`` was raised in, the innermost one on its traceback."""
-    trace = error.__traceback__
-    assert trace is not None
-    while trace.tb_next is not None:
-        trace = trace.tb_next
-    return trace.tb_frame
+def _save_name(row: Model) -> None:
+    """Save ``row``'s ``name`` alone, in a savepoint its refusal rolls back."""
+    with transaction.atomic():
+        row.save(update_fields=["name"])
 
 
 def _refuse_as_django_does() -> NoReturn:
@@ -1308,15 +1295,16 @@ def _translate(error_class: type[Exception]) -> NoReturn:
 
 
 def _the_save(row: Model, refusal: BaseException) -> object:
-    """``refused_save``'s answer pairing the attempted save of ``row`` with ``refusal``."""
+    """``refused_save``'s answer pairing the save of ``row`` with ``refusal``."""
     return (row, frozenset({"name"}), refusal)
 
 
 def _no_save(_row: Model, _refusal: BaseException) -> object:
-    """``refused_save``'s answer naming no attempted save."""
+    """``refused_save``'s answer naming no save."""
     return None
 
 
+@pytest.mark.django_db
 @pytest.mark.parametrize(
     ("link", "answer"),
     [
@@ -1343,13 +1331,15 @@ def test_refused_save_follows_a_cause_or_the_handlers_reraise_never_another_fram
     as ``__context__``, and that save did not raise it. A non-database exception a
     helper raises without ``from`` is not followed.
     """
-    row = Genre(name="refused")
+    _ = Genre.objects.create(name="taken")
+    row = Genre.objects.create(name="mine")
+    row.name = "taken"
     msg = "wrapped"
-    error: BaseException
+    error: BaseException | None = None
     refusal: BaseException | None = None
     try:
         try:
-            _refuse()
+            _save_name(row)
         except IntegrityError as own:
             refusal = own
             if link == "cause":
@@ -1365,19 +1355,19 @@ def test_refused_save_follows_a_cause_or_the_handlers_reraise_never_another_fram
             _refuse_as_django_does()
     except (IntegrityError, LookupError) as exc:
         error = exc
+    assert error is not None
     assert refusal is not None
-    attempted: list[AttemptedSave] = [(row, frozenset({"name"}), _innermost_frame(refusal))]
-    assert refused_save(attempted, error) == answer(row, refusal)
+    assert refused_save(Genre, error) == answer(row, refusal)
 
 
 def test_a_cause_never_raised_names_no_save() -> None:
-    """A cause built but never raised has no traceback to walk: no recorded save raised it."""
+    """A cause built but never raised has no traceback to walk: no save raised it."""
     cause = ValueError("never raised")
     msg = "wrapped"
     with pytest.raises(IntegrityError) as excinfo:
         raise IntegrityError(msg) from cause
     assert cause.__traceback__ is None
-    assert refused_save([], excinfo.value) is None
+    assert refused_save(Genre, excinfo.value) is None
 
 
 #: Every ``django.db.Error`` subclass Django defines, audited on Django 5.2.16 and 6.1.2
@@ -1437,39 +1427,38 @@ def test_django_defines_exactly_the_audited_database_errors() -> None:
     assert defined == expected
 
 
+@pytest.mark.django_db
 def test_refused_save_reads_the_innermost_save_on_the_traceback() -> None:
-    """Two recorded saves both on the traceback: the inner one, which raised, is the refusal."""
-    outer_row, inner_row = Genre(name="outer"), Genre(name="inner")
-    frames: list[FrameType] = []
+    """Two saves both on the traceback: the inner one, which raised, is the refusal.
 
-    def _inner() -> NoReturn:
-        frame = inspect.currentframe()
-        assert frame is not None
-        frames.append(frame)
-        _refuse()
+    A column's ``pre_save`` saves the inner row while the outer row's INSERT is prepared, so
+    neither save is under a receiver of the other.
+    """
+    _ = Genre.objects.create(name="taken")
+    outer_row, inner_row = Genre(name="outer"), Genre(name="taken")
 
-    def _outer() -> NoReturn:
-        frame = inspect.currentframe()
-        assert frame is not None
-        frames.append(frame)
-        _inner()
+    def _save_inner(instance: Model, *, add: bool) -> str:
+        del add
+        if instance is outer_row:
+            inner_row.save()
+        return "taken"
 
-    try:
-        _outer()
-    except IntegrityError as exc:
-        error = exc
-    outer_frame, inner_frame = frames
-    attempted: list[AttemptedSave] = [
-        (outer_row, None, outer_frame),
-        (inner_row, None, inner_frame),
-    ]
-    assert refused_save(attempted, error) == (inner_row, None, error)
-    frames.clear()
+    with (
+        mock.patch.object(Genre._meta.get_field("name"), "pre_save", _save_inner),
+        pytest.raises(IntegrityError) as excinfo,
+        transaction.atomic(),
+    ):
+        outer_row.save()
+    assert refused_save(Genre, excinfo.value) == (inner_row, None, excinfo.value)
 
 
-def test_a_record_made_outside_a_signal_dispatch_names_no_sender() -> None:
-    """With no ``Signal.send`` on the stack the record has no sender and pairs with nothing."""
-    assert write_values._signal_sender_frame() is None
+@pytest.mark.django_db
+def test_a_refused_save_of_another_models_row_is_not_the_models() -> None:
+    """Only a save of the model's rows is read: another model's refusal answers ``None``."""
+    _ = Genre.objects.create(name="taken")
+    with pytest.raises(IntegrityError) as excinfo, transaction.atomic():
+        Genre(name="taken").save()
+    assert refused_save(NullableScalarSpecimen, excinfo.value) is None
 
 
 @pytest.mark.django_db
@@ -1479,13 +1468,13 @@ def test_a_refused_save_is_found_under_a_receiver_wrapping_integration(
     *,
     wrapped: bool,
 ) -> None:
-    """A receiver an APM integration wraps still records the save that sent its signal.
+    """A receiver an APM integration wraps never hides, or answers for, the save it ran under.
 
     Sentry's Django integration replaces ``Signal._live_receivers`` and wraps every sync
     receiver in a function of its own, which adds a frame between ``Signal.send`` and the
-    receiver; the recorded sender is found by the ``Signal.send`` frame, never a fixed
-    depth, so the refused save is still the one on the exception's traceback. No dev
-    dependency ships such an integration; the patch here is its shape.
+    receiver; the frame below the save's own is still ``Signal.send``, so a refused save is
+    named and one its receiver failed is not. No dev dependency ships such an integration;
+    the patch here is its shape.
     """
     if wrapped:
         live_receivers = Signal._live_receivers
@@ -1508,10 +1497,20 @@ def test_a_refused_save_is_found_under_a_receiver_wrapping_integration(
         monkeypatch.setattr(Signal, "_live_receivers", _wrapping_live_receivers)
     _ = Genre.objects.create(name="taken")
     row = Genre(name="taken")
-    with attempted_saves(Genre) as attempted:
-        with pytest.raises(IntegrityError) as excinfo, transaction.atomic():
-            row.save()
-        assert refused_save(attempted, excinfo.value) == (row, None, excinfo.value)
+    with pytest.raises(IntegrityError) as excinfo, transaction.atomic():
+        row.save()
+    assert refused_save(Genre, excinfo.value) == (row, None, excinfo.value)
+
+    def _refusing_receiver(**_kwargs: object) -> NoReturn:
+        _translate(IntegrityError)
+
+    pre_save.connect(_refusing_receiver, sender=Genre)
+    try:
+        with pytest.raises(IntegrityError) as received, transaction.atomic():
+            Genre(name="free").save()
+    finally:
+        _ = pre_save.disconnect(_refusing_receiver, sender=Genre)
+    assert refused_save(Genre, received.value) is None
 
 
 class _UnchangedBlankField(models.IntegerField[object, object]):

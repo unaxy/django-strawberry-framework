@@ -211,7 +211,6 @@ from django_strawberry_framework.utils.write_transaction import (
     rows_visible_after_lock,
 )
 from django_strawberry_framework.utils.write_values import (
-    attempted_saves,
     coerce_relation_pk_or_none,
     decode_provided_fields,
     decode_scalar_leaf,
@@ -1374,21 +1373,20 @@ def _model_write_step(
     # under the pipeline's phased alias guard.
     with pipeline_write_phase():
         if instance is None:
-            with attempted_saves(type(target)) as attempted:
-                # A failed INSERT names each omitted ``blank=True, null=False`` column it
-                # sent as ``NULL``. Only a refusal of ``target``'s own save is read, so a failure
-                # a consumer ``save()`` raises from another write (another row, an M2M row,
-                # raw SQL), or after swallowing a refused save of ``target``, is never read
-                # as ``target``'s column.
-                write_error = save_or_field_errors(
-                    lambda: save_new_row(target),
-                    error_key_map=error_key_map,
-                    integrity_errors=lambda exc: refused_null_errors(
-                        refused_save(attempted, exc),
-                        error_key_map(),
-                        row=target,
-                    ),
-                )
+            # A failed INSERT names each omitted ``blank=True, null=False`` column it
+            # sent as ``NULL``. Only a refusal of ``target``'s own save is read, so a failure
+            # a consumer ``save()`` raises from another write (another row, an M2M row,
+            # raw SQL), or after swallowing a refused save of ``target``, is never read
+            # as ``target``'s column.
+            write_error = save_or_field_errors(
+                lambda: save_new_row(target),
+                error_key_map=error_key_map,
+                integrity_errors=lambda exc: refused_null_errors(
+                    refused_save(type(target), exc),
+                    error_key_map(),
+                    row=target,
+                ),
+            )
         else:
             # A direct model UPDATE saves through ``save_located_row``: a located
             # row a concurrent transaction deleted would otherwise be silently

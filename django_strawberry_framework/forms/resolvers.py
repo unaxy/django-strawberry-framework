@@ -274,7 +274,6 @@ from django_strawberry_framework.utils.write_transaction import (
     pipeline_write_phase,
 )
 from django_strawberry_framework.utils.write_values import (
-    attempted_saves,
     column_verdict,
     decode_field_handlers,
     decode_provided_fields,
@@ -311,7 +310,6 @@ if TYPE_CHECKING:
     from django_strawberry_framework.utils.errors import ErrorKeyMap, FieldError
     from django_strawberry_framework.utils.inputs import InputFieldSpec
     from django_strawberry_framework.utils.typing import ForeignKeyField
-    from django_strawberry_framework.utils.write_values import AttemptedSave
 
     from .inputs import _ModelChoiceFieldAny
 
@@ -1728,25 +1726,23 @@ def _holds_own_cleaning(form: _ModelFormAny, field: _FieldAny, native: object) -
 
 def _unstorable_cleaned_fields(
     form: _ModelFormAny,
-    attempted: list[AttemptedSave],
+    model: type[models.Model],
     error: BaseException,
 ) -> list[_FieldAny]:
     """Return the columns the refused save of ``form.instance`` wrote and cannot store.
 
-    ``attempted`` is the ``utils/write_values.py::attempted_saves`` record of the saves
-    of the mutation's model's rows (its own, a proxy's or a multi-table child's) that
-    started and whose ``post_save`` it has not received, and ``error`` the caught
-    exception; the refused save is the recorded save that raised it
-    (``utils/write_values.py::refused_save``), read only when it is a save of
+    ``model`` is the mutation's model and ``error`` the caught exception; the refused save
+    is the save of a row of ``model`` (its own, a proxy's or a multi-table child's) that
+    raised it (``utils/write_values.py::refused_save``), read only when it is a save of
     ``form.instance``, whatever row a consumer ``save()`` bound there before saving it.
     Only a column that save writes
     counts: a save with ``update_fields`` (a model ``save()`` narrowing its write, or a
     deferred-load row's loaded fields) leaves every column outside it untouched, so its
     value cannot be what the database refused, and it is never read (a deferred column is
-    never loaded). No such record (a consumer ``save()`` that raised before saving the
+    never loaded). No such save (a consumer ``save()`` that raised before saving the
     row, a failure after its save completed, a refused save of the row the consumer caught
-    before another write raised, a save of another row, or a write that sends no
-    ``pre_save``: ``bulk_create``, ``QuerySet.update()``) names no column.
+    before another write raised, a save of another row, or a write that runs no
+    ``save_base``: ``bulk_create``, ``QuerySet.update()``) names no column.
 
     Reads the instance the save was attempted on, never the database, so it is safe
     after a failed write left the transaction unusable. An optional form field cleans an
@@ -1793,7 +1789,7 @@ def _unstorable_cleaned_fields(
     the ``None`` rule are the model flavor's too (``utils/write_values.py::unstorable_columns``);
     the ``""`` rules are this flavor's, since only a form field cleans to it.
     """
-    refused = refused_save(attempted, error)
+    refused = refused_save(model, error)
     if refused is None or refused[0] is not form.instance:
         return []
     return unstorable_columns(
@@ -2125,9 +2121,8 @@ def _modelform_save_or_field_errors(
     field-keyed ``ValidationError`` only when
     ``_unstorable_cleaned_fields`` finds such a column on ``form.instance`` when its own
     save raised the exception (``utils/write_values.py::refused_save``), among the
-    columns that save writes (its ``update_fields``, recorded at ``pre_save`` by
-    ``utils/write_values.py::attempted_saves`` for every row of the mutation's model, a
-    proxy of it or a multi-table child, so a consumer ``save()`` that binds
+    columns that save writes (its ``update_fields``; a save of any row of the mutation's
+    model, a proxy of it or a multi-table child counts, so a consumer ``save()`` that binds
     ``form.instance`` to such a row is read too), so the
     error carries the field, code ``null``, path and message the model flavor gives the
     same input (``mutations/resolvers.py::_explicit_null_error`` for an explicit
@@ -2157,34 +2152,34 @@ def _modelform_save_or_field_errors(
     """
 
     def save() -> None:
-        with attempted_saves(mutation_cls._mutation_meta.backing_model) as attempted:
-            try:
-                if not creating:
-                    _save_update(form, field_cleaning)
-                elif adds_by_update_first(form.instance):
-                    save_new_row(form.save(commit=False))
-                    form.save_m2m()
-                else:
-                    _ = form.save()
-            except (
-                IntegrityError,
-                DataError,
-                ValueError,
-                ValidationError,
-            ) as exc:
-                unstorable_fields = _unstorable_cleaned_fields(form, attempted, exc)
-                if not unstorable_fields:
-                    raise
-                raise ValidationError(
-                    {
-                        field.name: (
-                            _blank_type_errors(field, read_attr(form.instance, field.attname))
-                            if field.null
-                            else [ValidationError(field.error_messages["null"], code="null")]
-                        )
-                        for field in unstorable_fields
-                    },
-                ) from None
+        model = mutation_cls._mutation_meta.backing_model
+        try:
+            if not creating:
+                _save_update(form, field_cleaning)
+            elif adds_by_update_first(form.instance):
+                save_new_row(form.save(commit=False))
+                form.save_m2m()
+            else:
+                _ = form.save()
+        except (
+            IntegrityError,
+            DataError,
+            ValueError,
+            ValidationError,
+        ) as exc:
+            unstorable_fields = _unstorable_cleaned_fields(form, model, exc)
+            if not unstorable_fields:
+                raise
+            raise ValidationError(
+                {
+                    field.name: (
+                        _blank_type_errors(field, read_attr(form.instance, field.attname))
+                        if field.null
+                        else [ValidationError(field.error_messages["null"], code="null")]
+                    )
+                    for field in unstorable_fields
+                },
+            ) from None
 
     def error_key_map() -> ErrorKeyMap:
         return save_time_error_key_map(specs, mutation_cls._mutation_meta.backing_model)

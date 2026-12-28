@@ -2129,11 +2129,11 @@ whose own docstring pins it and which every write flavor rides.
    refuses at the save with a `DataError` (malformed array literal). After that failed save, a form-declared
    editable non-pk column holding `None` on a `null=False` column, or `""` on a `null=False`
    column that stores no empty string, that the refused save of the form's instance writes (no
-   `update_fields`, or the column named there by field name or `attname`, as recorded at
-   `pre_save` by `django_strawberry_framework/utils/write_values.py::attempted_saves` for
-   every row of the mutation's model, a proxy of it or a multi-table child, so a consumer
+   `update_fields`, or the column named there by field name or `attname`; a save of any
+   row of the mutation's model, a proxy of it or a multi-table child counts, so a consumer
    `save()` that binds `form.instance` to such a row before saving it is read too; the
-   refused save is the recorded save the caught exception propagated out of, or out of
+   refused save is the save the caught exception propagated out of, read off the
+   `Model.save_base` frame on its traceback, or out of
    its explicit `raise ... from` cause or the refusal consumer code raised it over
    without `from` (or `from None`): in the handler's own frame, or, for a database
    error, anywhere (a helper, a class context manager's `__exit__`), since Django raises
@@ -2148,7 +2148,7 @@ whose own docstring pins it and which every write flavor rides.
    without `from` is not followed, and each exception is read once, so a chain that
    loops back on itself ends where it repeats. The
    innermost such save wins when saves nest, never a save the exception left through one
-   of its own `pre_save` / `post_save` receivers, whatever order it was connected in,
+   of its own `pre_save` / `post_save` receivers,
    `django_strawberry_framework/utils/write_values.py::refused_save`), is reported
    (`django_strawberry_framework/forms/resolvers.py::_unstorable_cleaned_fields`) as the
    field-keyed error with the same field, code `null` and path the model flavor answers

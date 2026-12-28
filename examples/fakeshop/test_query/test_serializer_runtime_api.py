@@ -1066,7 +1066,7 @@ def test_an_integrity_error_with_no_row_of_this_write_saved_is_the_envelope(
     """A failure no save of this write raised names no column, whatever the input left out.
 
     The omitted ``amount`` would be ``None`` on a row built from the input, and is on the row
-    another thread saves at the same time; the write records its own thread's saves alone.
+    another thread saves at the same time; the failure came out of neither row's save.
     """
     serializer = _row_serializer(_BlankColumns, ("amount", "pick"), create=create)
     with model_tables(_BlankColumns):

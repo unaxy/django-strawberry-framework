@@ -84,7 +84,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, connections, transaction
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.models import Model, QuerySet
-from django.db.models.signals import post_save, pre_save
+from django.db.models.signals import post_save
 from django.db.utils import InternalError, OperationalError
 from django.http import HttpRequest
 from django.test import override_settings
@@ -1039,27 +1039,24 @@ def test_save_time_diagnosis_never_loads_a_deferred_column_the_save_left_out() -
     first, second = product_models.Category.objects.order_by("pk")[:2]
     loaded = product_models.Category.objects.defer("description").get(pk=first.pk)
     key_map: ErrorKeyMap = {"name": ("name", None), "description": ("description", None)}
-    with serializer_resolvers._write_witness(product_models.Category) as witness:
-        loaded.name = second.name
-        with pytest.raises(IntegrityError) as excinfo, transaction.atomic():
-            loaded.save()
-        [(row, update_fields, _sender)] = witness.attempted
-        assert row is loaded
-        # The refused save pairs, so the diagnosis below reaches the column walk.
-        assert refused_save(witness.attempted, excinfo.value) == (
-            loaded,
-            update_fields,
+    loaded.name = second.name
+    with pytest.raises(IntegrityError) as excinfo, transaction.atomic():
+        loaded.save()
+    # The refused save is found, so the diagnosis below reaches the column walk.
+    refused = refused_save(product_models.Category, excinfo.value)
+    assert refused is not None
+    row, update_fields, refusal = refused
+    assert row is loaded
+    assert refusal is excinfo.value
+    assert update_fields is not None
+    assert "name" in update_fields
+    assert "description" not in update_fields
+    with CaptureQueriesContext(connections["default"]) as queries:
+        errors = serializer_resolvers._attempted_row_integrity_errors(
+            product_models.Category,
             excinfo.value,
+            key_map,
         )
-        assert update_fields is not None
-        assert "name" in update_fields
-        assert "description" not in update_fields
-        with CaptureQueriesContext(connections["default"]) as queries:
-            errors = serializer_resolvers._attempted_row_integrity_errors(
-                witness.attempted,
-                excinfo.value,
-                key_map,
-            )
     assert [(fe.field, fe.codes) for fe in errors] == [(NON_FIELD_ERROR_KEY, ["constraint"])]
     assert len(queries) == 0
 
@@ -1330,11 +1327,13 @@ def test_flattener_nested_non_field_error_keeps_all_sentinel_segment() -> None:
     assert fe.path == ["items", "0", NON_FIELD_ERROR_KEY]
 
 
-def test_flattener_plain_string_leaf_has_no_codes() -> None:
-    """A plain (non-``ErrorDetail``) string leaf yields no codes (only real codes are surfaced)."""
-    flat = serializer_resolvers.serializer_errors_to_field_errors({"name": ["plain string"]}, {})
+def test_flattener_reads_a_plain_string_leaf_as_drf_does() -> None:
+    """A plain string leaf carries DRF's ``invalid``; a detail made with no code carries none."""
+    errors = {"name": ["plain string", ErrorDetail("uncoded")]}
+    flat = serializer_resolvers.serializer_errors_to_field_errors(errors, {})
     (fe,) = flat
-    assert fe.codes == []
+    assert fe.messages == ["plain string", "uncoded"]
+    assert fe.codes == ["invalid"]
     assert fe.path == ["name"]
 
 
@@ -2036,34 +2035,15 @@ def test_saved_result_spoofed_pk_on_never_persisted_instance_is_configuration_er
 def test_write_witness_records_only_its_own_threads_saves() -> None:
     """The witness records this thread's saves; other threads are untouched.
 
-    Each request installs its own thread-scoped witness: another thread's save is neither
-    recorded as written nor as attempted on this one, and a save that completes is no
-    longer an attempt.
+    Each request installs its own thread-scoped witness: another thread's save is not
+    recorded as written on this one.
     """
-    with serializer_resolvers._write_witness(product_models.Item) as witness:
-        # A save started on this thread is this thread's attempt.
-        own_attempt = product_models.Item(name="x")
-        pre_save.send(
-            sender=product_models.Item,
-            instance=own_attempt,
-            using="default",
-        )
-        [(row, update_fields, sender)] = witness.attempted
-        assert row is own_attempt
-        assert update_fields is None
-        # The record names the call that sent ``pre_save``: this test's own frame.
-        assert sender is inspect.currentframe()
-
+    with serializer_resolvers._write_witness(product_models.Item) as written:
         # A DIFFERENT thread's writes are not recorded on this request's witness.
 
         errors: list[BaseException] = []
 
         def _other_thread_save() -> None:
-            pre_save.send(
-                sender=product_models.Item,
-                instance=product_models.Item(name="x"),
-                using="other",
-            )
             post_save.send(
                 sender=product_models.Item,
                 instance=product_models.Item(name="x"),
@@ -2075,20 +2055,17 @@ def test_write_witness_records_only_its_own_threads_saves() -> None:
         thread.start()
         thread.join()
         assert errors == []
-        # The other thread's save never lands on this witness, written or attempted.
-        assert witness.written == []
-        assert len(witness.attempted) == 1
-        assert witness.attempted[0][0] is own_attempt
+        # The other thread's save never lands on this witness.
+        assert written == []
 
-        # This thread's save completing takes its row back out of the attempts.
+        own_row = product_models.Item(name="x")
         post_save.send(
             sender=product_models.Item,
-            instance=own_attempt,
+            instance=own_row,
             created=True,
             using="default",
         )
-        assert [row for row, *_ in witness.written] == [own_attempt]
-        assert witness.attempted == []
+        assert [row for row, *_ in written] == [own_row]
 
 
 def _execute_nothing(*_args: object) -> None:

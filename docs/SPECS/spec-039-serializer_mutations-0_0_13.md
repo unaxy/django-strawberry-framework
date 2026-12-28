@@ -2187,8 +2187,9 @@ The pipeline steps:
    save-time race; a refusal over a `blank=True, null=False` input column the refused
    backing-model row (the model's own, a proxy's or a multi-table child's) holds `None` on
    and its save writes (no `update_fields`, or the column
-   named there by field name or `attname`; the refused save is the recorded save the
-   caught exception propagated out of, or out of its explicit `raise ... from` cause or
+   named there by field name or `attname`; the refused save is the save the
+   caught exception propagated out of, read off the `Model.save_base` frame on its
+   traceback, or out of its explicit `raise ... from` cause or
    the refusal consumer code raised it over without `from` (or `from None`): in the
    handler's own frame, or, for a database error, anywhere (a helper, a class context
    manager's `__exit__`), since Django raises every database error it translates `from`
@@ -2202,7 +2203,7 @@ The pipeline steps:
    outside the handler's frame without `from` is not followed, and each exception is read
    once, so a chain that loops back on itself ends where it repeats. The innermost such save
    wins when saves nest, never a save the exception left through one of its own
-   `pre_save` / `post_save` receivers, whatever order it was connected in,
+   `pre_save` / `post_save` receivers,
    `django_strawberry_framework/utils/write_values.py::refused_save`), left out of a generated `required=False`
    field or sent `null` through a declared `allow_null=True` field, is that column's
    field-keyed `null` error when its own `get_db_prep_save` sends that `None` as `NULL`
@@ -2215,16 +2216,10 @@ The pipeline steps:
    assignment internally (DRF's `ModelSerializer.save()` writes the instance + its
    relations). Three guards bracket the write, in order:
    - **A thread-scoped write witness** (`_write_witness`) records the backing model's
-     actual writes through `post_save`, with the pk at the signal, and through a `pre_save`
-     arm each backing-model save that started and whose `post_save` it has not received,
-     with that save's `update_fields`: the row a refused save leaves for the
-     `IntegrityError` diagnosis, and the columns it wrote. A cross-alias save the alias
-     guard refuses at its first statement stays recorded; its `ConfigurationError` is no
-     `IntegrityError`, so it names no column. Django
-     sends `pre_save` / `post_save` with the saved row's own class, so both recorders
-     hear a save of the model, a proxy of it or a multi-table child (and their proxies
-     and children), the classes the saved-result check accepts a returned row of
-     (`django_strawberry_framework/utils/write_values.py::saves_rows_of`); a save of the
+     actual writes through `post_save`, with the pk at the signal. A save of the model, a
+     proxy of it or a multi-table child (and their proxies
+     and children) is recorded, the classes the saved-result check accepts a returned row
+     of; a save of the
      concrete base under a proxy model, of a sibling proxy, of a multi-table parent or of
      an unrelated model is not recorded. A create whose `create()` saves a multi-table
      child over a stored parent row is that child's INSERT (Django's `post_save` reports
@@ -3030,9 +3025,8 @@ co-clear block) — `clear_serializer_input_namespace` registers through the
   field sent `null`, and whose own preparation sends that `None` as `NULL`; a column
   whose preparation sends a value for it, as django-extensions' `JSONField` sends
   `"null"`, is never named) is that column's field-keyed `null` error instead, read from the
-  backing-model row (the model's own, a proxy's or a multi-table child's) the write
-  witness saw attempted on the request's own thread whose save raised the caught
-  exception; a `create()` / `update()` that raises without saving a backing-model row,
+  backing-model row (the model's own, a proxy's or a multi-table child's) whose save
+  raised the caught exception; a `create()` / `update()` that raises without saving a backing-model row,
   one whose failing write is another model's (the concrete base's under a proxy model
   or a multi-table parent's included), raw SQL or
   `QuerySet.update()` (after a refused backing-model save it swallowed or not, or while
@@ -3515,7 +3509,7 @@ same transport, different app.
     `None` on is that column's `null` error (an omitted integer and integer-choice column, a declared `allow_null`
     field's `null` on create and update, a cleared foreign key a custom `update()` saves
     under `update_fields` by field name or `attname`; a model `save()` filling the value in
-    writes, and a `create()` raising before any row save, another thread's attempted row
+    writes, and a `create()` raising before any row save, beside another thread's row too
     (all live:
     `test_serializer_runtime_api.py::test_a_create_leaving_a_not_null_column_empty_is_its_null_error`,
     `test_serializer_runtime_api.py::test_a_null_foreign_key_the_refused_save_names_either_way_is_its_null_error`,
@@ -3530,8 +3524,8 @@ same transport, different app.
     another column refuses the row: the answer is the refusing column's own `null` error
     where the row holds its `None`, else the `"__all__"` envelope, live
     (`test_save_time_written_value_api.py::test_another_columns_refusal_never_names_the_filled_column`,
-    `test_save_time_written_value_api.py::test_a_json_column_sending_null_text_is_never_named`); the row read is the one whose save raised, found by the call that sent its
-    `pre_save` under a receiver-wrapping integration too:
+    `test_save_time_written_value_api.py::test_a_json_column_sending_null_text_is_never_named`); the row read is the one whose save raised, found by its own
+    `Model.save_base` frame under a receiver-wrapping integration too:
     `tests/utils/test_write_values.py::test_a_refused_save_is_found_under_a_receiver_wrapping_integration`);
     **the value-preserving save** — `serializer.save()` is called **exactly once** (a
     save spy) and the re-fetch uses the returned object (not a second save, not a stale
@@ -4106,8 +4100,9 @@ returns); live-tested by `createShelfViaSchemaHookSerializer`.
 The shared `FieldError` (`utils/errors.py`) carries an additive, default-empty
 `codes: [String!]!` alongside `field` / `messages`. The single leaf ctor
 `utils/errors.py::field_error(path, messages, *, codes=None)` (the one both flatteners call)
-populates it: the DRF flattener passes each leaf `ErrorDetail.code`
-(`rest_framework/resolvers.py::_error_detail_codes`), the Django flat mapper passes each
+populates it: the DRF flattener passes each leaf `ErrorDetail.code`, as DRF's own
+`ValidationError.get_codes()` answers it
+(`rest_framework/resolvers.py::_error_leaf`), the Django flat mapper passes each
 `ValidationError.code` (read off `error.error_list`), and framework-generated errors pass a
 code from the `utils/errors.py` `FIELD_ERROR_CODE_*` vocabulary (`invalid` for a bad relation
 id / bad lookup id / text holding a lone surrogate / a datetime or time the database cannot

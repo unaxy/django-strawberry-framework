@@ -24,34 +24,23 @@ runs at decode time:
   in-memory instance after a failed save;
 - ``refused_as_prepared`` - whether a caught exception is a column's own refusal of a
   value, asked of the column's save-time preparation (``column_verdict``);
-- ``saves_rows_of`` - whether a ``pre_save`` / ``post_save`` sender saves rows of a
-  model (the model, a proxy of it or a multi-table child), the one predicate every
-  save recorder filters by;
-- ``attempted_saves`` - the thread-scoped ``pre_save`` / ``post_save`` record of the
-  saves that started and whose ``post_save`` it has not received (a save that completed
-  but an earlier ``post_save`` receiver failed among them), each with its
-  ``update_fields`` and the call that sent its ``pre_save``;
-- ``refused_save`` - the one rule every flavor reads that record by: the innermost
-  recorded save the caught exception (or the refusal it was raised from, or re-raised
-  by that refusal's handler) propagated out of, never out of one of its ``pre_save`` /
-  ``post_save`` receivers, the row that diagnosis reads, the columns its save wrote and
-  the exception that save itself raised.
+- ``refused_save`` - the one rule every flavor finds the refused row by: the innermost
+  save of a model's row the caught exception (or the refusal it was raised from, or
+  re-raised by that refusal's handler) propagated out of, never out of one of its
+  ``pre_save`` / ``post_save`` receivers, the row that diagnosis reads, the columns its
+  save wrote and the exception that save itself raised.
 """
 
 from __future__ import annotations
 
-import inspect
-import threading
-from contextlib import contextmanager
 from enum import Enum
 from operator import attrgetter
 from traceback import walk_tb
 from typing import TYPE_CHECKING
 
-from django.db import DataError, IntegrityError, connections
+from django.db import DataError, IntegrityError, connections, models
 from django.db import Error as DatabaseError
 from django.db.models.deletion import ProtectedError, RestrictedError
-from django.db.models.signals import post_save, pre_save
 from django.dispatch import Signal
 from strawberry import relay
 from strawberry.types.base import get_object_definition
@@ -67,7 +56,6 @@ from django_strawberry_framework.types.relay import (
 from . import introspection
 from ._narrowing import (
     enum_value,
-    is_class,
     is_list,
     read_attr,
     require,
@@ -97,11 +85,10 @@ from .typing import _FieldAny, object_result, strawberry_schema_from_info
 from .write_transaction import pinned_write_alias
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Container, Generator, Iterable, Mapping
+    from collections.abc import Callable, Container, Iterable, Mapping
     from types import FrameType
     from typing import TypeAlias
 
-    from django.db import models
     from strawberry import Info
 
     from django_strawberry_framework.types.base import DjangoType
@@ -115,9 +102,8 @@ if TYPE_CHECKING:
     _FieldHandler: TypeAlias = Callable[[InputFieldSpec, object], FieldError | None]
     #: One flavor relation decoder, called with the shared keyword arguments.
     _RelationDecoder: TypeAlias = Callable[..., tuple[object, FieldError | None]]
-    #: One ``attempted_saves`` record: (instance, the save's ``update_fields``, the frame
-    #: of the call that sent its ``pre_save``).
-    AttemptedSave: TypeAlias = tuple[models.Model, frozenset[str] | None, FrameType | None]
+    #: What ``refused_save`` answers: (row, the save's ``update_fields``, its exception).
+    RefusedSave: TypeAlias = tuple[models.Model, Container[str] | None, BaseException]
 
 
 def unstorable_text_error(field_name: str, value: object) -> FieldError | None:
@@ -794,95 +780,14 @@ def refused_as_prepared(field: _FieldAny, value: object, error: BaseException) -
     return value == "" and sent == "" and isinstance(error, DataError)
 
 
+# The call every row save goes through, below any consumer ``save()`` / ``save_base()``
+# override: its frame holds the row as ``self`` and the columns it writes as
+# ``update_fields``. That is observed upstream behaviour (the body rebinds neither,
+# Django 5.2.20 and 6.1.4), not a documented one.
+_SAVE_BASE_CODE = models.Model.save_base.__code__
 # The code of the dispatch every ``pre_save`` / ``post_save`` receiver runs under: the
 # frame above it is the save call that sent the signal.
 _SIGNAL_SEND_CODE = Signal.send.__code__
-
-
-def _signal_sender_frame() -> FrameType | None:
-    """Return the frame of the call that sent the signal this receiver is running under.
-
-    Django calls a synchronous receiver from inside ``Signal.send`` ("signals are sent
-    synchronously"), so the frame above the innermost ``Signal.send`` on the stack is
-    the call that sent the signal: for ``pre_save``, the save's ``Model.save_base``, below
-    any consumer ``save()`` override. That ``pre_save`` is sent from the frame that then
-    writes the row is observed upstream behaviour (Django 5.2.16 through 6.1.2), not a
-    documented one; a release that moved the send would leave the record unpaired, the
-    envelope, never a wrong row. A receiver another receiver wrapper calls (an APM
-    integration) adds frames below ``Signal.send``, never above it; no ``Signal.send``
-    frame at all leaves the record without a sender, paired with nothing.
-    """
-    frame = inspect.currentframe()
-    while frame is not None and frame.f_code is not _SIGNAL_SEND_CODE:
-        frame = frame.f_back
-    return None if frame is None else frame.f_back
-
-
-def saves_rows_of(model: type[models.Model], sender: object) -> bool:
-    """Return whether a ``pre_save`` / ``post_save`` ``sender`` saves a row of ``model``.
-
-    Django sends both signals with the saved instance's own class as ``sender``
-    (``Model.save_base``), so a proxy of ``model`` or a multi-table child (and their
-    proxies and children) sends its own class, never ``model``, and a receiver
-    connected with ``sender=model`` hears none of them. Every such class is a subclass
-    of ``model``, the rule the write flavors' saved-result checks read a returned row by
-    (``isinstance``), so a recorder filtering by this predicate hears exactly the
-    saves whose instance those checks accept: ``model``'s own, a proxy's, a multi-table
-    child's. A concrete base of a proxy ``model``, a sibling proxy, a multi-table parent
-    and an unrelated model are not subclasses and stay unheard.
-    """
-    return is_class(sender) and issubclass(sender, model)
-
-
-@contextmanager
-def attempted_saves(model: type[models.Model]) -> Generator[list[AttemptedSave], None, None]:
-    """Record the saves of ``model`` rows that start on this thread and do not complete.
-
-    The yielded list holds one ``(instance, update_fields, sender)`` record per save whose
-    ``pre_save`` fired, with that save's ``update_fields`` (``None`` for a save of every
-    column) and ``sender``, the frame of the save call that sent the signal
-    (``_signal_sender_frame``);
-    its ``post_save`` takes the record back out, by identity, never ``==`` (two saved
-    instances of one row compare equal). Django sends no signal for a failed save, so a
-    refused save's record stays, a save the consumer caught and swallowed among them, and
-    so does a completed save whose ``post_save`` dispatch an earlier receiver aborted:
-    ``refused_save`` names the one a given exception propagated out of. ``pre_save`` and
-    ``post_save`` are global signals, so a save on another thread (a concurrent request)
-    is never recorded. A save of ``model``'s rows is one whose sender (the class of the
-    instance saved) ``saves_rows_of`` accepts: ``model``, a proxy of it or a multi-table
-    child. The records are dropped when the block exits, so no frame outlives it.
-    """
-    owner = threading.get_ident()
-    attempted: list[AttemptedSave] = []
-
-    def _attempt(
-        sender: object,
-        instance: models.Model,
-        *,
-        update_fields: frozenset[str] | None = None,
-        **kwargs: object,
-    ) -> None:
-        del kwargs
-        if threading.get_ident() == owner and saves_rows_of(model, sender):
-            attempted.append((instance, update_fields, _signal_sender_frame()))
-
-    def _complete(sender: object, instance: models.Model, **kwargs: object) -> None:
-        del sender, kwargs
-        if threading.get_ident() != owner:
-            return
-        for index in range(len(attempted) - 1, -1, -1):
-            if attempted[index][0] is instance:
-                del attempted[index]
-                break
-
-    pre_save.connect(_attempt, weak=False)
-    post_save.connect(_complete, weak=False)
-    try:
-        yield attempted
-    finally:
-        _ = post_save.disconnect(_complete)
-        _ = pre_save.disconnect(_attempt)
-        attempted.clear()
 
 
 # The database errors Django raises itself with no cause, a delete the collector refuses
@@ -897,15 +802,13 @@ def attempted_saves(model: type[models.Model]) -> Generator[list[AttemptedSave],
 _DJANGO_CAUSELESS_REFUSALS = (ProtectedError, RestrictedError)
 
 
-def refused_save(
-    attempted: list[AttemptedSave],
-    error: BaseException,
-) -> tuple[models.Model, frozenset[str] | None, BaseException] | None:
-    """Return the row, ``update_fields`` and exception of the recorded save ``error`` came from.
+def refused_save(model: type[models.Model], error: BaseException) -> RefusedSave | None:
+    """Return the row, ``update_fields`` and exception of the ``model`` save ``error`` came from.
 
-    ``attempted`` is an ``attempted_saves`` record and ``error`` the exception a write
-    flavor caught around the save. The refused save is the innermost recorded save whose
-    save call ``error`` propagated out of: its sending frame is on ``error``'s traceback, or
+    ``error`` is the exception a write flavor caught around the save. The refused save is
+    the innermost save of a row of ``model`` (its own, a proxy's or a multi-table child's:
+    ``isinstance``, the rule the saved-result checks read a returned row by) that ``error``
+    propagated out of: its ``Model.save_base`` frame is on ``error``'s traceback, or
     on the traceback of an exception ``error`` stands for. ``error`` stands for its explicit
     cause (``raise ... from``) and, with none, for the exception it was raised while
     handling (``raise`` without ``from``, or ``from None``) when consumer code raised it
@@ -930,34 +833,39 @@ def refused_save(
     exception raised over the refusal outside the handler's frame without ``from`` is not
     followed; ``raise ... from`` names it. Each exception is read once, so a chain that loops
     back on itself ends where it repeats. A save that failed and was caught, a save that
-    completed, and a write that sends no ``pre_save`` (``bulk_create``,
+    completed, and a write that runs no ``save_base`` (``bulk_create``,
     ``QuerySet.update()``, raw SQL, another model's save) are on no such traceback, apart
     from a save the exception left through one of its own receivers, which is not counted
     (below), so a failure they did not raise is never pinned on them; ``None`` when no
-    recorded save raised ``error``.
+    save of a ``model`` row raised ``error``.
 
     A save the exception left through one of its own ``pre_save`` / ``post_save``
     receivers was not refused: ``Model.save_base`` sends both signals itself, so the frame
-    below its sending frame is then ``Signal.send``, not the write (``_save_parents`` /
-    ``_save_table``), and is not counted, whatever order the receivers were connected in
-    (one connected at startup runs before the record's own ``post_save`` receiver). A save
+    below its own is then ``Signal.send``, not the write (``_save_parents`` /
+    ``_save_table``), and is not counted. A save
     such a receiver runs that the database refuses keeps its own write frame.
 
     The exception returned is the one the refused save call raised: the first exception
-    on the walk whose traceback holds the save's sending frame, so a translation consumer
+    on the walk whose traceback holds the save's frame, so a translation consumer
     code raised over the save's refusal (a ``ValidationError`` ``from`` its
     ``IntegrityError``, or raised in its handler) returns that ``IntegrityError``, and a
     Django database error returns itself, never the driver error it was raised from.
     """
-    frames: dict[FrameType, BaseException] = {}
+    saves: dict[FrameType, RefusedSave] = {}
     read: set[int] = set()
     cause: BaseException | None = error
     while cause is not None and id(cause) not in read:
         read.add(id(cause))
         chain = [frame for frame, _ in walk_tb(cause.__traceback__)]
         for frame, below in zip(chain, [*chain[1:], None], strict=False):
-            if below is None or below.f_code is not _SIGNAL_SEND_CODE:
-                _ = frames.setdefault(frame, cause)
+            if frame.f_code is not _SAVE_BASE_CODE or (
+                below is not None and below.f_code is _SIGNAL_SEND_CODE
+            ):
+                continue
+            row: object = frame.f_locals.get("self")
+            update_fields: Container[str] | None = frame.f_locals.get("update_fields")
+            if isinstance(row, model):
+                _ = saves.setdefault(frame, (row, update_fields, cause))
         raised_in = chain[-1] if chain else None
         context = cause.__context__
         if (
@@ -974,14 +882,11 @@ def refused_save(
             cause = context
         else:
             cause = cause.__cause__
-    for instance, update_fields, sender in reversed(attempted):
-        if sender in frames:
-            return instance, update_fields, frames[sender]
-    return None
+    return next(reversed(saves.values()), None)
 
 
 def refused_null_errors(
-    refused: tuple[models.Model, frozenset[str] | None, BaseException] | None,
+    refused: RefusedSave | None,
     error_key_map: ErrorKeyMap,
     *,
     row: models.Model | None = None,
