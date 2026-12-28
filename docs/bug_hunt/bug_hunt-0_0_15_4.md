@@ -202,6 +202,7 @@ method; this brief is a reminder, not a substitute.
     - Result: No bugs. Evidence: workspace `hunt/h10/hunt` + `hunt/h10/verify-1`; engine-escape robustness family stands as builder TODO-14 documentation work (outside documented engine contract); other-version/PG/sharded cells unverified or inapplicable per record.
     - Verification: Passed. Expected-before-diagnosis: recorded in `.work/evidence/build-v0-0-15-4-hunt/h10/verify-1/record-verify-1.md` before the diagnosis was read. Evidence: probe1/probe2 reruns identical + suite 29 passed + fresh _transport_prologue probe 14/14 at hunt/h10/verify-1 (hunt-20261224T021542-949b47, hunt-20261224T021740-be35e9); audit ok.
     - Cleanup: Released workspace `hunt/h10`; record + probes kept under `.work/evidence/build-v0-0-15-4-hunt/h10/` for closeout gc; no files changed.
+    - Iteration: 2026-12-27 the engine-escape row is closed as not a defect: Django imports `SESSION_ENGINE` and builds its store when the handler starts, so an engine outside Django's contract fails there, and one that gets past it fails in the capability check, before any teardown.
 
 - [x] django_strawberry_framework/conf.py
     - Status: no-bugs
@@ -877,6 +878,7 @@ method; this brief is a reminder, not a substitute.
     - Result: Fixed Low `78b958d40`. `OrderArgumentsFactory._member_lever` named a bare listed/declared lever for members a consumer `OrderSet.get_fields()` override adds/replaces, so the `DjangoSchema` collision refusal's remedy was unfollowable; it now names `CONSTRUCTED_MEMBER` first via `<Qualname>.get_fields()` with base sources in `also` (shared clause in `utils/inputs.py` made family-neutral; filter `via` carries `.get_filters()`), spec-051 + GLOSSARY updated; permanent tests 4 schema-tier + 1 lever-tier. Connected dangling-lazy lead recorded for h98 (`utils/inputs.py`), not fixed here.
     - Verification: Passed. Expected-before-diagnosis: recorded in `.work/evidence/build-v0-0-15-4-hunt/h57/verify-1/expectation.md` before reading the diagnosis. Evidence: before-state defect reproduced exactly (12/17 attack failing A1a-c/A3), after-state 17/17 incl. remedy-followability to a built schema + filter-twin byte-identical + revert proof (baseline prod → 4 failed/1 passed; pin → 5 passed), focused 38 passed at `hunt/h57/verify-1`; audit ok 16/16.
     - Cleanup: Landed and committed `78b958d40` (8 paths); released workspace `hunt/h57` (both DSF_WS_ROOT keys), removed fix copy `fix-h57-factories`; record/probes kept under `.work/evidence/build-v0-0-15-4-hunt/h57/` for closeout gc.
+    - Iteration: 2026-12-27 the dangling-lazy lead was fixed under h98 (`46addd036`).
 
 - [x] django_strawberry_framework/orders/finalizer.py
     - Status: no-bugs
@@ -1160,6 +1162,7 @@ method; this brief is a reminder, not a substitute.
     - Result: Fixed Low `59efccb9a` (2 defects). C1: `_own_annotations` helper with `NameError`→`Format.FORWARDREF` fallback + `_annotation_string` for str/ForwardRef forms. C6: `is_queryset` refusal naming kind + remedy before `.query` access.
     - Verification: Passed. Expected-before-diagnosis: recorded in `.work/evidence/build-v0-0-15-4-hunt/h79/verify-1/expectation.md` before reading the diagnosis. Evidence: before-state both raw escapes reproduced, after-state created/typed, revert-proof 3 failed → restored pass, targeted 20 passed (verifier's set), independent attacks clean (relay `NodeID[int]` + later sibling, selected bare auto) at `hunt/h79/verify-1`; audit ok 5/5 + 11/11. Residual flagged (not counted): dotted `mod.LaterDefined` still raw `AttributeError` (helper catches `NameError` only) — fail-closed, identical before/after, beyond filed C1 shape.
     - Cleanup: Landed and committed `59efccb9a` (2 paths); released workspace `hunt/h79` (both DSF_WS_ROOT keys), removed fix copy `fix-h79-base`; record/probes kept under `.work/evidence/build-v0-0-15-4-hunt/h79/` for closeout gc.
+    - Iteration: 2026-12-27 the residual is closed as not a defect: GLOSSARY "Definition-order independence" lists the forward-reference spellings, and an unquoted `module.Name` read before the module defines it is not one (quote it, or use `strawberry.lazy`).
 
 - [x] django_strawberry_framework/types/converters.py
     - Status: fixed-low
@@ -1186,6 +1189,7 @@ method; this brief is a reminder, not a substitute.
     - Result: Fixed Medium `cf11b6390`. `published_relation_target` compares `_meta.concrete_model` (same table; MTI parent/child still differ and stay rejected); duplicative comments compressed for the cap (AST proof: only the comparison changed). Live proxy-FK tests + unit both-directions/MTI tests.
     - Verification: Passed. Expected-before-diagnosis: recorded in `.work/evidence/build-v0-0-15-4-hunt/h81/verify-1/expectation.md` before reading the diagnosis. Evidence: after 7 new + 48 neighbours passed, before (reverted) 4 failed/3 passed with anonymous leak reproduced, independent attacks clean (double-proxy, MTI shapes, own live wire shapes; direction-A optimizer loud-not-silent residual flagged, never a leak) at `hunt/h81/verify-1`; audit PASS both records.
     - Cleanup: Landed and committed `cf11b6390` (3 paths); released workspace `hunt/h81` (both DSF_WS_ROOT keys), removed the h81 fix copy and its verify copy; record/probes kept under `.work/evidence/build-v0-0-15-4-hunt/h81/` for closeout gc.
+    - Iteration: 2026-12-27 the optimizer residual is fixed: `1da02d9bc` serves a relation annotated with a type over a proxy of the related model, or over its concrete model, on the planned path as on the resolver path (README and GLOSSARY state it).
 
 - [x] django_strawberry_framework/types/finalizer.py
     - Status: complete
@@ -1213,6 +1217,7 @@ method; this brief is a reminder, not a substitute.
     - Result: No bugs. The 36-line sentinel publishes only its contracted diagnostic repr, resolves identity-safely in every declaration order, fails atomically, and never reaches a schema unfinalized; routed observation (concrete child inheriting a parent field) belongs to finalizer/base audit, not this file.
     - Verification: Worker-2 pass 1 `verified` (`.work/evidence/build-v0-0-15-4-hunt/h83/verify-1/record-verify-1.md`, expectation-first E1–E7, independent probes; suites Worker-1 left queued ran 14 passed via `heavy` run `hunt-20261225T200006-e4e4d8`). ≤3.13 annotation-storage cell unverified here, CI matrix carries it.
     - Cleanup: `hunt/h83/hunt` and `hunt/h83/verify-1` released both roots; no fix copy existed; scratch evidence remains under `.work/evidence/build-v0-0-15-4-hunt/h83/`.
+    - Iteration: 2026-12-27 the routed observation is fixed: `9a207212d` refuses a type that would publish fields only its concrete parent's `Meta` generates.
 
 - [x] django_strawberry_framework/types/relay.py
     - Status: complete
@@ -1253,6 +1258,7 @@ method; this brief is a reminder, not a substitute.
     - docs/shadow/current/django_strawberry_framework__utils___array_field.overview.md
     - Prompt:
         - Use django_strawberry_framework/utils/_array_field.py as the entry point. Read docs/shadow/current/django_strawberry_framework__utils___array_field.stripped.py and docs/shadow/current/django_strawberry_framework__utils___array_field.overview.md for baseline orientation, then hunt the connected live system and implement every confirmed root-cause fix.
+    - Iteration: 2026-12-27 no card: no document presents a `GeneratedField` as an `ArrayField`'s `base_field`, so the shape is outside the contract.
 
 - [x] django_strawberry_framework/utils/_narrowing.py
     - Status: complete
@@ -1354,6 +1360,7 @@ method; this brief is a reminder, not a substitute.
     - docs/shadow/current/django_strawberry_framework__utils__directives.overview.md
     - Prompt:
         - Use django_strawberry_framework/utils/directives.py as the entry point. Read docs/shadow/current/django_strawberry_framework__utils__directives.stripped.py and docs/shadow/current/django_strawberry_framework__utils__directives.overview.md for baseline orientation, then hunt the connected live system and implement every confirmed root-cause fix.
+    - Iteration: 2026-12-27 the ordering observation is closed: no contract says which of two bad arguments is named first.
 
 - [x] django_strawberry_framework/utils/errors.py
     - Status: no-bugs
@@ -1368,6 +1375,7 @@ method; this brief is a reminder, not a substitute.
     - docs/shadow/current/django_strawberry_framework__utils__errors.overview.md
     - Prompt:
         - Use django_strawberry_framework/utils/errors.py as the entry point. Read docs/shadow/current/django_strawberry_framework__utils__errors.stripped.py and docs/shadow/current/django_strawberry_framework__utils__errors.overview.md for baseline orientation, then hunt the connected live system and implement every confirmed root-cause fix.
+    - Iteration: 2026-12-27 the `partial(ClientCursor)` flag is closed as not a defect: psycopg types `cursor_factory` as a class, so a callable is outside the contract.
 
 - [x] django_strawberry_framework/utils/execution_mode.py
     - Status: no-bugs
@@ -1637,12 +1645,14 @@ method; this brief is a reminder, not a substitute.
     - Prompt:
         - connection.py, keyset.py, relay.py: cursor round trips fix schema, order and key context; first/last/after/before algebra; a bigger document never charges less on a named charge dimension. Hunt the contract across every entry point; implement every confirmed root-cause fix.
 
-- [ ] Scenario: Authorization and visibility across actors
-    - Status: blocked-sensitive
+- [x] Scenario: Authorization and visibility across actors
+    - Status: fixed-high
     - Iteration: 2026-12-25 fresh Worker-1 dispatched (`hunt/authorization/hunt`); fix copy `fix-s2-authorization` only if a defect confirms.
     - Worker-1 pass 1: one confirmed SENSITIVE High defect (abstract: planned many-side child seeded from a default manager whose `all()` override answers per request is treated cacheable by the cross-request plan cache — predicate checked only `get_queryset`, seed seam is `manager.all()`; cross-actor rows served on actor switch; violates CR-A6/CR-A3). Fix ready + gate PASS in `fix-s2-authorization` (pin `refs/work/fix-s2-authorization/save-1`) but NOT landed: HUNT sensitive path (SECURITY.md maintainer decides disclosure before any reproducer lands in tracked files). All other authorization axes verified clean (record `.work/evidence/build-v0-0-15-4-hunt/authorization/record-1.md`, audit ok from shared cwd). Fresh Worker-2 pass 1 (`hunt/authorization/verify-1`, verify copy `fix-s2-authorization-verify`) dispatched scratch-only on the pin.
     - Verification: Passed (sensitive, scratch-only). Expected-before-diagnosis: recorded in `.work/evidence/build-v0-0-15-4-hunt/authorization/verify-1/expectation.md` from CR-A1..CR-A7 before replay. Evidence: pre-fix workspace replay reproduced cross-request serving of another actor's seeded child rows from a cached plan (predicate row all()=False pre-fix; live second-actor read = cache hit serving first actor's rows), post-fix verify copy replans per request serving each actor its own rows; feasibility rechecked in installed Django source; reverted-predicate run failed the live test plus both all() predicate rows (3F/5P) and byte-identical restore passed; severity High independently confirmed. Counts: post-fix 11 passed (claimed 8 + 3 neighbours); ruff clean, zero suppression growth, spec-003 B1 rename sweep clean. Verify copy `fix-s2-authoriz-verify` (brief name exceeded 24-char limit), pin `refs/work/fix-s2-authoriz-verify/save-1`.
     - Status: blocked (sensitive). Maintainer decision owed (SECURITY.md path): disclosure ruling + landing ruling for fix copy `fix-s2-authorization` (gate PASS, verified; contains tracked reproducer test — must not land before the ruling). Copies `fix-s2-authorization` + `fix-s2-authoriz-verify` retained unlanded with saves; evidence scratch-only under `.work/evidence/build-v0-0-15-4-hunt/authorization/`. All non-sensitive axes of this scenario verified clean.
+    - Iteration: 2026-12-27 no longer blocked: commit `023df9e89` on main carries the fix (code, unit and live tests, spec-003 wording; CHANGELOGTODO entry 1227).
+    - Result: Fixed High, committed `023df9e89`. A default manager that overrides `all()` keeps its plan out of the cross-request cache, as one that overrides `get_queryset()` does (`utils/querysets.py::manager_answers_per_request`).
     - Prompt:
         - utils/querysets.py seal, mutations/permissions.py, resource_policy.py, optimizer/_context.py: forbidden rows absent across actor switches, prefetch and reverse relations, cache reuse across executions, awaitable truthiness, point-in-time authorization. Hunt the contract across every entry point; implement every confirmed root-cause fix.
 
@@ -1682,10 +1692,11 @@ method; this brief is a reminder, not a substitute.
         - Hunt the final live package across boundaries, including public exports and `__init__.py` files; implement every confirmed root-cause fix.
 
 - [x] Final test gate
-    - Status: complete-with-exceptions
+    - Status: complete; the sharded and Postgres rows wait for the weekly run
     - Lint gate: PASS — `heavy env DSF_WS_ROOT=/home/rio/.local/share/dsf-ws-15-4 uv run python scripts/workspace.py gate hunt --suites lint` from records copy, final run `hunt-20261227T095717-1291df` exit 0 (snapshot `1b9e482311efce4b133beb82bcb9d6f119491a34`; result `/home/rio/.local/share/dsf-ws-15-4/2b76ff483e557622/hunt/evidence/gate-hunt-20261227T102554-c2f0d4.json`). Earlier attempts failed only on typos in this progress file's truncated copy names (reworded; no code change).
     - Held landings retried: none landable — the one held fix (s2 sensitive) awaits the maintainer's SECURITY.md ruling (below); records copy lands at closeout with this file.
     - GitHub Actions: NOT dispatched — `gh` token for account riodw is invalid (`gh auth status`: token in default is invalid; re-authenticate with `gh auth login -h github.com`), so `gh workflow run django.yml` / `postgres.yml` could not be dispatched from this session. Carried suites (full suite + coverage gate, floor matrix, `FAKESHOP_SHARDED=1` rows, Postgres tier) therefore remain unverified on final main `34b2763d8` (package 92,972/95,000); maintainer action owed: renew `gh` auth, dispatch both workflows on current main, record run ids here. This is an environment/credential block, not a product failure: every fix copy gated PASS 26/26 before landing and every item ran targeted suites through `heavy`.
+    - Iteration: 2026-12-27 GitHub Actions: `django.yml` run 52201680799 on `03fff856a`, which holds every commit of this run and `023df9e89`, passed: lint, the full suite on Python 3.14 with the latest Django and on the Python 3.10 / Django 5.2.20 floor, and the coverage gate. The `FAKESHOP_SHARDED=1` rows and `postgres.yml` have not run since this run's commits; the Monday schedule of both workflows carries them.
     - Owner: Worker-0
     - Prompt:
         - Run `uv run python scripts/workspace.py gate hunt --suites lint` (CI's lint job); the full suite, the floor cell, the 100% package coverage gate and the `FAKESHOP_SHARDED=1` / Postgres tiers never run locally. Record the GitHub Actions runs that carried them: the full `django.yml` matrix dispatched with `gh workflow run django.yml` and `postgres.yml` (HUNT.md "Integration and final gate").
@@ -1733,20 +1744,21 @@ Path, item, symbols for every tracked edit or new file a verified item landed. A
 - `django_strawberry_framework/utils/widgets.py`, `tests/utils/test_widgets.py`, `examples/fakeshop/test_query/test_form_widget_parts_api.py` — h109 — `reads_json_text` excludes assembling MultiWidgets via `_sub_widgets` — landing commit `9c7ca04`.
 - `django_strawberry_framework/utils/strings.py`, `django_strawberry_framework/utils/inputs.py`, `django_strawberry_framework/sets_mixins.py`, `django_strawberry_framework/types/{converters,definition,base}.py` (+ 8 test files) — h107 — `check_graphql_name` validates assembled generated names at seams + spine — landing commit `034af69`.
 - `django_strawberry_framework/connection.py`, `examples/fakeshop/test_query/test_keyset_api.py` — s1 pagination — `_consume_fallback` converted-page discriminator (`last == 0`) — landing commit `8be7953`.
+- `django_strawberry_framework/utils/querysets.py`, `django_strawberry_framework/optimizer/nested_planner.py`, `django_strawberry_framework/optimizer/walker.py`, `docs/SPECS/spec-003-optimizer_nested_prefetch_chains-0_0_2.md`, `tests/utils/test_querysets.py`, `examples/fakeshop/test_query/test_manager_all_plan_cache_api.py` (new), `docs/TREE.md`, `examples/fakeshop/apps/kanban/constants.py` — s2 authorization — `manager_answers_per_request` keeps a per-request seed's plan uncached — landing commit `023df9e89`.
 - `django_strawberry_framework/utils/write_transaction.py`, `examples/fakeshop/test_query/test_barrier_disarm_api.py` (new), `docs/TREE.md`, `examples/fakeshop/apps/kanban/constants.py` — s3 transaction — index-tracked per-alias barrier disarm loop — landing commit `34b2763`.
 
 ## Outcomes
 
-Selected campaign complete (113 file items + 3 scenarios + package integration), with the exceptions below. Never whole-package clearance.
+Selected campaign complete (113 file items + 3 scenarios + package integration); nothing is blocked. Never whole-package clearance.
 
 - File items: 113/113 closed — 61 no-bugs, 27 fixed-low, 2 fixed-medium in item statuses plus 18 `verified` maintainer-landed rechecks (h12 `e0ee3b5ee`, h21 `26627ff96`, h23 `b3c8dc624`, h25 `1cdf3ab5d`, h27+h29 `26d256d11`, h38 `ff951a588`, h41 `42d19fe94`, drift-accounted h44/h46/h82). This resumed session landed: h91 `a04846c`, h92 `636bf42`, h93 `f9d08d1`, h98 `46addd0`+`1f27f63`, h99 `288c7f9`, h100 `f85f135`, h101 `9322c11`, h104 `d87d10a`, h105 `0e2a50e`, h107 `034af69`, h109 `9c7ca04` (full ledger under `## Owned changes`).
-- Scenarios: s1 pagination fixed-low `8be7953`; s3 transaction fixed-low `34b2763d8`; s2 authorization BLOCKED-sensitive (below).
+- Scenarios: s1 pagination fixed-low `8be7953`; s3 transaction fixed-low `34b2763d8`; s2 authorization fixed-high `023df9e89`.
 - Integration: no-bugs; re-inventory 0 package add/remove/rename (93 modified, 128 files, 92,972/95,000 lines at close).
 - Stale: all 54 digest-moved verified items re-verified on current source by mover cluster (A–J2 records under evidence `stale-*/record.md`); every verdict held; 5 pruned as code-current (doc-only movers).
-- Blocked (maintainer decision owed): s2 authorization sensitive High defect — abstractly, a planned many-side child seeded from a default manager whose `all()` override answers per request is treated cacheable by the cross-request plan cache (predicate checked only `get_queryset`); fix copy `fix-s2-authorization` (pin `refs/work/fix-s2-authorization/save-1`, gate PASS, Worker-2 verified scratch-only) retained UNLANDED with verify copy `fix-s2-authoriz-verify`; evidence scratch-only under `.work/evidence/build-v0-0-15-4-hunt/authorization/`. Maintainer ruling owed per SECURITY.md: disclosure + whether/when the fix and its tracked reproducer may land. `gc` withheld for these two copies and the s2 evidence (closeout note).
-- Final gate: lint PASS (above). GitHub Actions matrix NOT run — `gh` auth invalid (maintainer credential renewal owed, then dispatch `django.yml` + `postgres.yml` on `34b2763d8` and record run ids).
+- Blocked: none.
+- Final gate: lint PASS; full suite, floor and coverage PASS in Actions run 52201680799 on `03fff856a`. The sharded and Postgres rows are the weekly run's ("Final test gate").
 - Commands actually run (all through `heavy`, targeted `-n0 --no-cov -p no:randomly`): per-item workspace probes + targeted pytest files/nodes (counts in each item block), every fix copy `work.py gate` PASS 26/26 incl. line count, `check_package_line_count.py` at landings, final `workspace.py gate hunt --suites lint` exit 0. Full suite/coverage/floor/sharded/Postgres tiers never run locally (Actions only, per AGENTS.md).
-- Unexamined list: PG + `FAKESHOP_SHARDED=1` + floor-interpreter cells on every item/scenario (maintainer word required; default sqlite cell executed); Actions full matrix (above); maintainer-open non-defect rows: h86 proposed card (`ArrayField(GeneratedField(...))` SQLite read-back refusal), h94 `partial(ClientCursor)` ruling, h93 both-bad ordering observation; robustness rows recorded per item in evidence records (not defects under GOAL.md trust boundary).
-- Closeout: records copy landed with this file; hunt workspaces released per item; gc withheld only for s2 sensitive copies/evidence (above) — maintainer runs `work.py rm` on them after ruling; all other copies removed at landing with saves dropped; scratch evidence under `.work/evidence/build-v0-0-15-4-hunt/` retained for maintainer gc after review.
+- Unexamined list: the Postgres and `FAKESHOP_SHARDED=1` cells of every item and scenario (weekly run). The non-defect rows h10, h79, h86, h93 and h94 left for the maintainer are closed in their items; robustness rows stay in the evidence records and are not defects under GOAL.md "Trust boundary".
+- Closeout: records copy landed with this file; hunt workspaces released per item; every fix is on main, so no copy or evidence of this run is needed any longer.
 
 Filled by Worker-0 at closeout before any scratch is removed.
