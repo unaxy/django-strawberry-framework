@@ -701,7 +701,7 @@ Documentation-consistency debt accumulated across the alpha line, split off the 
 #### Definition of done
 
 - [ ] Every other Alpha card (`DONE-013-0.0.4` through `DONE-044-0.0.14` plus `DONE-024-0.0.7` and `DONE-045-0.0.14`) is in `DONE`. The alpha documentation-debt card (`TODO-ALPHA-058-0.0.17`) is `DONE` as well: its own gate is that every bullet it carries is discharged or explicitly deferred onto a named card.
-- [ ] Full test pass under each supported `(Python, Django, Strawberry)` combination.
+- [ ] Full test pass under each supported `(Python, Django, Strawberry)` combination, and the PostgreSQL workflow (`postgres.yml`) green, both on the commit to be tagged.
 - [ ] Coverage stays at 100% for the package source tree.
 - [ ] Version verified at `0.1.0` (it moves when the line opens) in `django_strawberry_framework/__init__.py` `__version__` (hatchling derives the packaging version from it), with the `docs/GLOSSARY.md` package-version line in step and `tests/base/test_init.py::test_version` passing.
 - [ ] `CHANGELOG.md`'s `## [0.1.0]` section dated at the cut (`## [0.1.0] - YYYY-MM-DD`; the open development line carries a `## [<version>] - Unreleased` heading, never a bare `[Unreleased]` block) with a one-paragraph release summary plus the cumulative Added / Changed / Fixed / Removed sections covering `0.0.6` through the last shipped alpha patch.

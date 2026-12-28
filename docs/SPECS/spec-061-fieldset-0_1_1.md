@@ -364,7 +364,7 @@ Contract summary:
 
 | Declared on the FieldSet | Behavior at resolve time |
 |---|---|
-| Only `check_<field>_permission` | Gate runs; raise propagates as a `GraphQLError` for that path; no raise → generated resolver |
+| Only `check_<field>_permission` | Gate runs; a raise, or a result other than `None` or `True`, is a `GraphQLError` for that path; otherwise → generated resolver |
 | Only `resolve_<field>` | Override replaces the generated resolver (redaction / tiering / masking live here) |
 | Both | Gate first, then override (the override may assume the gate passed) |
 | Class-level annotation + `resolve_<field>` | Computed field: annotation transplants onto the owning type; the override is its resolver |
@@ -439,6 +439,12 @@ GraphQL execution: the response carries an `errors` entry for that exact
 path, and the field's value is `null` (nullable field) or nulls cascade up
 per the GraphQL spec (non-null field). The framework performs **no**
 exception swallowing and **no** type-appropriate default substitution.
+
+A gate also denies by its result: `None` and `True` allow, and anything else
+is a `GraphQLError` at the same path. That is the rule the filter and order
+gates of the same method name follow
+(`utils/permissions.py::invoke_permission_method`), so `return user.is_staff`
+means one thing on all three.
 
 This deliberately diverges from upstream, whose wrapper calls
 `check_field()` (swallowing every exception into `False`) and substitutes a
@@ -630,7 +636,7 @@ unshipped aggregate layer): a field with a FieldSet read gate remains
 filterable via `FilterSet` and orderable via `OrderSet` for users those
 layers authorize — the layers compose by intersection of independent
 checks, never by implication. Slice 4's composability tests pin all three
-pairings. Search and filtering can still match the stored value of a column
+pairings. `Meta.search_fields` (card 062) and filtering can still match the stored value of a column
 that `resolve_<field>` redacts, and ordering can still sort by it.
 
 ### Decision 10 — Joint cut at `0.1.1` — this slice owns the version cut
@@ -666,8 +672,13 @@ awaitable component result before continuing the gate → override → default
 cascade. When all three components are synchronous, the wrapper stays
 synchronous so sync-only fields incur no event-loop boundary. Both sync and
 async declarations keep the same public signatures (`(self, info)` /
-`(self, root, info)`); an async gate can never be treated as a truthy
-coroutine and bypassed.
+`(self, root, info)`). `is_async_callable` does not see a coroutine behind a
+plain function (`def check_x_permission(self, info): return self._check(info)`,
+or an `async def` under an ordinary `functools.wraps` decorator), so the
+wrapper also judges what a gate or an override returned: an awaitable is
+awaited under async execution and refused with
+[`SyncMisuseError`][glossary-syncmisuseerror] under sync execution. An async
+gate can therefore never be treated as a truthy coroutine and bypassed.
 
 An override of a relation (`resolve_<relation>`) counts as the
 consumer-assigned resolver of [`spec-004`][spec-004] B4: it reads the relation
@@ -780,7 +791,9 @@ Unit (`tests/fieldset/`, mirroring source one-to-one per the card DoD):
 3. Wrapper cascade order: gate-only, override-only, both, neither
    (untouched-resolver identity check); original-resolver delegation; every
    sync/async combination across original, gate, and override (including an
-   async gate denial); denial propagation shape (nullable → `null` +
+   async gate denial); the gate's result (`None`, `True`, `False`, another
+   value, an awaitable behind a plain function and behind a `functools.wraps`
+   decorator) on both executors; denial propagation shape (nullable → `null` +
    `errors`; non-null → bubble).
 4. Mapping-fed gate: a gate supplied through the field-name → gate
    mapping with no matching `check_<field>_permission` method on the
@@ -983,6 +996,7 @@ cannot reach.
 [glossary-relay-node-integration]: ../GLOSSARY.md#relay-node-integration
 [glossary-schema-audit]: ../GLOSSARY.md#schema-audit
 [glossary-single-upstream-parity]: ../GLOSSARY.md#single-upstream-parity
+[glossary-syncmisuseerror]: ../GLOSSARY.md#syncmisuseerror
 
 <!-- docs/SPECS/ -->
 [spec-004]: spec-004-optimizer_beyond-0_0_3.md

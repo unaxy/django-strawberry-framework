@@ -110,26 +110,32 @@ def test_workflow_declares_top_level_read_only_permissions(path: Path) -> None:
     )
 
 
-@pytest.mark.parametrize("path", WORKFLOW_PATHS, ids=WORKFLOW_IDS)
-def test_no_job_grants_repository_write(path: Path) -> None:
-    """No job may grant ``contents: write``.
+def _job_grants(path: Path) -> dict[tuple[str, object], object]:
+    """Every job-level ``permissions`` value of a workflow, whatever its shape."""
+    return {
+        (path.name, name): job["permissions"]
+        for name, job in workflow_jobs(load_workflow(path)).items()
+        if "permissions" in job
+    }
 
-    Nothing in this repository's CI pushes commits, tags, or releases. A
-    ``contents: write`` grant would therefore be unused authority handed to every
-    step in the job, including third-party actions and the dependency tree they
-    install.
+
+def test_the_job_level_grants_are_exactly_the_two_the_deployments_need() -> None:
+    """No job is granted more than the workflow's read-only token except the two that publish.
+
+    Nothing in this repository's CI pushes commits, tags or releases, so any other
+    grant (``contents: write``, ``packages: write``, the string ``write-all``) is
+    unused authority handed to every step in the job, third-party actions and the
+    dependency tree they install included.
     """
-    workflow = load_workflow(path)
-    writers = [
-        name
-        for name, job in workflow_jobs(workflow).items()
-        if is_object_dict(permissions := job.get("permissions"))
-        and permissions.get("contents") == "write"
-    ]
-    assert writers == [], (
-        f"{path.name}: jobs {writers!r} grant contents: write; no CI job here "
-        "pushes to the repository"
-    )
+    grants = {job: value for path in WORKFLOW_PATHS for job, value in _job_grants(path).items()}
+    assert grants == {
+        ("kanban-pages.yml", "deploy"): {
+            "contents": "read",
+            "id-token": "write",
+            "pages": "write",
+        },
+        ("publish.yml", "publish"): {"id-token": "write"},
+    }
 
 
 @pytest.mark.parametrize("path", WORKFLOW_PATHS, ids=WORKFLOW_IDS)
@@ -264,7 +270,7 @@ def test_workflow_container_images_are_present() -> None:
 
 @pytest.mark.parametrize("path", WORKFLOW_PATHS, ids=WORKFLOW_IDS)
 def test_container_images_are_pinned_by_digest(path: Path) -> None:
-    """Every container image started by a workflow is digest-pinned.
+    """Every ``postgres`` or ``ghcr.io`` image started by a workflow is digest-pinned.
 
     A ``postgres:16`` tag is rebuilt upstream and silently becomes a different
     image; only a ``@sha256:`` digest names one reviewed image. Matched over the

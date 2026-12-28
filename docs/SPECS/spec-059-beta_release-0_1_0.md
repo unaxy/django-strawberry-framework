@@ -161,7 +161,9 @@ is a distinct gate.
 - [ ] **Slice 2 — Matrix verification**
   - [ ] Full-matrix CI run (workflow_dispatch on
         `.github/workflows/django.yml` — the full matrix including the
-        sharded `FAKESHOP_SHARDED=1` rows) green.
+        sharded `FAKESHOP_SHARDED=1` rows) green, and a dispatched run of
+        `.github/workflows/postgres.yml`, which runs on no push. Both run
+        again on the commit to be tagged (Slice 5).
   - [ ] Local floor/ceiling spot-checks in **isolated** venvs (never the
         shared `.venv`): the pinned floor row
         (`Django==5.2.20`, `strawberry-graphql==0.328.0`, Python 3.10) and
@@ -482,7 +484,10 @@ and rot silently when skipped.
 (a) a full-matrix CI run — `workflow_dispatch` on
 `.github/workflows/django.yml`, which runs every row including the pinned
 floor (`Django==5.2.20` / Python 3.10 / `strawberry-graphql==0.328.0`) and
-the sharded `FAKESHOP_SHARDED=1` variants — and (b) two local spot-checks in
+the sharded `FAKESHOP_SHARDED=1` variants, with a dispatched
+`.github/workflows/postgres.yml` beside it, the only run of the tests marked
+`pg`; both are dispatched again on the commit to be tagged, since later slices
+change the tree after Slice 2 — and (b) two local spot-checks in
 **isolated** venvs (`uv venv <scratch>/... && uv pip install --python <path>`):
 the floor row and the newest row (Django `latest` on Python 3.14; the
 `6.1.*` rows require
@@ -540,7 +545,8 @@ card text's "covering `0.0.6` through the last shipped alpha patch". The `0.0.14
 resource policy, secure output defaults, dependency + CI hardening) carry their intentional
 breaks (046's, 047's and 048's) into `Changed`. Breaking wire-format changes that shipped
 mid-alpha (the `0.0.6` `PositiveBigIntegerField` → [`BigInt`][glossary-bigint-scalar] switch,
-the `0.0.9` model-anchored `GlobalID` default, the `0.0.11` file/image structured output) are
+the `0.0.9` model-anchored `GlobalID` default, the `0.0.11` file/image structured output, the
+`0.0.15` nested to-many filter branch that takes `some`, `none` or `every`) are
 called out explicitly in `Changed` — a `0.0.5`-era consumer upgrading straight to `0.1.0` must
 be able to find every wire break in one entry.
 
@@ -661,7 +667,8 @@ plus `import_spec_terms` for this spec's own term hygiene at card wrap.
   no new line to cover).
 - **Gate 1 (Slice 2)**: full-matrix CI dispatch green — every
   `(Python, Django, Strawberry)` row, single-DB and sharded — plus the two
-  isolated-venv spot rows. Package coverage at 100% (`fail_under = 100`).
+  isolated-venv spot rows, and `postgres.yml` green. Both workflows are green
+  on the commit that gets the tag. Package coverage at 100% (`fail_under = 100`).
 - **Gate 2 (Slice 2)**: the board's release-readiness checklist executed
   item by item: version sites match, README status
   matches actual top-level exports, docs agree on shipped/planned state, no stale
@@ -763,7 +770,8 @@ plus `import_spec_terms` for this spec's own term hygiene at card wrap.
       each `DONE`, `deferred`-with-reason, or `rejected`-with-decision, with
       zero unjoined or undispositioned rows (Decision 6).
 - [ ] Full-matrix CI run green across every supported
-      `(Python, Django, Strawberry)` row including the sharded variants;
+      `(Python, Django, Strawberry)` row including the sharded variants, and
+      `postgres.yml` green, both on the commit to be tagged;
       floor and ceiling isolated-venv spot runs green; package coverage at
       100% (`fail_under = 100`).
 - [ ] The board's release-readiness checklist discharged item by item; no

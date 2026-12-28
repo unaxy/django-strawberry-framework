@@ -1727,7 +1727,10 @@ partially established durable state is flushed, and the original error is re-rai
 an ordinary cleanup failure chained through `__context__` (a cancellation or process-level
 exception raised by the cleanup propagates itself, with the original error as its
 `__context__`) — never a success payload, and never a
-clean-state claim the teardown did not reach. A `logout` teardown failure makes the local
+clean-state claim the teardown did not reach. That covers failures up to the
+resolver's return. An error in a field of the payload comes later: `login` then answers
+`result: null` with that error and the session stays signed in, while `register` rolls
+its user back. A `logout` teardown failure makes the local
 actor anonymous where possible and propagates — never `{ok: true}`; a failure before the
 flush (a raising `user_logged_out` receiver) leaves the durable session intact.
 

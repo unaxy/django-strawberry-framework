@@ -79,8 +79,7 @@ B5's Relay page bound (`utils/connections.py::assert_relay_pagination_bound`) an
 context (`keyset.py::declared_cursor_state_for_definition`), and C4
 (`utils/inputs.py::make_input_namespace` and `make_set_input_namespace`), are built too.
 Outstanding (absent from the tree): all of Slice 1 (no `import-linter`, no
-extras block), `PermissionClassesMixin`, `coerce_pks`, `slot_child_selections`,
-`iter_relation_path`, `_graphql_surface_names`, and C9's budgeted-walk primitive.
+extras block), `slot_child_selections`, `_graphql_surface_names`, and C9's budgeted-walk primitive.
 Slice 1 A0's re-baseline covers the checklist itself, not only the line totals.
 Five slices: Slice 1 (**boundary hardening**: optimizer surface promotion,
 `import-linter` contracts wired into CI/pre-commit, packaging extras),
@@ -167,7 +166,8 @@ independently verifiable; the weight is breadth, not depth.
         against the current tree, refreshing any candidate touching
         `utils/querysets.py` before Slices 2–4 act on it.
   - [ ] **A2 first** (it makes A1's contracts satisfiable): promote the
-        optimizer's inward-facing API. `optimizer/__init__.py` re-exports the
+        optimizer's inward-facing API. `optimizer/__init__.py` exports, through
+        one lazy table (Decision 4), the
         deliberate cross-boundary surface (the `_context` names consumed by
         `types/resolvers.py` and `connection.py`; the `extension` symbols
         consumed by `mutations/resolvers.py` and `connection.py`;
@@ -193,11 +193,13 @@ independently verifiable; the weight is breadth, not depth.
         `SetInputTraversal` descriptor in `utils/input_values.py`; no
         dead delegate is left to delete, see
         [Risks](#risks-and-open-questions)).
-  - [ ] B2 write-side sets (`PermissionClassesMixin`, metaclass merge,
-        and/or/not flatten).
+  - [ ] B2 write-side sets (metaclass merge, and/or/not flatten). The
+        permission mixin it also named is closed: one `check_permission` body
+        exists, and the form and auth classes bind it.
   - [ ] B3 inputs micro-hoists (`relation_id_scalar`,
         `name_set_input_type_name`, `optional_field_kwargs` fusion).
-  - [ ] B4 resolvers micro batch (`coerce_pks`, substituted-row helper,
+  - [ ] B4 resolvers micro batch (id coercion is closed, since every id path
+        shares `coerce_field_value_or_none`; substituted-row helper,
         `open_write_pipeline`, shared pre_save cross-alias guard, kwargs
         resolver entries).
   - [ ] B5 root/optimizer/types small batch (`schema_config_from_info`,
@@ -220,7 +222,8 @@ independently verifiable; the weight is breadth, not depth.
   - [ ] C5 bind-drain merge (`bind_write_declarations`).
   - [ ] C6 connection dispatch tails → `_consume_fallback`.
   - [ ] C7 `slot_child_selections()` in `optimizer/selections.py`.
-  - [ ] C8 `iter_relation_path()` shared `__`-path walker.
+  - C8, a shared `__`-path walker, is rejected
+        ([Decision 8](#decision-8--the-deliberate-duplication-ledger-is-part-of-the-deliverable)).
   - [ ] C9 iterative budgeted-walk primitive.
   - [ ] C10 column-backed conversion sharing (mutations+forms only).
   - [ ] C11 finalizer family-noun error formatters via `_SidecarBindingSpec`.
@@ -251,7 +254,8 @@ independently verifiable; the weight is breadth, not depth.
         The literal and the row already read `0.0.15` for the open development
         line; Slice 5 verifies all three and moves none.
   - [ ] `CHANGELOG.md` `0.0.15` release notes under the existing
-        `## [0.0.15] - Unreleased` heading, covering every card on the line
+        `## [0.0.15] - Unreleased` heading, covering every card on the line,
+        with every entry `CHANGELOGTODO.md` holds folded in and ticked there
         (permission granted by this slice).
   - [ ] Card flip to Done + `KANBAN.md`/`KANBAN.html` regeneration from the
         DB; `import_spec_terms` run.
@@ -422,6 +426,15 @@ surface gets carded separately, not absorbed.
 contracts in `pyproject.toml` `[tool.importlinter]`; run `lint-imports` in CI
 and pre-commit. Maintainer-selected over a repo-local script.
 
+Each contract sets `allow_indirect_imports`, so it checks direct imports only.
+A `forbidden` contract follows import chains by default, and three of these
+could then never pass: `registry`, which contract 1 allows, imports
+`types.relay` inside a function; `utils.querysets` reaches `types` the same
+way (contract 4); and once `optimizer/__init__.py` exports the `_context`
+names, every module that imports `optimizer` reaches `optimizer._context`
+through it (contract 2). What the contracts then prove is that no module names
+a forbidden one, not that importing it loads none.
+
 Contracts (initial set):
 
 1. **Optimizer inward surface** (`forbidden`):
@@ -485,8 +498,14 @@ references) that import-linter already handles.
 ### Decision 4 — Promote the optimizer's inward-facing API
 
 **Decision**: the symbols other subsystems legitimately consume become the
-optimizer's declared package-internal contract, re-exported from
-`optimizer/__init__.py` with a docstring naming them as such. Verified
+optimizer's declared package-internal contract, exported from
+`optimizer/__init__.py` with a docstring naming them as such. The exports are
+one lazy [PEP 562][glossary-pep-562-lazy-export] `__getattr__` table that holds
+every name, `DjangoOptimizerExtension` included. An eager re-export makes the
+package unimportable: `optimizer/__init__.py` would load `extension`, which
+loads `types/`, whose modules then read `FieldMeta` and `OptimizerHint` off the
+half-built `optimizer`. Import order does not save it, and neither does keeping
+those two names, or the extension alone, eager. Verified
 consumer inventory to cover: the `_context` names
 (`active_strictness`, `fk_id_elision_keys`, `planned_resolver_keys`,
 `relation_is_optimizer_scoped`, `stashed_strictness`) used by
@@ -508,13 +527,14 @@ and `connection.py`), `extension.apply_connection_optimization_async` and
 `predicates.correlates_joined_rows` (used by `orders/sets.py`), with
 `tests/filters/test_sets.py` and `tests/optimizer/test_predicates.py`
 importing the module directly (the latter including the private `_condition_names`, which stays outside the contract);
-`field_meta.FieldMeta`; `hints.OptimizerHint`; the optimizer `logger`. Pure re-export + retarget; no
-symbol moves, no behavior change. After this, contract 2 of Decision 3 is
+`field_meta.FieldMeta`; `hints.OptimizerHint`; the optimizer `logger`. Lazy export + retarget; no
+symbol moves, no behavior change. A test imports each public entry point of the
+package in a fresh interpreter. After this, contract 2 of Decision 3 is
 enforceable.
 
 **Alternative rejected**: moving the shared symbols out of the optimizer
 into a neutral module — churns every `path::QualifiedName` doc reference
-for no gain; the re-export achieves the same seam without relocation.
+for no gain; the export achieves the same seam without relocation.
 
 ### Decision 5 — Packaging extras advertise the existing soft-dependency seams
 
@@ -606,6 +626,10 @@ sweeps (and future maintainer-agents) do not re-flag them:
   intentional).
 - `sets_mixins.py::collect_related_declarations`'s bespoke diamond-tombstone
   logic (stronger than upstream; replacement would regress).
+- The three `__`-path walkers of `utils/relations.py`
+  (`utils/relations.py::classify_path`'s docstring names the other two): on one
+  path the first raises where the second answers the related model and the
+  third answers `None`, so a shared one would change two of them.
 - The two choice-enum caches (registry `(model, field)`-keyed vs
   `_SERIALIZER_CHOICE_ENUMS` name-keyed) — documented separate key spaces.
 - `types/base.py`'s per-field loops (`_build_annotations` /
@@ -683,7 +707,7 @@ minus helper lines added):
 
 | Slice | Work package | Candidates | Est. net lines removed | Risk profile |
 |---|---|---|---|---|
-| 1 | WP-A boundary | A2 → A1 → A3 | ~0 (adds config) | LOW — re-exports + metadata |
+| 1 | WP-A boundary | A2 → A1 → A3 | ~0 (adds config) | LOW — lazy exports + metadata |
 | 2 | WP-B mechanical | B1–B5 | ~450–550 | LOW — provably-coinciding behavior |
 | 3 | WP-C structural | C1–C13 | ~500–600 | MEDIUM — pinned strings, ledger ordering, one behavior change (C2) |
 | 4 | WP-D contract | D1–D3 | ~150 + doc debt | MED-HIGH — strictness accounting, test-double pins |
@@ -735,9 +759,8 @@ New helpers this card introduces become the canonical owners; the executing
 slices must retarget ALL call sites, not just the audited ones (sweep by
 symbol before closing each item): `ActiveInputPermissionMixin`
 (`sets_mixins.py`) + the `SetInputTraversal` descriptor
-(`utils/input_values.py`), `PermissionClassesMixin`
-(`mutations/permissions.py`), `relation_id_scalar` (`mutations/inputs.py`),
-`name_set_input_type_name` (`utils/inputs.py`), `coerce_pks` +
+(`utils/input_values.py`), `relation_id_scalar` (`mutations/inputs.py`),
+`name_set_input_type_name` (`utils/inputs.py`),
 `open_write_pipeline` + the substituted-row helper
 (`utils/write_transaction.py` / `mutations/resolvers.py`),
 `schema_config_from_info` (`utils/typing.py`), `assert_relay_pagination_bound`
@@ -882,7 +905,8 @@ symbol before closing each item): `ActiveInputPermissionMixin`
 - [ ] Full suite green under `fail_under = 100`; zero error-string assertion
       edits outside Decisions 6/10; bench deltas at noise level.
 - [ ] Slice 5 shipped: version triplet at `0.0.15`, GLOSSARY rows for
-      every card on the line read `shipped (0.0.15)`, `CHANGELOG.md` release notes, card flipped Done,
+      every card on the line read `shipped (0.0.15)`, `CHANGELOG.md` release notes with no entry of
+      `CHANGELOGTODO.md` left open, card flipped Done,
       `KANBAN.md`/`KANBAN.html` regenerated from the DB, `import_spec_terms`
       green.
 

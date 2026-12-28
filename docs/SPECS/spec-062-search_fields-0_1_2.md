@@ -122,7 +122,7 @@ is the audit ledger. Load-bearing entries:
   strict finalize-time plan builder over the substrate's `GraphPathPlan` /
   `GraphPathPlanSet`; takes the exact owning definition), the
   named path-driven permission-plan helper in `utils/permissions.py`
-  (Decision 13), the lift of the request-scoped hop visible-row
+  (Decision 13), the lift of the hop visible-row
   derivation off the filter-set instance (`FilterSet._hop_visible_rows` /
   `FilterSet._scoped_rows` and their async pre-pass) so search and the
   filter side share it (Decision 12), the shared `active_search` predicate (canonical home
@@ -146,7 +146,11 @@ is the audit ledger. Load-bearing entries:
   and permission-gated), row-preserving relational compilation through
   `optimizer/predicates.py::related_rows_exist`
   ([Decision 7](#decision-7--row-preserving-to-many-compilation-no-search-driven-distinct)),
-  the active-search non-queryset guard extension.
+  the active-search non-queryset guard extension, and the plan cache key: a
+  nested `search:` variable joins the variables that
+  `optimizer/extension.py::_build_cache_key` and the repeated-key stamp in
+  `optimizer/selections.py` read, by `active_search(value)` and not by whether
+  it was supplied, since `""` and `"  "` plan as no search does.
 - [ ] **Slice 4 — live activation + composability.** Uncomment all four
   `search_fields` declarations in `examples/fakeshop/apps/products/schema.py`,
   add the library to-many
@@ -704,12 +708,13 @@ after the filterset step and before the orderset step:
 3. **search** — the ordered runtime sequence inside `apply_search_*`:
    1. the `active_search` no-op gate — inactive input returns the same
       queryset object, before every other check;
-   2. the `SEARCH_MAX_LENGTH` cap
+   2. the `SEARCH_MAX_LENGTH` cap, then the shared
+      `utils/errors.py::unstorable_text` check
       ([Decision 11](#decision-11--input-hygiene-strip-check-no-op-a-documented-length-cap-literals-stay-literal));
    3. the permission-gate pass
       ([Decision 13](#decision-13--search-honors-filterset-permission-gates));
    4. visibility derivation — every relational arm's hop visible rows,
-      once per request per hop and alias
+      once per connection field call per hop and alias
       ([Decision 12](#decision-12--visibility-aware-relational-search));
    5. compilation — direct paths as plain `Q` predicates, every relation
       path (to-one or to-many) as its branch chain's correlated `EXISTS`,
@@ -735,7 +740,7 @@ the split the filter side already has
 (`filters/sets.py::FilterSet._hop_visible_rows` derives on first use;
 `filters/sets.py::FilterSet._derive_flat_hop_visibility_async` and
 `filters/sets.py::FilterSet._await_scoped_rows` pre-await every hop into
-the same request-wide map).
+the one map that instance holds).
 Plan reading, `Q` construction, and the `EXISTS` fold remain shared,
 un-awaited helper code so the twins stay thin. **The permission-gate
 pass is NOT colorless-by-sharing**: it ships as one synchronous,
@@ -751,7 +756,7 @@ while `invoke_permission_method` keeps rejecting an
 Calling the synchronous runner bare from the async twin is rejected: it
 would either raise the async-safety error on the first gate ORM read or
 block the loop on any synchronous I/O. Both colors preserve the ordered
-runtime sequence above verbatim: inactive gate, length cap, permission
+runtime sequence above verbatim: inactive gate, length cap, text check, permission
 pass, visibility derivation, compilation. One colorless helper would be
 possible only under visibility-blind relational traversal, which
 [Decision 12](#decision-12--visibility-aware-relational-search) rejects.
@@ -984,6 +989,12 @@ size, and an unbounded public contract is far harder to narrow after
 release than a generous cap is to widen. An abuse-case live test pins the
 error shape.
 
+**Unstorable text.** Search has no form, and the form is where `filter:` text
+meets `utils/errors.py::unstorable_text`. So search asks that helper itself,
+after the cap: a lone surrogate or a NUL gets the typed error `filter:` text
+gets, on every backend, where a raw `icontains` would raise
+`UnicodeEncodeError` for the first and a PostgreSQL error for the second.
+
 **Literals.** Django's parameterized `contains`/`icontains` lookups escape
 `%` and `_` themselves, so SQL-wildcard injection through the search
 argument is structurally impossible — no additional sanitization layer is
@@ -1088,7 +1099,7 @@ answered over the rows each hop's target type lets the request see:
   using=queryset.db)`; both run through
   `utils/querysets.py::apply_type_visibility_sync` / `_async`. An unscoped
   undeclared hop reads every row of its model, as Django's join reads
-  them. Rows are derived once per request under the
+  them. Rows are derived once per connection field call under the
   filter side's keys — `(id(declaration), alias)` for a declared hop,
   `(scope type, alias)` for an undeclared hop or intermediate model
   (`filters/sets.py::FilterSet._hop_visible_rows`,
@@ -1096,9 +1107,10 @@ answered over the rows each hop's target type lets the request see:
   filter-set instance today, pre-awaited by
   `filters/sets.py::FilterSet._derive_flat_hop_visibility_async` and
   `filters/sets.py::FilterSet._await_scoped_rows`; Slice 1 lifts it into
-  one request-scoped helper the filter side and search both call with
+  one helper the filter side and search of that call share, each with
   already-resolved hops, so search never runs a `get_queryset` any other
-  way.
+  way. The map is never wider than the call: a hook reads `info`, which
+  describes one field, so two searched fields of one request each run it.
 - **The fold.** An arm filters its deepest hop's visible rows by its
   terminals' OR'd `icontains`, then walks outward: for each hop from the
   innermost to the second, the match becomes the visible rows of the hop
@@ -1155,7 +1167,9 @@ answered over the rows each hop's target type lets the request see:
   intermediate rows. A walked leaf (one with a declared or scoped hop on
   its path) restricts through the same `EXISTS`; a leaf with neither runs
   django-filter's own filter over the raw relation, where no hop hides a
-  row. Either way the leaf and the search match the same root rows: `LoanFilter`'s `book__loans__patron__email` walks `book`,
+  row. Either way the leaf and the search match the same root rows for text
+  without outer spaces (django-filter's form strips its value, and search
+  applies the raw one, Decision 11): `LoanFilter`'s `book__loans__patron__email` walks `book`,
   `loans` and `patron`, so `LoanType` visibility scopes the inner loans
   under both, and a relation no `RelatedFilter` declares reads its
   registered type's visibility under both
@@ -1257,7 +1271,7 @@ Mechanism:
   declares only ungated paths.
 - Edge semantics are pinned, not implied: when **several filter aliases
   map to one `field_name`**, they share one gate method and it fires at
-  most once per request (the existing shared-helper rule); when **only a
+  most once per connection field call (the existing shared-helper rule); when **only a
   prefix relation is gated** (e.g. a gate on the `category` relation but
   none on `category__name`), the prefix gate is applicable to every
   declared path it prefixes and fires; when `HIDE_FLAT_FILTERS` hides an
@@ -1271,6 +1285,10 @@ Mechanism:
 - A type with **no** `filterset_class` has no gates; its search is gated
   by visibility alone. That is not a bypass — no permission surface
   exists to bypass — and is documented plainly.
+- A `FieldSet` that redacts a column (card 061 Decision 9) does not take it out
+  of search: a declared path matches the stored value. Leave a redacted column
+  out of `search_fields`, or gate its path. An edge scope (card 060 Decision 7)
+  is not read either: search reads each hop's `get_queryset`.
 - Gates are request-scoped predicates, not queryset transforms; the gate
   pass itself does no queryset work. If a consumer gate touches the
   database, it does so under the same contract the filter side already
@@ -1334,9 +1352,9 @@ implement the original per-action policy.
 
 | Slice | Files touched | Delta |
 | --- | --- | --- |
-| 1 | `django_strawberry_framework/filters/search.py` (new), `django_strawberry_framework/filters/inputs.py`, `django_strawberry_framework/filters/sets.py`, `django_strawberry_framework/utils/permissions.py`, `django_strawberry_framework/utils/connections.py`, `tests/filters/test_search_fields.py` (new) | `apply_search_sync` / `apply_search_async` / `build_direct_search_q` / `build_search_path_plan(definition, paths)` / `SEARCH_MAX_LENGTH`; `active_search` re-export (canonical definition lands in `utils/connections.py`, Decision 3); the named path-driven permission-plan helper + runner (Decision 13); the lift of the request-scoped hop visible-row derivation off the filter-set instance (`FilterSet._hop_visible_rows` / `FilterSet._scoped_rows` and their async pre-pass), still called by the filter side (Decision 12); delete the `get_filters` TODO reminder (Decision 1); unit tests for plan shape (declared-prefix, undeclared-remainder and re-entry hop resolution), prefix/duplicate/padding rejection, inactive-input identity, cap error, path-validation raises, permission-plan matrix |
+| 1 | `django_strawberry_framework/filters/search.py` (new), `django_strawberry_framework/filters/inputs.py`, `django_strawberry_framework/filters/sets.py`, `django_strawberry_framework/utils/permissions.py`, `django_strawberry_framework/utils/connections.py`, `tests/filters/test_search_fields.py` (new) | `apply_search_sync` / `apply_search_async` / `build_direct_search_q` / `build_search_path_plan(definition, paths)` / `SEARCH_MAX_LENGTH`; `active_search` re-export (canonical definition lands in `utils/connections.py`, Decision 3); the named path-driven permission-plan helper + runner (Decision 13); the lift of the hop visible-row derivation off the filter-set instance (`FilterSet._hop_visible_rows` / `FilterSet._scoped_rows` and their async pre-pass), still called by the filter side (Decision 12); delete the `get_filters` TODO reminder (Decision 1); unit tests for plan shape (declared-prefix, undeclared-remainder and re-entry hop resolution), prefix/duplicate/padding rejection, inactive-input identity, cap error, path-validation raises, permission-plan matrix |
 | 2 | `django_strawberry_framework/types/base.py`, `django_strawberry_framework/types/definition.py`, `django_strawberry_framework/types/finalizer.py`, `tests/types/` | shape validation + `DEFERRED_META_KEYS` → `ALLOWED_META_KEYS` promotion; `search_fields` + frozen search-path-plan definition slots; phase-2.5 `build_search_path_plan` call with the exact owning definition, permission-dispatch plan and declared-prefix hop resolution (Decision 12) built after `filterset_binder` (assign only after all succeed, retry-safe) |
-| 3 | `django_strawberry_framework/utils/connections.py`, `django_strawberry_framework/connection.py`, `tests/filters/test_search_fields.py`, `tests/test_connection.py` | `CONNECTION_SEARCH_KWARG` + sidecar-guard extension with the `active_search` presence predicate (defined in `utils/connections.py` by Slice 1 — Decision 3); synthesized `search:` param; sync/async pipeline steps (visibility-aware, permission-gated) running every relational arm through `related_rows_exist` over each hop's visible rows; guard coverage |
+| 3 | `django_strawberry_framework/utils/connections.py`, `django_strawberry_framework/connection.py`, `django_strawberry_framework/optimizer/extension.py`, `django_strawberry_framework/optimizer/selections.py`, `tests/filters/test_search_fields.py`, `tests/test_connection.py` | `CONNECTION_SEARCH_KWARG` + sidecar-guard extension with the `active_search` presence predicate (defined in `utils/connections.py` by Slice 1 — Decision 3); synthesized `search:` param; sync/async pipeline steps (visibility-aware, permission-gated) running every relational arm through `related_rows_exist` over each hop's visible rows; guard coverage |
 | 4 | `examples/fakeshop/apps/products/schema.py`, the library schema module declaring `GenreType`, `examples/fakeshop/test_query/` | uncomment all four products `search_fields` tuples; add `GenreType.Meta.search_fields = ("name", "books__title")` and the acceptance-only `LoanType` reverse-FK search surface (Decision 7); live HTTP tests per the required-live-case list (products cases in `test_products_api.py` seeded via `seed_data(N)` / `create_users(N)`, library cases in `test_library_api.py` with inline creates); the non-gating PostgreSQL plan-evidence artifact |
 | 5 | `docs/TREE.md`, `examples/fakeshop/test_query/README.md`, `docs/GLOSSARY.md` (DB + regen), `KANBAN.md`/`KANBAN.html` (DB + regen) | card-local tree regeneration; live-suite descriptions for the search coverage; glossary intermediate status ("implemented on `main`; release pending the joint `0.1.2` cut"); card wrap; version triplet / README marketing / CHANGELOG defer to card 063 (Decision 10) |
 
@@ -1374,10 +1392,10 @@ implement the original per-action policy.
   arm through `optimizer/predicates.py::correlated_inner_root`.
 - `utils/querysets.py::apply_type_visibility_sync` / `_async` over
   `utils/querysets.py::related_queryset` for every hop's visible rows
-  (Decision 12), through the request-scoped derivation
+  (Decision 12), through the derivation
   `filters/sets.py::FilterSet._hop_visible_rows` /
   `filters/sets.py::FilterSet._scoped_rows` perform (lifted in Slice 1) —
-  one `get_queryset` call per hop key and alias per request.
+  one `get_queryset` call per hop key and alias per connection field call.
 - `utils/permissions.py` for the gate pass (Decision 13) — one new named
   path-driven helper beside the input-driven core, dispatching through
   the same `invoke_permission_method` primitive and per-class fired sets
@@ -1559,7 +1577,7 @@ Unit (`tests/filters/test_search_fields.py`):
   `HIDE_FLAT_FILTERS` keeps its gate; a search-only path on a type that
   HAS a FilterSet stays authorized by the declaration; repeated
   paths/aliases prove each `(FilterSet class, gate method)` fires at most
-  once per request.
+  once per connection field call, and once in each of two aliased fields.
 - Declaration validation: all four reserved prefixes, empty tuple,
   duplicates, padded paths → raise.
 - `active_search` truth table; inactive input returns the queryset by
@@ -1607,7 +1625,7 @@ query-object inspection only):
   distinct, no registry fallback by model identity, plan caching keeps
   them apart.
 - Visibility composition mechanics (Decision 12): each hop's visible
-  rows are derived once per request per hop and alias (a hop shared by
+  rows are derived once per connection field call per hop and alias (a hop shared by
   two arms, or by search and a supplied filter leaf, runs its
   `get_queryset` once); the terminal predicate filters the deepest hop's
   visible rows, so it and that hop's visibility constrain one related row
@@ -1722,7 +1740,10 @@ library cases in `test_library_api.py`, inline creates):
 - Cache isolation: the same operation document executed twice with
   different `$search` variables, and two aliases with different search
   values in one operation — results and `totalCount` independent while
-  the selection plan cache is reused.
+  the selection plan cache is reused. A nested `search: $s` runs under
+  `strictness="raise"` in the orders inactive then active and active then
+  inactive, with `null`, `""` and `" "` as the inactive value: no run reads
+  the plan of the other state.
 - A non-queryset consumer resolver with inactive (passes) and active
   (guard raises) search values; an actual async consumer resolver earning
   `_pipeline_async`'s search step through HTTP if the line is reachable
@@ -1900,7 +1921,7 @@ compiler shape.
   `queryset=` scope, undeclared hops typed by `relation_target_type` and
   scoped only by a type with its own `get_queryset`, as the filter side
   reads them, a root re-entry scoped by both the resolved
-  type and the exact owner, the request-scoped hop derivation lifted and
+  type and the exact owner, the hop derivation lifted off the filter set and
   shared, no second visibility mechanism (Decision 12) — and honors
   FilterSet permission gates through `relation_path_gates` (Decision 13),
   with live anonymous/staff, hidden-related-row, hidden == absent, walked

@@ -109,7 +109,7 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   (`graph.memo.operation_scope()`), `get_or_compute(info, key, factory)`,
   and `graph.scope_key(info, queryset)` built on
   [`request_from_info`][glossary-request_from_info] (pre-baking viewer
-  identity and `queryset.db`). Installers: a two-line delegation in
+  identity and the queryset's explicit alias). Installers: a two-line delegation in
   `optimizer/extension.py::DjangoOptimizerExtension.on_execute`
   (install once in the caller's context and close in `finally`, mutate the
   dict — never `.set()` per entry, per the optimizer's own per-execution
@@ -128,7 +128,7 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   only — Slice 3's predicate builders export lazily via PEP 562 (the root
   package's soft-export precedent), `graph/` takes its logger from the root
   package, and no root-package `graph` re-export is added. Absent-store
-  contract, subscription posture, idempotent nesting, single-flight,
+  contract, subscription and mutation posture, idempotent nesting, single-flight,
   cancellation, and exception semantics per Decision 3. Live tests under `examples/fakeshop/test_query/` for request
   isolation, one-compute-across-five-roots, viewer/alias keying, and the
   no-extension fallback; package tests under `tests/graph/test_memo.py`
@@ -251,7 +251,9 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   secondary type otherwise trips the finalizer's primary-ambiguity audit),
   the **rewrite** of the existing `BookType.get_queryset` (the shipped
   `circulation_status="repair"` exclusion and its hidden-row contract and
-  live baselines must survive the `PredicatePlan` form), the
+  live baselines must survive the `PredicatePlan` form; `LoanType` repeats
+  that exclusion with `graph.direct` and does not cascade to `book`, Edge
+  cases), the
   `edge_scopes` declaration on `BookType.loans`, the R9 secondary Loan type
   + acceptance connection riding the existing `FAKESHOP_TEST_LOAN_CONNECTION`
   flag (coordinated with card 062, which searches through that flag's
@@ -702,6 +704,12 @@ Contract lines, each pinned and tested:
   absent-store path and recompute per call. A per-event scope is explicitly
   deferred (see Non-goals): a memo living for a multi-hour subscription
   would cache an audience across events — a stale-permission defect.
+- **Mutations are not memoized in `0.1.1`.** Under a mutation operation
+  `get_or_compute` calls the factory every time and stores nothing. A write
+  can change what a hook admits, and a value computed before it would serve
+  the row the write just hid, in that field's own payload and in the next
+  field. Emptying the store on the package's writes instead would miss a
+  write a consumer's resolver makes.
 - **Single-flight applies only between async callers**, via an
   `asyncio.Future` created in the execution's loop. A **sync** caller (a
   resolver on the thread-sensitive executor) that finds a pending async
@@ -729,8 +737,12 @@ Contract lines, each pinned and tested:
   [`request_from_info`][glossary-request_from_info] — the example's
   `info.context` shapes vary across Django HTTP, bare-`HttpRequest` test
   client, and Channels contexts, and `request_from_info` is the only
-  supported resolver) and the database alias, re-reading the viewer at
-  every call rather than once per operation.
+  supported resolver) and the queryset's explicit alias
+  (`utils/_queryset_private.py::queryset_db`, `None` while the router
+  decides), re-reading the viewer at every call rather than once per
+  operation. A planned child is unrouted until Django fetches it, so its key
+  says `None` and does not name the database its rows come from: a value that
+  depends on that database takes the parent's alias into its key.
 - **Immutable values only** — frozen dataclasses and primitive ID sets,
   never evaluated querysets or model instances (request-, transaction-,
   router-, and snapshot-sensitive).
@@ -743,10 +755,9 @@ A declared visibility rule splits on the structural/request-bound line. Its
 canonical form, footprint, and owning scope are structural: frozen at
 finalize, hashable, and safe in any cross-request structural object. Its
 actor-folded predicate is request-bound: memoized here under
-`graph.scope_key`'s viewer identity, which is re-read at each lookup
-because a mutation (the shipped login and logout mutations among them) can
-change `request.user` inside one operation, so a fold computed before the
-change is never served after it. The fold is attached after any structural
+`graph.scope_key`'s viewer identity, which is re-read at each lookup. A
+mutation (the shipped login and logout mutations among them) can change
+`request.user` inside one operation, and stores no fold at all. The fold is attached after any structural
 cache hit and is never stored in a structural object.
 
 **Rejected:** a cross-request TTL cache — that is `BACKLOG.md`'s
@@ -782,7 +793,7 @@ each pinned because the naive alternative is silently wrong:
   answers with the exact owner (Decision 6); it scopes only when
   `utils/permissions.py::UndeclaredHop.scope` names it. A hop whose
   type declares its own `get_queryset` reads that hook's rows: the
-  compiler seeds `related_queryset(<hop type's model>, using=queryset.db)`
+  compiler seeds `related_queryset(<hop type's model>, using=<root alias>)`
   (`utils/querysets.py::model_for`; every row of that model, in its default
   manager's class, as Django's join reads them) and runs
   the hook through `utils/querysets.py::apply_type_visibility_sync`
@@ -793,11 +804,16 @@ each pinned because the naive alternative is silently wrong:
   its hooks: a hook result is re-sealed on every call and is never a memo
   value (Decision 3). A hop whose type keeps the identity hook, or whose
   model has no registered type, reads every row of its model on that
-  alias, as Django's join does. The branch's
+  alias, as Django's join does. `<root alias>` is the input queryset's
+  explicit alias (`utils/_queryset_private.py::queryset_db`), `None` for an
+  unrouted one, never `queryset.db`: spec-034 Decision 8 rejects the router's
+  answer at compile time, because Django may still move a planned child to its
+  parent's database, and a hook that cascades refuses a pinned hop under an
+  unrouted root. The branch's
   conditions are **path-relative** (`related`'s `Q` and
   `same_related_row`'s tuple alike) and filter the deepest hop's rows in one
   `.filter()` call; the compiler then calls
-  `related_rows_exist(queryset.model, path, <filtered deepest rows>, using=queryset.db, via=<earlier hops' rows>)`
+  `related_rows_exist(queryset.model, path, <filtered deepest rows>, using=<root alias>, via=<earlier hops' rows>)`
   with `None` for each unscoped earlier hop, which folds the test outward
   one nested `EXISTS` per link, each correlated on its link's own columns.
   The branch therefore answers as Django's ORM answers the same path in a
@@ -834,8 +850,8 @@ each pinned because the naive alternative is silently wrong:
   for an edge scope, the `strawberry.Info` `optimizer/walker.py::_hook_info`
   builds for target visibility, never `None`) and is
   handed unchanged to every hop hook. Every hop's rows
-  are read on `queryset.db`, so the whole test compiles on the input's
-  database alias. `graph.apply` is sync and meets an async-only hop hook
+  carry the input's explicit alias, so the whole test runs on the database
+  the input runs on. `graph.apply` is sync and meets an async-only hop hook
   with the shipped [`SyncMisuseError`][glossary-syncmisuseerror], naming
   `graph.apply_async` as the recourse; `graph.apply_async` awaits every
   scoped hop's hook into the per-compile map first and then compiles
@@ -856,7 +872,10 @@ paths (`first_many_index` non-null) rejected via typed
 [`ConfigurationError`][glossary-configurationerror] pointing at `related` /
 `same_related_row` — without the check, `direct(Q(genres__name__icontains=...))`
 lands the M2M join in the outer query with no `DISTINCT` and multiplies
-rows. A hook ending in `.distinct()` keeps its `DISTINCT` inside that hop's
+rows. The check reads values too: an expression on the right-hand side whose
+path crosses a to-many relation (`Q(word=F("papers__code"))`) joins it just
+the same and is rejected, in `direct` and in an edge scope's `Q`. A same-row
+`F()` passes. A hook ending in `.distinct()` keeps its `DISTINCT` inside that hop's
 body, where it changes no answer. The tested invariant is "no
 *compiler-admitted* multiplying table in the outer `alias_map`, no
 compiler-added `DISTINCT`" — not a blanket property of the consumer's
@@ -1033,7 +1052,15 @@ prefetch-cache name, and
 generated relations because rows landed there are invisibly bypassed by
 per-row lazy loads. The `_dst_` reserved namespace (with the `$`
 response-key escape) remains the nested-connection window's naming
-discipline.
+discipline. The window's identity gains the edge as well:
+`optimizer/plans.py::OptimizationPlan.name_window` tells a window by its
+Django field, its bounds and its cursor, so the owner definition joins that
+key, or two owner types with different scopes share the first one's page.
+
+An edge scope belongs to its edge. A `filter:` or `orderBy:` that crosses the
+same relation reads the target type's `get_queryset` and not the scope, so a
+row the scope leaves out can still qualify its parent there; a rule that must
+hold for those too goes in the target's `get_queryset`.
 
 The **owner is threaded, never looked up**: `_build_child_queryset` carries
 no owner today and `field.model` is refused as a substitute (a secondary
@@ -1095,7 +1122,14 @@ No path may fail open:
   `types/resolvers.py::_optimizer_scoped_relation` admits the cache only
   for such a relation whose cached queryset carries the mark of the target
   type's hook (`utils/_queryset_private.py::is_scoped_for`); the resolver
-  re-reads any other through the boundary. The
+  re-reads any other through the boundary. That mark names the target type
+  alone. On a scoped edge it names the edge (owner definition and relation
+  field) too, and a target with no hook carries it: where a one-to-one leads
+  back to the row, two owner types publishing the relation with different
+  scopes would otherwise serve the first one's rows to both. The second edge
+  re-reads, one query for each parent row, as two target types over one
+  relation do today. The
+
   generated resolver for an edge-scoped relation takes that gate whatever
   its target declares, so an unplanned cache falls through to the scoped
   query path (target visibility + edge scope). Ordinary (unscoped)
@@ -1184,10 +1218,13 @@ reads the classifier (`first_many_index is None` ⇒ single-valued). Every
 `PredicatePlan`-compiled shape carries its proof. Refusing to window an
 unproven shape — the strict-mode error, the non-strict fallback, the
 never-inject-`DISTINCT` rule — lands with the nested-batching work in the
-sibling card, which consumes this vocabulary. Proof is by construction, not
-by reverse-engineering Django aliases; consumer querysets that bypass
-framework shaping stay unproven unless a validated assertion contract is
-added (an open question, see `Risks and open questions`). **Rejected:**
+sibling card, which consumes this vocabulary. A framework shape is proven by
+construction. A consumer hook's queryset is graded by the joins Django
+recorded on it: only a join the relation classifier calls to-many is unproven,
+so a column filter, a to-one filter and a cascade stay windowable as they are
+today (card 070 Decision 8). An unproven shape stays unproven unless a
+validated assertion contract is added (an open question, see `Risks and open
+questions`). **Rejected:**
 shipping the gate here without the sidecar-normalization machinery that
 gives non-strict mode a correct fallback.
 
@@ -1364,6 +1401,13 @@ ownership partition applies.
 - **Edge scopes and empty results:** a predicate matching no rows is valid
   (viewer sees no children), keeps the composed queryset window-gate-clean,
   and must not un-plan the edge or drop the parent.
+- **A child hook that cascades back to a parent whose hook reads the
+  child** is the mutual recursion Decision 6 refuses, whichever of the two a
+  query starts from. It arises once the parent's rule has a condition of its
+  own beside "has a visible child", as `BookType`'s repair exclusion is. The
+  child repeats that condition on the to-one key instead of cascading:
+  `graph.direct(Q(parent__column=...))` (Decision 4 allows it). The condition
+  is then written twice, once on each type.
 - **Edge-scope failure is loud on every path:** factory raising at bind
   time fails the operation; a non-predicate return (including a queryset)
   is refused with a typed error at bind time; the optimizer-off,
@@ -1414,7 +1458,8 @@ raise paths, and interleavings a real query cannot produce.
   across five counter-backed root hooks; second request recomputes;
   different user / database alias never shares; the no-extension schema
   degrades to per-call compute; a subscription resolver recomputes per
-  event. Package — async single-flight under a yielding factory; sync
+  event; a mutation whose write hides a row lists that row neither in its own
+  payload nor in the next field's. Package — async single-flight under a yielding factory; sync
   caller bypasses a pending async entry without publishing; cancelled
   waiter leaves the shared computation running; cancelled owner wakes an
   *already-parked* waiter, which re-elects and retries;
@@ -1426,7 +1471,10 @@ raise paths, and interleavings a real query cannot produce.
   when a `filter:` argument forces the per-parent fallback, staff policy
   sees both; also pinned: the optimizer-off and `OptimizerHint.SKIP` arms
   with a consumer `prefetch_related` of hidden children (the unplanned
-  cache is re-read — Decision 7). Query count identical for 1 and 100
+  cache is re-read — Decision 7), and two owner types that publish one
+  relation with different scopes, as a list and as a connection, over
+  separate rows and through a one-to-one way back, in both orders, each equal
+  to the same query with the optimizer off. Query count identical for 1 and 100
   Books **on the windowed (unfiltered) path** (exact per-backend integers
   pinned from a measured baseline — the query-count matrix is asserted as
   equalities, never inequalities); the `filter:` fallback arm is
@@ -1601,7 +1649,7 @@ version triplet stay untouched (Decision 10).
 - [ ] `get_or_compute` proven live and in package tests: sync, async
   single-flight, sync-bypass, both cancellation directions,
   exception-propagation-then-retry, absent-store degradation, subscription
-  recompute, request isolation, alias/viewer keying (R2 matrix green);
+  and mutation recompute, request isolation, alias/viewer keying (R2 matrix green);
   works with and without the optimizer extension.
 - [ ] `PredicatePlan` compiles every correlated branch target-side through
   `utils/predicates.py::related_rows_exist` over each hop's visible rows,

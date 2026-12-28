@@ -401,7 +401,8 @@ Files: `docs/GLOSSARY.md`, `docs/TREE.md`, `KANBAN.md` (each re-rendered from it
 
 ## Edge cases and constraints
 
-- **`BigAutoField` stays mapped to `int`.** A PK past the `2**31` boundary is handled by the consumer annotation override (`DONE-019-0.0.6`).
+- **`BigAutoField` stays mapped to `int`.** The consumer annotation override (`id: BigInt`, `DONE-019-0.0.6`) lets a non-Relay type answer a PK past the `2**31` boundary, in its own `id` and in `update(id:)`. The generated filters and the relation ids of mutation inputs stay `Int` and refuse such a key. `SCALAR_MAP[models.BigAutoField] = BigInt`, set before the types are declared, covers them all, and turns every `BigAutoField` key into a string on the wire. A Relay type takes GlobalIDs and is not affected.
+- **A JSON `null` in a `null=False` `JSONField`.** The column can hold the JSON value `null`, which reads as `None`, so a non-null field over it is an error that nulls its row, and through a list of non-null rows the whole list. Name the field in `Meta.nullable_overrides` when its rows may hold one.
 - **`PositiveBigIntegerField` maps to `BigInt`.** A breaking wire-format change against an `int` mapping, recorded in `CHANGELOG.md` `[0.0.6]`.
 - **`PositiveSmallIntegerField` and `PositiveIntegerField` stay `int`.** Ranges fit within GraphQL's 32-bit `Int`.
 - **`PositiveBigIntegerField` MRO.** Explicit entry kept for regression protection; the MRO walk would already resolve correctly via `BigIntegerField: BigInt`.

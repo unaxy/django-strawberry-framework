@@ -706,7 +706,9 @@ coordinates are checked against.
   cache a generated many-side relation resolver hands over) is windowed from the rows it
   holds, with no further query, and any other value that is already materialized (a consumer
   resolver's list return) is truncated in Python. Neither can un-fetch those rows; both stop
-  the response from serializing them. A queryset or manager a `DjangoListField` resolver
+  the response from serializing them. The warm cache is the ordinary path, not the exception: a
+  many-side list the optimizer plans loads every visible child of the selected parents and then
+  serves `max_list_rows` of each, while the relation's connection loads one page. A queryset or manager a `DjangoListField` resolver
   returns does not reach the bound evaluated, even when the resolver iterated it: the
   visibility seal in front of the bound drops its result cache (spec-045 Decision 3), so a
   positive-width window executes it again, once per resolution and so once per parent row
@@ -818,7 +820,9 @@ Two accounting rules are contractual:
 
 - **An unspecified page charges the full ceiling.** A nested connection with no `first:`
   can return a full page per parent, so charging less would be charging for work the request
-  might not do rather than for work it might.
+  might not do rather than for work it might. A list field widened with
+  `trusted_max_rows=True` is the exception: it is charged `max_list_rows`, not the maximum its
+  author chose, so widening a field does not make queries of it refusable.
 - **A connection's own `edges` list is NOT a second collection.** The connection field above
   it already charged the page; charging the list again would multiply every connection in
   the document by a full page for free. This is the one structural exception, and it is keyed
@@ -1272,6 +1276,9 @@ check runs rather than about how long anything takes.
   client sending one persisted document carrying several operations is charged for the
   document it sent, so the ceiling a deployment configures for these three is a ceiling on a
   request, not on an operation.
+- **An HTTP batch is not one request here.** With Strawberry's `batching_config` set, each
+  operation of the batch has its own budget and its own deadline, so `max_operations` multiplies
+  both. Without that setting a batch is answered `400`.
 - **The example project keeps both relation shapes live**: `CategoryType.items`,
   `ItemType.entries` and `BookType.genres` / `GenreType.books` are explicit `"both"`
   opt-ins so the bounded raw-list surface stays covered, while `CategoryType.properties` is

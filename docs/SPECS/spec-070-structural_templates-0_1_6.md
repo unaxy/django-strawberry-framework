@@ -61,7 +61,8 @@ This card consumes — and is gated on — card `060` landing first: `EdgeScope`
 supplies the visibility-scoped child base queryset the sidecar pipeline
 normalizes, `RowIdentityProof` is the vocabulary the window gate enforces,
 `FieldDependencyPlan` feeds the template's dependency graph, and the
-operation memo is the request-local tier the template binding reuses.
+operation memo holds the values its hooks compute through it, never a hook's
+rows.
 Card `060`'s spec explicitly "prepares the structural/bound split the
 sibling card ships" ([`spec-060`][spec-060], the Plan cache entry of its Key glossary references); this card
 is that sibling.
@@ -361,9 +362,16 @@ the hook at bind time is the resolver's Strawberry `Info`, so `info.schema`
 is the executing `DjangoSchema`; the binding stage never hands the hook a
 raw graphql-core `GraphQLResolveInfo`.
 A visibility-bearing relation template is therefore cross-request cacheable.
-One request-bound child recipe is reused across identical
-relation/argument/scope keys within the request (the operation memo is the
-request-local tier).
+One request-bound child recipe is reused across identical edge (owner type
+and relation), argument and scope keys within one root's plan. Two roots never
+share one: the `info` a hook receives describes the field whose plan reaches
+the relation, so a hook that reads it may answer each root differently. The
+recipes live on that root's bound plan and not in the operation memo, which
+never holds a hook's result (card `060` Decision 4).
+
+The bind stage is synchronous on both executors, as the walk is today: a
+relation whose target has an `async def` hook is refused with
+`SyncMisuseError` when it is planned.
 
 ### Decision 5 — Response paths rebase at bind time; strictness keys publish after attachment
 
@@ -406,17 +414,32 @@ data, not the readers.
 One normalization per argument-distinct nested response key:
 
 1. start from the visibility- and edge-scoped child base queryset;
-2. apply the target FilterSet once;
+2. apply the target FilterSet once, unless its input is not splittable
+   (below);
 3. apply the target OrderSet once;
 4. append deterministic ordering;
 5. prove one SQL row per child identity (Decision 8);
 6. partition by the parent join key;
 7. window or lateral-page each parent;
-8. attach one result list per parent under a response-key-specific
-   `to_attr`.
+8. attach one result list per parent under the `to_attr`
+   `optimizer/plans.py::OptimizationPlan.name_window` gives it, with the edge
+   and the normalized arguments in the window's key. Django runs no
+   `Prefetch` for a row that already holds its `to_attr`, so two connections
+   that reach one row by a one-to-one way back need two names even when only
+   their filter differs.
 
-The request-bound sidecar plan caches by relation identity, normalized
-sidecar arguments, viewer/edge-scope key, database alias, target type, and
+A filter run once over every parent's children is not always the filter run
+for each parent. A `method=` filter may keep the newest row, or slice, and one
+run would then answer for a single parent. So a set whose active input reaches
+a `method=`, or that overrides `filter`, `filter_queryset` or `qs`, stays per
+parent, and the plan map and strictness report it; the rest batch.
+
+A refusal keeps the place it has today. A gate or an invalid input that
+refuses a batched filter is an error at each parent's connection field, and no
+error at all when there are no parents.
+
+The request-bound sidecar plan caches by edge (owner type and relation),
+normalized sidecar arguments, viewer/edge-scope key, database alias, target type, and
 response-key-independent structural child selection. Two aliases with
 different arguments cost two batched child queries — never `parents × 2`.
 Target statement counts: one batched page/count query, or a constant three
@@ -440,8 +463,11 @@ KNOWN_MULTIPLYING
 ```
 
 Plain model base querysets, `select_related`, framework correlated `EXISTS`,
-and framework parent-PK subqueries stay proven; an unexplained consumer join
-across a multiplying path is unproven; consumer `DISTINCT` stays
+and framework parent-PK subqueries stay proven. A consumer hook's queryset is
+graded by the joins Django recorded on it: a join that
+`utils/relations.py`'s classifier calls to-many is unproven, and nothing else
+is, so an ordinary hook (a column filter, a to-one filter,
+`apply_cascade_permissions`) keeps the window it has today. Consumer `DISTINCT` stays
 unwindowable under the existing semantic contract. Strict mode refuses to
 window an unproven shape with a targeted unproven-row-identity error;
 non-strict mode uses the existing per-parent fallback with the reason
@@ -450,9 +476,9 @@ reported through strictness and the plan map. The framework never injects
 consumer multiset. A binding slot contributes the grade its bound result
 carries (Decision 2), and a hook whose output is compiled through
 `graph.apply` (card `060`) is a proven framework shape, graded by the
-compile that produced it. Consumer querysets that bypass framework shaping
-remain unproven; reverse-engineering Django alias maps to certify them is
-explicitly rejected.
+compile that produced it. **Rejected:** grading every hook that bypasses
+framework shaping as unproven. It would refuse, under strict mode, hooks that
+multiply nothing and are windowed today.
 
 ### Decision 9 — Pluggable nested-fetch strategies must consume the pipeline
 
@@ -500,9 +526,9 @@ interleavings a real query cannot produce.
 | R1 | Five-root structural cache isolation | Each root produces one plan-map entry; a selection or argument change invalidates only its own subtree; aliasing a root needs no new template; a repeat request hits every template; rebased paths are correct under aliases |
 | R1 (visibility slot) | Binding-slot presence and hook `Info` | A target with no `get_queryset` override that a declared rule or schema restriction filters carries a binding slot and binds per request; two schemas that disagree on whether a target filters rows key distinct templates; the hook receives the resolver's Strawberry `Info`, whose `schema` is the executing `DjangoSchema` |
 | R3 (filtered arm) | Filtered nested connection batching | The per-parent fallback counts pinned as *characterized* by card `060` become asserted equalities: query count identical for 1 and 100 parents with a `filter:` argument |
-| R7 | Ordered nested connection batching | Parent count does not change child query count; per-parent windows and `totalCount`; cursors replay; argument-divergent aliases batch separately; strictness reports no planned edge on fallback; the plan map reports the sidecar normalization and strategy |
+| R7 | Ordered nested connection batching | Parent count does not change child query count; per-parent windows and `totalCount`; cursors replay; argument-divergent aliases batch separately, also on one row reached twice by a one-to-one way back; a `method=` filter that keeps one row per parent stays per parent; a denied nested filter is an error at each parent's field and none with no parents; strictness reports no planned edge on fallback; the plan map reports the sidecar normalization and strategy |
 | R8 | Row-identity window gate | Strict targets raise a targeted unproven-row-identity error on the multiplying-join shape; non-strict targets fall back visibly; no automatic `DISTINCT`; correlated `EXISTS` restores a proven window plan; duplicate child identities never enter row numbering or partition counts |
-| R8 (bound proof) | Proof carried through the binding slot | One template binds a base queryset, a `graph.apply`-filtered queryset, and `none()` across three requests, and the proof each bound result carries reaches the window decision; `graph.apply`-compiled hook output windows in strict mode; a hook queryset that bypasses framework shaping grades unproven |
+| R8 (bound proof) | Proof carried through the binding slot | One template binds a base queryset, a `graph.apply`-filtered queryset, and `none()` across three requests, and the proof each bound result carries reaches the window decision; `graph.apply`-compiled hook output windows in strict mode; so do a plain-column, a to-one and a cascading hook, with equal counts at both parent sizes; a hook that joins a to-many relation grades unproven |
 | R10 | Operation plan-map completeness | Every root appears exactly once regardless of async completion order; shared dependencies appear once with one compute and N-1 hits; fallback reasons attach to the right response key; scope values are redacted |
 | R10 (visibility bindings) | Visibility bindings in the plan map | Each binding slot and each root base queryset reports which declared rule or hook bound, at which site, whether a bypass or a restriction decided the verdict, and which cascade edges ran, with hit counts; hook calls from root resolvers and the cascade appear although they run outside the walk; actor values are redacted |
 
@@ -591,7 +617,7 @@ unchanged.
   under the executing schema, read through the one type-definition
   predicate and keyed as static schema configuration; `get_queryset` binds
   per request with the resolver's Strawberry `Info`; one bound child recipe
-  per relation/argument/scope key per request.
+  per edge, argument and scope key within one root's plan.
 - [ ] Filtered/ordered/search-bearing nested connections batch with query
   counts independent of parent count; per-alias batching proven; the R3
   filtered arm asserts equalities.

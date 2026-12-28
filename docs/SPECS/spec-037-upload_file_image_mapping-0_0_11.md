@@ -886,6 +886,14 @@ Rationale companion: [Decision 10][rationale-d10].
   (one row per file and image column) and `tests/types/test_base.py::test_meta_nullable_overrides_on_a_file_column_is_a_no_op`;
   the two `required_overrides` rows carry an un-overridden sibling file/image column in
   the same type as their control.
+- **One upload in two fields.** One `Upload` variable can feed several fields, and
+  storing it once uses it up when Django keeps it in a temporary file (past
+  `FILE_UPLOAD_MAX_MEMORY_SIZE`, 2.5 MB by default): file storage moves that file, so
+  the second field to store it raises `FileNotFoundError`. A smaller upload, held in
+  memory, stores in both. Send the file once for each field that stores it.
+- **A rolled-back write leaves its file.** Storage is outside the transaction, as in
+  plain Django: when a write fails after the save, the row is rolled back and the
+  uploaded file stays.
 - **Storage without local `path`.** The absolute filesystem `path` is not a default
   subfield; on the opt-in `DjangoFilePathType` / `DjangoImagePathType` it is nullable,
   so a backend that cannot provide a filesystem path degrades that subfield to `null`.

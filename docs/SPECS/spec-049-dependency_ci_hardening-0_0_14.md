@@ -409,11 +409,13 @@ test skips them for that reason rather than asserting something the platform for
 
 `tests/test_ci_governance.py` parses every `*.yml` / `*.yaml` file in `.github/workflows/`
 plus `.github/dependabot.yml` and asserts: each workflow is a YAML mapping with at least one
-job; each declares exactly `permissions: {contents: read}` at the top level; no job grants
-`contents: write`; every non-reusable job has a positive `timeout-minutes` and a `runs-on`;
+job; each declares exactly `permissions: {contents: read}` at the top level; the job-level
+grants are exactly the two of Decision 3, whatever their scope or spelling (`write-all`
+included); every non-reusable job has a positive `timeout-minutes` and a `runs-on`;
 every external `uses:` is pinned to a full 40-character SHA and carries a version comment;
 every `actions/checkout` sets `persist-credentials: false`; at least one container image
-reference exists and every one is digest-pinned; Dependabot covers both ecosystems; and the
+reference exists and every `postgres` or `ghcr.io` one, the only registries the workflows use,
+is digest-pinned; Dependabot covers both ecosystems; and the
 audit workflow keeps its `pull_request`, `push` and `schedule` triggers, the first two over the
 same paths. The same module hosts repo-tooling rows this card does not own, among them the
 install-floor constant pins and the planted controls for `scripts/check_source_rules.py`, the
@@ -533,7 +535,7 @@ state, so they land on their own.
 |---|---|---|
 | `tests/` | `test_workflow_parses` (per workflow) | Every workflow is a YAML mapping declaring at least one job. |
 | `tests/` | `test_workflow_declares_top_level_read_only_permissions` (per workflow) | Top-level `permissions` is exactly `{contents: read}`. |
-| `tests/` | `test_no_job_grants_repository_write` (per workflow) | No job's `permissions.contents` is `write`. |
+| `tests/` | `test_the_job_level_grants_are_exactly_the_two_the_deployments_need` | The job-level `permissions` of all workflows are exactly the two Decision 3 names. |
 | `tests/` | `test_every_job_declares_a_timeout` (per workflow) | Every non-reusable job has a positive integer `timeout-minutes`. |
 | `tests/` | `test_every_job_declares_a_runner` (per workflow) | Every non-reusable job declares `runs-on`. |
 | `tests/` | `test_every_external_action_is_pinned_to_a_full_commit_sha` (per workflow) | Every non-local `uses:` ref matches 40 hex characters. |

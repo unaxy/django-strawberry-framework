@@ -229,7 +229,7 @@ evidence — is exactly right for this module, on the same evidence standard.
 - This package sheds `extensions/debug.py` and its package-tier suite
   while `pip install django-strawberry-framework[debug]`
   and the shipped import path both keep working — **zero breakage** for
-  anything `0.0.14` shipped.
+  anything `0.0.14` shipped, except the star import (Edge cases).
 - The [graphene debug migration][glossary-graphene-debug-migration] story
   survives intact: migrants install the extra instead of getting the module
   bundled.
@@ -411,7 +411,10 @@ schema carrying `DjangoDebugExtension` (imported through
 `django_strawberry_framework.extensions`) alongside
 [`DjangoOptimizerExtension`][glossary-djangooptimizerextension], asserting
 the `debug` key arrives and the composability contract holds. The rest of
-`test_debug_extension_api.py` retires with the moved suite.
+`test_debug_extension_api.py` retires with the moved suite, except its
+bracket-release tests and its shared-entry test: they stay here and run through
+the re-export, because what they prove is `DjangoSchema`'s guarantee
+([Risks](#risks-and-open-questions)).
 Consumers outside that file are dispositioned separately:
 `examples/fakeshop/test_query/test_multi_db.py`'s per-alias SQL-capture
 proof **stays** (it proves the framework's multi-database aliasing, not the
@@ -513,12 +516,15 @@ Sequencing inside the card is strict: Slice 2 must not land until Slice 1's
   `import django_strawberry_framework.extensions` must succeed with the
   soft dependency absent; only attribute access raises. The absence test
   pins this.
-- **`__all__` and introspection**: the amended `__init__.py` keeps all
-  three names in `__all__` (`DjangoDebugExtension`,
-  `DjangoErrorPolicyExtension`, `DjangoResourcePolicyExtension`) and a
-  module `__dir__` so tooling
-  sees the lazy name without importing the soft dependency (PEP 562 defines
-  that hook too; `routers.py` and the package root define `__getattr__` alone). Dropping either security extension from `__all__` would
+- **`__all__` and introspection**: the amended `__init__.py` leaves
+  `DjangoDebugExtension` out of `__all__`, since a star import reads every name
+  there and would fail without the extra, as spec-039 Decision 12 rules for the
+  package root. The price is that `from ...extensions import *` no longer brings
+  that class, with the extra installed too. A module `__dir__` lists it, so
+  tooling sees the lazy name without importing the soft dependency (PEP 562
+  defines that hook too; `routers.py` and the package root define `__getattr__`
+  alone). `DjangoErrorPolicyExtension` and `DjangoResourcePolicyExtension` stay
+  in `__all__`. Dropping either security extension from `__all__` would
   take a shipped name out of the subpackage's declared exports and its star
   import; the package root imports both classes from their own submodules.
 - **Logger continuity**: the moved module logs under
@@ -572,9 +578,16 @@ Sequencing inside the card is strict: Slice 2 must not land until Slice 1's
   `extensions/operation_state.py::_OperationBoundExtension`; that
   base is the per-operation isolation every framework extension shares, and
   `schema.py::DjangoSchema.create_extensions_runner` is the runner it binds
-  through. The new package cannot import it, so Slice 1 must decide between
-  vendoring the base and re-deriving per-operation isolation against plain
-  `strawberry.Schema`; neither is chosen here.
+  through. The new package cannot import it, and neither a vendored base nor
+  isolation re-derived against plain `strawberry.Schema` is enough alone: the
+  runner recognises its own base class only, so on a `DjangoSchema` a refused
+  document would leave the debug cursor on, and one shared entry would publish
+  another operation's exception or lose its `debug` key. So the runner accepts
+  any extension that offers two methods, one that builds an operation's state
+  and one that closes it, and the framework's own base is one user of that
+  contract. The contract ships here before `0.1.0` of the new package is
+  published. How the new package carries its half (a vendored base, or its own)
+  stays Slice 1's choice.
 - **Two-repo release choreography**: the framework's `[debug]` pin and the
   new package's version now move independently. Preferred answer: the pin
   stays a floor (`>=0.1.0`) and only rises when the framework's seam test

@@ -2879,6 +2879,13 @@ co-clear block) — `clear_serializer_input_namespace` registers through the
   SerializerMutation` or any `rest_framework/` import raises `ImportError` with an
   install hint via the shared `rest_framework/` guard
   ([Decision 12](#decision-12--soft-djangorestframework-dependency-and-the-100-coverage-strategy)).
+- **An update's new nested row is not checked for required fields.** `partial=True` on
+  the root reaches every nested serializer, as in plain DRF, so `notes: [{}]` on an update
+  passes and your `update()` receives `{}` for a row it may have to create. Check the
+  fields a new row needs there.
+- **`context["request"]` is Django's request.** It is not DRF's `Request`, and there is no
+  `context["view"]`: a serializer that reads `request.data`, `request.query_params` or
+  `context["view"]` must take them another way (`get_serializer_kwargs`).
 - **Serializer-only fields (no model column).** A serializer field with no model
   column (a `confirm_password`, a write-only validation field) becomes an input field
   via the converter and is validated by the serializer; `serializer.save()` handles
