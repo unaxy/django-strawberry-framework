@@ -3874,7 +3874,7 @@ class FilterSet(
     @property
     @override
     def form(self) -> forms.Form:
-        """Build the actual consumer form before binding normalized values to its widgets.
+        """The consumer's own form, built before normalized values are bound to its widgets.
 
         The form class is put behind ``filters/form_binding.py::BindAskingFilterForm``
         holding this set's asks (``_unstorable_text_errors``, ``_unbindable_value_errors``),

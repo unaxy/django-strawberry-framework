@@ -73,7 +73,7 @@ class CardDelta:
 
     @property
     def is_empty(self) -> bool:
-        """Return whether the card's rows already equal its plan."""
+        """Whether the card's rows already equal its plan."""
         return not (
             self.mentions_to_create
             or self.mentions_to_update
@@ -85,7 +85,7 @@ class CardDelta:
 
     @property
     def links_to_move(self) -> tuple[kanban_models.CardGlossaryTerm, ...]:
-        """Return the kept links whose ``order`` changes."""
+        """The kept links whose ``order`` changes."""
         return tuple(link for link, row in self.links_to_update if link.order != row.order)
 
     def describe(self) -> str:

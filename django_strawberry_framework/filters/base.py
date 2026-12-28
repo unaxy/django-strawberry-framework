@@ -4604,7 +4604,7 @@ class RelatedFilter(RelatedSetTargetMixin["FilterSet"], ModelChoiceFilter):
 
     @property
     def filterset(self) -> type[FilterSet] | None:
-        """Resolve the target on first access; ``RelatedSetTargetMixin._resolved_target`` owns it.
+        """The target, resolved on first access by ``RelatedSetTargetMixin._resolved_target``.
 
         A string or factory resolves through ``LazyRelatedClassMixin.resolve_lazy_class``, and
         the answer must be ``None`` (the skip-silently placeholder) or a ``FilterSet`` subclass

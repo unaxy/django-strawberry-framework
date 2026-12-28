@@ -186,7 +186,7 @@ class Box:
 
     @property
     def bin(self) -> Path:
-        """Return ``~/.local/bin``."""
+        """The ``~/.local/bin`` folder."""
         return self.home / ".local" / "bin"
 
 

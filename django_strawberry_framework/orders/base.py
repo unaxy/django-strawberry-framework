@@ -83,9 +83,9 @@ class RelatedOrder(RelatedSetTargetMixin["OrderSet"]):
 
     @property
     def orderset(self) -> type[OrderSet] | None:
-        """Resolve and validate the current target on access.
+        """The current target, resolved and validated on access.
 
-        Return an ``OrderSet`` subclass or ``None``. Repeated reads reuse the validated
+        It is an ``OrderSet`` subclass or ``None``. Repeated reads reuse the validated
         class. A replacement is resolved on its next read.
         """
         return self._resolved_target()

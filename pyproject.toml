@@ -273,6 +273,7 @@ select = [
     "W",      # pycodestyle warnings
     "YTT",    # flake8-2020: sys.version misuse
     # Preview rules, each named by its code.
+    "D421",    # a property docstring that starts with a verb ("The rows", not "Return the rows")
     "PLR0904", # too many public methods (ratchet, `max-public-methods`)
     "PLR0914", # too many locals (ratchet, `max-locals`)
     "PLR0916", # too many boolean expressions (ratchet, `max-bool-expr`)

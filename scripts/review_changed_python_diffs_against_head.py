@@ -175,7 +175,7 @@ class _Change:
 
     @property
     def old_side_path(self) -> str:
-        """Return the path the OLD side is read from (the pre-rename path for ``R``)."""
+        """The path the OLD side is read from (the pre-rename path for ``R``)."""
         return self.old_path or self.path
 
 

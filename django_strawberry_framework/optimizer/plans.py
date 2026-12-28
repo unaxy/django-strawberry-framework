@@ -470,7 +470,7 @@ class OptimizationPlan:
 
     @property
     def is_empty(self) -> bool:
-        """Return whether the five directive sequences are empty.
+        """Whether the five directive sequences are empty.
 
         ``DjangoOptimizerExtension.apply_to`` uses this before reconciliation and
         application. The cacheability flag and other metadata stay outside the check.

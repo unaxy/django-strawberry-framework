@@ -374,7 +374,7 @@ class WindowRangePlan:
 
     @property
     def _probe_increment(self) -> int:
-        """Return the extra row count added to each fetch bound.
+        """The extra row count added to each fetch bound.
 
         The increment is zero when the window probe is off. The fallback keyset page
         adds the same constant whenever it fetches page rows.
@@ -383,20 +383,14 @@ class WindowRangePlan:
 
     @property
     def fetch_upper_bound(self) -> int | None:
-        """Return the inclusive row-number ceiling, including the probe row if active.
-
-        When the probe is off, the fetch bound equals the page bound.
-        """
+        """The inclusive row-number ceiling: the page bound, plus the probe row if active."""
         if self.upper_bound is None:
             return None
         return self.upper_bound + self._probe_increment
 
     @property
     def fetch_limit(self) -> int | None:
-        """Return the lateral first-page ``LIMIT``, including the probe row if active.
-
-        When the probe is off, the fetch limit equals the page limit.
-        """
+        """The lateral first-page ``LIMIT``: the page limit, plus the probe row if active."""
         if self.limit is None:
             return None
         return self.limit + self._probe_increment

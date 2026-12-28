@@ -411,7 +411,7 @@ class Citation:
 
     @property
     def text(self) -> str:
-        """Return the citation as it would be written in a source."""
+        """The citation as it would be written in a source."""
         if self.kind == KIND_DECISION:
             return f"{self.cited} Decision {self.symbol}"
         if self.kind == KIND_UNREAD_HEAD:

@@ -1975,7 +1975,7 @@ class GeneratedInputArgumentsFactory(Generic[_FactorySetT]):
 
     @property
     def arguments(self) -> type[object]:
-        """BFS-build the root set and return its input class.
+        """The root set's input class, built breadth-first.
 
         Idempotent: subsequent reads against the same set hit the cache.
         """

@@ -842,7 +842,7 @@ class Name:
 
     @property
     def stem(self) -> str:
-        """Return the name without its ``-verify`` / ``-rN`` suffix, which keys the evidence."""
+        """The name without its ``-verify`` / ``-rN`` suffix, which keys the evidence."""
         return self.text if self.suffix is None else self.text[: -len(self.suffix) - 1]
 
 
@@ -1017,7 +1017,7 @@ class Tombstone:
 
     @property
     def file_name(self) -> str:
-        """Return the tombstone's file name: one per name, incarnation and handoff generation.
+        """The tombstone's file name: one per name, incarnation and handoff generation.
 
         A removal before any handoff keeps the name the identity alone gives (tombstones
         older than handoff lineage), a later one adds its home and generation, so two homes
@@ -1432,17 +1432,17 @@ class EvidenceTombstone:
 
     @property
     def removed(self) -> RemovedCopy | None:
-        """Return the removed copy this record exempts, ``None`` for an ``evidence-rm``."""
+        """The removed copy this record exempts, or ``None`` when it names no copy."""
         return RemovedCopy(self.copy, self.identity, self.pins) if self.copy else None
 
     @property
     def states(self) -> dict[str, tuple[int, int]]:
-        """Return ``{rel: (size, mtime)}``."""
+        """Each deleted file's ``(size, mtime)``, by its relative path."""
         return {rel: (size, mtime) for rel, size, mtime in self.files}
 
     @property
     def file_name(self) -> str:
-        """Return the record's file name: one per stem, moment and file set."""
+        """The record's file name: one per stem, moment and file set."""
         listed = {rel: [size, mtime] for rel, size, mtime in self.files}
         key = f"{self.stem}\0{json.dumps(self.removed_at)}\0{json.dumps(listed, sort_keys=True)}"
         return f"{self.stem}@{hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]}.json"
@@ -2567,7 +2567,7 @@ class Copy:
 
     @property
     def present(self) -> bool:
-        """Return whether the copy's folder exists (links followed).
+        """Whether the copy's folder exists (links followed).
 
         Raises:
             WorkError: the folder's parent cannot be looked into: it is never read as gone.
@@ -2580,12 +2580,12 @@ class Copy:
 
     @property
     def adopted(self) -> bool:
-        """Return whether another tool made the copy and ``adopt`` registered it."""
+        """Whether another tool made the copy and ``adopt`` registered it."""
         return self.note.get("adopted") == "true"
 
     @property
     def healthy(self) -> bool:
-        """Return whether git reads the folder as its own checkout (its ``.git`` is intact)."""
+        """Whether git reads the folder as its own checkout (its ``.git`` is intact)."""
         if self.hazard is not None or not self.present or self.path is None:
             return False
         return _is_own_checkout(self.path)
@@ -4661,7 +4661,7 @@ class Change:
 
     @property
     def state(self) -> tuple[str, str] | None:
-        """Return ``(mode, blob)``, or ``None`` for a deletion."""
+        """The path's ``(mode, blob)``, or ``None`` for a deletion."""
         return None if self.mode is None or self.blob is None else (self.mode, self.blob)
 
 

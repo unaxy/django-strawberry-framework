@@ -168,7 +168,7 @@ class Settings:
 
     @property
     def user_settings(self) -> dict[object, object]:
-        """Read the user-defined settings from ``django.conf.settings`` on every access.
+        """The user-defined settings, read from ``django.conf.settings`` on every access.
 
         Missing or ``None`` configuration returns a fresh empty dictionary. An exact ``dict``
         is returned as itself. Other mappings are copied with ``dict(value)``. Exceptions

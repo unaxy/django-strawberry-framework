@@ -54,7 +54,7 @@ class ChangedFile:
 
     @property
     def status_kind(self) -> str:
-        """Return the stable one-letter status kind."""
+        """The status letter, without a rename's similarity score (``R`` for ``R100``)."""
         return self.status[:1]
 
     def sort_key(self) -> tuple[str, str, str]:

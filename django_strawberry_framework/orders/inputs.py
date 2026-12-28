@@ -89,7 +89,7 @@ class Ordering(enum.Enum):
 
     @property
     def is_ascending(self) -> bool:
-        """Return whether the direction is ascending.
+        """Whether the direction is ascending.
 
         ``resolve`` uses this decision to order an expression, and
         ``OrderSet._resolve_order_expressions`` uses it to select Min or Max

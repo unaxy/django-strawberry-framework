@@ -1197,7 +1197,7 @@ class Doubts:
 
     @property
     def any(self) -> bool:
-        """Return whether anything needs the home's word."""
+        """Whether anything needs the home's word."""
         return bool(self.head or self.refs or self.paths)
 
     def as_json(self) -> dict[str, object]:
@@ -2466,7 +2466,7 @@ class Endpoint:
 
     @property
     def local(self) -> bool:
-        """Return whether this is the machine the run is on."""
+        """Whether this is the machine the run is on."""
         return not self.ssh
 
     def argv(self, *args: str) -> list[str]:
@@ -2721,7 +2721,7 @@ class Probe:
 
     @property
     def timer(self) -> str:
-        """Return when its save-sync timer last ran, in words; ``""`` from an older script."""
+        """When its save-sync timer last ran, in words; ``""`` from an older script."""
         if self.timer_age is None:
             return ""
         if self.timer_age < 0:
@@ -2734,7 +2734,7 @@ class Probe:
 
     @property
     def timer_stale(self) -> bool:
-        """Return whether its timer is known not to run (:data:`TIMER_STALE`)."""
+        """Whether its timer is known not to run (:data:`TIMER_STALE`)."""
         return self.timer_age is not None and not 0 <= self.timer_age <= TIMER_STALE
 
     @classmethod
@@ -2777,7 +2777,7 @@ class Machine:
 
     @property
     def id(self) -> str:
-        """Return the machine's name: its row's, else its probe's, else its tailnet label.
+        """The machine's name: its row's, else its probe's, else its tailnet label.
 
         A listed machine is its row's name (:attr:`label` too), whatever it reports.
         """
@@ -2787,7 +2787,7 @@ class Machine:
 
     @property
     def qualified(self) -> bool:
-        """Return whether the run syncs with this machine."""
+        """Whether the run syncs with this machine."""
         return not self.reason and self.endpoint is not None
 
     def suggested_row(self) -> dict[str, object]:
@@ -3119,17 +3119,17 @@ class CopyInfo:
 
     @property
     def identity(self) -> str:
-        """Return the copy's identity (work.py's ``copy_identity`` of its carried note)."""
+        """The copy's identity (work.py's ``copy_identity`` of its carried note)."""
         return work.copy_identity(self.note)
 
     @property
     def homed_note(self) -> dict[str, str]:
-        """Return the carried note with the copy's ``home`` (what lineage rules read)."""
+        """The carried note with the copy's ``home`` (what lineage rules read)."""
         return _homed(self.note, self.home)
 
     @property
     def generation(self) -> int:
-        """Return the copy's handoff generation (``work.handoff_generation``)."""
+        """The copy's handoff generation (``work.handoff_generation``)."""
         return work.handoff_generation(self.note)
 
     def later_home_of(self, other: CopyInfo) -> bool:

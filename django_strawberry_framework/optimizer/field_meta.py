@@ -161,12 +161,12 @@ class FieldMeta:
 
     @property
     def is_many_side(self) -> bool:
-        """Return whether this relation has many-side cardinality."""
+        """Whether this relation has many-side cardinality."""
         return is_many_side_relation_kind(self.relation_kind)
 
     @property
     def source_link_attnames(self) -> tuple[str, ...]:
-        """Return source-row attribute names the walker keeps in the projection.
+        """The source-row attribute names the walker keeps in the projection.
 
         Joins, prefetch attachment and per-row traversal can read these links.
         Source-carried relations use their carrier columns. Other relations

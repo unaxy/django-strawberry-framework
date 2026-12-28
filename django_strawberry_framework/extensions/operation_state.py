@@ -352,11 +352,11 @@ class _OperationBoundExtension(SchemaExtension, Generic[_StateT_co]):
     @property
     @override
     def execution_context(self) -> ExecutionContext | None:
-        """Return the engine context from the extension's current state.
+        """The engine context of the extension's current state.
 
-        Prefer state bound by the package runner. A plain
+        State bound by the package runner wins. A plain
         ``strawberry.Schema`` supplies state on the instance until the engine
-        replaces or clears it. Return ``None`` when neither source supplies state.
+        replaces or clears it. ``None`` when neither source supplies state.
         """
         state = self._operation_state()
         return None if state is None else state.execution_context

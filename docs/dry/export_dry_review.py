@@ -118,7 +118,7 @@ class SymbolRecord:
 
     @property
     def locator(self) -> str:
-        """Return the symbol-qualified locator used by reports and checks."""
+        """The symbol-qualified locator used by reports and checks."""
         return f"{self.path.as_posix()}::{self.qualified_name}"
 
 
@@ -155,7 +155,7 @@ class FunctionBodyRecord:
 
     @property
     def locator(self) -> str:
-        """Return a stable function locator."""
+        """The function's ``path::QualifiedName`` locator."""
         return f"{self.path.as_posix()}::{self.qualified_name}"
 
 
@@ -221,7 +221,7 @@ class AuditResult:
 
     @property
     def target_symbols(self) -> list[SymbolRecord]:
-        """Return every target symbol in deterministic order."""
+        """Every target symbol, ordered by path, line and name."""
         return sorted(
             (symbol for record in self.target_records for symbol in record.symbols),
             key=lambda item: (item.path.as_posix(), item.lineno, item.qualified_name),
@@ -229,7 +229,7 @@ class AuditResult:
 
     @property
     def target_failures(self) -> dict[Path, str]:
-        """Return parse/read failures that make the target inventory incomplete."""
+        """The parse and read failures that make the target inventory incomplete."""
         targets = set(self.target_files)
         return {path: error for path, error in self.failures.items() if path in targets}
 
@@ -244,7 +244,7 @@ class ReviewCheckResult:
 
     @property
     def ok(self) -> bool:
-        """Return whether the review satisfies every configured gate."""
+        """Whether the review covers every target symbol and required topic."""
         return not self.missing_symbols and not self.missing_topics
 
 

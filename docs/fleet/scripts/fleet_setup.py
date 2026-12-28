@@ -372,7 +372,7 @@ class Box:
 
     @property
     def bin(self) -> Path:
-        """Return ``~/.local/bin``, where uv, its Pythons, Claude Code and pre-commit go."""
+        """The ``~/.local/bin`` folder, where uv, its Pythons, Claude Code and pre-commit go."""
         return self.home / ".local" / "bin"
 
 

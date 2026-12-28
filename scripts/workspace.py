@@ -640,7 +640,7 @@ class Address:
 
     @property
     def evidence_slug(self) -> str:
-        """Return a one-segment folder name for this address's item."""
+        """The one-segment folder name for this address's item."""
         return self.item.replace("/", "__")
 
 
@@ -1254,7 +1254,7 @@ class Layout:
 
     @property
     def pool_lock(self) -> Path:
-        """Guards ``state.json`` and the upgrade of a marker file to the marker directory.
+        """The lock on ``state.json`` and the upgrade of a marker file to the marker directory.
 
         A directory, as every lock :func:`file_lock` takes is.
         """

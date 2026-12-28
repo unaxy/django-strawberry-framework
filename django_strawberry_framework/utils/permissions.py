@@ -140,7 +140,7 @@ class ChannelsRequestAdapter:
 
     @property
     def scope(self) -> ChannelsScope:
-        """Return the resolved Channels connection scope."""
+        """The resolved Channels connection scope."""
         return self._scope
 
     @property

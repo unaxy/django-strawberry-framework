@@ -365,7 +365,7 @@ class _Scope:
 
     @property
     def is_public(self) -> bool:
-        """Return whether every name segment is public and no function encloses it."""
+        """Whether every name segment is public and no function encloses it."""
         if self.in_function:
             return False
         return all(
@@ -375,12 +375,12 @@ class _Scope:
 
     @property
     def function_node(self) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
-        """Return the definition when the scope is a function or method, else ``None``."""
+        """The definition when the scope is a function or method, else ``None``."""
         return None if isinstance(self.node, ast.ClassDef) else self.node
 
     @property
     def is_function(self) -> bool:
-        """Return whether the scope is a function or method."""
+        """Whether the scope is a function or method."""
         return self.function_node is not None
 
 
@@ -1639,7 +1639,7 @@ class _Analysis:
 
     @property
     def per_row(self) -> list[tuple[str, _Lead]]:
-        """Return every per-row lead with its citation, in line order."""
+        """Every per-row lead with its citation, in line order."""
         rows = [(self.locator.cite(lead.lineno), lead) for lead in self.module_per_row]
         for item in self.metrics:
             rows.extend(

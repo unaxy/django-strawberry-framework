@@ -414,7 +414,7 @@ class _Inventory:
 
     @property
     def nothing_in_scope(self) -> bool:
-        """Return whether a ``--changed`` scope found no committed change."""
+        """Whether a ``--changed`` scope found no committed change."""
         return self.changed is not None and not self.changed.labels
 
     def in_scope(self, item: Item) -> bool:
@@ -436,7 +436,7 @@ class _Inventory:
 
     @property
     def scope_label(self) -> str:
-        """Render the ``Scope:`` value: folders end in ``/``, modules do not."""
+        """The ``Scope:`` value: folders end in ``/``, modules do not."""
         if self.changed is not None:
             return f"changed since {self.changed.since} ({self.changed.since_sha[:12]})"
         if self.scope is None:
@@ -1407,7 +1407,7 @@ class ReconcileReport:
 
     @property
     def clean(self) -> bool:
-        """Return whether nothing disagrees."""
+        """Whether the plan and the tree agree."""
         return not any(
             (
                 self.added,

@@ -273,9 +273,10 @@ First lines, by kind:
   It is the module's row in [docs/TREE.md][tree], so it must satisfy
   [build_tree_md.py][build-tree-md]: one physical line, exactly one sentence, ending `.`, no
   `e.g.` / `i.e.`. Provenance here is doubly wrong: it renders into TREE.md as a description.
-- **Function, method, class** — imperative for a function or method ("Return ...", "Build ..."),
-  a description for a class; ruff's Google pydocstyle convention leaves mood (D401) unchecked, so
-  the reviewer is the gate.
+- **Function, method, property, class** — imperative for a function or method ("Return ...",
+  "Build ..."), what the value is for a property ("The rows ...", "Whether ..."), a description for
+  a class. Ruff checks part of this (`D401`, `D421`): the reviewer still reads a class, and a
+  property that starts with a verb `D421` does not know ("Resolve ...").
 
 A module first-line edit is a TREE.md edit, and that holds for test modules too (the `tests/` and
 fakeshop test trees render there, each module in two rows): Worker-2 renders it in its fix copy in

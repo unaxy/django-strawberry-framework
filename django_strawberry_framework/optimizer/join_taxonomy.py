@@ -106,12 +106,12 @@ class RelationJoinDescriptor:
 
     @property
     def prefetch_attach_columns(self) -> tuple[str, ...]:
-        """Return the related-row attnames a prefetch projection must include.
+        """The related-row attnames a prefetch projection must include.
 
-        Include each compound link component and both values of a generic
+        They hold each compound link component and both values of a generic
         attach key, in object-ID then content-type order. An M2M contributes
         the related pk. Django supplies the M2M attach values from the
-        through table. Return an empty tuple when there are no entries.
+        through table. The tuple is empty when there are no entries.
         """
         if self.content_type_column is None:
             return self.parent_join_columns

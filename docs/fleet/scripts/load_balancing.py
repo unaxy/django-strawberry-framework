@@ -214,12 +214,12 @@ class Measurement:
 
     @property
     def cpu_free(self) -> float:
-        """Return the idle share of the CPU, clamped to ``[0, 1]``."""
+        """The idle share of the CPU, clamped to ``[0, 1]``."""
         return min(max(1.0 - self.cpu_busy, 0.0), 1.0)
 
     @property
     def mem_free(self) -> float:
-        """Return available memory over total."""
+        """The available share of the memory."""
         return self.mem_available_bytes / self.mem_total_bytes
 
 

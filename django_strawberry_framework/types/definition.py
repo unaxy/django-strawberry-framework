@@ -204,7 +204,7 @@ class DjangoTypeDefinition:
 
     @property
     def graphql_type_name(self) -> str:
-        """Return the validated GraphQL type name for the default ``NameConverter``.
+        """The validated GraphQL type name for the default ``NameConverter``.
 
         Explicit ``Meta.name`` wins. Otherwise the name is the re-cased Python
         class name. Generated types can take their prefix from this declaration

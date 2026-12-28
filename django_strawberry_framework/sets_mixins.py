@@ -761,7 +761,7 @@ class SetLifecycleAttrs:
 
     @property
     def binding_attrs(self) -> tuple[str, ...]:
-        """Return the class slots cleared by the input namespace."""
+        """The class slots cleared by the input namespace."""
         return (
             self.owner,
             self.cache,

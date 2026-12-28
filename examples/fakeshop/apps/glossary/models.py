@@ -375,7 +375,7 @@ class GlossarySpecMention(TimeStampedModel):
 
     @property
     def spec_name(self) -> str:
-        """Return the basename of ``spec_path`` for compact GraphQL views."""
+        """The basename of ``spec_path``, for compact GraphQL views."""
         return Path(self.spec_path).name
 
 

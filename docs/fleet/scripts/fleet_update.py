@@ -358,12 +358,12 @@ class Host:
 
     @property
     def nvm_dir(self) -> Path:
-        """Return nvm's folder."""
+        """The folder nvm lives in."""
         return self.box.home / ".nvm"
 
     @property
     def linux(self) -> bool:
-        """Return whether this is a Linux machine (else macOS)."""
+        """Whether this is a Linux machine (else macOS)."""
         return self.box.system == fleet_setup.LINUX
 
     def bash(self, script: str, timeout: float = PROBE_TIMEOUT) -> Ran:

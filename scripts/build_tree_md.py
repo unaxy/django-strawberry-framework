@@ -929,7 +929,7 @@ class PlannedPath:
 
     @property
     def description(self) -> str:
-        """Return the tree-comment annotation for this planned entry.
+        """The tree-comment annotation for this planned entry.
 
         Curated and title-derived summaries pass the same one-sentence contract a
         docstring-derived summary does: a card title arrives without terminal

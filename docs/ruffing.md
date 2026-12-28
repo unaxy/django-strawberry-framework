@@ -135,6 +135,11 @@ Each row names where the ignore applies and the reason; [Measuring](#measuring) 
   on a dynamic attribute and `itertools.starmap` both lose what basedpyright checks.
 - `D400`, `D401`, `D404`, `D413` and `D204` / `D215` / `D406`-`D409` are selected by code: the Google convention
   drops them from a `D` prefix select.
+- `D421` (preview): a property summary names the value ("The rows ...", "Whether ..."), a method's stays imperative
+  (`D401`, which skips properties). It knows only the verbs fetch, get, retrieve, return and yield, so one that
+  starts with another verb ("Resolve ...") is reworded in review; a noun it misreads ("Fetch plan of ...") takes an
+  article. Both rules know `property` and `functools.cached_property`; Django's `cached_property` and
+  `classproperty` would need `pydocstyle.property-decorators`.
 
 ## Files ruff skips
 
@@ -200,8 +205,7 @@ Ruff against itself:
 
 ## To do
 
-- [ ] Preview `D421`: a property docstring states what the property is ("Whether ...", not "Return whether ..."),
-  the Google convention. Select the code once the docstrings it reports are reworded.
+Nothing open.
 
 ## Waiting on you
 
@@ -305,6 +309,8 @@ Each item's commit holds the detail (`git log -S '<code>' -- pyproject.toml`).
     `lint.exclude`, a nested ruff config or a notebook is refused; fences in any spacing ruff reads are counted and
     need a reason (the nine `ERA001` fences got theirs); a malformed `# noqa` (`# noqa : X`, `# noqa X`) is refused;
     a test runs each comment form through ruff and fails if one it honours goes uncounted.
+48. Preview `D421`: 73 property docstrings name the value instead of starting with "Return", and 7 more that start
+    with a verb the rule does not know.
 
 ## Measuring
 
@@ -314,7 +320,7 @@ uv run ruff rule --all --output-format json     # count by "status": Stable / Pr
 uv run ruff check --show-settings pyproject.toml   # linter.rules.enabled, linter.per_file_ignores, linter.pylint.max_*
 uv run ruff check --exit-zero --statistics --config 'lint.per-file-ignores={}' --select <codes> tests   # sites a per-file ignore hides
 uv run ruff check --exit-zero --statistics --select SLF001,TRY003,EM101,EM102,CPY001,FIX002,TD003 .   # off by design
-uv run ruff check --exit-zero --statistics --select D421,PLR6201,DOC201,DOC501,DOC402,DOC502 .   # a preview rule not on
+uv run ruff check --exit-zero --statistics --select PLR6201,DOC201,DOC501,DOC402,DOC502 .   # a preview rule not on
 uv run python scripts/check_noqa_suppressions.py   # suppressed codes, bare, config off / per-file entries
 uv run python - <<'PY'                          # suppressed codes by rule, then by file
 from collections import Counter

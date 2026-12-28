@@ -614,7 +614,7 @@ class MutationSite:
 
     @property
     def relative_target(self) -> str:
-        """Return the target path relative to the repository root."""
+        """The target path relative to the repository root."""
         return self.target.relative_to(REPO_ROOT).as_posix()
 
     def describe(self) -> str:
@@ -689,41 +689,41 @@ class ProofEntry:
 
     @property
     def declared_failing(self) -> tuple[str, ...] | None:
-        """Return the failing set this entry declares, or ``None`` for row-count grading."""
+        """The failing set this entry declares, or ``None`` for row-count grading."""
         if self.isolates is not None:
             return (self.isolates,)
         return self.expect_failing
 
     @property
     def mutation_sites(self) -> tuple[MutationSite, ...]:
-        """Return every site this entry mutates, in application order."""
+        """Every site this entry mutates, in application order."""
         if self.sites:
             return self.sites
         return (MutationSite(self.target, ANCHOR_KIND, self.anchor, self.replacement),)
 
     @property
     def targets(self) -> tuple[Path, ...]:
-        """Return each distinct mutated file once, in first-mutation order."""
+        """Each distinct mutated file once, in first-mutation order."""
         return tuple(dict.fromkeys(site.target for site in self.mutation_sites))
 
     @property
     def relative_target(self) -> str:
-        """Return the target path relative to the repository root."""
+        """The target path relative to the repository root."""
         return self.target.relative_to(REPO_ROOT).as_posix()
 
     @property
     def relative_targets(self) -> tuple[str, ...]:
-        """Return every mutated file relative to the repository root."""
+        """Every mutated file's path relative to the repository root."""
         return tuple(target.relative_to(REPO_ROOT).as_posix() for target in self.targets)
 
     @property
     def scope_as_run(self) -> str:
-        """Return the exact pytest invocation this entry runs."""
+        """The exact pytest invocation this entry runs."""
         return " ".join((*PYTEST_COMMAND, *self.scope))
 
     @property
     def mutation_applied(self) -> str:
-        """Return the mutation as the record must show it: derived bytes, then any prose.
+        """The mutation as the record must show it: derived bytes, then any prose.
 
         ``BUILD.md`` "What gets recorded" requires the **exact mutation
         applied** and rules that "a mutation must remove the boundary, not
@@ -871,7 +871,7 @@ class ProofResult:
 
     @property
     def expectation(self) -> Expectation | None:
-        """Return the declared-set comparison, or ``None`` when nothing was declared or run."""
+        """The declared-set comparison, or ``None`` when nothing was declared or run."""
         declared = self.entry.declared_failing
         if declared is None or self.outcome is None:
             return None
@@ -907,14 +907,14 @@ class ProofResult:
 
     @property
     def failed_count(self) -> int:
-        """Return the number of failing rows attributable to the mutation."""
+        """The number of failing rows attributable to the mutation."""
         if self.outcome is None:
             return 0
         return len(self.attributable_node_ids)
 
     @property
     def attributable_node_ids(self) -> tuple[str, ...]:
-        """Return failing node ids minus any that were already failing at baseline."""
+        """The failing node ids minus any that were already failing at baseline."""
         if self.outcome is None:
             return ()
         pre_existing = set(self.pre_existing_node_ids)
@@ -922,7 +922,7 @@ class ProofResult:
 
     @property
     def error_count(self) -> int:
-        """Return the collection/setup error count across both runs of this scope."""
+        """The collection/setup error count across both runs of this scope."""
         total = 0
         if self.outcome is not None:
             total += len(self.outcome.error_node_ids)
@@ -932,7 +932,7 @@ class ProofResult:
 
     @property
     def invalid_count_reasons(self) -> tuple[str, ...]:
-        """Return every reason this entry's row count is not a count at all.
+        """Every reason this entry's row count is not a count at all.
 
         Rows that never ran cannot fail, so a run carrying collection or setup
         errors - or one that never collected, was interrupted, blew up
@@ -1015,7 +1015,7 @@ class ProofResult:
 
     @property
     def invalid_count_reason(self) -> str | None:
-        """Return every invalidating reason as one sentence, or ``None`` if the count holds."""
+        """Every invalidating reason as one sentence, or ``None`` if the count holds."""
         return "; and ".join(self.invalid_count_reasons) or None
 
     @property
@@ -1974,7 +1974,7 @@ class ManifestSelection:
 
     @property
     def selected_total(self) -> int:
-        """Return how many manifest entries this run selected."""
+        """The number of manifest entries this run selected."""
         return self.manifest_total - len(self.omitted_labels)
 
     @property
@@ -1984,7 +1984,7 @@ class ManifestSelection:
 
     @property
     def selector_text(self) -> str:
-        """Return the ``--only`` selectors as they were given on the command line."""
+        """The ``--only`` selectors as they were given on the command line."""
         if not self.selectors:
             return "no selector"
         return " ".join(f"--only {selector}" for selector in self.selectors)
@@ -2731,12 +2731,12 @@ class ReportContext:
 
     @property
     def active_marker(self) -> Path:
-        """Return where a live mutation's marker sits while the mutation is live."""
+        """Where a mutation's marker sits while the mutation is live."""
         return self.state_directory / ACTIVE_MARKER_NAME
 
     @property
     def restore_failed_marker(self) -> Path:
-        """Return where a restore that could not be proved is recorded."""
+        """Where a restore that could not be proved is recorded."""
         return self.state_directory / RESTORE_FAILED_MARKER_NAME
 
     def describe_scratch(self) -> str:
