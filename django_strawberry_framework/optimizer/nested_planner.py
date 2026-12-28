@@ -11,9 +11,9 @@ cannot leak partial directives into the walker's parent plan.
 from __future__ import annotations
 
 from dataclasses import replace
-from functools import lru_cache, partial
+from functools import lru_cache
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, TypeVar, cast
+from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
 
 from django.contrib.postgres.indexes import BTreeIndex
 from django.core.exceptions import FieldDoesNotExist, FieldError
@@ -880,43 +880,138 @@ def _divergent_key_windows(
     return planned, malformed, fallbacks
 
 
-def _log_connection_fallback(
-    relation_field_name: str,
-    response_keys: Sequence[str | None],
-    reason: str,
-) -> None:
-    """Log each response key that will use the per-parent connection pipeline."""
-    for resp_key in dict.fromkeys(response_keys):
-        logger.debug(
-            "Optimizer: nested connection %s response key %r falls back "
-            "to per-parent resolution (%s).",
-            relation_field_name,
-            resp_key,
-            reason,
+class _ResponseKeys(NamedTuple):
+    """The response keys of one nested connection, and the plan that records them.
+
+    ``None``, the shared window's key, stands for every response key; an empty list
+    logs and records nothing. ``runtime_paths`` and ``resolver_identities`` are the
+    parallel tuples ``_resolver_identities_for`` built: each path ENDS in its response
+    key, so a key's identities are filtered from them, never derived again.
+    """
+
+    sel: FieldSelection
+    relation_field_name: str
+    runtime_paths: tuple[tuple[str, ...], ...]
+    resolver_identities: tuple[str, ...]
+    plan: OptimizationPlan
+
+    def fall_back(self, reason: str, keys: Sequence[str | None] = (None,)) -> None:
+        """Log each of ``keys`` (default: every one) as left to the per-parent pipeline."""
+        for resp_key in dict.fromkeys(response_keys(self.sel) if None in keys else keys):
+            logger.debug(
+                "Optimizer: nested connection %s response key %r falls back "
+                "to per-parent resolution (%s).",
+                self.relation_field_name,
+                resp_key,
+                reason,
+            )
+
+    def identities(self, keys: Sequence[str | None]) -> tuple[str, ...]:
+        """Return the resolver identities of ``keys``."""
+        wanted = set(keys)
+        return tuple(
+            identity
+            for runtime_path, identity in zip(
+                self.runtime_paths,
+                self.resolver_identities,
+                strict=True,
+            )
+            if None in wanted or runtime_path[-1] in wanted
         )
 
+    def account(self, keys: Sequence[str | None]) -> None:
+        """Record the identities of ``keys`` as planned."""
+        append_unique_many(self.plan.planned_resolver_keys, self.identities(keys))
 
-def _identities_for_response_keys(
-    runtime_paths: tuple[tuple[str, ...], ...],
-    resolver_identities: tuple[str, ...],
-    response_keys: Sequence[str | None],
-) -> tuple[str, ...]:
-    """Filter parallel ``(runtime_paths, resolver_identities)`` to given keys.
+    def settle(self, window_pass: _WindowPass) -> list[_KeyedWindow]:
+        """Log the declined windows of ``window_pass`` and return the accepted ones.
 
-    ``_resolver_identities_for`` already builds identities per response key
-    (the cartesian ``runtime_prefixes x response_keys(sel)``; each runtime
-    path ENDS in its response key), so per-key selection is a filter over the
-    parallel tuples, never a re-derivation. Used by the divergent-alias scheme
-    to record identities only for the keys actually planned (or, for
-    malformed keys, accounted-for). The shared window's key is ``None``, no
-    runtime path's suffix: it stands for every identity.
+        Only malformed keys are recorded, so the field reports its pagination error
+        before strictness can classify that access (spec-033 Decision 8).
+        """
+        keyed_windows, malformed_keys, fallback_keys = window_pass
+        for fallback_key, reason in fallback_keys:
+            self.fall_back(reason, [fallback_key])
+        if malformed_keys:
+            self.fall_back("malformed pagination", malformed_keys)
+            self.account(malformed_keys)
+        return keyed_windows
+
+
+def _window_base_queryset(
+    build_child_queryset: Callable[..., QuerySet[models.Model]],
+    django_field: FieldMeta,
+    info: GraphQLResolveInfo[object] | None,
+    target_definition: DjangoTypeDefinition | None,
+    seed: QuerySet[models.Model] | None,
+) -> QuerySet[models.Model] | None:
+    """Return the child rows a window can start from, or ``None`` when none can.
+
+    Even without a target ``get_queryset`` the base is consumer code: a custom default
+    manager's ``.all()`` can return distinct/sliced/combined/values/locking shapes no
+    fetch strategy can window. This is the single strategy-independent gate: later
+    child-plan application only adds the package's optimizer directives. ``seed`` is
+    the rows a consumer ``Prefetch`` supplies, if any: rows of another model, or
+    pinned to an alias ahead of a target ``get_queryset``, are refused before it runs.
     """
-    wanted = set(response_keys)
-    return tuple(
-        identity
-        for runtime_path, identity in zip(runtime_paths, resolver_identities, strict=True)
-        if None in wanted or runtime_path[-1] in wanted
+    if seed is not None and (
+        seed.model is not django_field.related_model
+        or (_target_has_custom_get_queryset(target_definition) and queryset_db(seed))
+    ):
+        return None
+    base_queryset = build_child_queryset(
+        django_field,
+        info,
+        target_definition=target_definition,
+        seed=seed,
     )
+    return base_queryset if unwindowable_child_queryset_reason(base_queryset) is None else None
+
+
+def _ordered_window_rows(
+    child_queryset: QuerySet[models.Model],
+    keyset_context: CursorState | None,
+    related_model: type[models.Model],
+) -> tuple[QuerySet[models.Model], list[OrderEntry], CursorState | None] | None:
+    """Return a window's child rows, their total order and their cursor vocabulary.
+
+    The order is the resolve-time pipeline's (the cursor-parity invariant): the
+    precedence ladder - a keyset target's declared ``cursor_field`` when nothing
+    orders the child queryset (a sidecar-bearing connection is never
+    window-planned, so the only other order here is a target ``get_queryset`` /
+    manager ``order_by``), else child-queryset / model ``Meta.ordering`` through
+    ``deterministic_order`` - lives ONCE in ``plans.py::effective_connection_order``,
+    which ``connection.py::_finalize_queryset`` reads too. An ``extra(order_by=...)``
+    ordering is first rewritten as the ``order_by`` terms it compiles as, and a
+    ``.reverse()`` as the reverse of the forward total order under the forward flag
+    (``plans.py::normalize_order_direction``), so the order read is the one the
+    window's ``RowNumber`` and its ``ORDER BY`` both compile.
+
+    The keyset vocabulary of THAT order (``plans.py::effective_cursor_state``, as the
+    root slicer derives it) names the columns every ``after:`` cursor decodes into and
+    seeks by, and the fingerprint every minted cursor carries, so one row's cursor is
+    byte-identical from the root, the window and the per-parent pipeline. ``None``: no
+    value cursor can anchor the order (an expression, a nullable or hidden-related
+    column), and the per-parent pipeline raises the root path's keyset ``GraphQLError``.
+    """
+    cursor_field = None if keyset_context is None else keyset_context.cursor_field
+    child_queryset = normalize_order_direction(child_queryset, cursor_field, related_model)
+    # ``QuerySet.order_by`` admits only a field-name string or an expression (Django
+    # requires ``resolve_expression`` of anything else), which django-stubs spells
+    # ``str | Combinable``; the window takes it as ``OrderEntry``.
+    order_by = cast(
+        "list[OrderEntry]",
+        list(effective_connection_order(cursor_field, child_queryset.query, related_model)),
+    )
+    window_state: CursorState | None = None
+    if keyset_context is not None:
+        try:
+            window_state, cursor_annotations = effective_cursor_state(keyset_context, order_by)
+        except GraphQLError:
+            return None
+        if cursor_annotations:
+            child_queryset = child_queryset.annotate(**cursor_annotations)
+    return child_queryset, order_by, window_state
 
 
 def plan_connection_relation(
@@ -969,7 +1064,6 @@ def plan_connection_relation(
         introduce_projection=parent.introduce_projection,
         window_fetches=parent.window_fetches,
     )
-    fallback = partial(_log_connection_fallback, relation_field_name)
     django_field = field_map.get(relation_field_name)
     if django_field is None:
         return plan
@@ -1008,7 +1102,8 @@ def plan_connection_relation(
         # resolved sidecar values (spec-033 Decision 7).
         plan.cacheable = False
     if getattr(sel, RESPONSE_KEY_ARGUMENT_CONFLICT_ATTR, False):
-        fallback(response_keys(sel), "conflicting arguments for one response key")
+        unplanned = _ResponseKeys(sel, relation_field_name, (), (), plan)
+        unplanned.fall_back("conflicting arguments for one response key")
         # ONE response key carries two different argument payloads - reachable
         # only when different parent-alias subtrees were union-merged (their
         # same-named children land in one merged selection). Neither scheme
@@ -1026,14 +1121,13 @@ def plan_connection_relation(
     divergent = _aliased_arguments_diverge(sel)
 
     target_definition = _resolve_relation_target(definition, relation_field_name, django_field)
-    has_custom_get_queryset = _target_has_custom_get_queryset(target_definition)
-
     runtime_paths, resolver_identities = _resolver_identities_for(
         sel,
         relation_field_name,
         type_cls,
         runtime_prefixes,
     )
+    keys = _ResponseKeys(sel, relation_field_name, runtime_paths, resolver_identities, plan)
 
     if django_field.related_model is None:
         return plan
@@ -1054,7 +1148,7 @@ def plan_connection_relation(
     # sidecar shapes.
     filterset_class = None if target_definition is None else target_definition.filterset_class
     if filterset_class is not None and filterset_class._requires_bound_form():
-        fallback(response_keys(sel), "target filter set has a required filter")
+        keys.fall_back("target filter set has a required filter")
         return plan
 
     # Derive window bounds before building the child queryset. Malformed
@@ -1074,26 +1168,6 @@ def plan_connection_relation(
     )
     argument_pass = _divergent_key_windows(response_key_arguments, info, keyset_context)
 
-    def account(keys: list[str | None]) -> None:
-        # Record ``keys`` as planned: per-key under the divergent scheme; every
-        # identity for the shared window. No keys records nothing.
-        append_unique_many(
-            plan.planned_resolver_keys,
-            _identities_for_response_keys(runtime_paths, resolver_identities, keys),
-        )
-
-    def settle(window_pass: _WindowPass) -> list[_KeyedWindow]:
-        # Log declined windows and return the accepted bounds. Record only
-        # malformed identities so the field reports its pagination error before
-        # strictness can classify that access (spec-033 Decision 8).
-        keyed_windows, malformed_keys, fallback_keys = window_pass
-        for fallback_key, reason in fallback_keys:
-            fallback([fallback_key] if fallback_key is not None else response_keys(sel), reason)
-        if malformed_keys:
-            fallback(malformed_keys if divergent else response_keys(sel), "malformed pagination")
-            account(malformed_keys)
-        return keyed_windows
-
     # The offset vocabulary is fixed, so its pass settles here. A keyset pass
     # decodes cursors under the declared vocabulary. With no planned or
     # malformed keys, the outcome is final without building the child queryset.
@@ -1101,7 +1175,7 @@ def plan_connection_relation(
     # when the built queryset supplies a different effective order.
     keyed_windows: list[_KeyedWindow] = []
     if keyset_context is None or not (argument_pass[0] or argument_pass[1]):
-        keyed_windows = settle(argument_pass)
+        keyed_windows = keys.settle(argument_pass)
         if not keyed_windows:
             return plan
 
@@ -1114,7 +1188,7 @@ def plan_connection_relation(
     join = classify_relation_join(raw_relation_field)
     if not (join.windowable and django_field.prefetchable):
         if keyset_context is not None:
-            _ = settle(argument_pass)
+            _ = keys.settle(argument_pass)
         return plan
 
     # Unwrap edges { node }. Scalar-only selections have no node children.
@@ -1130,33 +1204,25 @@ def plan_connection_relation(
     node_selections = connection_node_children(sel, runtime_prefixes=runtime_paths)
     scalar_only = not node_selections
 
-    # Pre-build safety gate: the base child queryset comes from consumer
-    # code even without a target ``get_queryset``: a custom default manager's
-    # ``.all()`` can still return distinct/sliced/combined/values/locking
-    # shapes no fetch strategy can window. Build that base exactly once,
-    # classify it unconditionally, and feed the same value into child-plan
-    # application on the success path. It starts from the rows a consumer ``Prefetch``
-    # supplies to the relation, where one does. Those of another model and an alias
-    # pinned ahead of the hook go to the per-parent pipeline before the hook sees them.
     lookup = f"{prefix.accessor}{instance_accessor(django_field)}"
     seed = None if parent.supplied is None else parent.supplied(lookup)
-    base_queryset = (
-        build_child_queryset(django_field, info, target_definition=target_definition, seed=seed)
-        if seed is None
-        or (
-            seed.model is django_field.related_model
-            and not (has_custom_get_queryset and queryset_db(seed))
-        )
-        else None
+    base_queryset = _window_base_queryset(
+        build_child_queryset,
+        django_field,
+        info,
+        target_definition,
+        seed,
     )
     # A target ``get_queryset``, or a default manager's own, built that base for THIS
     # request, and everything decided below - window or refusal - follows from it, so
     # the plan is request-scoped whether or not it windows.
-    if has_custom_get_queryset or manager_answers_per_request(django_field.related_model):
+    if _target_has_custom_get_queryset(target_definition) or manager_answers_per_request(
+        django_field.related_model,
+    ):
         plan.cacheable = False
-    if base_queryset is None or unwindowable_child_queryset_reason(base_queryset) is not None:
+    if base_queryset is None:
         if keyset_context is not None:
-            _ = settle(argument_pass)
+            _ = keys.settle(argument_pass)
         return plan
 
     # Build the child plan/queryset exactly like the list prefetch path, but
@@ -1199,77 +1265,25 @@ def plan_connection_relation(
     # generic join (``parent_link_field=None``) and runs this same windowed body,
     # so both paths inherit Django's fetch-time morph. The ``for_concrete_model``
     # an MTI parent needs is honored by Django's manager too.
-    # No post-build re-check: the classified base queryset is the single
-    # strategy-independent gate; later child-plan application only adds the
-    # package's optimizer directives.
 
-    # Deterministic total order shared with the resolve-time pipeline. The
-    # precedence ladder - a keyset target's declared ``cursor_field`` when
-    # nothing orders the child queryset (a sidecar-bearing connection is never
-    # window-planned, so the only other order here is a target ``get_queryset``
-    # / manager ``order_by``), else child-queryset / model ``Meta.ordering``
-    # through ``deterministic_order`` - lives ONCE in
-    # ``plans.py::effective_connection_order`` so this plan-time window order
-    # and ``connection.py::_finalize_queryset`` cannot drift (the cursor-parity
-    # invariant). ``QuerySet.order_by`` admits only a field-name string or an
-    # expression (Django requires ``resolve_expression`` of anything else), which
-    # django-stubs spells ``str | Combinable``; the window takes it as ``OrderEntry``.
-    # A target ``get_queryset`` / manager ``extra(order_by=...)`` ordering is first
-    # rewritten as the ``order_by`` terms it compiles as, and a ``.reverse()``
-    # materialized as the reverse of the forward total order under the forward flag
-    # (``plans.py::normalize_order_direction``), so the order read below is the
-    # order the window's ``RowNumber`` and its ``ORDER BY`` both compile.
-    window_cursor_field = keyset_context.cursor_field if keyset_context is not None else None
-    child_queryset = normalize_order_direction(
-        child_queryset,
-        window_cursor_field,
-        django_field.related_model,
-    )
-    order_by = cast(
-        "list[OrderEntry]",
-        list(
-            effective_connection_order(
-                window_cursor_field,
-                child_queryset.query,
-                django_field.related_model,
-            ),
-        ),
-    )
-
-    # The keyset cursor vocabulary of THAT order (``plans.py::effective_cursor_state``,
-    # the one derivation the root slicer runs): the columns every ``after:``
-    # cursor decodes into and seeks by, and the fingerprint every minted cursor
-    # carries, so a window cursor is byte-identical to the root's and the
-    # per-parent pipeline's for the same row. An order no value cursor can
-    # anchor (an expression, a nullable or hidden-related column) leaves the
-    # relation UNPLANNED: the per-parent pipeline resolves it and raises the
-    # same keyset ``GraphQLError`` at the field the root path would.
-    keyset_window_state: CursorState | None = None
+    ordered = _ordered_window_rows(child_queryset, keyset_context, django_field.related_model)
+    if ordered is None:
+        _ = keys.settle(argument_pass)
+        keys.fall_back("keyset order cannot anchor cursors")
+        # Every key this order governs raises that keyset error per parent,
+        # so it is recorded as accounted for (like malformed pagination):
+        # strictness must not preempt the field's own error with an N+1
+        # error. A sidecar key stays strictness-visible: its ``orderBy:`` /
+        # ``filter:`` is the shipped per-parent fallback.
+        sidecar_keys = {key for key, reason in argument_pass[2] if reason == "sidecar arguments"}
+        keys.account([key for key in response_key_arguments if key not in sidecar_keys])
+        return plan
+    child_queryset, order_by, keyset_window_state = ordered
     if keyset_context is not None:
-        try:
-            keyset_window_state, cursor_annotations = effective_cursor_state(
-                keyset_context,
-                order_by,
-            )
-        except GraphQLError:
-            _ = settle(argument_pass)
-            fallback(response_keys(sel), "keyset order cannot anchor cursors")
-            # Every key this order governs raises that keyset error per parent,
-            # so it is recorded as accounted for (like malformed pagination):
-            # strictness must not preempt the field's own error with an N+1
-            # error. A sidecar key stays strictness-visible: its ``orderBy:`` /
-            # ``filter:`` is the shipped per-parent fallback.
-            sidecar_keys = {
-                key for key, reason in argument_pass[2] if reason == "sidecar arguments"
-            }
-            account([key for key in response_key_arguments if key not in sidecar_keys])
-            return plan
-        if cursor_annotations:
-            child_queryset = child_queryset.annotate(**cursor_annotations)
         # The declared vocabulary IS the window's (the same object) -> the
         # argument pass already decoded under it; otherwise re-decode every
         # key's cursors under the effective order's columns and fingerprint.
-        keyed_windows = settle(
+        keyed_windows = keys.settle(
             argument_pass
             if keyset_window_state is keyset_context
             else _divergent_key_windows(response_key_arguments, info, keyset_window_state),
@@ -1291,7 +1305,7 @@ def plan_connection_relation(
     # leave the relation to it. A keyset order never reaches here random - the
     # cursor vocabulary above refuses it first, with its own error.
     if has_random_term(order_by, child_queryset):
-        fallback(response_keys(sel), "random order")
+        keys.fall_back("random order")
         return plan
 
     # A scalar-only (pageInfo/totalCount) selection unwrapped to [] node children,
@@ -1423,7 +1437,7 @@ def plan_connection_relation(
             # its relation name repeats elsewhere.
             plan.planned_windows.update(
                 dict.fromkeys(
-                    _identities_for_response_keys(runtime_paths, resolver_identities, [resp_key]),
+                    keys.identities([resp_key]),
                     PlannedWindow(
                         bounds,
                         keyset_window_state,
@@ -1437,10 +1451,10 @@ def plan_connection_relation(
                 # advisory exactly once (see the note above the loop).
                 _advise_composite_index(django_field.related_model, join, order_by)
         else:
-            fallback(
-                [resp_key] if resp_key is not None else response_keys(sel),
+            keys.fall_back(
                 f"strategy {getattr(strategy, 'name', introspection.name(type(strategy)))!r} "
                 "refused the window",
+                [resp_key],
             )
     if not planned_keys:
         return plan
@@ -1456,5 +1470,5 @@ def plan_connection_relation(
     # planned - all identities for the shared window; only the planned keys'
     # identities under the divergent scheme (an unplanned sibling alias stays
     # strictness-visible as a real per-parent access).
-    account(planned_keys)
+    keys.account(planned_keys)
     return plan

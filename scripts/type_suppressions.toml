@@ -65,7 +65,7 @@
 "django_strawberry_framework/optimizer/field_meta.py::FieldMeta.from_django_field" = { cast = 1 }
 "django_strawberry_framework/optimizer/lateral_fetch.py::_fetch_lateral_rows" = { reportArgumentType = 1 }
 "django_strawberry_framework/optimizer/nested_fetch.py::resolve_strategy" = { cast = 1 }
-"django_strawberry_framework/optimizer/nested_planner.py::plan_connection_relation" = { cast = 1 }
+"django_strawberry_framework/optimizer/nested_planner.py::_ordered_window_rows" = { cast = 1 }
 "django_strawberry_framework/optimizer/plans.py::normalize_order_direction" = { cast = 1 }
 "django_strawberry_framework/optimizer/selections.py::convert_selections" = { reportUnknownVariableType = 2 }
 "django_strawberry_framework/optimizer/selections.py::included_field_selections" = { cast = 1 }

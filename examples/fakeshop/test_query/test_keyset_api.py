@@ -41,7 +41,8 @@ newest-first mixed-direction shape) and ``PeriodicalType.issuesConnection``
   vocabulary; an order no cursor can anchor (an expression, ``"?"``,
   ``Random()``, explicit NULLS positioning, a nullable column) is the same
   keyset error nested as at the root,
-  ``strictness="raise"`` included, while on an offset relation a random hook
+  ``strictness="raise"`` included, while a sibling alias carrying its own
+  ``orderBy:`` stays an unplanned access it reports, and on an offset relation a random hook
   order is an unplanned per-parent access ``strictness="raise"`` reports, and a
   malformed ``after:`` on a relation the planner refuses stays the cursor error
   under ``strictness="raise"``;
@@ -2111,6 +2112,57 @@ def test_unanchorable_hook_order_raises_the_root_keyset_error_nested(
     assert [json_at(error, "message") for error in json_list(nested, "errors")] == [
         _UNANCHORABLE_ORDER,
     ]
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("first_alias", "second_alias"),
+    [("ordered", "plain"), ("plain", "ordered")],
+)
+@pytest.mark.parametrize("shape", ["fk", "m2m"])
+def test_order_by_alias_beside_an_unanchorable_hook_order_stays_an_unplanned_access(
+    shape: str,
+    first_alias: str,
+    second_alias: str,
+) -> None:
+    """Only the alias the refused hook order governs is recorded as accounted for.
+
+    The ``plain`` alias pages under the hook's order, so ``strictness="raise"``
+    lets its keyset error through. The ``ordered`` alias replaces that order with
+    its own ``orderBy:``, which the per-parent pipeline can serve, so strictness
+    reports it as an unplanned N+1. The connection is non-null: the first alias
+    to fail ends the operation, and each order of the two shows one of the errors.
+    """
+    _seed_hook_order_rows(shape, with_b=False)
+    schema = _hook_order_schema(
+        shape,
+        ("?",),
+        strictness="raise",
+        orderable=True,
+        expose_unplanned_error=True,
+    )
+    relation = _HOOK_SHAPES[shape][2]
+    fields = {
+        "ordered": f"ordered: {relation}Connection(first: 1, orderBy: [{{ id: ASC }}])",
+        "plain": f"plain: {relation}Connection(first: 1)",
+    }
+    messages = {
+        "ordered": (
+            f"Unplanned N+1: {relation} (not window-planned: "
+            "selection carries filter/orderBy; resolving per-parent)"
+        ),
+        "plain": _UNANCHORABLE_ORDER,
+    }
+    payload = _post_holder(
+        schema,
+        f"{{ parents {{ {fields[first_alias]} {{ edges {{ cursor }} }} "
+        f"{fields[second_alias]} {{ edges {{ cursor }} }} }} }}",
+    )
+    assert [
+        (json_at(error, "path"), json_at(error, "message"))
+        for error in json_list(payload, "errors")
+    ] == [(["parents", 0, first_alias], messages[first_alias])]
 
 
 _NULLABLE_SUBTITLE_ORDER = (
