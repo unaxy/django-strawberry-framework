@@ -195,6 +195,17 @@ class _RaisingTeardown(SchemaExtension):
         raise RuntimeError("teardown boom")
 
 
+class _RaisingCleanup(SchemaExtension):
+    """A sibling whose operation cleanup raises however the operation ended."""
+
+    @override
+    def on_operation(self) -> Iterator[None]:
+        try:
+            yield
+        finally:
+            raise RuntimeError("cleanup boom")
+
+
 def _refuse_operation() -> Iterator[None]:
     """Refuse the operation outright: raises before producing anything."""
     raise PermissionError("refused at operation start")
@@ -1081,6 +1092,46 @@ def test_a_later_extension_refusing_at_operation_start_releases_the_debug_bracke
 
         assert res.errors
         assert _bracket_state() == before
+
+
+def test_a_refusal_outranks_an_earlier_extensions_failing_teardown(
+    install_probe_schema: _InstallProbeSchema,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A refused setup unwinds the hooks before it, and stays the error the client reads.
+
+    The sibling's own cleanup failure is logged, and debug's bracket, entered
+    before the sibling, is still released.
+    """
+    install_probe_schema([_acknowledged_debug, _RaisingCleanup])
+    before = _bracket_state()
+
+    with _no_cyclic_collection():
+        res = TestClient().query(_TOO_DEEP_DOCUMENT, assert_no_errors=False)
+
+        assert _first_error_code(res.errors) == "RESOURCE_LIMIT_EXCEEDED"
+        assert _bracket_state() == before
+    assert "teardown failed after a later one's setup did" in caplog.text
+
+
+async def test_an_async_refusal_outranks_an_earlier_extensions_failing_teardown(
+    install_probe_schema: _InstallProbeSchema,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The same refusal over the async view."""
+    install_probe_schema([_acknowledged_debug, _RaisingCleanup])
+    before = dict(debug_module._coordinator._active)
+
+    with _no_cyclic_collection():
+        res = await AsyncTestClient().query(
+            _TOO_DEEP_DOCUMENT,
+            assert_no_errors=False,
+            url="/graphql-async/",
+        )
+
+        assert _first_error_code(res.errors) == "RESOURCE_LIMIT_EXCEEDED"
+        assert debug_module._coordinator._active == before
+    assert "teardown failed after a later one's setup did" in caplog.text
 
 
 @pytest.mark.django_db

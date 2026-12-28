@@ -31,6 +31,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import replace
+from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
 from weakref import WeakKeyDictionary
 
@@ -144,7 +145,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from collections.abc import Set as AbstractSet
     from types import SimpleNamespace
-    from typing import TypeAlias
 
     from graphql.language.ast import (
         DirectiveNode,
@@ -164,10 +164,6 @@ if TYPE_CHECKING:
     from .plans import OptimizationPlan
     from .selections import ConvertedSelection
 
-    #: One ``_doc_key_cache`` key: source body, operation name, both wire-name sets.
-    _DocCacheKey: TypeAlias = tuple[str, str | None, frozenset[str], frozenset[str]]
-    #: One ``_doc_key_cache`` entry: document key, variable names, sidecar variable names.
-    _DocCacheEntry: TypeAlias = tuple[str, frozenset[str], frozenset[str]]
 
 _M = TypeVar("_M", bound=models.Model)
 
@@ -458,89 +454,34 @@ def _print_operation_with_reachable_fragments(
     return print_ast(separated)
 
 
-_MAX_DOC_KEY_CACHE_SIZE = 256
-
-
-class _DocCacheRecord(NamedTuple):
-    """One candidate's executed AST and the memoized values derived from it."""
-
-    operation: "OperationDefinitionNode"
-    fragments: "tuple[tuple[str, FragmentDefinitionNode], ...]"
-    entry: "_DocCacheEntry"
-
-
-# Source text, operation name, and the schema's wire names select a candidate.
-# The candidate is usable only when graphql-core's actual ASTs compare equal.
-# Parser extensions can transform the AST while retaining source locations.
-_doc_key_cache: "OrderedDict[_DocCacheKey, _DocCacheRecord]" = OrderedDict()
-
-
-def clear_document_key_cache() -> None:
-    """Empty the cross-request document-key memo shared by every extension instance.
-
-    Registered with ``registry.clear()`` so a registry-clearing test also drops
-    it. Correctness-neutral like the memo itself: the next request per document
-    recomputes its key and variable-name set.
-    """
-    _doc_key_cache.clear()
-
-
-register_subsystem_clear(clear_document_key_cache, owner="optimizer.document_key_cache")
-
-
+@lru_cache(maxsize=256)
 def _doc_cache_entry(
     operation: "OperationDefinitionNode",
-    fragments: "Mapping[str, FragmentDefinitionNode]",
+    fragments: "tuple[tuple[str, FragmentDefinitionNode], ...]",
     pagination_wire_names: frozenset[str],
     sidecar_wire_names: frozenset[str],
-) -> "_DocCacheEntry":
-    """Memoize the selected printed document and its two variable-name sets.
+) -> tuple[str, frozenset[str], frozenset[str]]:
+    """Memoize the printed document key and its two variable-name sets across requests.
 
-    For located operations, the raw source, operation name and published
-    wire names identify a candidate. Reuse requires matching graphql-core
-    operation and ordered fragment nodes. Including the fragment mapping's
-    keys preserves the collector's lookup inputs. An operation without a
-    location computes the entry directly. The plan cache still keys it by
-    the printed operation and its reachable fragments.
+    Keyed on graphql-core's AST nodes, which hash and compare by value: two parses of one
+    text share an entry, and a consumer ``on_parse`` that rewrites the document while
+    keeping its source locations gets its own.
     """
-    name = operation.name.value if operation.name is not None else None
-    loc = operation.loc
-    key = (
-        None
-        if loc is None
-        else (
-            loc.source.body,
-            name,
-            pagination_wire_names,
-            sidecar_wire_names,
-        )
-    )
-    fragment_items = tuple(fragments.items()) if key is not None else ()
-    if (
-        key is not None
-        and (cached := _doc_key_cache.get(key)) is not None
-        and cached.operation == operation
-        and cached.fragments == fragment_items
-    ):
-        with suppress(KeyError):
-            _doc_key_cache.move_to_end(key)
-        return cached.entry
-    entry = (
-        _print_operation_with_reachable_fragments(operation, fragments),
+    by_name = dict(fragments)
+    return (
+        _print_operation_with_reachable_fragments(operation, by_name),
         *_collect_cache_relevant_var_names(
             operation,
-            fragments,
+            by_name,
             pagination_wire_names,
             sidecar_wire_names,
         ),
     )
-    if key is None:
-        return entry
-    _doc_key_cache[key] = _DocCacheRecord(operation, fragment_items, entry)
-    if len(_doc_key_cache) > _MAX_DOC_KEY_CACHE_SIZE:
-        with suppress(KeyError):
-            _ = _doc_key_cache.popitem(last=False)
-    return entry
+
+
+#: Empties the document-key memo every extension instance shares.
+clear_document_key_cache: Callable[[], None] = _doc_cache_entry.cache_clear
+register_subsystem_clear(clear_document_key_cache, owner="optimizer.document_key_cache")
 
 
 SelectionExtractor = Callable[
@@ -1294,9 +1235,9 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
                 # One extension instance is shared across a threaded / ASGI
                 # execution; another request's eviction sweep can drain the
                 # cache between the length read above and this pop, exactly
-                # like the concurrent-eviction races the hit path and the
-                # document-key cache guard with ``suppress``. A lost eviction
-                # only costs a stale entry, so the sweep absorbs the KeyError.
+                # like the concurrent-eviction race the hit path guards with
+                # ``suppress``. A lost eviction only costs a stale entry, so
+                # the sweep absorbs the KeyError.
                 with suppress(KeyError):
                     _ = self._plan_cache.popitem(last=False)
         if plan.cacheable:
@@ -1472,7 +1413,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         # constants for the operation (``info.variable_values`` is fixed per
         # execution), so one dict hit replaces the AST work and the per-row
         # frozenset rebuild.  On a memo miss the document-derived halves come
-        # from the cross-request ``_doc_cache_entry`` LRU. A matching located
+        # from the cross-request ``_doc_cache_entry`` LRU. An equal
         # operation and fragment map reuse the rendered key and variable names.
         # The value resolution runs per execution. The memo lives
         # on the execution frame ``on_execute`` opens; if the extension is
@@ -1485,7 +1426,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
             schema_record = _schema_cache_record(info.schema)
             doc_key, relevant_var_names, sidecar_var_names = _doc_cache_entry(
                 operation,
-                fragments,
+                tuple(fragments.items()),
                 schema_record.pagination_wire_names,
                 schema_record.sidecar_wire_names,
             )

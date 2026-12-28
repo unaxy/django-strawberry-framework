@@ -178,7 +178,6 @@ if TYPE_CHECKING:
         SelectionNode,
         VariableDefinitionNode,
     )
-    from strawberry.types import ExecutionContext
 
     from django_strawberry_framework.utils.inputs import InputFieldSpec
 
@@ -1360,38 +1359,7 @@ def charge_document(
             walk.fragment(definition)
 
 
-class _ResourcePolicyState(OperationState):
-    """One operation's budget ending, held for the runner's close.
-
-    ``budget_end`` is the armed scope's own ending
-    (``resource_policy.py::_BudgetScope.end``), set by
-    :meth:`DjangoResourcePolicyExtension.on_operation` as it arms.
-    :meth:`close` runs it, so a later hook's setup failing after this
-    extension entered - leaving its ``on_operation`` generator suspended at
-    the yield, its teardown unresumed - still takes the armed binding and
-    the published mirror back in the task that ran the operation. The
-    generator's own exit runs the same ending; whichever runs first wins,
-    and the other restores nothing. ``None`` is an operation that never
-    armed.
-    """
-
-    __slots__: tuple[str, ...] = ("budget_end",)
-
-    def __init__(self, execution_context: ExecutionContext) -> None:
-        """Hold no ending until ``on_operation`` arms one."""
-        super().__init__(execution_context)
-        self.budget_end: Callable[[], None] | None = None
-
-    @override
-    def close(self) -> None:
-        """End this operation's budget; a second close ends nothing."""
-        budget_end = self.budget_end
-        self.budget_end = None
-        if budget_end is not None:
-            budget_end()
-
-
-class DjangoResourcePolicyExtension(_OperationBoundExtension[_ResourcePolicyState]):
+class DjangoResourcePolicyExtension(_OperationBoundExtension[OperationState]):
     """Enforce the schema's ``ResourcePolicy`` on every operation.
 
     ``schema.py::DjangoSchema`` builds one on every operation from the policy it
@@ -1444,11 +1412,6 @@ class DjangoResourcePolicyExtension(_OperationBoundExtension[_ResourcePolicyStat
             )
         self._explicit_policy: ResourcePolicy | None = policy
 
-    @override
-    def _new_operation_state(self, execution_context: ExecutionContext) -> _ResourcePolicyState:
-        """Build the state holding this operation's budget ending."""
-        return _ResourcePolicyState(execution_context)
-
     def _resolved_policy(self) -> ResourcePolicy:
         """Return the schema's policy, else the explicit policy, else the package defaults.
 
@@ -1475,13 +1438,10 @@ class DjangoResourcePolicyExtension(_OperationBoundExtension[_ResourcePolicyStat
         ``resource_budget`` owns the bracket: it publishes the context mirror and
         arms the budget the enforcement seams read, and on the way out re-arms the
         enclosing operation's budget and puts the mirror back, so a nested
-        execution hands the outer operation both of its own. Under a
-        ``DjangoSchema`` the runner also ends that budget through the operation
-        state's close when a later hook's setup fails after this extension
-        entered, so neither the armed binding nor the mirror outlives the
-        refused operation in a reused task or thread; a plain
-        ``strawberry.Schema`` has no runner to close it and relies on this
-        hook's own teardown.
+        execution hands the outer operation both of its own. A ``DjangoSchema``
+        runs that teardown also when a later hook's setup fails, so neither the
+        armed binding nor the mirror outlives the refused operation in a reused
+        task or thread; a plain ``strawberry.Schema`` does not.
 
         The budget is armed for the whole operation, which for a streamed one
         means frames produced in tasks this hook never ran in. Registering it on
@@ -1497,8 +1457,6 @@ class DjangoResourcePolicyExtension(_OperationBoundExtension[_ResourcePolicyStat
         context = read_attr(self._hook_context(), "context")
         with resource_budget(context, policy) as scope:
             state = self._operation_state()
-            if state is not None:
-                state.budget_end = scope.end
             if state is not None and state.rebind_on_resume(*budget_resume_binding(scope)):
                 adopt_budget_binding(scope)
             # The ARMED snapshot, not the object it was resolved from: the

@@ -49,10 +49,10 @@ The binding carrier is one ``ContextVar`` per extension, created in its
 state's one strong owner,** so the state lives exactly as long as the runner
 that built it. Every scope here resets its bindings on the way out, in the task
 that made them; a task created while a binding is in force gets a copy of that
-context, which no later reset rewrites. An extension whose state holds something
-to release overrides :meth:`OperationState.close`, which the runner calls on every
-state when the operation scope ends, and also when that scope fails to open
-because a hook's setup raised.
+context, which no later reset rewrites. What an extension holds for the operation
+its own ``on_operation`` teardown releases: the operation scope runs the teardown of
+every hook it entered, also when a later hook's setup raises
+(:class:`_OperationScope`).
 
 A runner also publishes the scope it is active in, because "nested" is a fact
 about runners rather than about hook ordering: an operation started anywhere
@@ -92,9 +92,8 @@ factory, so the setter creates the state immediately and holds it on the
 instance, which makes it operation-local exactly for the entries that are fresh
 per operation - a class entry and a factory that builds one. A shared instance
 on a raw schema remains outside the isolation guarantee; the documented spelling
-for that schema is a class or a fresh factory. Nothing there calls
-:meth:`OperationState.close` either: what a state holds is released only by its
-own extension's teardown.
+for that schema is a class or a fresh factory. Upstream's own scope leaves an entered
+hook suspended when a later one's setup raises.
 """
 
 from __future__ import annotations
@@ -102,14 +101,16 @@ from __future__ import annotations
 import contextlib
 import functools
 from contextvars import ContextVar, Token
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Generic, NamedTuple, TypeVar, cast, final
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Generic, NamedTuple, TypeVar, cast
 from weakref import ref
 
 from strawberry.extensions.base_extension import SchemaExtension
+from strawberry.extensions.context import OperationContextManager
 from strawberry.extensions.runner import SchemaExtensionsRunner
 from typing_extensions import override
 
+from django_strawberry_framework import logger
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils.execution_mode import OperationMode, bind_operation_mode
@@ -117,10 +118,8 @@ from django_strawberry_framework.utils.typing import call_forwarded
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Generator
-    from types import TracebackType
     from typing import TypeAlias
 
-    from strawberry.extensions.context import ExtensionContextManagerBase
     from strawberry.types import ExecutionContext
     from typing_extensions import TypeIs
 
@@ -131,6 +130,8 @@ if TYPE_CHECKING:
 _ValueT = TypeVar("_ValueT")
 
 __all__ = ("DjangoExtensionsRunner", "OperationState")
+
+_TEARDOWN_FAILED = "An extension's on_operation teardown failed after a later one's setup did."
 
 
 class OperationState:
@@ -196,12 +197,6 @@ class OperationState:
             return False
         _ = registrar.stack.callback(_reset_adopted_binding, variable, token)
         return True
-
-    def close(self) -> None:
-        """Release resources on operation exit, including when a later setup fails.
-
-        Subclasses must tolerate a second close after their own teardown.
-        """
 
     def resumed_bindings(self) -> tuple[Callable[[], _Binding], ...]:
         """One rebind per variable an extension asked the runner to bind again on resume.
@@ -512,64 +507,49 @@ def _reset_adopted_binding(variable: ContextVar[_ValueT], token: Token[_ValueT])
         variable.reset(token)
 
 
-@final
-@dataclass(slots=True, eq=False, repr=False)
-class _BoundScope:
-    """One upstream extension scope, with this runner's bindings around it.
+class _OperationBindings(SchemaExtension):
+    """The runner's bindings as the first hook of its operation scope, so they come off last."""
 
-    Both context-manager protocols, over ONE binding primitive. A synchronous
-    generator hook runs during asynchronous execution, so two implementations
-    that each decided when to bind would be two chances to decide differently;
-    the async methods here differ from the sync ones only in how they enter and
-    exit the scope they wrap.
+    def __init__(self, runner_scope: _RunnerScope, states: _OperationStates) -> None:
+        super().__init__()
+        self._runner_scope: _RunnerScope = runner_scope
+        self._states: _OperationStates = states
 
-    Teardown order is fixed: the wrapped scope exits FIRST, so the LIFO unwind
-    of every extension teardown still reads its own operation state; each bound
-    state's ``OperationState.close`` runs next; and the bindings are reset only
-    once nothing is left to read them. When entering the wrapped scope raises,
-    the states are closed and the bindings reset all the same.
+    @override
+    def on_operation(self) -> Generator[None, None, None]:
+        """Hold this operation bound until every other hook has torn down."""
+        with _bind(self._runner_scope, self._states):
+            yield
+
+
+class _OperationScope(OperationContextManager):
+    """Upstream's operation scope, unwinding the hooks it entered when a later one fails to.
+
+    Upstream leaves those hooks suspended at their ``yield``. The setup failure is the
+    one reported: an entered hook that fails its own teardown is logged beside it.
     """
 
-    _runner_scope: _RunnerScope
-    _states: _OperationStates
-    _scope: ExtensionContextManagerBase
-    _exit: contextlib.ExitStack = field(init=False)
-    _aexit: contextlib.AsyncExitStack = field(init=False)
-
-    def _operation_bindings(self) -> contextlib.ExitStack:
-        """Close each state before resetting the bindings in either execution mode."""
-        stack = _bind(self._runner_scope, self._states)
-        for _extension, state in self._states:
-            _ = stack.callback(state.close)
-        return stack
-
+    @override
     def __enter__(self) -> None:
-        with contextlib.ExitStack() as stack:
-            _ = stack.enter_context(self._operation_bindings())
-            stack.enter_context(self._scope)
-            self._exit = stack.pop_all()
+        try:
+            super().__enter__()
+        except BaseException as error:
+            try:
+                _ = self.exit_stack.__exit__(type(error), error, error.__traceback__)
+            except Exception:
+                logger.exception(_TEARDOWN_FAILED)
+            raise
 
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: TracebackType | None,
-    ) -> None:
-        _ = self._exit.__exit__(exc_type, exc_val, exc_tb)
-
+    @override
     async def __aenter__(self) -> None:
-        async with contextlib.AsyncExitStack() as stack:
-            _ = stack.enter_context(self._operation_bindings())
-            await stack.enter_async_context(self._scope)
-            self._aexit = stack.pop_all()
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: TracebackType | None,
-    ) -> None:
-        _ = await self._aexit.__aexit__(exc_type, exc_val, exc_tb)
+        try:
+            await super().__aenter__()
+        except BaseException as error:
+            try:
+                _ = await self.async_exit_stack.__aexit__(type(error), error, error.__traceback__)
+            except Exception:
+                logger.exception(_TEARDOWN_FAILED)
+            raise
 
 
 @dataclass(slots=True, eq=False, repr=False)
@@ -658,8 +638,7 @@ class DjangoExtensionsRunner(SchemaExtensionsRunner):
     lets one implementation cover a class entry, an accepted instance and a
     singleton-returning factory alike. It is also the one object that knows the
     operation's full lifetime, so the states it builds live exactly as long as
-    it does, every carrier binding is a weak reference to one of them, and its
-    operation scope closes each of them on the way out (``OperationState.close``).
+    it does, and every carrier binding is a weak reference to one of them.
 
     Every scope the engine can read an extension's state through is bound here:
     the operation, which covers parsing, validation, execution, resolver
@@ -715,10 +694,10 @@ class DjangoExtensionsRunner(SchemaExtensionsRunner):
         return self._runner_scope
 
     @override
-    # basedpyright: returns _BoundScope, not the base's OperationContextManager
-    def operation(self) -> Any:  # pyright: ignore[reportExplicitAny, reportAny]
+    def operation(self) -> OperationContextManager:
         """Return the operation scope, with this operation's bindings around it."""
-        return _BoundScope(self._scope(), self._operation_states, super().operation())
+        bindings = _OperationBindings(self._scope(), self._operation_states)
+        return _OperationScope([bindings, *self.extensions])
 
     @contextlib.contextmanager
     def resumed(self) -> Generator[None, None, None]:

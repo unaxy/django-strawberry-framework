@@ -2226,8 +2226,8 @@ def test_location_free_document_answers_and_reuses_its_plan_over_http(
     """A document parsed without source locations is optimized and reuses its cached plan.
 
     A consumer ``on_parse`` may assign ``graphql.parse(query, no_location=True)``,
-    leaving every node's ``loc`` unset: the document-key memo has no source text
-    to key on, and the plan cache keys the printed document, so the second
+    leaving every node's ``loc`` unset: the document-key memo compares the nodes
+    and the plan cache keys the printed document, so the second
     identical request is a hit exactly as under Strawberry's own parser.
     """
     models.Genre.objects.create(name="Speculative")

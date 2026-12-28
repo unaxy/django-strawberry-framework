@@ -417,21 +417,20 @@ replaced when another one starts, and can come back when one ends.
 task their context was not copied to, such as a plain `ThreadPoolExecutor`'s.
 
 **The operation SNAPSHOTS both keys and puts them back; it does not clear them.**
-`resource_policy.py::resource_budget` brackets each operation: its scope records what each
+`resource_policy.py::resource_budget` brackets each operation: it records what each
 key held before the stash — distinguishing a key that was ABSENT from one explicitly stashed
-as `None`, through the public `utils/context.py` `MISSING` sentinel — and the scope's ending
-(`resource_policy.py::_BudgetScope.end`) restores that on the way out, on the exception path
-as well as the normal one. A nested schema execution inside an outer operation therefore
+as `None`, through the public `utils/context.py` `MISSING` sentinel — and its `finally`
+restores that on the way out, on the exception path as well as the normal one. A nested schema execution inside an outer operation therefore
 leaves the outer operation's keys as they were; the outer row cap and deadline come back with
-the armed binding, which the same ending resets first. Clearing the keys instead would
+the armed binding, which the same `finally` resets first. Clearing the keys instead would
 lose an earlier deadline a resolver of the outer operation had written, and whatever the
 consumer of a plain `strawberry.Schema` had published. When a later extension's setup
-fails after the resource extension entered, its hook stays suspended at the yield and no
-teardown resumes it; the runner ends the budget through the operation state's close
-(`extensions/resource_policy.py::_ResourcePolicyState.close`), so neither the armed binding
-nor the mirror keys outlive that refused operation, and a nested failure hands the outer
-operation its budget back. A plain `strawberry.Schema` has no runner to close it and relies
-on the hook's own teardown.
+fails after the resource extension entered, a `DjangoSchema`'s operation scope
+(`extensions/operation_state.py::_OperationScope`) unwinds the hooks it had entered, so
+neither the armed binding nor the mirror keys outlive that refused operation, and a nested
+failure hands the outer operation its budget back. The setup failure stays the one reported:
+an entered hook whose own teardown then fails is logged. A plain `strawberry.Schema` leaves
+the entered hooks suspended.
 
 The shape-agnostic read / write / delete dispatch lives in `utils/context.py` and is shared by
 both subsystems: it handles the four context shapes (`None`, object, `dict`, frozen) and is

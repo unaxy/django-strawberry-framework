@@ -17,7 +17,6 @@ import os
 import re
 import subprocess
 import sys
-from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
@@ -543,18 +542,12 @@ def test_bootstrap_refuses_an_unknown_mode_before_touching_django() -> None:
         _bench_common.bootstrap_fakeshop_django("sqlite")  # pyright: ignore[reportArgumentType]
 
 
-def test_reset_plan_cache_clears_the_plan_cache_and_the_document_key_cache(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_reset_plan_cache_clears_the_plan_cache_and_the_document_key_cache() -> None:
     """The reset leaves both optimizer caches empty and the counters zeroed."""
-    empty_cache: OrderedDict[
-        tuple[str, str | None, frozenset[str], frozenset[str]],
-        tuple[str, frozenset[str], frozenset[str]],
-    ] = OrderedDict()
-    monkeypatch.setattr(extension_module, "_doc_key_cache", empty_cache)
     operation = parse("query Q { field }").definitions[0]
     assert isinstance(operation, OperationDefinitionNode)
-    extension_module._doc_cache_entry(operation, {}, frozenset({"first"}), frozenset({"filter"}))
+    extension_module._doc_cache_entry(operation, (), frozenset({"first"}), frozenset({"filter"}))
+    assert extension_module._doc_cache_entry.cache_info().currsize > 0
     optimizer = DjangoOptimizerExtension()
     optimizer._plan_cache["k", frozenset(), models.Model, (), None, 100, object(), False] = (
         OptimizationPlan()
@@ -564,7 +557,7 @@ def test_reset_plan_cache_clears_the_plan_cache_and_the_document_key_cache(
     _bench_common.reset_plan_cache(optimizer)
 
     assert optimizer.cache_info() == (0, 0, 0)
-    assert len(extension_module._doc_key_cache) == 0
+    assert extension_module._doc_cache_entry.cache_info().currsize == 0
 
 
 @pytest.mark.parametrize(

@@ -5316,11 +5316,9 @@ def test_a_later_setup_failure_leaves_no_budget_armed() -> None:
     """A hook setup failing after a consumer resource entry entered ends that entry's budget.
 
     The mount's chain arms through the consumer entry, then the next hook's
-    setup raises before any teardown is entered, so the arming hook never
-    resumes. The runner ends the budget through the operation state's
-    close: the response carries the failure as an error, nothing stays
-    armed in this thread, and the next request on it answers under its own
-    policy.
+    setup raises. The operation scope unwinds the arming hook: the response
+    carries the failure as an error, nothing stays armed in this thread, and
+    the next request on it answers under its own policy.
     """
     payload = _post("/rp-setup-failure/", "{ ping }")
     assert payload["data"] is None, payload

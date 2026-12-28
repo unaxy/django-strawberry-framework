@@ -160,12 +160,6 @@ if TYPE_CHECKING:
 
     from django_strawberry_framework.optimizer._context import PlanCacheKey
 
-#: The optimizer's document-key memo shape, for a test that swaps in an empty one.
-_DocKeyCache = OrderedDict[
-    tuple[str, str | None, frozenset[str], frozenset[str]],
-    extension_module._DocCacheRecord,
-]
-
 #: The wire names the default ``NameConverter`` publishes the pagination arguments
 #: under, the vocabulary the collector rows below spell their documents in.
 _DEFAULT_PAGINATION_WIRE_NAMES = frozenset(
@@ -1410,55 +1404,59 @@ def test_cache_eviction_removes_old_entries(monkeypatch: pytest.MonkeyPatch) -> 
     assert ext.cache_info().size == 4
 
 
-def test_doc_key_cache_evicts_when_full(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The cross-request document-key cache is a bounded LRU.
+def _doc_entry(
+    document: str,
+    pagination_wire_names: frozenset[str] = _DEFAULT_PAGINATION_WIRE_NAMES,
+) -> tuple[str, frozenset[str], frozenset[str]]:
+    """Read ``document``'s entry through the document-key memo, from a parse of its own."""
+    parsed = parse(document)
+    return extension_module._doc_cache_entry(
+        _operation(parsed),
+        tuple(_fragments_by_name(parsed.definitions[1:]).items()),
+        pagination_wire_names,
+        _DEFAULT_SIDECAR_WIRE_NAMES,
+    )
+
+
+def test_doc_key_cache_is_bounded_and_shared_by_equal_parses() -> None:
+    """Two parses of one text share an entry, a used entry outlives an unused one, and 256 is all.
 
     ``_doc_cache_entry`` memoizes the printed operation-plus-fragments key AND
-    the cache-relevant variable names across matching executed ASTs and wire
-    names, avoiding another print or variable-name walk. Inserting past the
-    reduced bound evicts the least recently used entry.
+    the cache-relevant variable names, avoiding another print or variable-name walk.
     """
-    monkeypatch.setattr(extension_module, "_MAX_DOC_KEY_CACHE_SIZE", 2)
-    monkeypatch.setattr(extension_module, "_doc_key_cache", _DocKeyCache())
+    clear_document_key_cache()
+    documents = [
+        f"query Q{i} {{ field{i} {{ ...F }} }} fragment F on T {{ a }}" for i in range(257)
+    ]
+    first = _doc_entry(documents[0])
+    for document in documents[1:256]:
+        _doc_entry(document)
+    assert _doc_entry(documents[0]) is first
+    _doc_entry(documents[256])
 
-    ops = [_operation(parse(f"query Q{i} {{ field{i} }}")) for i in range(3)]
-    for op in ops[:2]:
-        extension_module._doc_cache_entry(
-            op,
-            {},
-            _DEFAULT_PAGINATION_WIRE_NAMES,
-            _DEFAULT_SIDECAR_WIRE_NAMES,
-        )
-    extension_module._doc_cache_entry(
-        ops[0],
-        {},
-        _DEFAULT_PAGINATION_WIRE_NAMES,
-        _DEFAULT_SIDECAR_WIRE_NAMES,
+    # Touching the first document made the second the least recently used.
+    assert _doc_entry(documents[0]) is first
+    assert extension_module._doc_cache_entry.cache_info() == (
+        2,
+        257,
+        256,
+        256,
     )
-    extension_module._doc_cache_entry(
-        ops[2],
-        {},
-        _DEFAULT_PAGINATION_WIRE_NAMES,
-        _DEFAULT_SIDECAR_WIRE_NAMES,
+    _doc_entry(documents[1])
+    assert extension_module._doc_cache_entry.cache_info() == (
+        2,
+        258,
+        256,
+        256,
     )
 
-    # Touching the first document makes the second the least recently used.
-    assert len(extension_module._doc_key_cache) == 2
-    cached_bodies = {
-        body
-        for (
-            body,
-            _name,
-            _paging,
-            _sidecar,
-        ) in extension_module._doc_key_cache
-    }
-    assert ops[0].loc is not None
-    assert ops[0].loc.source.body in cached_bodies
-    assert ops[1].loc is not None
-    assert ops[1].loc.source.body not in cached_bodies
-    assert ops[2].loc is not None
-    assert ops[2].loc.source.body in cached_bodies
+
+def test_doc_key_cache_keeps_each_schemas_wire_names_apart() -> None:
+    """One document under two schemas' argument names answers with each schema's variables."""
+    document = "query Q($n: Int) { parents { books(first: $n) { title } } }"
+    assert _doc_entry(document)[1] == {"n"}
+    assert _doc_entry(document, frozenset({"take"}))[1] == frozenset()
+    assert _doc_entry(document)[1] == {"n"}
 
 
 @pytest.mark.django_db
@@ -1496,21 +1494,15 @@ def test_cache_clear_makes_the_next_request_build_its_plan_again() -> None:
     assert ext.cache_info() == (0, 1, 1)
 
 
-def test_registry_clear_empties_the_document_key_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_registry_clear_empties_the_document_key_cache() -> None:
     """The document-key memo is registered with ``registry.clear()`` and empties on it."""
-    monkeypatch.setattr(extension_module, "_doc_key_cache", _DocKeyCache())
-    extension_module._doc_cache_entry(
-        _operation(parse("query Q { field }")),
-        {},
-        _DEFAULT_PAGINATION_WIRE_NAMES,
-        _DEFAULT_SIDECAR_WIRE_NAMES,
-    )
-    assert len(extension_module._doc_key_cache) == 1
+    _doc_entry("query Q { field }")
+    assert extension_module._doc_cache_entry.cache_info().currsize > 0
 
     assert clear_document_key_cache in iter_subsystem_clears()
     registry.clear()
 
-    assert len(extension_module._doc_key_cache) == 0
+    assert extension_module._doc_cache_entry.cache_info().currsize == 0
 
 
 def test_stash_union_skips_restash_when_subset() -> None:
@@ -2211,10 +2203,10 @@ def test_cache_key_variable_name_collection_memoized_for_nested_fallbacks(
     # identical to ``test_nested_pagination_variable_keys_cache``'s, which
     # inserts the same key, and ``--dist loadscope`` keeps the whole module on
     # one worker - so a populated cache would serve the first call from a HIT
-    # and the counter would read 0 whenever that sibling ran first. A fresh
-    # mapping makes the first call a guaranteed MISS, which is what makes the
+    # and the counter would read 0 whenever that sibling ran first. An empty
+    # memo makes the first call a guaranteed MISS, which is what makes the
     # count below a measurement rather than an artifact of collection order.
-    monkeypatch.setattr(extension_module, "_doc_key_cache", _DocKeyCache())
+    clear_document_key_cache()
 
     info = raw_info_of(
         make_info(
@@ -2238,7 +2230,7 @@ def test_cache_key_variable_name_collection_memoized_for_nested_fallbacks(
         # ``id(operation)`` memo can answer the next call. The counter staying
         # at 1 pins THAT tier specifically - without it this fourth call is a
         # document-cache miss and the collector runs again.
-        extension_module._doc_key_cache.clear()
+        clear_document_key_cache()
         DjangoOptimizerExtension._build_cache_key(info, Category)
     finally:
         with contextlib.suppress(StopIteration):

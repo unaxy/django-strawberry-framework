@@ -327,12 +327,12 @@ Each top-level item maps to one commit / PR.
         instance): the sync `on_operation` generator (pre-yield: the
         fail-closed gate, then acquire the module-private reference-counted
         debug-cursor bracket + snapshot per alias in `connections.all()`
-        through the operation state's `contextlib.ExitStack` (`brackets`), so
+        through a `contextlib.ExitStack`, so
         partial setup unwinds; post-yield, inside `finally`: rebuild the
         payload and release every bracket token so the final overlapping
-        operation restores the original `force_debug_cursor` value; the state's
-        `close`, which the `DjangoSchema` runner calls when the operation scope
-        ends or fails to open, releases any token left), the `on_execute` stash for the streaming
+        operation restores the original `force_debug_cursor` value; a
+        `DjangoSchema` runs that teardown also when a later extension's setup
+        raises), the `on_execute` stash for the streaming
         seam, and the idempotent `get_results()` returning `{"debug": <stash>}`
         when the stash exists and `{}` otherwise
         ([Decision 7](#decision-7--hook-shape-one-sync-on_operation-generator-assembly-at-teardown-get_results-returns-the-stash)).
@@ -931,10 +931,9 @@ Consumer-visible behavior:
   so no collector runs there that could replace the real parse error.
   Independently, the restore of every connection's `force_debug_cursor`
   rides the hook's `finally`, which also runs when a suspended hook
-  generator is closed, and, under a `DjangoSchema`, the runner's
-  `OperationState.close`, which releases the tokens when an extension listed
-  after this one raises during its `on_operation` setup. On a plain
-  `strawberry.Schema` only the hook's own teardown releases them. Flag
+  generator is closed, and, under a `DjangoSchema`, when an extension listed
+  after this one raises during its `on_operation` setup. A plain
+  `strawberry.Schema` leaves the hook suspended there. Flag
   restoration and result preservation are separately protected.
 - **A consumer extension also publishing a `debug` extensions key** — among
   extension outputs, the runner merges `get_results()` dicts in
@@ -1311,11 +1310,10 @@ Grounds:
    `force_debug_cursor` stuck `True` process-wide (and, in a test run,
    silently corrupt every later `assertNumQueries`-style snapshot).
    `ExitStack` also unwinds aliases already acquired if a later alias fails
-   during setup, before the hook reaches `yield`. The stack lives on the
-   operation state, and under a `DjangoSchema` the runner's
-   `OperationState.close` releases it when an extension listed after this one
-   raises during its `on_operation` setup; on a plain `strawberry.Schema` only
-   the hook's own teardown does. The saved-value restore (not
+   during setup, before the hook reaches `yield`. A `DjangoSchema` runs the
+   hook's teardown also when an extension listed after this one raises during
+   its `on_operation` setup; a plain `strawberry.Schema` does not. The
+   saved-value restore (not
    `False`) also keeps the bracket nestable inside a consumer's own
    `CaptureQueriesContext`; reference counting prevents overlapping async
    operation contexts from restoring the same loop-thread connection out of
@@ -1786,9 +1784,8 @@ down (D-N2–D-N8).
   zero, so async teardown order cannot leave a stale flag. The `finally`
   releases when the operation or serializer raises and when a suspended hook
   generator is closed, and unwinds earlier aliases if a later alias fails
-  during acquisition. Under a `DjangoSchema` the runner's
-  `OperationState.close` also releases when an extension listed after this one
-  raises during its `on_operation` setup. Without this, one enabled operation could leave process
+  during acquisition. Under a `DjangoSchema` it also releases when an extension
+  listed after this one raises during its `on_operation` setup. Without this, one enabled operation could leave process
   connections instrumented forever
   ([Decision 7](#decision-7--hook-shape-one-sync-on_operation-generator-assembly-at-teardown-get_results-returns-the-stash)).
 - **An inert operation touches nothing.** Under the fail-closed gate
