@@ -319,7 +319,7 @@ Leaving `DEFERRED_META_KEYS` untouched honors the cross-subsystem invariant.
   `finalize_django_types()` phase-2.5 window instead.
 - **One merged declaration ledger for both registries.** Rejected: the two are
   different declaration namespaces with different binds; only the mechanics are
-  shared (`make_declaration_registry`).
+  shared (`DeclarationRegistry`).
 
 ## Decision 14 — This card owns the `0.0.12` version bump
 

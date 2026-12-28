@@ -48,13 +48,10 @@ from django_strawberry_framework.utils.inputs import (
     write_input_sources,
 )
 from django_strawberry_framework.utils.relations import (
-    RelationLink,
     carrier_backed_link,
-    is_forward_many_to_many,
     is_many_side_relation_kind,
     is_model_class,
     is_row_key_column,
-    is_stored_column,
     non_pk_relation_key_attname,
     relation_bool,
     relation_kind,
@@ -134,8 +131,7 @@ def editable_input_fields(
     reverse. So this is a genuinely new selector, not a duplication; this one
     walks ``model._meta.get_fields()`` and the order side ``model._meta.fields``,
     and both recognize a forward ``ForeignObject`` through
-    ``utils/relations.py::carrier_backed_link`` and a stored column of the
-    model's table through ``utils/relations.py::is_stored_column``.
+    ``utils/relations.py::carrier_backed_link``.
 
     Kept (in declaration order): concrete editable columns whose ``editable``
     flag is ``True`` and that are not the primary key, plus forward M2M fields,
@@ -180,40 +176,28 @@ def editable_input_fields(
     ``mutations/sets.py::DjangoMutation._validate_meta`` even when the caller
     bypasses that method. It rejects a bare string or a duplicate name.
     """
-    selected: list[ConcreteField] = []
-    carrier_links: dict[str, RelationLink] = {}
-    for field in model._meta.get_fields():
-        link = carrier_backed_link(field)
-        if link is not None:
-            carrier_links[field.name] = link
-            continue
-        if is_forward_many_to_many(field):
-            # A forward ``ManyToManyField`` is writable when ``editable``; a reverse
-            # M2M accessor stores no column and falls out below.
-            if getattr(field, "editable", False):
-                selected.append(field)
-            continue
-        # Stored columns of the model's table only; a reverse relation stores none.
-        # Drop every ``editable=False`` column (the ``auto_now`` / ``auto_now_add``
-        # timestamps among them) and a pk Django assigns itself (``is_row_key_column`` - the auto
-        # ``AutoField`` is ``editable=True``); a client-assigned pk, each member of a
-        # composite one included, stays in the basis for the row-identity rule below
-        # to keep (create) or drop (update).
-        if not is_stored_column(field) or not getattr(field, "editable", False):
-            continue
-        # Django assigns the ``_meta.auto_field`` (left out of the INSERT, the database value
-        # taken) and every multi-table parent link (``Model._save_parents``), the child's key
-        # or not; an id sent for a link would save that parent row over with the child's
-        # columns. Every other key takes the client's value, as ``ModelForm`` and
-        # ``ModelSerializer`` publish it on create. ``formfield()`` returning ``None`` says
-        # nothing about who assigns the key.
-        remote = field.remote_field
-        if remote is not None and remote.parent_link:
-            continue
-        if not is_row_key_column(field) or field is not field.model._meta.auto_field:
-            selected.append(field)
-
-    by_name = {field.name: field for field in selected}
+    opts = model._meta
+    carrier_links = {
+        field.name: link
+        for field in opts.fields
+        if (link := carrier_backed_link(field)) is not None
+    }
+    writable = {*opts.concrete_fields, *opts.many_to_many}
+    # Django assigns the ``_meta.auto_field`` (left out of the INSERT, the database value
+    # taken) and every multi-table parent link (``Model._save_parents``), the child's key
+    # or not; an id sent for a link would save that parent row over with the child's
+    # columns. Every other key takes the client's value, as ``ModelForm`` and
+    # ``ModelSerializer`` publish it on create. ``formfield()`` returning ``None`` says
+    # nothing about who assigns the key.
+    by_name = {
+        field.name: field
+        for field in opts.get_fields()
+        if is_concrete_field(field)
+        and field in writable
+        and field.editable
+        and field is not field.model._meta.auto_field
+        and not relation_bool(field.remote_field, "parent_link")
+    }
     # A create keeps a client-assigned key; any other input never carries one.
     row_identity: frozenset[str] = (
         frozenset()

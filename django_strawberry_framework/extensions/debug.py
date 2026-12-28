@@ -100,7 +100,7 @@ import math
 import threading
 import traceback
 from contextlib import ExitStack
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from itertools import accumulate
 from typing import TYPE_CHECKING, TypedDict
 
@@ -209,26 +209,12 @@ class _ConnectionSnapshot:
     query_log_start: int
 
 
-@dataclass(frozen=True)
-class _ActiveCapture:
-    """Coordinator state for one concrete database connection wrapper.
-
-    ``saved_force_debug_cursor`` is the flag value the FIRST overlapping
-    bracket saved; ``depth`` counts the currently overlapping brackets. The
-    record is immutable - every transition replaces it - so a torn read can
-    never observe a half-updated pair.
-    """
-
-    saved_force_debug_cursor: bool
-    depth: int
-
-
 class _CursorCaptureCoordinator:
     """Overlap-safe ownership of every bracketed ``force_debug_cursor`` flag.
 
-    The only code that touches the active-capture map, the saved flag values,
+    The only code that touches the bracket depths, the saved flag values,
     and ``connection.force_debug_cursor`` (its two seams are ``acquire`` /
-    ``release``). The map is keyed by the concrete database connection
+    ``release``). Both maps are keyed by the concrete database connection
     wrapper object - never by alias, because one alias names distinct
     per-thread wrapper objects - and the first bracket on a wrapper saves and
     enables the flag, overlapping brackets deepen it, and only the final
@@ -243,31 +229,28 @@ class _CursorCaptureCoordinator:
 
     def __init__(self) -> None:
         self._lock: threading.Lock = threading.Lock()
-        self._active: dict[BaseDatabaseWrapper, _ActiveCapture] = {}
+        self._active: dict[BaseDatabaseWrapper, int] = {}
+        self._saved: dict[BaseDatabaseWrapper, bool] = {}
 
     def acquire(self, database_connection: "BaseDatabaseWrapper") -> _CaptureToken:
         """Enable debug-cursor logging on ``database_connection`` and return the token."""
         with self._lock:
-            state = self._active.get(database_connection)
-            if state is None:
-                self._active[database_connection] = _ActiveCapture(
-                    saved_force_debug_cursor=database_connection.force_debug_cursor,
-                    depth=1,
-                )
+            depth = self._active.get(database_connection, 0)
+            if not depth:
+                self._saved[database_connection] = database_connection.force_debug_cursor
                 database_connection.force_debug_cursor = True
-            else:
-                self._active[database_connection] = replace(state, depth=state.depth + 1)
+            self._active[database_connection] = depth + 1
         return _CaptureToken(database_connection)
 
     def release(self, token: _CaptureToken) -> None:
         """Release one bracket; the final overlapping release restores the saved flag."""
         database_connection = token.database_connection
         with self._lock:
-            state = self._active[database_connection]
-            if state.depth > 1:
-                self._active[database_connection] = replace(state, depth=state.depth - 1)
+            depth = self._active[database_connection]
+            if depth > 1:
+                self._active[database_connection] = depth - 1
             else:
-                database_connection.force_debug_cursor = state.saved_force_debug_cursor
+                database_connection.force_debug_cursor = self._saved.pop(database_connection)
                 del self._active[database_connection]
 
 

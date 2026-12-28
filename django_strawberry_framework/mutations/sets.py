@@ -59,11 +59,11 @@ from django_strawberry_framework.utils.typing import peel_strawberry_containers
 from django_strawberry_framework.utils.write_values import relation_takes_global_id
 from django_strawberry_framework.write_mixins import (
     MODEL_BACKED_WRITE_META_KEYS,
+    DeclarationRegistry,
     DjangoMutationMetaclass,
     _ValidatedMutationMeta,
     bind_write_declarations,
     dispatch_resolver_entry,
-    make_declaration_registry,
     model_backed_permission_and_lock,
     normalize_meta_field_selection,
     require_model_class,
@@ -95,7 +95,7 @@ if TYPE_CHECKING:
     from strawberry.types.base import WithStrawberryObjectDefinition
 
     from django_strawberry_framework.types.base import DjangoType
-    from django_strawberry_framework.write_mixins import DeclarationRegistry, _BoundDeclaration
+    from django_strawberry_framework.write_mixins import _BoundDeclaration
 
     from .inputs import ModelFieldIndex
 
@@ -134,9 +134,9 @@ register_subsystem_clear(
 # The model-flavor declaration registry: every concrete ``DjangoMutation`` records
 # itself here at class creation; ``bind_mutations`` drains it at phase 2.5 and
 # ``registry.clear()`` resets it via ``clear_mutation_registry``. The plain-form
-# flavor instantiates the same factory over its own list (spec-038 Decision 13).
-_mutation_declaration_registry: DeclarationRegistry[type[DjangoMutation]] = (
-    make_declaration_registry("DjangoMutation")
+# flavor holds its own instance (spec-038 Decision 13).
+_mutation_declaration_registry: DeclarationRegistry[type[DjangoMutation]] = DeclarationRegistry(
+    "DjangoMutation",
 )
 register_mutation: Callable[[type[DjangoMutation]], None] = _mutation_declaration_registry.register
 clear_mutation_registry: Callable[[], None] = _mutation_declaration_registry.clear

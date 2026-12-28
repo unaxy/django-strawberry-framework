@@ -14,7 +14,7 @@ The form-mutation write surface uses the model mutation seams
 - ``DjangoFormMutation`` - the model-LESS sibling (a plain ``forms.Form``, no
   model, no ``DjangoType`` object slot). The shared ``DjangoMutationMetaclass``
   registering into its OWN declaration registry (via
-  ``make_declaration_registry``) + ``bind_form_mutations()``: the bind
+  ``DeclarationRegistry``) + ``bind_form_mutations()``: the bind
   materializes its form-derived input + the pinned ``{ ok errors }`` payload
   (Decision 6 - no object slot).
 
@@ -69,13 +69,13 @@ from django_strawberry_framework.utils.typing import call_forwarded
 from django_strawberry_framework.write_mixins import (
     COMMON_WRITE_META_KEYS,
     MODEL_BACKED_WRITE_META_KEYS,
+    DeclarationRegistry,
     DjangoMutationMetaclass,
     _validate_permission_classes,
     _ValidatedMutationMeta,
     bind_write_declarations,
     build_and_stash_input,
     dispatch_resolver_entry,
-    make_declaration_registry,
     model_backed_permission_and_lock,
     normalize_meta_field_selection,
     own_backing_class,
@@ -113,7 +113,6 @@ if TYPE_CHECKING:
 
     from django_strawberry_framework.types.base import DjangoType
     from django_strawberry_framework.utils.inputs import InputFieldSpec
-    from django_strawberry_framework.write_mixins import DeclarationRegistry
 
     from .inputs import FormClass
 
@@ -131,12 +130,12 @@ _ABSENT = object()
 # The model-less declaration registry for the plain ``DjangoFormMutation`` flavor
 # (spec-038 Decision 13). A SECOND, disjoint ledger from the model-flavor registry in
 # ``mutations/sets.py`` - the dedup / post-finalize reject / clear mechanics are
-# single-sourced via ``make_declaration_registry``, the storage is separate.
+# single-sourced in ``DeclarationRegistry``, the storage is separate.
 # ``DjangoFormMutation._register_declaration`` binds its ``register``;
 # ``clear_form_mutation_registry`` / ``iter_form_mutations`` are the public names
 # ``registry.py`` (the co-clear), ``bind_form_mutations``, and the tests reference.
 _form_mutation_declaration_registry: DeclarationRegistry[type[DjangoFormMutation]] = (
-    make_declaration_registry("DjangoFormMutation")
+    DeclarationRegistry("DjangoFormMutation")
 )
 clear_form_mutation_registry: Callable[[], None] = _form_mutation_declaration_registry.clear
 iter_form_mutations: Callable[[], tuple[type[DjangoFormMutation], ...]] = (

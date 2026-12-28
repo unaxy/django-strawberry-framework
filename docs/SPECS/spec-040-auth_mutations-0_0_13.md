@@ -378,7 +378,7 @@ bind that materializes the auth payloads.
 - **It composes the write foundation through its seams.**
   [`mutations/sets.py`][mutations-sets] `DjangoMutation` (the `Register` rider's base,
   with its `input_type_name` / `build_input` / `resolve_sync`
-  overrides), [`write_mixins.py`][write-mixins] `make_declaration_registry` (the auth ledger) and
+  overrides), [`write_mixins.py`][write-mixins] `DeclarationRegistry` (the auth ledger) and
   `_validate_permission_classes` (the AllowAny default);
   [`mutations/inputs.py`][mutations-inputs] `build_payload_type` /
   `payload_object_slot` (both payload shapes), `payload_type_name` (the lazy payload
@@ -1255,8 +1255,8 @@ it in the mutation ledger (from which `bind_mutations()` binds it), and
 it in the auth ledger (from which `bind_auth_mutations()`'s
 [Decision 8](#decision-8--the-user-models-primary-djangotype-is-required-validated-at-bind)
 validation covers `register`)**. That record is
-identity-deduped ([`write_mixins.py`][write-mixins] `::make_declaration_registry`
-#"if not any(entry is declaration_cls for entry in store):"), so for a cached rider,
+identity-deduped ([`write_mixins.py`][write-mixins] `::DeclarationRegistry`
+#"if not any(entry is declaration_cls for entry in self._store):"), so for a cached rider,
 which the ledger already holds, it adds nothing and only refuses a call after
 finalization. The auth ledger is also the rider's cache, so after a `registry.clear()`
 drains both, a consumer re-declaration synthesizes a **fresh rider**, which both ledgers
@@ -1454,7 +1454,7 @@ factories cannot resolve types eagerly; they follow the exact
 [`DjangoMutationField`][glossary-djangomutationfield] discipline:
 
 - Each factory call records a declaration in a module-level auth ledger — **a
-  [`make_declaration_registry`][write-mixins]`("AuthMutation")` instance, not a
+  [`DeclarationRegistry`][write-mixins]`("AuthMutation")` instance, not a
   hand-rolled list** (Helper-reuse D14), so the
   every-call identity-deduped `.register` and the `TypeRegistry.clear()` drain are the
   same ones the model / form / serializer flavors use — (**surface-keyed**: which of
@@ -1880,7 +1880,7 @@ so each carries a source comment at its site.
   `clear_fn` is the `register_subsystem_clear` row); no hand-rolled `setattr` / `delattr`
   ([Decision 7](#decision-7--current_user-returns-the-session-actor-nullable-and-does-not-re-run-get_queryset) / [Decision 9](#decision-9--bind-lifecycle-a-declaration-ledger--bind_auth_mutations-at-phase-25--registered-clear-rows)).
 - [ ] **D14** — the auth declaration ledger is a
-  [`make_declaration_registry`][write-mixins]`("AuthMutation")` instance; every call
+  [`DeclarationRegistry`][write-mixins]`("AuthMutation")` instance; every call
   records there via `.register`, at one site (`_declare_auth_surface`)
   ([Decision 9](#decision-9--bind-lifecycle-a-declaration-ledger--bind_auth_mutations-at-phase-25--registered-clear-rows)).
 - [ ] **D15** — the current_user alias's `register_subsystem_clear` row carries

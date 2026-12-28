@@ -16,7 +16,7 @@ surface-keyed phase-2.5 bind ``types/finalizer.py`` runs BEFORE
 ``bind_mutations()`` (spec-040 Decision 9).
 
 Lifecycle (Decision 9): the auth **declaration** ledger below is a
-``make_declaration_registry`` instance cleared by ``TypeRegistry.clear()`` only
+``DeclarationRegistry`` instance cleared by ``TypeRegistry.clear()`` only
 (an owner-registered callback without the ``before_bind`` phase flag, so the
 finalizer cannot drain declarations before this module's bind reads them). The **emit** artifacts ride
 the pre-bind seam: ``LoginPayload`` / ``LogoutPayload`` ride the
@@ -91,9 +91,9 @@ from django_strawberry_framework.utils.permissions import ChannelsRequestAdapter
 from django_strawberry_framework.utils.sessions import actor_transition, is_authenticated_actor
 from django_strawberry_framework.utils.write_values import unstorable_text_error
 from django_strawberry_framework.write_mixins import (
+    DeclarationRegistry,
     DjangoMutationMetaclass,
     _validate_permission_classes,
-    make_declaration_registry,
 )
 
 from . import sessions
@@ -115,10 +115,7 @@ if TYPE_CHECKING:
         _ModelDecoded,
     )
     from django_strawberry_framework.utils.inputs import InputFieldSpec
-    from django_strawberry_framework.write_mixins import (
-        DeclarationRegistry,
-        _ValidatedMutationMeta,
-    )
+    from django_strawberry_framework.write_mixins import _ValidatedMutationMeta
 
     class _AuthLedgerEntry(Protocol):
         """One auth-ledger declaration (a fixed-surface holder or the register rider)."""
@@ -210,13 +207,13 @@ _SURFACE_FACTORY_NAMES = {
 }
 
 # The auth DECLARATION ledger (spec-040 Decision 9): a
-# ``make_declaration_registry`` instance - the same identity-deduped ``register``
+# ``DeclarationRegistry`` instance - the same identity-deduped ``register``
 # / post-finalize reject / ``clear`` mechanics the model / form flavors use, over
 # its own disjoint store. Cleared by ``TypeRegistry.clear()`` ONLY (the
 # owner-registered ``auth.declarations`` row below), never by the pre-bind reset
 # - declarations must survive a recover-in-place re-finalize so
 # ``bind_auth_mutations()`` can re-read them.
-_auth_declaration_registry: DeclarationRegistry[_AuthDeclaration] = make_declaration_registry(
+_auth_declaration_registry: DeclarationRegistry[_AuthDeclaration] = DeclarationRegistry(
     _AUTH_FAMILY_LABEL,
 )
 register_auth_mutation: Callable[[_AuthDeclaration], None] = _auth_declaration_registry.register

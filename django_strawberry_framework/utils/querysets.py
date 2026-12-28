@@ -111,6 +111,7 @@ from ._narrowing import (
     is_list,
     is_queryset,
     is_str,
+    is_tuple,
     list_of,
     pk_of,
     read_attr,
@@ -154,9 +155,10 @@ from .write_transaction import (
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Sequence
-    from typing import Protocol, TypeAlias
+    from typing import TypeAlias
 
     from django.db.backends.base.base import BaseDatabaseWrapper
+    from django.db.models.query_utils import PathInfo
     from typing_extensions import TypeIs
 
     from django_strawberry_framework.filters.sets import FilterSet
@@ -172,35 +174,6 @@ if TYPE_CHECKING:
     NormalizedSource: TypeAlias = (
         tuple[models.QuerySet[models.Model, object], Literal[True]] | tuple[object, Literal[False]]
     )
-
-    class _JoinColumn(Protocol):
-        """One side of a join's column pair, as ``Join.join_cols`` reads it."""
-
-        @property
-        def column(self) -> object: ...
-
-    class _JoiningRelation(Protocol):
-        """A path step's ``join_field``: the relation (or reverse relation) a join follows."""
-
-        @property
-        def null(self) -> bool: ...
-
-        def get_joining_fields(self) -> tuple[tuple[_JoinColumn, _JoinColumn], ...]: ...
-
-    class _PathStep(Protocol):
-        """One ``PathInfo`` step of ``Query.names_to_path``, as the order-name readers read it."""
-
-        @property
-        def to_opts(self) -> _OptionsAny: ...
-
-        @property
-        def join_field(self) -> _JoiningRelation: ...
-
-        @property
-        def m2m(self) -> bool: ...
-
-        @property
-        def direct(self) -> bool: ...
 
     def is_manager(_value: object, /) -> TypeIs[BaseManager[models.Model]]:
         """Return whether the value is a model manager (a related manager included).
@@ -533,7 +506,7 @@ def _names_to_path(
     query: sql.Query,
     names: Sequence[str],
     opts: _OptionsAny,
-) -> tuple[list[_PathStep], ModelField, tuple[object, ...], Sequence[str]]:
+) -> tuple[list[PathInfo], ModelField, tuple[object, ...], Sequence[str]]:
     """Return ``query.names_to_path(names, opts, allow_many=True, fail_on_missing=False)``.
 
     django-stubs types the path steps and the final field ``Any``; Django returns the
@@ -683,7 +656,7 @@ class ResolvedOrderName:
     name by instead of a column, or ``None``.
     """
 
-    path: Sequence[_PathStep]
+    path: Sequence[PathInfo]
     final_field: ModelField
     lookups: Sequence[str]
     related_opts: _OptionsAny | None
@@ -768,7 +741,10 @@ def _expanded_order_name(
     step = (
         start,
         *(
-            tuple((lhs.column, rhs.column) for lhs, rhs in hop.join_field.get_joining_fields())
+            tuple(
+                tuple(read_attr(side, "column") for side in require(pair, is_tuple))
+                for pair in list_of(call_method(hop.join_field, "get_joining_fields"))
+            )
             for hop in resolved.path
         ),
     )

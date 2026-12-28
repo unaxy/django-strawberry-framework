@@ -2712,9 +2712,9 @@ held by the identity ratchet where a symbol is shared:
   [`mutations/fields.py`][mutations-fields]'s [`DjangoMutationField`][glossary-djangomutationfield]
   checks declaration-ledger membership, so the serializer base needs nothing
   serializer-specific there (Decision 5).
-- **No bespoke declaration registry / factory call.** `write_mixins.py::make_declaration_registry`
-  is a **shared factory** the model path itself instantiates (the model-less plain
-  `DjangoFormMutation` instantiates the same factory over a second disjoint store), and a
+- **No bespoke declaration registry.** `write_mixins.py::DeclarationRegistry`
+  is a **shared class** the model path itself instantiates (the model-less plain
+  `DjangoFormMutation` holds a second instance with its own store), and a
   `DjangoMutation`-subclass serializer rides `register_mutation` / `bind_mutations()` — so
   there is **no** `register_serializer_mutation` / `bind_serializer_mutations`
   (Decision 6). A plain model-less serializer flavor (the only case that would want its own

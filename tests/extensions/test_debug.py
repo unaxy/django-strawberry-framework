@@ -437,16 +437,17 @@ def test_coordinator_saved_value_restore_and_depth(
 
     # Keyed by the concrete wrapper object, never the alias string.
     assert set(coordinator._active) == {default_wrapper}
-    assert coordinator._active[default_wrapper].depth == 2
-    assert coordinator._active[default_wrapper].saved_force_debug_cursor is prior
+    assert coordinator._active[default_wrapper] == 2
+    assert coordinator._saved == {default_wrapper: prior}
 
     coordinator.release(token_one)
     assert default_wrapper.force_debug_cursor is True  # still one bracket active
-    assert coordinator._active[default_wrapper].depth == 1
+    assert coordinator._active[default_wrapper] == 1
 
     coordinator.release(token_two)
     assert default_wrapper.force_debug_cursor is prior  # the exact saved value
     assert coordinator._active == {}
+    assert coordinator._saved == {}
 
 
 def test_coordinator_isolates_distinct_wrappers_for_one_alias(
@@ -467,14 +468,15 @@ def test_coordinator_isolates_distinct_wrappers_for_one_alias(
     token_main = coordinator.acquire(default_wrapper)
     token_other = coordinator.acquire(other_wrapper)
     assert set(coordinator._active) == {default_wrapper, other_wrapper}
-    assert coordinator._active[default_wrapper].depth == 1
-    assert coordinator._active[other_wrapper].depth == 1
+    assert coordinator._active[default_wrapper] == 1
+    assert coordinator._active[other_wrapper] == 1
 
     coordinator.release(token_other)
     assert other_wrapper.force_debug_cursor is False
     assert default_wrapper.force_debug_cursor is True  # untouched by the sibling release
     coordinator.release(token_main)
     assert coordinator._active == {}
+    assert coordinator._saved == {}
 
 
 @override_settings(DEBUG=True)
@@ -875,8 +877,7 @@ async def test_async_overlapping_operations_share_the_wrapper_and_restore(
     }
     try:
         for _ in range(10_000):
-            state = debug_module._coordinator._active.get(parent_wrapper)
-            if state is not None and state.depth == 2:
+            if debug_module._coordinator._active.get(parent_wrapper) == 2:
                 break
             await asyncio.sleep(0)
         else:

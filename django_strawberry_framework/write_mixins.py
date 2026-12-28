@@ -15,8 +15,8 @@ own allowed keys. The shared machinery covers:
 - the validated ``Meta`` snapshot (``_ValidatedMutationMeta``) and its ``backing_model``;
 - the reads of a form or serializer flavor's backing class and that class's model
   (``own_backing_class`` / ``resolve_meta_model`` / ``resolve_backed_model_or_raise``);
-- the declaration-ledger factory and the ``Meta``-validating metaclass
-  (``make_declaration_registry`` / ``DjangoMutationMetaclass``);
+- the declaration ledger and the ``Meta``-validating metaclass
+  (``DeclarationRegistry`` / ``DjangoMutationMetaclass``);
 - the resolver-entry dispatch the ``resolve_sync`` seams share (``dispatch_resolver_entry``);
 - the input build / stash helpers and the phase-2.5 drain
   (``build_and_stash_input`` / ``bind_write_declarations``).
@@ -325,72 +325,51 @@ def dispatch_resolver_entry(
 _DeclarationT = TypeVar("_DeclarationT")
 
 
-@dataclass(frozen=True)
 class DeclarationRegistry(Generic[_DeclarationT]):
-    """The ``(register, clear, iter)`` triple ``make_declaration_registry`` returns.
-
-    A flat named bundle (not a tuple of bare callables) so a caller assigns the
-    three public functions to module-level names. ``register`` / ``clear`` /
-    ``iter_`` carry the dedup / clear / snapshot mechanics over the disjoint
-    list they close over. Generic over the declaration class each
-    ledger records (a frozen dataclass, not a ``NamedTuple``: a generic
-    ``NamedTuple`` needs Python 3.11).
-    """
-
-    register: Callable[[_DeclarationT], None]
-    clear: Callable[[], None]
-    iter_: Callable[[], tuple[_DeclarationT, ...]]
-
-
-def make_declaration_registry(label: str) -> DeclarationRegistry[_DeclarationT]:
-    """Build a fresh declaration registry + its ``(register, clear, iter)`` callables.
-
-    The shared-mechanics factory of spec-038 Decision 13: given a human ``label``
-    (``"DjangoMutation"`` / ``"DjangoFormMutation"`` / ``"AuthMutation"``), create a
-    private list and return callables bound over it -
-
-    - ``register`` records a class for the phase-2.5 bind, idempotent by identity
-      (the same class object registered twice is recorded once) and rejecting a
-      declaration after ``registry.mark_finalized()`` / ``finalize_django_types()``
-      (spec-036 Edge cases) - the bind has already run, so a late declaration would
-      never be materialized; failing loud mirrors ``TypeRegistry._check_mutable``.
-      ``label`` names the flavor in the reject message.
-    - ``clear`` drops every recorded declaration (the ``registry.clear()`` co-clear
-      hook) so a fresh finalize starts empty.
-    - ``iter_`` returns every recorded declaration in registration order.
+    """One flavor's declarations, in registration order, for the phase-2.5 bind.
 
     The model flavor (``mutations/sets.py``), the plain-form flavor (``forms/sets.py``)
-    and the auth surfaces (``auth/mutations.py``) each instantiate this over their OWN
-    list, so the dedup / reject / clear logic is single-sourced while the ledgers stay
-    separate: each has its own ``bind_*`` entry point and its own ``registry.clear()``
-    row.
+    and the auth surfaces (``auth/mutations.py``) each hold their OWN instance, so the
+    dedup / reject / clear rules are single-sourced while the ledgers stay separate
+    (spec-038 Decision 13): each has its own ``bind_*`` entry point and its own
+    ``registry.clear()`` row. The list is private: ``register`` is the only way in, so
+    none skips the finalization check. ``label`` names the flavor in the refusal.
     """
-    store: list[_DeclarationT] = []
 
-    def register(declaration_cls: _DeclarationT) -> None:
+    def __init__(self, label: str) -> None:
+        """Start empty, for the flavor ``label`` names."""
+        self._label: str = label
+        self._store: list[_DeclarationT] = []
+
+    def register(self, declaration_cls: _DeclarationT) -> None:
+        """Record ``declaration_cls`` once by identity; refuse it after finalization.
+
+        The bind has already run by then, so a late declaration would never be
+        materialized (spec-036 Edge cases).
+        """
         if registry.is_finalized():
             raise ConfigurationError(
-                f"Cannot declare {label} {introspection.name(declaration_cls)} after finalization; "
-                "declare it before finalize_django_types(), or call registry.clear() first if "
-                "this is a test.",
+                f"Cannot declare {self._label} {introspection.name(declaration_cls)} after "
+                "finalization; declare it before finalize_django_types(), or call "
+                "registry.clear() first if this is a test.",
             )
         # The ledger contract is idempotence by identity.
-        if not any(entry is declaration_cls for entry in store):
-            store.append(declaration_cls)
+        if not any(entry is declaration_cls for entry in self._store):
+            self._store.append(declaration_cls)
 
-    def clear() -> None:
-        store.clear()
+    def clear(self) -> None:
+        """Drop every recorded declaration."""
+        self._store.clear()
 
-    def iter_() -> tuple[_DeclarationT, ...]:
-        return tuple(store)
-
-    return DeclarationRegistry(register=register, clear=clear, iter_=iter_)
+    def iter_(self) -> tuple[_DeclarationT, ...]:
+        """Return a snapshot of the recorded declarations."""
+        return tuple(self._store)
 
 
 class DjangoMutationMetaclass(type):
     """The metaclass that validates ``Meta`` and registers the concrete subclass.
 
-    The class-creation half of the lifecycle ``make_declaration_registry`` records.
+    The class-creation half of the lifecycle ``DeclarationRegistry`` records.
     ``__new__``:
 
     - builds the class via ``super().__new__``;

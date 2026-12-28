@@ -61,7 +61,6 @@ from django_strawberry_framework.write_mixins import (
     DjangoMutationMetaclass,
     _validate_permission_classes,
     bind_write_declarations,
-    make_declaration_registry,
     model_backed_permission_and_lock,
     normalize_meta_field_selection,
     require_model_class,
@@ -140,14 +139,14 @@ def test_write_flavor_meta_vocabulary_composition() -> None:
     ) == _ALLOWED_SERIALIZER_META_KEYS
 
 
-def test_make_declaration_registry_dedupes_and_rejects_post_finalize() -> None:
-    """The factory-built declaration registry dedupes and rejects post-finalize.
+def test_declaration_registry_dedupes_and_rejects_post_finalize() -> None:
+    """A fresh declaration registry dedupes and rejects post-finalize.
 
-    The ``make_declaration_registry`` factory single-sources the dedup / clear /
-    post-finalize reject; a fresh registry over a disjoint list still dedupes by
-    identity and rejects a declaration after finalization.
+    ``DeclarationRegistry`` single-sources the dedup / clear / post-finalize reject; each
+    instance holds its own list, dedupes by identity and rejects a declaration after
+    finalization.
     """
-    reg: DeclarationRegistry[type[object]] = make_declaration_registry("ProbeFlavor")
+    reg: DeclarationRegistry[type[object]] = DeclarationRegistry("ProbeFlavor")
 
     class Probe:
         pass
@@ -181,7 +180,7 @@ def test_mutation_metaclass_validates_registers_and_skips_abstract() -> None:
     """The metaclass single-sources validate-then-register over each base's register hook.
 
     ``DjangoMutationMetaclass`` is the class-creation half of the lifecycle
-    ``make_declaration_registry`` records: over a probe register hook it skips a
+    ``DeclarationRegistry`` records: over a probe register hook it skips a
     no-``Meta`` base, validates + registers a concrete subclass, and keeps ledgers
     disjoint when two bases supply different hooks.
     """

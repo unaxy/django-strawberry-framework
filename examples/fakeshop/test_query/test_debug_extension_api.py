@@ -1043,9 +1043,14 @@ def _first_error_code(errors: Sequence[object] | None) -> object:
     return json_at(errors[0], "extensions", "code")
 
 
+def _coordinator_state() -> tuple[object, object]:
+    """Every connection inside a debug bracket, with its depth, and its saved flag."""
+    return dict(debug_module._coordinator._active), dict(debug_module._coordinator._saved)
+
+
 def _bracket_state() -> tuple[object, bool]:
-    """Every connection inside a debug bracket, with its depth, and the default one's flag."""
-    return dict(debug_module._coordinator._active), connection.force_debug_cursor
+    """The coordinator's state and the default connection's flag."""
+    return _coordinator_state(), connection.force_debug_cursor
 
 
 def test_a_document_refused_before_parsing_releases_the_debug_bracket(
@@ -1067,7 +1072,7 @@ async def test_an_async_document_refused_before_parsing_releases_the_debug_brack
 ) -> None:
     """The same refusal over the async view leaves no connection inside a debug bracket."""
     install_probe_schema([_acknowledged_debug])
-    before = dict(debug_module._coordinator._active)
+    before = _coordinator_state()
 
     with _no_cyclic_collection():
         res = await AsyncTestClient().query(
@@ -1077,7 +1082,7 @@ async def test_an_async_document_refused_before_parsing_releases_the_debug_brack
         )
 
         assert _first_error_code(res.errors) == "RESOURCE_LIMIT_EXCEEDED"
-        assert debug_module._coordinator._active == before
+        assert _coordinator_state() == before
 
 
 def test_a_later_extension_refusing_at_operation_start_releases_the_debug_bracket(
@@ -1120,7 +1125,7 @@ async def test_an_async_refusal_outranks_an_earlier_extensions_failing_teardown(
 ) -> None:
     """The same refusal over the async view."""
     install_probe_schema([_acknowledged_debug, _RaisingCleanup])
-    before = dict(debug_module._coordinator._active)
+    before = _coordinator_state()
 
     with _no_cyclic_collection():
         res = await AsyncTestClient().query(
@@ -1130,7 +1135,7 @@ async def test_an_async_refusal_outranks_an_earlier_extensions_failing_teardown(
         )
 
         assert _first_error_code(res.errors) == "RESOURCE_LIMIT_EXCEEDED"
-        assert debug_module._coordinator._active == before
+        assert _coordinator_state() == before
     assert "teardown failed after a later one's setup did" in caplog.text
 
 
