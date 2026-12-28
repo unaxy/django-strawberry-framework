@@ -1,9 +1,7 @@
 """Root Relay refetch fields - ``DjangoNodeField`` / ``DjangoNodesField``.
 
 The consumer-facing root ``node(id:)`` / ``nodes(ids:)`` surface
-(``docs/SPECS/spec-032-full_relay-0_0_9.md`` Decisions 3/4/5/11). Both factories
-return ``strawberry.field(resolver=...)`` values picked up by Strawberry's
-class-body walk (the ``DjangoListField`` mechanism) and come in two forms:
+(``docs/SPECS/spec-032-full_relay-0_0_9.md`` Decisions 3/4/5/11), in two forms:
 
 - **Bare** - ``node: relay.Node | None = DjangoNodeField()`` /
   ``nodes: list[relay.Node | None] = DjangoNodesField()``: the Relay-spec
@@ -12,50 +10,23 @@ class-body walk (the ``DjangoListField`` mechanism) and come in two forms:
 - **Typed** - ``genre: GenreType | None = DjangoNodeField(GenreType)``: the
   target is validated at construction time, and an id that decodes to a
   different type raises a ``GraphQLError`` naming the expected and received
-  types as the executing schema published them (Decision 4).
+  types as the executing schema published them.
 
-Resolution is **nullable by contract**: dispatch is ``required=False``
-unconditionally, so hidden, missing, and uncoercible-pk ids resolve to ``null``
-(or a positional ``null`` list entry) and the optional annotation spelling
-above is the supported shape (Decision 5). Malformed / undecodable ids are the
-other failure family: every ``ConfigurationError`` from
-``types/relay.py::decode_global_id`` converts to ``GraphQLError("Invalid
-GlobalID: ...", extensions={"code": "GLOBALID_INVALID"})`` at the field
-boundary - decode runs on payload data only, before any query, so nothing leaks
-row existence. A well-formed id naming a Relay type the executing schema does
-not publish (registered, but reached by no root, relation or ``types=`` entry:
-an unwired type, or an id another schema over the same registry emitted) joins
-that family: the decoded type is refused with the same code before any query
-(``types/relay.py::require_published_node``), since the interface-typed
-``node`` cannot return an object type outside its schema. So does an id for a
-published type the field's annotated return type does not hold (a bare field
-annotated with a union or a narrower interface, a typed field annotated with
-another type): the return type is asked of the executing schema
-(``types/relay.py::require_returned_node``), and a hidden or missing row of
-such a type is refused like a visible one. Both fields decode under the schema
-executing the request (``Info.schema``): a
-``type``-strategy id carries the name that schema published for its type,
-whatever ``NameConverter`` it runs, and resolves through that schema's own type
-map.
+Resolution is **nullable by contract**: hidden, missing, and uncoercible-pk ids resolve to
+``null`` (or a positional ``null`` list entry), so the optional annotation spelling above is
+the supported shape. A malformed id, an id for a type the executing schema does not publish
+and an id for a type the annotated return type does not hold are each a ``GraphQLError`` with
+the ``GLOBALID_INVALID`` code, raised before any query, so nothing leaks row existence. Both
+fields decode under the schema executing the request (``Info.schema``): a ``type``-strategy id
+carries the name that schema published for its type, whatever ``NameConverter`` it runs.
 
-Type source: the field's schema type comes from the consumer's class-body
-annotation at the assignment site, exactly as spelled above - both factories'
-resolvers carry an ``Any`` return annotation, so there is no framework-side
-fallback. Omitting the annotation (``node = DjangoNodeField()``) surfaces at
-``strawberry.Schema(...)`` build as graphql-core's ``TypeError: Query fields
-cannot be resolved. Unexpected type 'typing.Any'`` - that message means
-"annotate the assignment". The factory cannot see its assignment site, so the
-typed form's annotation is checked against ``target_type`` once the schema is
-built: ``DjangoSchema`` refuses a pairing like ``genre: AuthorType | None =
-DjangoNodeField(GenreType)``, and a target the schema publishes nowhere, with a
-``ConfigurationError`` naming the field (``refuse_unreturnable_node_targets``).
-A plain ``strawberry.Schema`` builds it, and its queries answer only refusals:
-an id of any type but ``GenreType`` gets the wrong-node-type ``GraphQLError``
-and a ``GenreType`` id is ``GLOBALID_INVALID``, before any query.
-
-``types/relay.py`` encodes and decodes the ids, the write side's typed-id decode
-(``decode_model_global_id``) included, on the id-slot rule these fields share (spec-032
-Decision 11).
+Type source: the field's schema type comes from the consumer's class-body annotation. The
+resolvers carry an ``Any`` return annotation, so omitting it (``node = DjangoNodeField()``)
+surfaces at ``strawberry.Schema(...)`` build as graphql-core's ``TypeError: Query fields
+cannot be resolved. Unexpected type 'typing.Any'`` - that message means "annotate the
+assignment". ``DjangoSchema`` refuses a typed field whose annotation cannot return its target
+(``refuse_unreturnable_node_targets``); a plain ``strawberry.Schema`` builds it, and its
+queries answer only refusals.
 
 Engine note (spec-032 Edge cases): Strawberry only registers schema types it
 can reach. A schema whose *only* root field is the interface-typed bare
@@ -151,13 +122,8 @@ NODE_TARGET_MARKER = "_dsf_node_target"
 def refuse_unreturnable_node_targets(schema: Schema) -> None:
     """Refuse a typed node field whose published return type cannot return its target.
 
-    ``DjangoSchema`` asks this once it is built: ``genre: AuthorType | None =
-    DjangoNodeField(GenreType)`` answers only refusals (a ``GenreType`` id cannot
-    complete as an ``AuthorType``, any other id is the wrong-node-type error), so
-    it is a configuration error, reported at construction. The return type is
-    asked of the built schema (``types/relay.py::node_type_returned_by``); a
-    target the schema does not publish is returned by no field, and is refused
-    as such.
+    ``DjangoSchema`` asks this once it is built, because ``genre: AuthorType | None =
+    DjangoNodeField(GenreType)`` answers only refusals (spec-032 Decision 4).
 
     Raises:
         ConfigurationError: a typed node field's target is unpublished, or its
@@ -200,21 +166,13 @@ _SYNC_RESOLVER_RECOURSE = (
 def _decode_or_graphql_error(gid: str, schema: Schema) -> tuple[type[_RelayDjangoType], str]:
     """Decode ``gid`` under ``schema``, converting ``ConfigurationError`` to the wire error.
 
-    ``schema`` is the executing Strawberry schema (``Info.schema``),
-    the naming authority a type-name slot resolves through: a ``type``-strategy
-    id carries the name THIS schema published for its type, so it decodes by
-    that schema's own type map rather than by a registry-wide spelling.
-    Every ``ConfigurationError`` from ``types/relay.py::decode_global_id``
-    (malformed base64, non-``type:id`` payload, unresolvable label/name,
-    strategy-forbidden shape, no recorded strategy) converts to
-    ``GraphQLError`` with the ``GLOBALID_INVALID`` extensions code - the
-    ``FilterSet`` ``FILTER_INVALID`` precedent (Decision 5).
+    ``schema`` is the executing Strawberry schema (``Info.schema``), whose published names a
+    ``type``-strategy id carries. Every decode refusal converts to ``GraphQLError`` with the
+    ``GLOBALID_INVALID`` extensions code (spec-032 Decision 5).
 
-    SCOPE IS NARROW: this wraps the decode call
-    ONLY. The ``resolve_node`` / ``resolve_nodes`` dispatch runs OUTSIDE it,
-    because ``SyncMisuseError`` subclasses ``ConfigurationError`` and a
-    sync/async-``get_queryset`` misconfiguration must surface as itself,
-    never mislabeled ``GLOBALID_INVALID``.
+    SCOPE IS NARROW: this wraps the decode call ONLY. ``SyncMisuseError`` subclasses
+    ``ConfigurationError``, so a ``resolve_node`` / ``resolve_nodes`` dispatch inside this
+    ``try`` would mislabel a sync/async-``get_queryset`` misconfiguration ``GLOBALID_INVALID``.
     """
     try:
         return decode_global_id(gid, schema=schema)
@@ -238,18 +196,10 @@ def _require_published(
 ) -> None:
     """Refuse, as ``GLOBALID_INVALID``, a decoded type this field cannot return.
 
-    Runs after ``_check_typed_match`` and before the id-slot coercion (so no
-    consumer ``resolve_id_attr`` or ``DATABASE_ROUTERS`` read routing) and any
-    query, in two steps. An id for a Relay type registered in the process but
-    published by no root, relation or ``types=`` entry of this schema (an
-    unwired type, or an id minted by another schema over the same registry)
-    names no type this schema can return, so it is refused as an id naming no
-    type is (``types/relay.py::require_published_node``). An id for a published
-    type the field's annotated return type does not hold (a union or narrower
-    interface on the bare form, an annotation naming another type on the typed
-    form) is refused the same way (``types/relay.py::require_returned_node``):
-    neither is resolved through that type's queryset, so a hidden or missing row
-    of such a type is refused like a visible one.
+    That is a type the executing schema does not publish, or one the field's annotated return
+    type does not hold (spec-032 Decision 5). Runs after ``_check_typed_match`` and before the
+    id-slot coercion (so no consumer ``resolve_id_attr`` or ``DATABASE_ROUTERS`` read routing) and
+    any query, so a hidden or missing row of such a type is refused like a visible one.
     """
     try:
         published = require_published_node(schema, resolved, gid)
@@ -267,15 +217,10 @@ def _check_typed_match(
 ) -> None:
     """Raise the typed-form mismatch ``GraphQLError``; no-op for the bare form.
 
-    Identity comparison (``resolved is not target_type``) on the decoded
-    candidate. The error names each type by the name the executing ``schema``
-    published for it (the client's ``__typename``). An expected type it does not
-    publish is named by its ``graphql_type_name`` (honoring ``Meta.name``), and a
-    received one by the type slot of ``gid`` alone, as the unpublished refusal is
-    (``types/relay.py::require_published_node``): the slot may be a model label,
-    which does not tell the client that type's name. It deliberately carries NO
-    ``extensions`` code - the spec assigns a code only to ``GLOBALID_INVALID``
-    (Decision 4 / Error shapes).
+    The error names each type as the executing ``schema`` published it. An expected type it does
+    not publish is named by its ``graphql_type_name``, and a received one by the type slot of
+    ``gid`` alone: the slot may be a model label, which does not tell the client that type's name.
+    It deliberately carries NO ``extensions`` code (spec-032 Error shapes).
     """
     if target_type is None or resolved is target_type:
         return
@@ -290,12 +235,8 @@ def _check_typed_match(
 def _validate_node_target(target: type[object] | None, *, field: str) -> type[DjangoType] | None:
     """Run the four shared target guards plus the Relay-Node-shaped fifth guard.
 
-    Thin wrapper over ``list_field.py::_validate_relay_djangotype_target`` -- the
-    Relay-shaped target guard shared with ``connection.py::DjangoConnectionField``.
-    A refetch field has no ``resolver=`` seam, so ``None``
-    is passed; ``field`` is interpolated into the messages so each factory
-    (``DjangoNodeField`` / ``DjangoNodesField``) names itself. Returns the validated
-    registered ``DjangoType`` the target resolved to, or ``None`` for the bare form's ``None``.
+    ``field`` is the factory name the messages carry. Returns the validated registered
+    ``DjangoType``, or ``None`` for the bare form's ``None``.
     """
     if target is None:
         return None
@@ -316,16 +257,10 @@ def _interleave(
 ) -> list[object]:
     """Reassemble per-type result lists into input order with ``null`` holes.
 
-    ``positions`` has one entry per input id. Each grouped id records its
-    decoded type and within-group index. A fallback coercion refusal for a
-    consumer override leaves a hole in ``positions`` represented by ``None``.
-    The default places its uncoercible, hidden, and missing results inside
-    the per-type list via ``_order_nodes`` under ``required=False``. The sync
-    branch and the gathering coroutine share this reassembly.
-
-    Indexing by ``within-group index`` is what makes the per-type
-    ``resolve_nodes`` return contract load-bearing - see
-    ``_check_and_stamp_nodes`` and the ``DjangoNodesField`` override note.
+    ``positions`` has one entry per input id: its decoded type and within-group index, or
+    ``None`` where the fallback coercion refused the id for a consumer override. Indexing by that
+    position is what makes the ``resolve_nodes`` return contract load-bearing
+    (``_check_and_stamp_nodes``).
     """
     return [
         None if position is None else per_type_results[position[0]][position[1]]
@@ -341,22 +276,13 @@ def _check_and_stamp_nodes(
 ) -> list[object]:
     """Validate a ``resolve_nodes`` return is 1:1 with ``node_ids``, then route its rows at ``path``.
 
-    ``_interleave`` indexes each result by its within-group position, so a
-    consumer ``resolve_nodes`` override that returns an unordered, shrunk, or
-    duplicate-collapsed list (the obvious
-    ``get_queryset().filter(pk__in=node_ids)`` spelling) would otherwise yield
-    silently wrong rows or an ``IndexError``. The cheap structural length check
-    converts the shrunk / duplicate-collapsed case into a named
-    ``ConfigurationError``; the framework default's ``_order_nodes`` shape
-    always satisfies it. (Ordering itself is the documented override contract -
-    see ``DjangoNodesField`` - not re-validated here.)
+    ``_interleave`` indexes by position, so a shrunk or duplicate-collapsed return (the obvious
+    ``get_queryset().filter(pk__in=node_ids)`` spelling) would yield silently wrong rows or an
+    ``IndexError``. The rows are materialized first, so a generator reaches the length check. A
+    wrong length and a non-iterable return are each a named ``ConfigurationError``; a
+    ``TypeError`` raised while iterating a generator stays the consumer's own.
 
-    The rows are materialized into a list first, so a generator or iterator
-    return reaches the length check (and ``_interleave``'s positional indexing)
-    instead of dying on a bare ``len()`` ``TypeError``. A return that is not
-    iterable at all (the missing-``return`` ``None``) takes the same named
-    refusal; a ``TypeError`` raised while iterating a generator stays the
-    consumer's own.
+    Ordering is the documented override obligation (spec-032 Decision 4), not checked here.
     """
     try:
         iterator = iter(result)
@@ -388,19 +314,12 @@ def _check_and_stamp_nodes(
 def _stamp_node_type(resolved_type: type[_RelayDjangoType], node: object, path: object) -> object:
     """Route a node a consumer override returned to the decode-resolved type at ``path``.
 
-    Without a route, the installed ``is_type_of`` predicate can accept several
-    Relay types that share one model. The route selects the type named by the
-    GlobalID where the refetch field at ``path`` completes the row, and replaces
-    any consumer cast on the copy (``types/relay.py::route_refetched_row``).
-
-    ``None`` passes through. An instance of the type's model is shallow-copied
-    before stamping, so the consumer's own instance is never routed. The copy
-    keeps the row's fetch mode but not its ``FETCH_PEERS`` peers
-    (``ModelState.__getstate__`` drops the weak references); ``_stamp_nodes``
-    links the copies of rows that were peers to each other. Any other object is
-    routed itself, if it takes the attribute. A Django lazy proxy (a ``resolve_node``
-    override returning ``request.user``) is unwrapped first, so the row it stands
-    for is copied like any other.
+    ``None`` passes through. An instance of the type's model is shallow-copied before stamping,
+    so the consumer's own instance is never routed (spec-032 Decision 4). Any other object is
+    routed itself, if it takes the attribute. A Django lazy proxy (a ``resolve_node`` override
+    returning ``request.user``) is unwrapped first, so the row it stands for is copied like any
+    other. The copy loses its ``FETCH_PEERS`` peers (``ModelState.__getstate__`` drops the weak
+    references); ``_stamp_nodes`` links the copies of rows that were peers.
     """
     if node is None:
         return node
@@ -497,22 +416,17 @@ def DjangoNodeField(  # noqa: N802 - PascalCase for graphene-django parity
     ``DjangoType`` the executing schema publishes and the annotation holds; the
     typed form pins one target and rejects mismatched ids with a
     ``GraphQLError``. See the module docstring for the full contract
-    (nullable-by-contract dispatch, the ``GLOBALID_INVALID`` boundary, the id of
-    an unpublished type or of one the annotation does not hold, and the
+    (nullable-by-contract dispatch, the ``GLOBALID_INVALID`` boundary, and the
     bare-field ``strawberry.Schema(types=[...])`` engine note).
 
-    The id is read through the resolved type's ``resolve_nodes`` with ``[node_id]``,
-    the call Strawberry's ``Node.resolve_node`` makes, made here so the return meets
-    the ``DjangoNodesField`` override contract: a return not 1:1 with the one id is
-    the same named ``ConfigurationError``, and an awaitable under a sync executor the
-    same ``SyncMisuseError`` naming ``resolve_nodes``. A type that overrides
-    ``resolve_node`` is answered by its override instead.
+    The id is read through the resolved type's ``resolve_nodes`` with ``[node_id]``, under the
+    ``DjangoNodesField`` override contract. A type that overrides ``resolve_node`` is answered by
+    its override instead (spec-032 Decision 3).
 
-    The declared return type is the value the field resolves to, not the object
-    returned: at run time this returns a ``StrawberryField``. The overloads state
-    the resolved value, as ``strawberry.field``'s own overloads do, so a
-    consumer's class-body ``node: T | None = DjangoNodeField(T)`` or
-    ``node: relay.Node | None = DjangoNodeField()`` type-checks.
+    The declared return type is the value the field resolves to, as ``strawberry.field``'s own
+    overloads state it, so a consumer's class-body ``node: T | None = DjangoNodeField(T)`` or
+    ``node: relay.Node | None = DjangoNodeField()`` type-checks. At run time this returns a
+    ``StrawberryField``.
     """
     pinned = _validate_node_target(target_type, field="DjangoNodeField")
 
@@ -612,24 +526,17 @@ def DjangoNodesField(  # noqa: N802 - PascalCase for graphene-django parity
     do, so a consumer's class-body ``nodes: list[T | None] = DjangoNodesField(T)`` or
     ``nodes: list[relay.Node | None] = DjangoNodesField()`` type-checks.
 
-    Input order is preserved; positional ``null`` is reserved for
-    well-formed-but-invisible/missing/uncoercible ids; a malformed id, an id
-    naming a type the executing schema does not publish or the annotated item
-    type does not hold (or a wrong-type id under the typed form) ANYWHERE fails
-    the WHOLE field - the ``[Node]!`` non-null nulls the enclosing ``data``
-    (Decision 5). Every id decodes before any type check, so a malformed id
-    answers ahead of an earlier unpublished, unreturnable or wrong-type one.
-    Every position of a repeated id is answered. Each dispatched type group calls
-    ``resolve_nodes`` once (Decision 4).
+    Input order is preserved and every position of a repeated id is answered. A hidden, missing
+    or uncoercible id is a positional ``null``. A malformed id, an id for a type the executing
+    schema does not publish or the annotated item type does not hold, or a wrong-type id under
+    the typed form, ANYWHERE, fails the WHOLE field: the ``[Node]!`` non-null nulls the enclosing
+    ``data`` (spec-032 Decision 5).
 
-    A consumer ``resolve_nodes`` override returns an input-ordered iterable with
-    one result per requested id and ``None`` for a missing row. A raw
-    ``get_queryset().filter(pk__in=node_ids)`` can omit missing or duplicate
-    positions and does not follow the requested order. The field materializes
-    iterators before checking length and reports a wrong length with a
-    ``ConfigurationError`` naming the type. The async executor also accepts an
-    awaitable of the iterable. The sync executor refuses an awaitable with
-    ``SyncMisuseError``.
+    A consumer ``resolve_nodes`` override returns an input-ordered iterable with one result per
+    requested id and ``None`` for a missing row; a raw ``get_queryset().filter(pk__in=node_ids)``
+    breaks both rules. A wrong length is a ``ConfigurationError`` naming the type; the order is
+    not checked. The async executor also accepts an awaitable of the iterable, which the sync
+    executor refuses with ``SyncMisuseError``.
     """
     pinned = _validate_node_target(target_type, field="DjangoNodesField")
 

@@ -1,83 +1,35 @@
 """Keyset (value-encoded) stable cursors - the ``Meta.cursor_field`` opt-in.
 
-The spec-030 ``## Keyset cursors`` contract: a ``DjangoType`` may declare::
+A ``DjangoType`` may declare::
 
     class ItemType(DjangoType):
         class Meta:
             model = Item
             cursor_field = ("-created_at", "id")
 
-and every connection over that type switches from Strawberry's positional
-``arrayconnection:N`` offset cursors to VALUE-ENCODED cursors: each edge's
-cursor carries the row's ordering-column values (plus the unique terminal
-tiebreak), so ``after:`` seeks past those values instead of skipping a
-number of rows. That is insert-safe and delete-safe (no cursor drift). The
-seek is a ``WHERE`` on the ordering columns: a redundant bound on the leading
-one, plus one row comparison when every column seeks the same direction, or an
-OR-expansion when directions differ or the backend calls for it
-(``KeysetSeek.q``). On a root page, a per-parent page and a nested window
-without a count it narrows the rows read, so a matching index can start near
-the cursor; a counted window still reads the whole partition
-(``optimizer/plans.py::apply_window_pagination``).
+and each edge cursor of every connection over that type then carries the row's
+ordering-column values, so ``after:`` seeks past those values instead of skipping a number of
+rows, and an insert or a delete does not shift the next page. spec-030's "Keyset cursors"
+section is the contract: which columns and orders anchor a cursor, the seek and the page
+rules. Unset, a connection keeps Strawberry's offset cursors, and each vocabulary refuses the
+other's.
 
-Contract highlights:
+- **Opaque, tamper-evident payload.** The cursor body is authenticated-encrypted with an
+  AES-SIV key derived from ``SECRET_KEY`` (``SECRET_KEY_FALLBACKS`` tried on decrypt), because
+  a merely signed or base64 cursor would disclose column values of the row it points at. It
+  still reveals equality: equal positions under one order and key mint equal bytes. A
+  cursor's length follows the length of its values' text.
+- **One codec, one seek.** Root, per-parent, windowed and lateral pages all mint, decode and
+  seek (``KeysetSeek.q``) through this module, so a cursor minted by any path replays on
+  every other.
+- **Bound to its order.** The payload embeds the fingerprint of the effective order it was
+  minted under; decode refuses it under another order rather than seek the wrong columns.
+- **Safe to replay across viewers.** The seek only narrows a queryset that ``get_queryset``
+  and the cascade permissions have ALREADY scoped, so a cursor minted under one viewer
+  returns no row another may not see.
 
-- **Opt-in, never a migration.** ``cursor_field`` unset serves the
-  default offset cursors. A ``cursor_field`` connection REJECTS
-  offset cursors (and vice versa - the prefixes differ), so the two cursor
-  vocabularies can never be confused for one another silently.
-- **Opaque, tamper-evident payload.** The cursor body is authenticated-encrypted
-  with an AES-SIV key derived from ``SECRET_KEY`` (trying
-  ``SECRET_KEY_FALLBACKS`` on decrypt, so key rotation keeps live cursors
-  valid). A merely signed/base64 cursor encoding ``created_at`` would disclose
-  column data from the row it points at; confidentiality is part of the
-  contract, not a hardening afterthought. ``cryptography`` is a soft dependency:
-  it is imported only when a ``Meta.cursor_field`` connection mints or decodes
-  a cursor, with an actionable install error at that boundary. Consequence for
-  tests: fixtures MINT cursors and round-trip them - literal cursor bytes are
-  never pinned.
-- **Deterministic ciphertext.** AES-SIV is deterministic and misuse-resistant:
-  identical values under the same order and active key mint identical opaque
-  bytes across fetch paths. It reveals equality between matching cursor positions,
-  and a cursor's length follows the length of its values' text; the ordering
-  values themselves stay confidential.
-- **One canonical codec.** The windowed strategy, the lateral strategy, the
-  per-parent fallback pipeline, and root connections all mint and decode
-  through THIS module, so a cursor minted by any path replays on every
-  other (the cross-strategy byte-parity invariant).
-- **One seek.** ``KeysetSeek.q`` renders the seek as ORM ``Q`` for every
-  consumer: the root and per-parent slicers, the windowed body, and the lateral
-  branch, which carries that body's ``WHERE``. They cannot disagree on which
-  side of a cursor they select.
-- **Order fingerprint.** The encrypted payload embeds the effective order the
-  cursor was minted under; decode rejects replay under a different order
-  (an ``orderBy:`` change between pages) rather than seeking against
-  the wrong columns. One derivation (``optimizer/plans.py::effective_cursor_state``)
-  turns a page's effective order - the declared ``cursor_field``, a root or
-  nested ``orderBy:``, or the order a target ``get_queryset`` / manager imposed -
-  into its columns and fingerprint for the root slicer, the per-parent
-  pipeline and the plan-time nested window alike. A ``.reverse()``'d queryset
-  is first materialized as the reverse of its forward total order under the
-  forward flag (``optimizer/plans.py::normalize_order_direction``), so the
-  seek, the minted cursors and the compiled ``ORDER BY`` run one direction.
-- **Declared and effective-order columns.** ``cursor_field`` entries must be
-  distinct local concrete non-nullable columns ending in a unique column.
-  ``validate_cursor_field_columns`` checks those rules at finalization. A
-  related effective-order column uses an annotation alias when its path meets
-  the effective-order rules. Both vocabularies admit a column through the one
-  rule ``admitted_cursor_column`` owns (a stored non-relation column, or a
-  relation primary key the model has or inherits named by its attname, its own
-  also ``pk``; non-nullable and of portable ordering as the column it computes)
-  and word their own refusal.
-  An order that does not meet the effective-order rules raises a keyset
-  ``GraphQLError``. If a nested window cannot serve it, the per-parent pipeline
-  raises at the field.
-- **Permission-aware decode by construction.** The seek predicate is always
-  applied to the ALREADY-visibility-scoped queryset (the pipeline runs
-  ``get_queryset`` / cascade permissions before any seek), so a cursor
-  minted under one viewer's visibility replays under another's without
-  leaking rows - positions are recomputed per viewer, and the opaque
-  payload discloses no values.
+``cryptography`` is a soft dependency, imported only when a cursor is minted or decoded.
+Tests MINT cursors and round-trip them; literal cursor bytes are never pinned.
 """
 
 from __future__ import annotations
@@ -187,12 +139,8 @@ class KeysetCursor:
 class KeysetSeek:
     """One fully-resolved seek: columns + decoded cursor + direction.
 
-    The value the plan-time walker threads to the fetch strategies
-    (``NestedConnectionRequest.keyset_seek`` -> ``apply_window_pagination``,
-    whose ``WHERE`` a lateral branch carries) and the resolve-time slicer
-    builds for the root / per-parent paths - one carrier for every consumer's
-    seek predicate. ``flip=False`` is the ``after:`` seek (rows past the cursor
-    under the effective order); ``flip=True`` the ``before:`` seek.
+    The one carrier of a seek, for the nested fetch strategies and for the root / per-parent
+    slicer. ``flip=False`` is the ``after:`` seek, ``flip=True`` the ``before:`` seek.
     """
 
     columns: tuple[CursorColumn, ...]
@@ -202,24 +150,12 @@ class KeysetSeek:
     def q(self) -> models.Q:
         """Return the ORM seek predicate: rows STRICTLY past the cursor in the total order.
 
-        ``flip=False`` selects rows after the cursor under the effective order
-        (the ``after:`` seek); ``flip=True`` selects rows before it (the
-        ``before:`` seek) by inverting every per-column comparison. The
-        comparisons are strict, so the cursor row itself is out in both
-        directions; the terminal column is unique, so no other row ties with
-        the cursor and is skipped with it.
-
-        Shape: the REDUNDANT LEADING BOUND ``a CMP= v_a`` ANDed with one of two
-        forms that select the same rows. When every column seeks one way, the
-        row comparison ``(a, b) CMP (v_a, v_b)``, which Postgres serves as one
-        index condition. When directions differ, which no single row comparison
-        covers, the OR-expansion
-        ``a CMP v_a  OR  (a = v_a AND b CMP v_b)  OR  ...``, where the bound is
-        the range condition a matching index can use. The backend is known only
-        when the query compiles: MySQL, MariaDB and any backend without tuple
-        comparison (``supports_tuple_lookups``) then get the OR-expansion for
-        one direction too. Columns are non-nullable by contract, so the
-        predicate needs no ``isnull`` arms.
+        ``flip=True`` selects the rows before it, by inverting every per-column comparison. The
+        REDUNDANT LEADING BOUND is ANDed with the row comparison when every column seeks one way,
+        and with the OR-expansion otherwise; MySQL, MariaDB and any backend without tuple
+        comparison get the OR-expansion for one direction too, when the query compiles. spec-030's
+        "Keyset cursors" section says why. Columns are non-nullable by contract, so the predicate
+        needs no ``isnull`` arms.
         """
         greater = [column.descending == self.flip for column in self.columns]
         values = self.cursor.values
@@ -240,11 +176,8 @@ class KeysetSeek:
 def order_fingerprint(order_refs: tuple[str, ...]) -> str:
     """Return the canonical fingerprint of an effective order, embedded in every cursor.
 
-    A plain comma join of the Django ``order_by`` strings: cursors are
-    authenticated-encrypted regardless, so the fingerprint stays human-readable
-    inside the encrypted payload rather than hashed. Decode compares it against the live
-    connection's effective order and rejects a mismatch - a cursor minted
-    under ``orderBy: {name: ASC}`` cannot seek a default-ordered page.
+    Human-readable rather than hashed, because the payload around it is encrypted. Decode
+    refuses a cursor whose fingerprint is not the live connection's.
     """
     return ",".join(order_refs)
 
@@ -361,11 +294,8 @@ def declared_cursor_state_for_definition(
 ) -> CursorState | None:
     """Derive the declared keyset vocabulary from a ``DjangoTypeDefinition``.
 
-    The generated connection class stores the state derived from the captured definition.
-    The nested planner derives it from the child definition resolved by the walker.
-    A page with a different effective order derives its own vocabulary through
-    ``optimizer/plans.py::effective_cursor_state``. Planning and resolution then use
-    the same columns and fingerprint. Return ``None`` for the offset vocabulary.
+    Return ``None`` for the offset vocabulary. A page with a different effective order derives
+    its own through ``optimizer/plans.py::effective_cursor_state``.
     """
     if definition is None:
         return None
@@ -386,18 +316,11 @@ def validate_cursor_field_columns(
 ) -> None:
     """Validate a declared ``Meta.cursor_field`` against the model's columns; ``None`` passes.
 
-    Runs when a connection class over the type is generated, which a
-    ``DjangoConnectionField`` can do before finalization, and at finalization.
-    Enforces the column contract (module docstring): every entry resolves
-    to a distinct local concrete non-nullable column (a relation only if it
-    is a primary key on the model or an ancestor, named by its attname or, for
-    the model's own key, ``pk``), and the terminal entry
-    is a unique total-order anchor (the pk or a ``unique=True`` column) - the
-    tiebreak is DECLARED, never appended, so the declared order IS the connection
-    order with no hidden tail. Whether an entry's field anchors a cursor at all is
-    ``admitted_cursor_column``'s rule; this site words each refusal for the type's
-    author.
-    Raises ``ConfigurationError`` naming the offending entry.
+    Runs at finalization, and when a connection class over the type is generated, which a
+    ``DjangoConnectionField`` can do before finalization. Every entry must resolve to a distinct
+    column ``admitted_cursor_column`` admits, and the terminal entry to a unique one: the
+    tiebreak is DECLARED, never appended, so the declared order IS the connection order with no
+    hidden tail. Raises ``ConfigurationError`` naming the offending entry.
     """
     if cursor_field is None:
         return
@@ -480,11 +403,7 @@ def _deserialize_cursor_value(
 def keyset_contract_error(detail: str) -> GraphQLError:
     """Build a keyset-contract rejection: the shared stem plus this site's ``detail``.
 
-    Every one of these errors says the same thing first - this connection is on
-    keyset cursors because it declared ``Meta.cursor_field`` - and then names
-    the single requirement the request violated. The shared half lives here so
-    a reword of it is one edit; the per-site half stays at its own site,
-    because that half is the actual message.
+    ``detail`` names the single requirement the request violated.
     """
     return GraphQLError(f"This connection uses keyset cursors (Meta.cursor_field), which {detail}")
 
@@ -495,24 +414,17 @@ def admitted_cursor_column(
 ) -> ConcreteField | Literal["not-a-column", "nullable", "unportable"]:
     """Return the column ``field`` anchors a keyset cursor as, or the column rule it breaks.
 
-    The one keyset column-admissibility rule, applied to a declared
-    ``Meta.cursor_field`` entry (``validate_cursor_field_columns``) and to an
-    effective-order entry (``optimizer/plans.py::effective_cursor_state``) alike;
-    ``name`` is the entry's field name or path, as ordered. ``field`` must be a
-    stored column (``utils/relations.py::is_stored_column``; ``None``, an entry that
-    resolved to no field, is not one) and no relation, except a ``primary_key``
-    relation the model has or inherits. Name it by its attname, or use ``pk``
-    for the model's own primary key. Django orders both spellings by the
-    key column itself; a relation's own name is refused, since Django orders it by
-    the related model's ``Meta.ordering`` when that model declares one. The column
-    is read as the one a ``GeneratedField`` computes
-    (``utils/relations.py::generated_column``: nullable when either flag says so),
-    which must be non-nullable (NULL placement diverges across database backends and
-    poisons tuple comparisons) and order portably (a ``JSONField`` orders differently
-    on SQLite and PostgreSQL). Each caller words the refusal for its own audience,
-    a finalize-time ``ConfigurationError`` or a request-time
-    ``keyset_contract_error``, and keeps its own resolution of an entry to
-    ``field``: a local name, or Django's order-name walk with its join rules.
+    The one admissibility rule for a declared ``Meta.cursor_field`` entry
+    (``validate_cursor_field_columns``) and an effective-order entry
+    (``optimizer/plans.py::effective_cursor_state``). ``name`` is the entry's field name or path,
+    as ordered; ``field`` is ``None`` when it resolved to no field.
+
+    A relation anchors only as a ``primary_key`` the model has or inherits, named by its attname
+    or, for the model's own key, ``pk``: Django orders a relation's own name by the related
+    model's ``Meta.ordering`` when that model declares one. A ``GeneratedField`` is read as the
+    column it computes (``utils/relations.py::generated_column``). Each caller words the refusal
+    for its own audience, a finalize-time ``ConfigurationError`` or a request-time
+    ``keyset_contract_error``, and keeps its own resolution of an entry to ``field``.
     """
     if not is_stored_column(field) or (
         field.is_relation and not (field.primary_key and name in ("pk", field.attname))
@@ -606,27 +518,15 @@ def encode_keyset_cursor(
 ) -> str:
     """Mint the opaque encrypted cursor for ``row`` under the given effective order.
 
-    A value the row holds as text passes through ``Field.to_python`` before it is
-    serialized: a database can spell a value otherwise than its field does, and
-    decode accepts only the text the field itself writes. Any other value, and
-    text ``to_python`` refuses (an IPv6 network Postgres keeps in an address
-    column), is serialized as the row holds it, so its page is served; decode
-    refuses a cursor whose text the field does not write back (a Postgres ``NaN``
-    in a decimal column).
+    spec-030's "Keyset cursors" section has the payload format. A value the row holds as text
+    passes through ``Field.to_python`` first: a database can spell a value otherwise than its
+    field does, and decode accepts only the text the field itself writes. Any other value, and
+    text ``to_python`` refuses, is serialized as the row holds it, so its page is served even
+    where decode will refuse the cursor.
 
-    Payload shape: ``{"o": <order fingerprint>, "v": [<field-serialized
-    values, one per column>]}``, authenticated-encrypted with the project key
-    (module docstring), then base64-wrapped under ``KEYSET_CURSOR_PREFIX``
-    so each vocabulary's decoder rejects a foreign cursor on its prefix:
-    ``decode_keyset_cursor`` refuses a non-keyset prefix before attempting
-    authenticated decryption, and ``utils/connections.py::decode_offset_cursor``
-    refuses a keyset prefix on the offset path.
-
-    A ``None`` ordering value raises ``GraphQLError`` (same boundary language
-    as the ``orderBy:`` nullable-column rejection in
-    ``optimizer/plans.py::effective_cursor_state``): the
-    keyset contract forbids NULL cursor columns, and ``value_to_string(None)`` is
-    not a safe encoding for Char/Text fields (it becomes the string ``"None"``).
+    A ``None`` ordering value raises ``GraphQLError``: the contract forbids NULL cursor columns,
+    and ``value_to_string(None)`` is not a safe encoding for Char/Text fields (it becomes the
+    string ``"None"``).
     """
     values: list[str] = []
     for column in columns:
