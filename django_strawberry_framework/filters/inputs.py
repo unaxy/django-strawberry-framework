@@ -60,6 +60,7 @@ from django_strawberry_framework.forms.converter import FORM_FIELD_SCALARS, form
 from django_strawberry_framework.optimizer.predicates import row_among, row_among_any
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.scalars import BigInt
+from django_strawberry_framework.sets_mixins import undeclared_branch_refusal
 from django_strawberry_framework.types.converters import (
     _field_label,
     _generated_output_issue,
@@ -81,7 +82,6 @@ from django_strawberry_framework.utils._narrowing import (
     is_dict,
     is_list_or_tuple,
     is_queryset,
-    is_real_instance,
     list_of,
     optional_annotation,
     read_attr,
@@ -1306,24 +1306,41 @@ def _refuse_form_serving_no_value(
     )
 
 
+def _served_branches(
+    filterset_cls: type[FilterSet],
+    *,
+    hide_flat: bool,
+) -> Iterator[tuple[str, RelatedFilter]]:
+    """Yield ``(name, declaration)`` for each ``RelatedFilter`` ``filterset_cls`` serves.
+
+    Its published filter table still holds the declaration's head, so its nested branch is
+    served, or a flat copy the schema shows (``hide_flat``, the ``HIDE_FLAT_FILTERS``
+    setting, hides every ``_is_flat_copy``). A branch a ``get_filters`` override drops,
+    head and copies alike, serves no request.
+    """
+    table = filterset_cls._filter_table()
+    copied = {
+        record.branch
+        for leaf in table.values()
+        if not hide_flat and (record := _flat_copy_record(filterset_cls, leaf)) is not None
+    }
+    for name, declaration in filterset_cls.related_filters.items():
+        if name in copied or isinstance(table.get(name), RelatedFilter):
+            yield name, declaration
+
+
 def _served_reach(
     served: Iterable[type[FilterSet]],
 ) -> Iterator[tuple[type[FilterSet], type[FilterSet], tuple[str, ...]]]:
     """Yield ``(root, set, through)`` for each set ``served`` reaches through a ``RelatedFilter``.
 
-    Every set a served set reaches is served too, as its nested branch, through a branch
-    the set's published filter table still holds (the declared ``RelatedFilter`` itself, one
-    held under another name, or a head a ``get_filters`` override adds or substitutes -
-    each followed to the target set the published instance names, never an expansion copy)
-    or a flat copy the schema publishes (each copy's child set,
-    ``ChildProjection.filterset``, unless
-    ``HIDE_FLAT_FILTERS`` hides the copy: ``_is_flat_copy``, the input builder's own
-    rule); a ``get_filters`` override that drops the head and its copies alike serves no
-    request through the branch.
-    Breadth first, each set once, the served sets first, each yielded before its branches
-    are read, so a caller refusing a set's leaf stops before a later set builds: ``root``
-    is the served set it was first reached from and ``through`` the ``RelatedFilter``
-    attributes crossed, ``<Set>.<attribute>`` outermost first (empty for a served set).
+    Every set a served set reaches is served too, through a branch the set serves
+    (``_served_branches``); a copy borrowed from another set is the borrower's own filter
+    and reaches none. Breadth first, each set once, the served sets first, each yielded
+    before its branches are read, so a caller refusing a set's leaf stops before a later
+    set builds: ``root`` is the served set it was first reached from and ``through`` the
+    ``RelatedFilter`` attributes crossed, ``<Set>.<attribute>`` outermost first (empty for
+    a served set).
     """
     hide_flat = bool(hide_flat_filters_setting())
     # The list grows while it is walked.
@@ -1333,34 +1350,8 @@ def _served_reach(
     seen = {filterset_cls for _root, filterset_cls, _through in pending}
     for root, filterset_cls, through in pending:
         yield root, filterset_cls, through
-        table = filterset_cls._filter_table()
-        heads = {
-            name: leaf
-            for name, leaf in table.items()
-            if isinstance(leaf, RelatedFilter) and _expansion_record(leaf) is None
-        }
-        branches: list[tuple[type[FilterSet] | None, str]] = [
-            (record.filterset, record.branch)
-            for leaf in table.values()
-            if (record := _expansion_record(leaf)) is not None
-            and (not hide_flat or not _is_flat_copy(filterset_cls, leaf))
-        ]
-        related_filters = filterset_cls.related_filters
-        # A published head serves the target set its own instance names, under
-        # its declaration's name where it stands for one: an override's added
-        # or substituted head is followed as published, never as declared.
-        covered: set[int] = set()
-        for name, related_filter in related_filters.items():
-            head = heads.get(name)
-            if head is None:
-                head = next((h for h in heads.values() if h is related_filter), None)
-            if head is not None:
-                branches.append((head.filterset, name))
-                covered.add(id(head))
-        branches.extend(
-            (leaf.filterset, name) for name, leaf in heads.items() if id(leaf) not in covered
-        )
-        for child, branch in branches:
+        for branch, declaration in _served_branches(filterset_cls, hide_flat=hide_flat):
+            child = declaration.filterset
             if child is not None and child not in seen:
                 seen.add(child)
                 pending.append((root, child, (*through, f"{filterset_cls.__name__}.{branch}")))
@@ -2731,6 +2722,45 @@ def _leaf_head(
     return name, lookup_expr
 
 
+def _refuse_undeclared_branch(
+    filterset_cls: type[FilterSet],
+    name: str,
+    published: Filter,
+) -> None:
+    """Refuse a branch a ``get_filters()`` override publishes other than as it is declared.
+
+    A ``RelatedFilter`` is a declaration: its nested input, its null flag, its gates, its
+    flat copies and its relation and target checks read ``related_filters``, so one an
+    override adds, renames or replaces would be served without them. An override may drop
+    a branch's head or return a copy of it; an expansion's copy of a head is a relation key.
+    """
+    if not filterset_cls._override_published(name):
+        return
+    declaration = filterset_cls.related_filters.get(name)
+    if declaration is None:
+        if not isinstance(published, RelatedFilter) or _expansion_record(published) is not None:
+            return
+    elif (
+        isinstance(published, RelatedFilter)
+        and _declared_field_name(published) == _declared_field_name(declaration)
+        and published.queryset is declaration.queryset
+        and published.filterset is declaration.filterset
+    ):
+        return
+    raise undeclared_branch_refusal(
+        filterset_cls,
+        name,
+        published,
+        declared=declaration is not None,
+        words=(
+            "FilterSet",
+            "get_filters",
+            "RelatedFilter",
+            "filter",
+        ),
+    )
+
+
 def _group_filters_by_head(
     filterset_cls: type[FilterSet],
     all_filters: Mapping[str, Filter],
@@ -2746,13 +2776,15 @@ def _group_filters_by_head(
     ``year__exact`` lookup, which django-filter names alike) under ``year``, so a
     ``RelatedFilter`` expansion keeps the alias it is published under
     (``branch__name``). A name not ending in that tail (a ``get_filters()``
-    override re-keyed it) is its own head. Two filters claiming one
-    ``(head, lookup)`` slot would leave one unreachable from the generated
-    input, so that raises. Returns the grouping and the set of declared heads.
+    override re-keyed it) is its own head. A branch published other than as declared
+    raises (``_refuse_undeclared_branch``), and so do two filters claiming one
+    ``(head, lookup)`` slot, which would leave one unreachable from the generated
+    input. Returns the grouping and the set of declared heads.
     """
     grouped: OrderedDict[str, OrderedDict[str, FormKeyedFilter]] = OrderedDict()
     declared_heads: set[str] = set()
     for filter_name, filter_instance in all_filters.items():
+        _refuse_undeclared_branch(filterset_cls, filter_name, filter_instance)
         # The nested branch already exposes expanded related heads. Grouping skips
         # those duplicate RelatedFilter entries.
         if "__" in filter_name and isinstance(filter_instance, RelatedFilter):
@@ -2984,11 +3016,7 @@ def _own_filter_lever(
     since removing the declaration alone publishes the generated filter in its place.
     """
     if filterset_cls._override_published(form_key):
-        return MemberLever(
-            CONSTRUCTED_MEMBER,
-            f"{filterset_cls.__qualname__}.get_filters()",
-            form_key,
-        )
+        return MemberLever(CONSTRUCTED_MEMBER, filterset_cls.__qualname__, form_key)
     if form_key not in filterset_cls.declared_filters:
         return None
     options = filterset_cls._meta
@@ -3093,16 +3121,12 @@ def _build_input_fields(
 
     def _related_of(
         top_name: str,
-        lookup_bag: Mapping[str, FormKeyedFilter],
+        _lookup_bag: Mapping[str, FormKeyedFilter],
     ) -> tuple[type[FilterSet] | None, str] | None:
-        entry = filterset_cls._filter_table().get(top_name)
-        if is_real_instance(entry, Filter) and not is_real_instance(entry, RelatedFilter):
-            return None
-        for _form_key, leaf_filter in lookup_bag.values():
-            if is_real_instance(leaf_filter, RelatedFilter):
-                return leaf_filter.filterset, top_name
         rel_filter = related_filters.get(top_name)
-        return None if rel_filter is None else (rel_filter.filterset, top_name)
+        if rel_filter is None:
+            return None
+        return rel_filter.filterset, top_name
 
     def _leaf_of(
         top_name: str,

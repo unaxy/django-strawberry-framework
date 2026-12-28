@@ -1,11 +1,11 @@
-"""A bare ``RelatedFilter(None)`` placeholder refuses its filtered queries by name.
+"""A bare ``RelatedFilter(None)`` placeholder on an unserved set refuses its queries by name.
 
-The placeholder's branch is skipped in the schema, but its head is an own filter
-whose form field every filtered request builds. With no target and no
-``queryset=`` the head derives no rows: the refusal is the package's named
-``ConfigurationError`` (exposed here under a pass-through error policy), never
-upstream's raw missing-``queryset`` ``TypeError``. The same placeholder carrying
-``queryset=`` answers the query.
+A set a type serves refuses one when types are finalized; a set only a resolver applies
+is first read by the request. The placeholder's head is an own filter whose form field every
+filtered request builds. With no target and no ``queryset=`` the head derives no rows: the
+refusal is the package's named ``ConfigurationError`` (exposed here under a pass-through
+error policy), never upstream's raw missing-``queryset`` ``TypeError``. The same placeholder
+carrying ``queryset=`` answers the query.
 """
 
 from __future__ import annotations
@@ -39,6 +39,7 @@ _MOUNT = SchemaMount(__name__, "graphql-placeholder-related/")
 urlpatterns = _MOUNT.urlpatterns
 
 _REFUSAL = (
+    "_filterset.<locals>.ShelfPlaceholder: "
     "RelatedFilter 'branch' has no target FilterSet and no queryset=, so its "
     "form field has no rows to look a value up in and every form build would fail. "
     "Bind a target FilterSet (RelatedFilter(SomeFilterSet)), pass queryset=, or "

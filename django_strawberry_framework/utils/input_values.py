@@ -36,7 +36,7 @@ from ._narrowing import is_mapping, is_real_instance, is_str, read_attr, require
 from .canonical import base_container_values
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Mapping
     from typing import TypeAlias
 
     from .inputs import GeneratedInputFieldSpec
@@ -70,8 +70,8 @@ def _field_name(value: object, *, input_value: object) -> str:
 def iter_input_items(input_value: object) -> list[tuple[str, object]] | None:
     """Return ``(name, value)`` pairs in input field order.
 
-    Dictionaries use insertion order; a Strawberry input dataclass uses field-mapping
-    order for names and instance values. ``[]`` when empty, ``None`` for other shapes.
+    Dictionaries use insertion order; a Strawberry input dataclass uses its field order,
+    each value read off the instance. ``[]`` when empty, ``None`` for other shapes.
     """
     if is_real_instance(input_value, dict):
         pairs = base_container_values(input_value)
@@ -85,18 +85,17 @@ def iter_input_items(input_value: object) -> list[tuple[str, object]] | None:
     ]
 
 
-#: ``strawberry.UNSET`` as its instance: ``value is UNSET`` holds for the engine's sentinel.
+#: ``strawberry.UNSET``, which Strawberry annotates ``Any``, typed as the instance it is:
+#: ``UnsetType()`` returns that one instance, so ``value is UNSET`` holds for the engine's.
 UNSET: Final[UnsetType] = UnsetType()
-
-#: ``published_related`` leaf answer: classify LEAF, never the declaration.
-PUBLISHED_LEAF: Final[object] = object()
 
 
 def is_inactive_value(value: object) -> bool:
     """Return ``True`` when ``value`` should be treated as "not supplied".
 
-    The one active-input rule (``None`` or ``strawberry.UNSET``) shared by the
-    normalizers, permission walkers and ``extract_branch_value``, so it cannot drift.
+    The one active-input rule (``None``, the default of every optional generated filter
+    or order input field, or ``strawberry.UNSET``) shared by the normalizers, permission
+    walkers and ``extract_branch_value``, so it cannot drift.
     """
     return value is None or value is UNSET
 
@@ -118,8 +117,6 @@ class SetInputTraversal:
     related_attr: str
     logic_keys: frozenset[str] = frozenset()
     handle_top_level_list: bool = False
-    published_related: Callable[[type[object], str], object | None] | None = None
-    published_entries_attr: str | None = None
 
 
 @dataclass(frozen=True)
@@ -127,7 +124,8 @@ class ActiveField:
     """One supplied, active top-level input field, classified.
 
     ``spec`` is its ``GeneratedInputFieldSpec`` or ``None`` (the permission walk
-    then reads ``sets_mixins.py::ActiveInputPermissionMixin._permission_fallback_path``);
+    then reads ``sets_mixins.py::ActiveInputPermissionMixin._permission_fallback_path``,
+    and the order normalizer refuses it);
     ``related_obj`` is the ``Related*`` instance for ``RELATED``, else ``None``.
     """
 
@@ -180,9 +178,9 @@ def iter_active_fields(
     Owns: the ``None`` / ``UNSET`` skip (``is_inactive_value``); the dict-vs-dataclass
     walk (``iter_input_items`` -- non-walkable answers ``None``, except the order side
     refuses it and a non-walkable top-level-list element); top-level ``list[<T>]``
-    flattening per element without the flag; the per-field spec lookup; and the
-    leaf / related / logic classification (published ``Related*`` entry when one
-    answers, else the ``related_attr`` declaration for the spec's ``member``).
+    flattening (each element walked without the flag, so a nested list is no walkable
+    element); the per-field spec lookup; and the leaf / related / logic classification
+    (related when ``related_attr`` declares the spec's ``member``).
 
     It does NOT recurse: a ``RELATED`` field carries its raw child value for the
     consumer to recurse with its own entry point, and leaf shape stays the consumer's.
@@ -223,16 +221,8 @@ def iter_active_fields(
         member = python_attr if spec is None else spec.member
         if python_attr in config.logic_keys:
             fields.append(ActiveField(python_attr, raw_value, spec, LOGIC))
-            continue
-        branch = related.get(member)
-        if config.published_related is not None:
-            published = config.published_related(set_cls, member)
-            if published is PUBLISHED_LEAF:
-                branch = None
-            elif published is not None:
-                branch = published
-        if branch is not None:
-            fields.append(ActiveField(python_attr, raw_value, spec, RELATED, branch))
+        elif member in related:
+            fields.append(ActiveField(python_attr, raw_value, spec, RELATED, related[member]))
         else:
             fields.append(ActiveField(python_attr, raw_value, spec, LEAF))
     return fields

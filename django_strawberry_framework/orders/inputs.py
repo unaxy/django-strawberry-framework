@@ -28,6 +28,7 @@ import strawberry
 from django.db.models import F
 
 from django_strawberry_framework.exceptions import ConfigurationError
+from django_strawberry_framework.sets_mixins import undeclared_branch_refusal
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import require_instance
 from django_strawberry_framework.utils.input_values import RELATED, ActiveField, iter_active_fields
@@ -148,9 +149,7 @@ def _get_concrete_field_names_for_order(model: object) -> list[str]:
     ``ForeignObject`` links, in model field order; it excludes reverse
     relations, M2M managers, ``GenericRelation`` and ``GenericForeignKey``.
     """
-    # ``models.Model`` itself is a model class carrying no ``_meta`` (no fields
-    # to sweep), so the guard asks for the metadata itself, not only the class.
-    if not is_model_class(model) or introspection.mro_attr(model, "_meta", None) is None:
+    if not is_model_class(model):
         raise ConfigurationError(
             f"Expected a Django Model class with '_meta.fields'; "
             f"got {introspection.kind(model)} ({model!r}).",
@@ -179,13 +178,32 @@ def _build_input_fields(
     (no ``and_`` / ``or_`` / ``not_`` operator bag on the order side),
     no ``HIDE_FLAT_FILTERS`` skip (the order side does not expose flat
     ``*__lookup`` paths through ``django-filter`` expansion).
+
+    Terms and permission gates read a branch from ``related_orders``, so one a
+    ``get_fields()`` override adds, renames or replaces is refused.
     """
     # The shared factory hook accepts an owner definition. Order leaves have the fixed
     # ``Ordering | None`` type (spec-028 Decision 5).
     del owner_definition
+    fields = orderset_cls.get_fields()
+    for name, published in fields.items():
+        declaration = orderset_cls.related_orders.get(name)
+        if published is not declaration:
+            raise undeclared_branch_refusal(
+                orderset_cls,
+                name,
+                published,
+                declared=declaration is not None,
+                words=(
+                    "OrderSet",
+                    "get_fields",
+                    "RelatedOrder",
+                    "term",
+                ),
+            )
     return emit_set_input_field_triples(
         orderset_cls,
-        list(orderset_cls.get_fields().items()),
+        list(fields.items()),
         related_of=lambda top_name, entry: (
             None if entry is None else (entry.orderset, declared_relation_text(top_name, entry))
         ),

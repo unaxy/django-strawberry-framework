@@ -1676,14 +1676,17 @@ Progress: 0 done, 337 to do.
 - [ ] 1251. CHANGELOG entry: `inspect_django_type` takes the dotted path of a type nested in other classes
   (`app.schema.Outer.InnerType`), the path its own ambiguity error tells you to use
 - [ ] 1252. CHANGELOG entry: the check for a `RelatedFilter` target with no registered `DjangoType` covers the branches
-  the schema serves: a branch a `get_filters()` override drops is no longer refused, and one it adds is
+  the schema serves: a branch a `get_filters()` override drops is no longer refused
 - [ ] 1253. CHANGELOG entry (breaking where such a declaration was accepted): these mistakes raise a
   `ConfigurationError` that names the declaration, where they failed with another library's error, failed on a request
   or built a wrong schema: a serializer mutation over an abstract model; a serializer-only field whose converter gives
   no annotation; a file field with `source="pk"`; a relation field the runtime serializer drops;
   empty `choices` on an `ArrayField` or `HStoreField`; a manager or list as the queryset of an
   `OptimizerHint.prefetch`; a `resolve_nodes` that returns no iterable; a WebSocket consumer class whose `as_asgi` returns
-  no application; and a `RelatedFilter(None)` placeholder with no `queryset=` when a filter form is built
+  no application; a `RelatedFilter(None)` placeholder with no `queryset=`, at finalize on a set a type
+  serves and when the filter form is built on any other; a `get_filters()` override that adds, renames or replaces a
+  `RelatedFilter` branch, or returns a deep copy of one declared with `queryset=`, or an `OrderSet.get_fields()` override
+  that adds, renames or replaces a `RelatedOrder` branch (declare the branch in the class body)
 - [ ] 1254. CHANGELOG entry: the documents say that the debug toolbar middleware skips an introspection operation only
   when the JSON body names it; a `GET` naming it in the URL still gets the panel
 - [ ] 1255. CHANGELOG entry: a form update keeps the members of a many-to-many whose field only the form's `__init__`

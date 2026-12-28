@@ -1130,201 +1130,214 @@ def test_a_choice_filter_accepting_no_member_of_its_column_enum_is_refused(
     )
 
 
-def _override_branch_filter_schema(*, replace_target: bool) -> DjangoSchema:
-    """Serve books through a set whose ``get_filters()`` override publishes the shelf branch.
+_ReshapeFilters = Callable[[OrderedDict[str, Filter]], None]
 
-    With ``replace_target`` the branch stands over a declaration naming the old
-    shelf set and the override replaces its target; without it the override
-    adds the branch no declaration names.
+
+def _reshaped_branch_set(
+    model: type[models.Model],
+    relation: str,
+    reshape: _ReshapeFilters,
+    *,
+    declared: bool,
+    queryset: QuerySet[library_models.Shelf] | None = None,
+) -> type[FilterSet]:
+    """A ``model`` set whose ``get_filters()`` override reshapes its table over ``relation``.
+
+    When ``declared`` the class body declares ``relation`` as a branch into a shelf set.
     """
 
-    class OverrideBranchOldShelfFilter(FilterSet):
+    class ReshapedShelfFilter(FilterSet):
         class Meta:
             model = library_models.Shelf
             fields = {"code": ["exact"]}
 
-    class OverrideBranchNewShelfFilter(FilterSet):
+    class ReshapedBase(FilterSet):
+        @classmethod
+        @override
+        def get_filters(cls) -> OrderedDict[str, Filter]:
+            filters = super().get_filters()
+            if not declared or relation in filters:
+                reshape(filters)
+            return filters
+
+    attrs: dict[str, object] = {
+        "__module__": __name__,
+        "Meta": type("Meta", (), {"model": model, "fields": []}),
+    }
+    if declared:
+        attrs[relation] = RelatedFilter(
+            ReshapedShelfFilter,
+            field_name=relation,
+            queryset=queryset,
+        )
+    return type("ReshapedFilter", (ReshapedBase,), attrs)
+
+
+def _renamed_to(name: str) -> _ReshapeFilters:
+    def reshape(filters: OrderedDict[str, Filter]) -> None:
+        filters[name] = filters.pop("shelf")
+
+    return reshape
+
+
+def _branch_under(name: str, field_name: str) -> _ReshapeFilters:
+    """Publish a new branch into another shelf set under ``name``."""
+
+    class OtherShelfFilter(FilterSet):
         class Meta:
             model = library_models.Shelf
             fields = {"topic": ["exact"]}
 
-    class OverrideBranchBaseBookFilter(FilterSet):
-        class Meta:
-            model = library_models.Book
-            fields = {"title": ["exact"]}
+    def reshape(filters: OrderedDict[str, Filter]) -> None:
+        filters[name] = RelatedFilter(OtherShelfFilter, field_name=field_name)
 
-        @classmethod
-        @override
-        def get_filters(cls) -> OrderedDict[str, Filter]:
-            filters = super().get_filters()
-            target = (
-                OverrideBranchNewShelfFilter if replace_target else OverrideBranchOldShelfFilter
+    return reshape
+
+
+def _leaf_under(name: str, field_name: str) -> _ReshapeFilters:
+    def reshape(filters: OrderedDict[str, Filter]) -> None:
+        filters[name] = CharFilter(field_name=field_name)
+
+    return reshape
+
+
+def _rescoped_copy(filters: OrderedDict[str, Filter]) -> None:
+    copied = copy.deepcopy(filters["shelf"])
+    assert isinstance(copied, RelatedFilter)
+    copied.queryset = library_models.Shelf.objects.none()
+    filters["shelf"] = copied
+
+
+_ADDED = "where the class declares no RelatedFilter."
+_REPLACED = "in place of the RelatedFilter the class declares there."
+
+
+@pytest.mark.parametrize(
+    (
+        "model",
+        "relation",
+        "reshape",
+        "declared",
+        "refusal",
+    ),
+    [
+        pytest.param(
+            library_models.Book,
+            "shelf",
+            _branch_under("shelf", "shelf"),
+            False,
+            f"a RelatedFilter under 'shelf', {_ADDED}",
+            id="added",
+        ),
+        pytest.param(
+            library_models.Branch,
+            "shelves",
+            _branch_under("shelves", "shelves"),
+            False,
+            f"a RelatedFilter under 'shelves', {_ADDED}",
+            id="added-to-many",
+        ),
+        pytest.param(
+            library_models.Book,
+            "shelf",
+            _renamed_to("home"),
+            True,
+            f"a RelatedFilter under 'home', {_ADDED}",
+            id="renamed",
+        ),
+        pytest.param(
+            library_models.Book,
+            "shelf",
+            _renamed_to("home__shelf"),
+            True,
+            f"a RelatedFilter under 'home__shelf', {_ADDED}",
+            id="renamed-as-a-path",
+        ),
+        pytest.param(
+            library_models.Book,
+            "shelf",
+            _branch_under("shelf", "shelf"),
+            True,
+            f"a RelatedFilter under 'shelf', {_REPLACED}",
+            id="another-target",
+        ),
+        pytest.param(
+            library_models.Book,
+            "shelf",
+            _rescoped_copy,
+            True,
+            f"a RelatedFilter under 'shelf', {_REPLACED}",
+            id="another-queryset",
+        ),
+        pytest.param(
+            library_models.Branch,
+            "shelves",
+            _leaf_under("shelves", "shelves__code"),
+            True,
+            f"a CharFilter under 'shelves', {_REPLACED}",
+            id="leaf-over-a-branch",
+        ),
+    ],
+)
+def test_a_branch_a_get_filters_override_publishes_undeclared_is_refused(
+    model: type[models.Model],
+    relation: str,
+    reshape: _ReshapeFilters,
+    *,
+    declared: bool,
+    refusal: str,
+) -> None:
+    """An override that adds, renames or replaces a branch is refused at finalize.
+
+    The branch's gates, null flag, quantifiers, flat copies and relation checks read its
+    declaration, so a renamed ``shelf`` would be served without ``check_shelf_permission``.
+    The build refuses it, so no request expresses it.
+    """
+    filterset = _reshaped_branch_set(model, relation, reshape, declared=declared)
+    _serve_model(library_models.Shelf, None)
+    _serve_model(model, filterset)
+
+    assert f"its get_filters() publishes {refusal}" in _build_refusal()
+
+
+def _deep_copied(filters: OrderedDict[str, Filter]) -> None:
+    filters.update({name: copy.deepcopy(leaf) for name, leaf in filters.items()})
+
+
+def test_a_deep_copy_of_a_branch_declared_with_a_queryset_is_refused() -> None:
+    """The copy holds another queryset than the declaration, which scopes the branch."""
+    filterset = _reshaped_branch_set(
+        library_models.Book,
+        "shelf",
+        _deep_copied,
+        declared=True,
+        queryset=library_models.Shelf.objects.all(),
+    )
+    _serve_model(library_models.Shelf, None)
+    _serve_model(library_models.Book, filterset)
+
+    assert f"a RelatedFilter under 'shelf', {_REPLACED}" in _build_refusal()
+
+
+def test_a_branch_a_get_filters_override_copies_or_drops_is_served_as_declared() -> None:
+    """A deep copy of a declared branch keeps it, and dropping its head drops the branch alone."""
+
+    def dropped(filters: OrderedDict[str, Filter]) -> None:
+        del filters["shelf"]
+
+    names = {
+        reshape.__name__: {
+            name
+            for name, _annotation, _kwargs in _build_input_fields(
+                _reshaped_branch_set(library_models.Book, "shelf", reshape, declared=True),
             )
-            filters["shelf"] = RelatedFilter(target, field_name="shelf")
-            return filters
-
-    book_filter: type[FilterSet] = OverrideBranchBaseBookFilter
-    if replace_target:
-        book_filter = type(
-            "OverrideBranchBookFilter",
-            (OverrideBranchBaseBookFilter,),
-            {
-                "__module__": __name__,
-                "shelf": RelatedFilter(OverrideBranchOldShelfFilter, field_name="shelf"),
-            },
-        )
-
-    class OverrideBranchShelfNode(DjangoType):
-        class Meta:
-            model = library_models.Shelf
-            fields = ("id", "code", "topic")
-            name = "OverrideBranchShelfNode"
-
-    class OverrideBranchBookNode(DjangoType):
-        class Meta:
-            model = library_models.Book
-            fields = ("id", "title")
-            interfaces = (relay.Node,)
-            filterset_class = book_filter
-            name = "OverrideBranchBookNode"
-
-    @strawberry.type
-    class Query:
-        books: DjangoConnection[OverrideBranchBookNode] = DjangoConnectionField(
-            OverrideBranchBookNode,
-        )
-
-    finalize_django_types()
-    return DjangoSchema(query=Query, types=[OverrideBranchShelfNode], config=strawberry_config())
-
-
-@pytest.mark.django_db
-def test_an_override_added_related_filter_branch_is_served_and_applies() -> None:
-    """A branch only a ``get_filters()`` override publishes is served and filters.
-
-    The branch was in no declaration map, so emission once served a leaf
-    operator bag over the shelf key instead of the target's input and the
-    documented branch shape was refused as an unknown field. The published
-    entry is the set's own surface: the branch input is the target's, and
-    filtering through it selects the matching books.
-    """
-    schema = _override_branch_filter_schema(replace_target=False)
-    assert "shelf: OverrideBranchOldShelfFilterInputType" in str(schema)
-
-    branch = library_models.Branch.objects.create(name="H98 Branch")
-    kept_shelf = library_models.Shelf.objects.create(code="H98-KEPT", topic="kept", branch=branch)
-    skipped_shelf = library_models.Shelf.objects.create(
-        code="H98-SKIPPED",
-        topic="skipped",
-        branch=branch,
-    )
-    _ = library_models.Book.objects.create(title="kept book", shelf=kept_shelf)
-    _ = library_models.Book.objects.create(title="skipped book", shelf=skipped_shelf)
-
-    result = schema.execute_sync(
-        '{ books(filter: {shelf: {code: {exact: "H98-KEPT"}}}) { edges { node { title } } } }',
-        context_value={"request": HttpRequest()},
-    )
-    assert result.errors is None
-    assert result.data == {"books": {"edges": [{"node": {"title": "kept book"}}]}}
-
-
-def test_an_override_replaced_related_filter_branch_serves_the_new_target() -> None:
-    """A branch whose target an override replaces serves the replacement's input.
-
-    Emission once resolved the branch from the declaration map, so the schema
-    served the old target's input while the published filter was the new
-    target's -- the new shape was refused as an unknown field. The published
-    entry wins.
-    """
-    schema = _override_branch_filter_schema(replace_target=True)
-    assert "shelf: OverrideBranchNewShelfFilterInputType" in str(schema)
-    assert "shelf: OverrideBranchOldShelfFilterInputType" not in str(schema)
-
-
-def _override_leaf_filter_schema() -> DjangoSchema:
-    """Serve books through a set whose ``get_filters()`` override leaves the shelf branch.
-
-    The declaration names a ``RelatedFilter`` branch; the override replaces
-    it with a leaf ``CharFilter`` on the shelf foreign key itself.
-    """
-
-    class OverrideLeafOldShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
-
-    class OverrideLeafBookFilter(FilterSet):
-        shelf = RelatedFilter(OverrideLeafOldShelfFilter, field_name="shelf")
-
-        class Meta:
-            model = library_models.Book
-            fields = {"title": ["exact"]}
-
-        @classmethod
-        @override
-        def get_filters(cls) -> OrderedDict[str, Filter]:
-            filters = super().get_filters()
-            filters["shelf"] = CharFilter(field_name="shelf__code")
-            return filters
-
-    class OverrideLeafShelfNode(DjangoType):
-        class Meta:
-            model = library_models.Shelf
-            fields = ("id", "code", "topic")
-            name = "OverrideLeafShelfNode"
-
-    class OverrideLeafBookNode(DjangoType):
-        class Meta:
-            model = library_models.Book
-            fields = ("id", "title")
-            interfaces = (relay.Node,)
-            filterset_class = OverrideLeafBookFilter
-            name = "OverrideLeafBookNode"
-
-    @strawberry.type
-    class Query:
-        books: DjangoConnection[OverrideLeafBookNode] = DjangoConnectionField(
-            OverrideLeafBookNode,
-        )
-
-    finalize_django_types()
-    return DjangoSchema(query=Query, types=[OverrideLeafShelfNode], config=strawberry_config())
-
-
-@pytest.mark.django_db
-def test_an_override_replaced_related_filter_leaf_is_served_and_applies() -> None:
-    """A branch an override replaces with a leaf serves the leaf and filters.
-
-    Emission once resolved the branch from the declaration map, so the
-    schema served the old branch input over the published leaf and the
-    leaf shape was refused as an unknown field; the active-field walk
-    likewise classified the leaf value as the declared branch. The
-    published entry wins at both seams.
-    """
-    schema = _override_leaf_filter_schema()
-    assert "shelf: OverrideLeafOldShelfFilterInputType" not in str(schema)
-
-    branch = library_models.Branch.objects.create(name="H98 Leaf Branch")
-    kept_shelf = library_models.Shelf.objects.create(
-        code="H98-LEAF-KEPT",
-        topic="kept",
-        branch=branch,
-    )
-    skipped_shelf = library_models.Shelf.objects.create(
-        code="H98-LEAF-SKIPPED",
-        topic="skipped",
-        branch=branch,
-    )
-    _ = library_models.Book.objects.create(title="kept book", shelf=kept_shelf)
-    _ = library_models.Book.objects.create(title="skipped book", shelf=skipped_shelf)
-
-    result = schema.execute_sync(
-        '{ books(filter: {shelf: {exact: "H98-LEAF-KEPT"}}) { edges { node { title } } } }',
-        context_value={"request": HttpRequest()},
-    )
-    assert result.errors is None
-    assert result.data == {"books": {"edges": [{"node": {"title": "kept book"}}]}}
+        }
+        for reshape in (_deep_copied, dropped)
+    }
+    assert names == {
+        "_deep_copied": {"shelf", "shelf_is_null", "shelf_code"},
+        "dropped": {"shelf_code"},
+    }
 
 
 def _choice_declaration_schema(target: type[models.Model], declared: Filter) -> DjangoSchema:

@@ -21,10 +21,10 @@ Covers:
 - Unresolved ``RelatedFilter``, at any depth a wired set reaches, propagates as
   ``ConfigurationError`` naming that wired set.
 - The subpass-2.5 audits ask the reach the published tables serve: a
-  ``RelatedFilter(None)`` placeholder and a branch a ``get_filters()`` override
-  drops entirely ask nothing, a branch whose head alone is dropped still asks,
-  and a head an override adds serves (and is asked) like a declared one; a
-  published leaf crossing a hop asks it, a ``method=`` leaf crossing one does not.
+  ``RelatedFilter(None)`` placeholder with a ``queryset=`` and a branch a
+  ``get_filters()`` override drops entirely ask nothing, a placeholder with none is
+  refused, and a branch whose head alone is dropped still asks; a published leaf
+  crossing a hop asks it, a ``method=`` leaf crossing one does not.
 - An import path naming a factory is refused again on a finalize retry with
   nothing repaired, and finalizes once the declaration is repaired.
 - A filter a deep copy refuses fails the build naming its set and the key its
@@ -1861,6 +1861,39 @@ def test_phase_2_5_admits_a_placeholder_on_a_reached_child_set() -> None:
     assert BookType.__django_strawberry_definition__.finalized
 
 
+@pytest.mark.parametrize("nested", [False, True], ids=["served-set", "reached-set"])
+def test_phase_2_5_refuses_a_placeholder_with_no_queryset(*, nested: bool) -> None:
+    """A served ``RelatedFilter(None)`` with no ``queryset=`` is refused at finalize.
+
+    Every filtered request on its set builds the head's form field, which has no rows
+    to look a value up in, so none could be answered.
+    """
+
+    class ShelfFilter(FilterSet):
+        branch = RelatedFilter(None, field_name="branch")
+
+        class Meta:
+            model = Shelf
+            fields = {"code": ["exact"]}
+
+    class BookFilter(FilterSet):
+        shelf = RelatedFilter(ShelfFilter, field_name="shelf")
+
+        class Meta:
+            model = Book
+            fields = {"title": ["exact"]}
+
+    _ = _relay_node(Shelf, ("id", "code"), None if nested else ShelfFilter)
+    _ = _relay_node(Book, ("id", "title"), BookFilter if nested else None)
+
+    with pytest.raises(ConfigurationError) as exc_info:
+        finalize_django_types()
+    assert str(exc_info.value).startswith(
+        f"{ShelfFilter.__qualname__}: RelatedFilter 'branch' has no target FilterSet and no "
+        "queryset=",
+    )
+
+
 def test_phase_2_5_admits_a_branch_a_get_filters_override_drops_entirely() -> None:
     """A branch dropped head and flat copies alike serves no request, so it asks nothing.
 
@@ -1903,6 +1936,53 @@ def test_phase_2_5_admits_a_branch_a_get_filters_override_drops_entirely() -> No
     assert BookType.__django_strawberry_definition__.finalized
 
 
+def test_phase_2_5_does_not_ask_the_child_set_of_a_borrowed_copy() -> None:
+    """A copy borrowed from another set is the borrower's own filter, so its child set asks nothing.
+
+    ``ShelfFilter`` serves no request here: only ``DonorFilter``, which no type wires,
+    declares a branch into it, and its own ``branch`` target has no ``DjangoType``.
+    """
+
+    class BranchFilter(FilterSet):
+        class Meta:
+            model = Branch
+            fields = {"name": ["exact"]}
+
+    class ShelfFilter(FilterSet):
+        branch = RelatedFilter(BranchFilter, field_name="branch")
+
+        class Meta:
+            model = Shelf
+            fields = {"code": ["exact"]}
+
+    class DonorFilter(FilterSet):
+        shelf = RelatedFilter(ShelfFilter, field_name="shelf")
+
+        class Meta:
+            model = Book
+            fields: ClassVar[list[str]] = []
+
+    class BookFilter(FilterSet):
+        class Meta:
+            model = Book
+            fields = {"title": ["exact"]}
+
+        @classmethod
+        @override
+        def get_filters(cls) -> OrderedDict[str, Filter]:
+            filters = super().get_filters()
+            filters["shelf_code"] = DonorFilter.get_filters()["shelf__code"]
+            return filters
+
+    book_type = _relay_node(Book, ("id", "title"), BookFilter)
+
+    finalize_django_types()
+
+    definition = registry.get_definition(book_type)
+    assert definition is not None
+    assert definition.finalized
+
+
 def test_phase_2_5_refuses_a_branch_whose_head_get_filters_drops_but_copies_remain() -> None:
     """Flat copies still walk the hop, so a dropped head alone keeps the audit's refusal."""
 
@@ -1923,44 +2003,6 @@ def test_phase_2_5_refuses_a_branch_whose_head_get_filters_drops_but_copies_rema
         def get_filters(cls) -> OrderedDict[str, Filter]:
             filters = super().get_filters()
             filters.pop("shelf", None)
-            return filters
-
-    class BookType(DjangoType):
-        class Meta:
-            model = Book
-            fields = ("id", "title")
-            filterset_class = BookFilter
-
-    assert registry.get(Book) is BookType
-    assert registry.get(Shelf) is None
-
-    with pytest.raises(ConfigurationError) as exc_info:
-        finalize_django_types()
-    msg = str(exc_info.value)
-    assert "BookFilter" in msg
-    assert "'shelf'" in msg
-    assert "Shelf" in msg
-    assert "no DjangoType is registered" in msg
-
-
-def test_phase_2_5_refuses_a_head_a_get_filters_override_adds() -> None:
-    """A head only the published table holds serves its branch, so the audit asks it."""
-
-    class ShelfFilter(FilterSet):
-        class Meta:
-            model = Shelf
-            fields = {"code": ["exact"]}
-
-    class BookFilter(FilterSet):
-        class Meta:
-            model = Book
-            fields = {"title": ["exact"]}
-
-        @classmethod
-        @override
-        def get_filters(cls) -> OrderedDict[str, Filter]:
-            filters = super().get_filters()
-            filters["shelf"] = RelatedFilter(ShelfFilter, field_name="shelf")
             return filters
 
     class BookType(DjangoType):
@@ -2038,7 +2080,7 @@ def test_phase_2_5_refuses_a_leaf_crossing_a_placeholder_hop() -> None:
     """
 
     class BookFilter(FilterSet):
-        shelf = RelatedFilter(None, field_name="shelf")
+        shelf = RelatedFilter(None, field_name="shelf", queryset=Shelf.objects.all())
         code_on_shelf = CharFilter(field_name="shelf__code")
 
         class Meta:
@@ -2116,64 +2158,6 @@ def test_phase_2_5_admits_a_method_leaf_crossing_an_unregistered_hop() -> None:
     finalize_django_types()
 
     assert BookType.__django_strawberry_definition__.finalized
-
-
-def test_phase_2_5_refuses_a_head_substituted_by_a_get_filters_override() -> None:
-    """The published head serves its branch, so substitution is asked as published.
-
-    The declaration targets ``Branch`` (registered); the override publishes
-    a ``shelf`` head targeting the unregistered ``Shelf`` under its name.
-    """
-
-    class BranchFilter(FilterSet):
-        class Meta:
-            model = Branch
-            fields = {"name": ["exact"]}
-
-    class ShelfFilter(FilterSet):
-        class Meta:
-            model = Shelf
-            fields = {"code": ["exact"]}
-
-    class BookFilter(FilterSet):
-        shelf_branch = RelatedFilter(BranchFilter, field_name="shelf__branch")
-
-        class Meta:
-            model = Book
-            fields = {"title": ["exact"]}
-
-        @classmethod
-        @override
-        def get_filters(cls) -> OrderedDict[str, Filter]:
-            filters = super().get_filters()
-            for key in list(filters):
-                if key.startswith("shelf_branch"):
-                    del filters[key]
-            filters["shelf_branch"] = RelatedFilter(ShelfFilter, field_name="shelf")
-            return filters
-
-    class BranchType(DjangoType):
-        class Meta:
-            model = Branch
-            fields = ("id", "name")
-
-    class BookType(DjangoType):
-        class Meta:
-            model = Book
-            fields = ("id", "title")
-            filterset_class = BookFilter
-
-    assert registry.get(Book) is BookType
-    assert registry.get(Branch) is BranchType
-    assert registry.get(Shelf) is None
-
-    with pytest.raises(ConfigurationError) as exc_info:
-        finalize_django_types()
-    msg = str(exc_info.value)
-    assert "BookFilter" in msg
-    assert "'shelf_branch'" in msg
-    assert "Shelf" in msg
-    assert "no DjangoType is registered" in msg
 
 
 def test_phase_2_5_admits_a_transitive_hop_behind_a_dropped_branch() -> None:
@@ -2823,66 +2807,6 @@ def test_phase_2_5_rejects_globalid_filter_on_custom_strategy_target() -> None:
     assert "GenreFilter" in msg
     assert "encode-only" in msg
     assert "custom" in msg
-
-
-def test_phase_2_5_refuses_an_encode_only_leaf_behind_an_added_head() -> None:
-    """A head only the published table holds serves its branch, so its leaves are asked.
-
-    ``BookFilter.get_filters`` adds the ``shelf`` head no declaration holds;
-    the nested ``branch`` leaf decodes against the ``callable`` ``BranchType``
-    where a request runs it, so the build refuses it by its declaration.
-    """
-
-    def encode(_type_cls: type[DjangoType], _model: type[Model], _root: object) -> str:
-        return "BranchType"
-
-    class ShelfFilter(FilterSet):
-        class Meta:
-            model = Shelf
-            fields = {"code": ["exact"], "branch": ["exact"]}
-
-    class BookFilter(FilterSet):
-        class Meta:
-            model = Book
-            fields = {"title": ["exact"]}
-
-        @classmethod
-        @override
-        def get_filters(cls) -> OrderedDict[str, Filter]:
-            filters = super().get_filters()
-            filters["shelf"] = RelatedFilter(ShelfFilter, field_name="shelf")
-            return filters
-
-    class BranchType(DjangoType):
-        class Meta:
-            model = Branch
-            fields = ("id", "name")
-            interfaces = (relay.Node,)
-            globalid_strategy = encode
-
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code", "branch")
-
-    class BookType(DjangoType):
-        class Meta:
-            model = Book
-            fields = ("id", "title", "shelf")
-            filterset_class = BookFilter
-
-    assert registry.get(Branch) is BranchType
-    assert registry.get(Shelf) is ShelfType
-    assert registry.get(Book) is BookType
-
-    with pytest.raises(ConfigurationError) as exc_info:
-        finalize_django_types()
-    msg = str(exc_info.value)
-    assert "serves GlobalID filter 'shelf__branch'" in msg
-    assert "ShelfFilter.branch" in msg
-    assert "reached through RelatedFilter BookFilter.shelf" in msg
-    assert "encode-only" in msg
-    assert "callable" in msg
 
 
 def test_phase_2_5_globalid_audit_skips_unresolvable_target() -> None:

@@ -4634,15 +4634,19 @@ class RelatedFilter(RelatedSetTargetMixin["FilterSet"], ModelChoiceFilter):
         - the cookbook's documented auto-derivation contract. An explicit
         queryset is preserved verbatim. A bare `RelatedFilter(None)` placeholder
         (or a target naming no model) derives nothing: refuse by name instead of
-        handing django-filter's field build a missing `queryset`.
+        handing django-filter's field build a missing `queryset`. A set a type
+        serves refuses it at finalize
+        (`filters/finalizer.py::_audit_unregistered_related_filter_targets`).
         """
         if self.queryset is None:
             model = _set_model(self.filterset)
             if model is not None:
                 return base_queryset(require(model, is_model_class))
+            owner: type[object] | None = getattr(self, self._owner_attr, None)
+            owner_label = owner.__qualname__ if is_class(owner) else "<unbound>"
             raise ConfigurationError(
-                f"RelatedFilter {self.field_name!r} has no target FilterSet and no "
-                "queryset=, so its form field has no rows to look a value up in and "
+                f"{owner_label}: RelatedFilter {self.field_name!r} has no target FilterSet and "
+                "no queryset=, so its form field has no rows to look a value up in and "
                 "every form build would fail. Bind a target FilterSet "
                 "(RelatedFilter(SomeFilterSet)), pass queryset=, or redeclare the "
                 "placeholder in the subclass that binds it.",

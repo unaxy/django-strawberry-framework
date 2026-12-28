@@ -9,7 +9,6 @@ internals a request cannot name.
 
 from __future__ import annotations
 
-from collections import OrderedDict
 from collections.abc import Callable
 
 import pytest
@@ -17,10 +16,9 @@ import strawberry
 from apps.library import models as library_models
 from apps.products.models import Category
 from django.db.models import Model, TextField
-from django_filters import CharFilter, Filter
+from django_filters import CharFilter
 from strawberry import relay
 from strawberry.types.base import get_object_definition
-from typing_extensions import override
 
 from django_strawberry_framework import DjangoType, finalize_django_types
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -67,73 +65,6 @@ def test_filter_arguments_factory_visits_every_reachable_filterset() -> None:
     _ = factory.arguments  # trigger build
     assert "BranchFilterAInputType" in FilterArgumentsFactory.input_object_types
     assert "ShelfFilterAInputType" in FilterArgumentsFactory.input_object_types
-
-
-def test_filter_arguments_factory_builds_an_override_added_branch_target() -> None:
-    """A ``get_filters()`` override's added ``RelatedFilter`` target is BFS-built.
-
-    The branch is in no declaration map, so the walk once never built its
-    input while the emitted field named it -- the schema build then died on
-    the dangling lazy type (orders) or served a leaf bag (filters). The
-    published entry is reachable, so its target's input is built.
-    """
-
-    class OverrideAddedShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
-
-    class OverrideAddedBookFilter(FilterSet):
-        class Meta:
-            model = library_models.Book
-            fields = {"title": ["exact"]}
-
-        @classmethod
-        @override
-        def get_filters(cls) -> OrderedDict[str, Filter]:
-            filters = super().get_filters()
-            filters["shelf"] = RelatedFilter(OverrideAddedShelfFilter, field_name="shelf")
-            return filters
-
-    factory = FilterArgumentsFactory(OverrideAddedBookFilter)
-    _ = factory.arguments  # trigger build
-    assert "OverrideAddedShelfFilterInputType" in FilterArgumentsFactory.input_object_types
-
-
-def test_filter_arguments_factory_builds_an_override_replaced_branch_target() -> None:
-    """A ``get_filters()`` override replacing a branch's target builds the replacement.
-
-    The declaration names the old target, so the walk once built only the old
-    input while the emitted branch named the replacement's.
-    """
-
-    class OverrideReplacedOldShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
-
-    class OverrideReplacedNewShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
-
-    class OverrideReplacedBookFilter(FilterSet):
-        shelf = RelatedFilter(OverrideReplacedOldShelfFilter, field_name="shelf")
-
-        class Meta:
-            model = library_models.Book
-            fields = {"title": ["exact"]}
-
-        @classmethod
-        @override
-        def get_filters(cls) -> OrderedDict[str, Filter]:
-            filters = super().get_filters()
-            filters["shelf"] = RelatedFilter(OverrideReplacedNewShelfFilter, field_name="shelf")
-            return filters
-
-    factory = FilterArgumentsFactory(OverrideReplacedBookFilter)
-    _ = factory.arguments  # trigger build
-    assert "OverrideReplacedNewShelfFilterInputType" in FilterArgumentsFactory.input_object_types
 
 
 def test_filter_arguments_factory_bfs_handles_cycle() -> None:

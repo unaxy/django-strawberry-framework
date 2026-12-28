@@ -375,6 +375,33 @@ def reject_shared_relations(
             )
 
 
+def undeclared_branch_refusal(
+    set_cls: type[object],
+    name: str,
+    published: object,
+    *,
+    declared: bool,
+    words: tuple[str, str, str, str],
+) -> ConfigurationError:
+    """Return the refusal of a branch a set's override publishes other than as it is declared.
+
+    ``words`` names the set family, the method overridden, the declaration class and what a
+    member that is no branch is called.
+    """
+    family, method, declaration, member = words
+    return ConfigurationError(
+        f"{family} {set_cls.__qualname__}: its {method}() publishes a "
+        f"{introspection.kind(published)} under {name!r}, "
+        + (
+            f"in place of the {declaration} the class declares there. "
+            if declared
+            else f"where the class declares no {declaration}. "
+        )
+        + f"A related branch is read from its declaration: declare the {declaration} in the "
+        f"class body, and publish any other {member} under a name no {declaration} holds.",
+    )
+
+
 def reject_captured_branches(
     set_cls: type[object],
     related: Mapping[str, object],
@@ -1050,4 +1077,5 @@ __all__ = (
     "require_lookup_names",
     "require_sweep_model",
     "should_cache_expansion",
+    "undeclared_branch_refusal",
 )

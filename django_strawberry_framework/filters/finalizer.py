@@ -10,6 +10,7 @@ from __future__ import annotations
 from functools import partial
 from typing import TYPE_CHECKING
 
+from django_strawberry_framework.conf import hide_flat_filters_setting
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.types.finalizer import (
     _bind_filterset_owner,
@@ -29,7 +30,7 @@ from .base import (
     copied_declared_filter,
 )
 from .factories import FilterArgumentsFactory
-from .inputs import _served_reach, materialize_input_class
+from .inputs import _served_branches, _served_reach, materialize_input_class
 from .provenance import _expansion_record, _leaf_declaration
 from .sets import (
     _decodes_before_binding,
@@ -82,60 +83,30 @@ def _audit_unregistered_related_filter_targets(wired: list[type[FilterSet]]) -> 
     into the schema, so the misconfiguration surfaces here -- at finalize,
     naming the filterset -- instead of on the first request that activates the
     branch (where ``FilterSet._branch_visibility_seed`` raises the runtime
-    sibling of this error). The walk is the one reach every subpass-2.5 audit
-    shares (``filters/inputs.py::_served_reach``; cyclic cross-references
-    (``BookFilter`` <-> ``ShelfFilter``) are legal), so it asks exactly the
-    branches the published tables serve: a head the table holds (declared, or
-    published by a ``get_filters`` override) and a branch only a flat copy
-    still walks when an override dropped its head. A published leaf that is
-    neither a head nor a flat copy asks every declared hop its walk crosses
-    (``FilterSet._flat_leaf_walk``, the runtime's own walk: a ``method=``
-    leaf it does not walk owns its scoping and asks nothing). A
-    ``RelatedFilter(None)`` placeholder reaches no set and asks nothing here
-    -- a supplied leaf walking its hop refuses at request time instead
-    (``FilterSet._branch_visibility_seed``), and at finalize when a published
-    leaf crosses it -- and a branch an override drops entirely, head and flat
-    copies alike, serves no request and asks nothing.
+    sibling of this error). Every branch a reached set serves is asked
+    (``filters/inputs.py::_served_branches``; cyclic cross-references
+    (``BookFilter`` <-> ``ShelfFilter``) are legal), and so is every declared hop a
+    published leaf that is neither a head nor a flat copy walks
+    (``FilterSet._flat_leaf_walk``, the runtime's own walk: a ``method=`` leaf owns its
+    scoping and asks nothing). A ``RelatedFilter(None)`` placeholder serves no branch,
+    but every filtered request builds its raw-form field, so one with no ``queryset=``
+    is refused (``RelatedFilter.get_queryset``) and one with it asks nothing.
     """
-    reached = list(_served_reach(wired))
-    by_through = {(root, through): filterset_cls for root, filterset_cls, through in reached}
-    for root, filterset_cls, through in reached:
-        for field_name, head in filterset_cls._filter_table().items():
-            if (
-                not isinstance(head, RelatedFilter)
-                or _expansion_record(head) is not None
-                or head.filterset is None
-            ):
-                continue
-            _require_registered_related_target(filterset_cls, field_name, head)
-        # A published leaf crossing a declared hop activates it exactly as a
-        # flat copy does, although no head or copy publishes the branch: ask
-        # every declared hop the runtime walk crosses. Heads and expansion
-        # copies are asked above; a leaf the walk does not walk (``method=``)
-        # owns its scoping.
+    hide_flat = bool(hide_flat_filters_setting())
+    for _root, filterset_cls, _through in _served_reach(wired):
+        for field_name, declaration in _served_branches(filterset_cls, hide_flat=hide_flat):
+            if declaration.filterset is not None:
+                _require_registered_related_target(filterset_cls, field_name, declaration)
+            elif declaration.queryset is None:
+                _ = declaration.get_queryset(None)
         for leaf in filterset_cls._filter_table().values():
             if isinstance(leaf, RelatedFilter) or _expansion_record(leaf) is not None:
                 continue
             walked = filterset_cls._flat_leaf_walk(leaf)
-            if walked is None:
-                continue
-            for hop in walked[0]:
-                if not isinstance(hop, DeclaredHop):
-                    continue
-                owner, declaration = _filter_declaration(hop)
-                _require_registered_related_target(owner, hop.declared_attr, declaration)
-        if not through:
-            continue
-        # A flat copy still walks this hop although no head publishes it: the
-        # declaration is the only filter left to ask.
-        parent = by_through[root, through[:-1]]
-        branch = through[-1].rpartition(".")[2]
-        if isinstance(parent._filter_table().get(branch), RelatedFilter):
-            continue
-        hop = parent.related_filters.get(branch)
-        if hop is None or hop.filterset is None:
-            continue
-        _require_registered_related_target(parent, branch, hop)
+            for hop in () if walked is None else walked[0]:
+                if isinstance(hop, DeclaredHop):
+                    owner, declaration = _filter_declaration(hop)
+                    _require_registered_related_target(owner, hop.declared_attr, declaration)
 
 
 def _audit_globalid_filter_strategies(wired: list[type[FilterSet]]) -> None:
@@ -254,8 +225,8 @@ def _audit_filterset_subpass_2_5(wired: list[type[FilterSet]]) -> None:
     1. ``_audit_filter_copies`` -- every filter of every published table a wired set
        serves survives the deep copy each request makes of it.
     2. ``_audit_unregistered_related_filter_targets`` -- every served
-       ``RelatedFilter`` target (published heads, flat copies and hops a
-       published leaf walks) must be registered.
+       ``RelatedFilter`` target (its head or a flat copy published, or its hop
+       walked by a published leaf) must be registered.
     3. ``_audit_globalid_filter_strategies`` -- no ``GlobalIDFilter`` /
        ``GlobalIDMultipleChoiceFilter`` a wired set serves, its own or a reached set's,
        may decode against an encode-only (``callable`` / ``custom``) strategy.

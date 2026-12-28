@@ -210,9 +210,8 @@ class MemberLever:
     ``Meta.fields`` entry: ``Meta.fields`` / ``Meta.exclude`` drops it; ``via`` names a flat
     copy's child set), ``LISTED_LOOKUP`` (an operator-bag lookup: the ``Meta.fields`` lookup
     list ``via`` names drops it), ``EXPANDED_MEMBER`` (a ``RelatedFilter`` expansion's flat
-    copy: ``via`` names the branch), ``CONSTRUCTED_MEMBER`` (a member the set's
-    ``get_filters()`` / ``get_fields()`` override publishes: ``via`` names the set and its
-    publish method) or ``RESERVED_KEY`` (a filter
+    copy: ``via`` names the branch), ``CONSTRUCTED_MEMBER`` (a filter the set's
+    ``get_filters()`` override publishes: ``via`` names the set) or ``RESERVED_KEY`` (a filter
     logic key, which no declaration changes). ``member`` names what the change names when the
     input field's own member does not (the key an override returns, a lookup under a declared
     head); ``also`` holds the levers of the other sources one input field is emitted from,
@@ -1501,7 +1500,7 @@ _MEMBER_LEVER_CLAUSES: dict[str, str] = {
         "rename the RelatedFilter {via!r} that {member!r} is the flat copy of, or hide "
         "flat copies with the HIDE_FLAT_FILTERS setting"
     ),
-    CONSTRUCTED_MEMBER: "rename or remove {member!r} in what {via} returns",
+    CONSTRUCTED_MEMBER: "rename or remove {member!r} in what {via}.get_filters() returns",
 }
 
 # The remedy two members of one kind share (``_set_member_remedy``).
@@ -1984,7 +1983,7 @@ class GeneratedInputArgumentsFactory(Generic[_FactorySetT]):
 
         Cycles are handled by the enqueue-time ``target not in seen`` gate; each set
         builds once (later visits hit the cache). FIFO (``pending.pop(0)``) gives a
-        deterministic breadth-first order; collisions raise on a duplicate name claim.
+        deterministic breadth-first order; two distinct sets claiming one name raise.
         """
         pending: list[type[_FactorySetT]] = [self.set_class]
         seen: set[int] = set()
@@ -2009,14 +2008,20 @@ class GeneratedInputArgumentsFactory(Generic[_FactorySetT]):
             if target_name not in self.input_object_types:
                 self._build_class_type(set_cls)
 
-            # Declarations + published Related* targets; ``None`` targets skip.
+            # The set metaclass stores the related declarations as a name-keyed map.
             related_attr = self._permission.traversal.related_attr
-            declared = require(introspection.mro_attr(set_cls, related_attr), is_mapping)
-            attr = self._permission.traversal.published_entries_attr
-            published: Mapping[str, object] = {} if attr is None else getattr(set_cls, attr)()
-            target_attr = self._permission.target_attr
-            for entry in (*declared.values(), *published.values()):
-                target: type[_FactorySetT] | None = getattr(entry, target_attr, None)
+            for related in require(
+                introspection.mro_attr(set_cls, related_attr),
+                is_mapping,
+            ).values():
+                # A related declaration's target property admits only ``None`` or the
+                # family's set class (``RelatedSetTargetMixin._validate_target``).
+                target: type[_FactorySetT] | None = getattr(
+                    related,
+                    self._permission.target_attr,
+                    None,
+                )
+                # ``Related*(None, ...)`` placeholder -- skip silently.
                 if target is not None and id(target) not in seen:
                     pending.append(target)
 
