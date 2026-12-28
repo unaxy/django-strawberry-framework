@@ -1,10 +1,11 @@
-"""Script tests for ``scripts/_locks.py``: the shared lock rule and the pytest lock of a checkout.
+"""Script tests for ``scripts/_locks.py``: the shared lock rule and a checkout's one-at-a-time tool locks.
 
 A copy takes its shared checkout's lock; only contention waits, any other lock
 failure is raised; a holder's children inherit the hold; and two processes
-holding the lock never overlap. Its two callers (``work.py run`` and
-``prove_failability.py``'s scopes) keep their own rows in ``tests/test_work.py``
-and ``tests/test_prove_failability.py``. A live ``/graphql/`` request has no
+holding the lock never overlap. Its callers (``work.py``'s ``run`` and ``gate``,
+``workspace.py`` and ``prove_failability.py``'s scopes) keep their own rows in
+``tests/test_work.py``, ``tests/test_workspace.py`` and
+``tests/test_prove_failability.py``. A live ``/graphql/`` request has no
 wire shape for a lock, so there is no live sibling in
 ``examples/fakeshop/test_query/``.
 """
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import errno
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -51,7 +53,7 @@ def _repo(path: Path) -> Path:
 
 
 def _lock_of(path: Path) -> Path:
-    return path.resolve() / ".work" / _locks.PYTEST_LOCK
+    return path.resolve() / ".work" / _locks.PYTEST.file
 
 
 def test_a_clone_and_real_linked_worktrees_take_their_shared_checkouts_lock(
@@ -71,7 +73,7 @@ def test_a_clone_and_real_linked_worktrees_take_their_shared_checkouts_lock(
         inside,
         harness,
     )
-    assert {checkout: _locks.pytest_lock_path(checkout) for checkout in checkouts} == {
+    assert {checkout: _locks.PYTEST.path(checkout) for checkout in checkouts} == {
         checkout: _lock_of(shared) for checkout in checkouts
     }
 
@@ -86,11 +88,11 @@ def test_a_clone_under_a_linked_worktree_takes_the_worktrees_shared_lock(
     clone = root / ".work" / "clones" / "fix-x"
     clone.parent.mkdir(parents=True)
     _git(root, "clone", "-q", str(root), str(clone))
-    assert _locks.pytest_lock_path(clone) == _lock_of(shared)
+    assert _locks.PYTEST.path(clone) == _lock_of(shared)
     spoofed = tmp_path / "spoof"
     _ = _repo(spoofed / ".work" / "clones" / "fix-y")
     _ = (spoofed / ".git").write_text(f"gitdir: {shared / '.git' / 'worktrees' / 'wt'}\n")
-    assert _locks.pytest_lock_path(spoofed / ".work" / "clones" / "fix-y") == _lock_of(spoofed)
+    assert _locks.PYTEST.path(spoofed / ".work" / "clones" / "fix-y") == _lock_of(spoofed)
 
 
 def test_a_checkout_under_an_unrelated_work_folder_takes_its_own_lock(tmp_path: Path) -> None:
@@ -103,7 +105,7 @@ def test_a_checkout_under_an_unrelated_work_folder_takes_its_own_lock(tmp_path: 
     )
     for scratch in scratches:
         scratch.mkdir(parents=True)
-    assert {scratch: _locks.pytest_lock_path(scratch) for scratch in scratches} == {
+    assert {scratch: _locks.PYTEST.path(scratch) for scratch in scratches} == {
         scratch: _lock_of(scratch) for scratch in scratches
     }
 
@@ -111,11 +113,11 @@ def test_a_checkout_under_an_unrelated_work_folder_takes_its_own_lock(tmp_path: 
 def test_a_clone_folder_with_no_git_above_its_work_folder_is_its_own(tmp_path: Path) -> None:
     """``.work/clones/<n>`` whose ``.work`` sits in no checkout, or which has no ``.git``."""
     orphan = _repo(tmp_path / "plain" / ".work" / "clones" / "fix-x")
-    assert _locks.pytest_lock_path(orphan) == _lock_of(orphan)
+    assert _locks.PYTEST.path(orphan) == _lock_of(orphan)
     shared = _repo(tmp_path / "shared")
     bare = shared / ".work" / "clones" / "fix-y"
     bare.mkdir(parents=True)
-    assert _locks.pytest_lock_path(bare) == _lock_of(bare)
+    assert _locks.PYTEST.path(bare) == _lock_of(bare)
 
 
 def test_a_foreign_worktree_in_work_worktrees_takes_its_own_repositories_lock(
@@ -127,7 +129,7 @@ def test_a_foreign_worktree_in_work_worktrees_takes_its_own_repositories_lock(
     foreign = shared / ".work" / "worktrees" / "w"
     foreign.parent.mkdir(parents=True)
     _git(other, "worktree", "add", "-q", "--detach", str(foreign))
-    assert _locks.pytest_lock_path(foreign) == _lock_of(other)
+    assert _locks.PYTEST.path(foreign) == _lock_of(other)
 
 
 @pytest.mark.parametrize(
@@ -156,8 +158,8 @@ def test_an_unverified_git_pointer_proves_nothing(tmp_path: Path, spoof: str) ->
     else:
         _ = dot_git.write_text(f"gitdir: {shared / '.git' / 'worktrees' / 'real-wt'}\n")
     assert (shared / ".git" / "worktrees" / "real-wt").is_dir()
-    assert _locks.pytest_lock_path(spoofed) == _lock_of(spoofed)
-    assert _locks.pytest_lock_path(real) == _lock_of(shared)
+    assert _locks.PYTEST.path(spoofed) == _lock_of(spoofed)
+    assert _locks.PYTEST.path(real) == _lock_of(shared)
 
 
 @pytest.mark.parametrize(
@@ -174,7 +176,7 @@ def test_only_another_holder_is_contention(code: int, *, contention: bool) -> No
 
 
 @pytest.mark.parametrize("stage", ["open", "lock"])
-def test_a_failure_taking_the_lock_is_a_pytest_lock_error_and_never_waits(
+def test_a_failure_taking_the_lock_is_a_tool_lock_error_and_never_waits(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     stage: str,
@@ -190,8 +192,8 @@ def test_a_failure_taking_the_lock_is_a_pytest_lock_error_and_never_waits(
     if stage == "open":
         monkeypatch.setattr(os, "open", broken)
     with (
-        pytest.raises(_locks.PytestLockError, match="no locks available") as raised,
-        _locks.hold_pytest(tmp_path, "me", say=print, environ={}),
+        pytest.raises(_locks.ToolLockError, match="no locks available") as raised,
+        _locks.PYTEST.hold(tmp_path, "me", say=print, environ={}),
     ):
         pass
     assert isinstance(raised.value.__cause__, OSError)
@@ -202,11 +204,11 @@ def test_an_error_the_block_raises_passes_through_unchanged(tmp_path: Path) -> N
     missing = FileNotFoundError(errno.ENOENT, "no such program", "pytest")
     with (
         pytest.raises(FileNotFoundError) as raised,
-        _locks.hold_pytest(tmp_path, "me", say=print, environ={}),
+        _locks.PYTEST.hold(tmp_path, "me", say=print, environ={}),
     ):
         raise missing
     assert raised.value is missing
-    descriptor = os.open(_locks.pytest_lock_path(tmp_path), os.O_RDWR)
+    descriptor = os.open(_locks.PYTEST.path(tmp_path), os.O_RDWR)
     try:
         assert _locks.try_lock(descriptor)
     finally:
@@ -215,16 +217,16 @@ def test_an_error_the_block_raises_passes_through_unchanged(tmp_path: Path) -> N
 
 def test_a_held_variable_naming_another_lock_is_no_hold(tmp_path: Path) -> None:
     """Only this checkout's lock is inherited; the lock is then taken and handed down."""
-    other = tmp_path / "other" / ".work" / _locks.PYTEST_LOCK
+    other = tmp_path / "other" / ".work" / _locks.PYTEST.file
     lines: list[str] = []
-    with _locks.hold_pytest(
+    with _locks.PYTEST.hold(
         tmp_path,
         "me pid 1",
         say=lines.append,
-        environ={_locks.HELD_ENV: str(other)},
+        environ={_locks.PYTEST.held_env: str(other)},
     ) as held:
-        lock = _locks.pytest_lock_path(tmp_path)
-        assert held == {_locks.HELD_ENV: str(lock)}
+        lock = _locks.PYTEST.path(tmp_path)
+        assert held == {_locks.PYTEST.held_env: str(lock)}
         assert lock.read_text(encoding="utf-8") == "me pid 1\n"
         descriptor = os.open(lock, os.O_RDWR)
         try:
@@ -239,7 +241,7 @@ import sys, time
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import _locks
-with _locks.hold_pytest(Path(sys.argv[2]), sys.argv[3], say=lambda line: None, environ={}):
+with _locks.PYTEST.hold(Path(sys.argv[2]), sys.argv[3], say=lambda line: None, environ={}):
     started = time.monotonic()
     time.sleep(0.5)
     ended = time.monotonic()
@@ -269,3 +271,42 @@ def test_two_holders_never_overlap(tmp_path: Path) -> None:
     assert all(run.returncode == 0 for run in runs)
     (_first_start, first_end), (second_start, _second_end) = spans
     assert second_start >= first_end
+
+
+def test_the_tools_locks_are_apart(tmp_path: Path) -> None:
+    """A test run and a type check may overlap: each tool has its own file and held variable."""
+    lines: list[str] = []
+    with (
+        _locks.PYTEST.hold(tmp_path, "tests", say=lines.append, environ={}) as tests,
+        _locks.BASEDPYRIGHT.hold(tmp_path, "types", say=lines.append, environ=tests) as types,
+    ):
+        work = tmp_path.resolve() / ".work"
+        assert tests == {"DSF_PYTEST_LOCK_HELD": str(work / "pytest.lock")}
+        assert types == {"DSF_BASEDPYRIGHT_LOCK_HELD": str(work / "basedpyright.lock")}
+    assert lines == []
+
+
+@pytest.mark.parametrize(
+    ("command", "named"),
+    [
+        ("basedpyright", True),
+        ("uv run basedpyright -p pyrightconfig.floor.json", True),
+        ("/copy/.venv/bin/basedpyright django_strawberry_framework", True),
+        ("python -m basedpyright", True),
+        ("python -mbasedpyright", True),
+        ("python scripts/check_public_types.py", True),
+        ("sh -c 'uv run ruff check .; uv run basedpyright 2>&1 | tail -4'", True),
+        ("sh -exc 'ruff check .\nbasedpyright\ntypos'", True),
+        ("sh -c '(time basedpyright)'", True),
+        ("python scripts/check_type_suppressions.py", False),
+        ("ruff check .", False),
+        ("pytest tests/test_basedpyright_notes.py", False),
+    ],
+)
+def test_names_basedpyright_reads_every_word_and_shell_string(
+    command: str,
+    *,
+    named: bool,
+) -> None:
+    """Whatever starts basedpyright takes its lock, an ``sh -c`` string's words included."""
+    assert _locks.names_basedpyright(shlex.split(command)) is named

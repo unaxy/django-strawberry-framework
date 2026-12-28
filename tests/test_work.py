@@ -4272,7 +4272,7 @@ def _pytest_venv(copy: Path) -> None:
     script.chmod(0o755)
 
 
-_PYTEST_LOCK_HOLDER = (
+_TOOL_LOCK_HOLDER = (
     "import os, sys\n"
     "sys.path.insert(0, sys.argv[1])\n"
     "import _locks\n"
@@ -4285,18 +4285,22 @@ _PYTEST_LOCK_HOLDER = (
 
 
 @contextlib.contextmanager
-def _pytest_lock_holder(repo: Path, holder: str) -> Generator[subprocess.Popen[bytes], None, None]:
-    """Hold ``repo``'s pytest lock from another process, as another pytest run would.
+def _tool_lock_holder(
+    repo: Path,
+    holder: str,
+    tool: _locks.ToolLock = _locks.PYTEST,
+) -> Generator[subprocess.Popen[bytes], None, None]:
+    """Hold ``repo``'s lock of ``tool`` from another process, as another run of it would.
 
     Closing the holder's stdin (or leaving the block) ends it, which lets the lock go.
     """
     _ = work.ensure_sentinel(repo)
-    lock = repo / ".work" / work.PYTEST_LOCK
+    lock = repo / ".work" / tool.file
     with subprocess.Popen(
         [
             sys.executable,
             "-c",
-            _PYTEST_LOCK_HOLDER,
+            _TOOL_LOCK_HOLDER,
             str(Path(_locks.__file__).parent),
             str(lock),
             holder,
@@ -4306,7 +4310,7 @@ def _pytest_lock_holder(repo: Path, holder: str) -> Generator[subprocess.Popen[b
     ) as process:
         assert process.stdout is not None
         assert os.read(process.stdout.fileno(), 64).strip() == b"held"
-        assert _locks.pytest_lock_path(repo) == lock.resolve()
+        assert tool.path(repo) == lock.resolve()
         probe = os.open(lock, os.O_RDWR)
         try:
             assert not _locks.try_lock(probe)
@@ -4334,7 +4338,7 @@ def test_run_waits_for_another_pytest_in_this_checkout(
     path = _new("bench-pytest", "--owner", "agent-7")
     _pytest_venv(path)
     waits: list[float] = []
-    with _pytest_lock_holder(repo, "fix-other agent-3 rio-mac pid 42") as other:
+    with _tool_lock_holder(repo, "fix-other agent-3 rio-mac pid 42") as other:
 
         def release(seconds: float) -> None:
             waits.append(seconds)
@@ -4374,7 +4378,7 @@ def test_run_never_serialises_a_command_that_is_not_pytest(
     def no_wait(_seconds: float) -> None:
         pytest.fail("a command that is not pytest waited on the pytest lock")
 
-    with _pytest_lock_holder(repo, "fix-other"), monkeypatch.context() as patch:
+    with _tool_lock_holder(repo, "fix-other"), monkeypatch.context() as patch:
         patch.setattr(time, "sleep", no_wait)
         code = work.main(
             [
@@ -4389,6 +4393,57 @@ def test_run_never_serialises_a_command_that_is_not_pytest(
     assert code == 0
 
 
+@pytest.mark.parametrize("command", ["run", "gate"])
+def test_a_type_check_waits_for_another_basedpyright_in_this_checkout(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    command: str,
+) -> None:
+    """``run`` (a shell string too) and ``gate`` wait their turn, then record themselves."""
+    monkeypatch.setattr(work, "GATE_SYNC", "true")
+    path = _new("fix-types", "--owner", "agent-7")
+    _fake_venv(path)
+    script = _write(
+        path / ".venv" / "bin" / "basedpyright",
+        '#!/bin/sh\necho "$DSF_BASEDPYRIGHT_LOCK_HELD" > "$PROJECT_ROOT/../types-ran"\n',
+    )
+    script.chmod(0o755)
+    _lint_list(path, "true", "basedpyright -p floor.json")
+    argv = {
+        "run": [
+            "run",
+            "fix-types",
+            "--",
+            "sh",
+            "-c",
+            "true; basedpyright",
+        ],
+        "gate": ["gate", "fix-types"],
+    }[command]
+    ran = path.parent / "types-ran"
+    waits: list[float] = []
+    with _tool_lock_holder(repo, "fix-other pid 42", _locks.BASEDPYRIGHT) as other:
+
+        def release(seconds: float) -> None:
+            assert not ran.exists()
+            waits.append(seconds)
+            _let_go(other)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(time, "sleep", release)
+            assert work.main(argv) == 0
+    assert waits == [_locks.POLL_SECONDS]
+    assert (
+        "work: waiting for another basedpyright in this checkout (fix-other pid 42)"
+        in capfd.readouterr().err
+    )
+    lock = work.work_dir(repo) / work.BASEDPYRIGHT_LOCK
+    assert ran.read_text(encoding="utf-8").strip() == str(lock.resolve())
+    holder = lock.read_text(encoding="utf-8")
+    assert holder == f"fix-types agent-7 {work.machine_id()} pid {os.getpid()}\n"
+
+
 def test_a_checkout_under_an_unrelated_work_folder_takes_its_own_pytest_lock(
     tmp_path: Path,
 ) -> None:
@@ -4396,13 +4451,13 @@ def test_a_checkout_under_an_unrelated_work_folder_takes_its_own_pytest_lock(
     shared = tmp_path / "shared"
     scratch = shared / ".work" / "evidence" / "fix-x" / "repo"
     scratch.mkdir(parents=True)
-    assert _locks.pytest_lock_path(scratch) == scratch.resolve() / ".work" / work.PYTEST_LOCK
+    assert _locks.PYTEST.path(scratch) == scratch.resolve() / ".work" / work.PYTEST_LOCK
 
 
 def test_a_clone_and_a_worktree_work_py_makes_take_the_shared_pytest_lock(repo: Path) -> None:
     expected = repo.resolve() / ".work" / work.PYTEST_LOCK
-    assert _locks.pytest_lock_path(_new("fix-lockclone")) == expected
-    assert _locks.pytest_lock_path(_new("fix-lockwt", "--worktree")) == expected
+    assert _locks.PYTEST.path(_new("fix-lockclone")) == expected
+    assert _locks.PYTEST.path(_new("fix-lockwt", "--worktree")) == expected
 
 
 @pytest.mark.usefixtures("repo")
@@ -6445,7 +6500,7 @@ def test_a_pytest_a_run_starts_again_never_waits_on_the_runs_own_lock(repo: Path
         f"sys.path.insert(0, {str(Path(_locks.__file__).parent)!r}); "
         "import _locks\n"
         "def stuck(line): raise SystemExit('deadlock: ' + line)\n"
-        "with _locks.hold_pytest(Path.cwd(), 'child', say=stuck):\n"
+        "with _locks.PYTEST.hold(Path.cwd(), 'child', say=stuck):\n"
         "    print('child ran')"
     )
     assert (

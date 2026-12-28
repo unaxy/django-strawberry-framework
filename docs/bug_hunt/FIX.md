@@ -89,8 +89,9 @@ Each phase finishes completely (every agent it dispatched has reported) before t
 - Pytest only `uv run pytest -q -p no:randomly --no-cov -n 2 <node ids or a narrow -k>`, one run at a time, in the
   foreground (never `run_in_background`), never the full suite and never a whole big live module such as
   `examples/fakeshop/test_query/test_library_api.py`; anything costlier is listed as unverified, since the full suite
-  and coverage run in GitHub Actions after the commit. Targeted runs and basedpyright / `check_public_types` start
-  without waiting for an idle machine.
+  and coverage run in GitHub Actions after the commit. Targeted runs start without
+  waiting for an idle machine; basedpyright / `check_public_types` run only through `work.py run` or
+  `work.py gate`, which let one run at a time.
 
 - Downloads only PyPI wheels into a fresh empty dir; read them, never run them; Python reading them runs with `-I`.
 - No commits, branches or stash in any clone. Delete only files you created.

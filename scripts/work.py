@@ -107,6 +107,9 @@ Layout (all under ``.work/``, which ``.gitignore`` lists)
         checkout (``scripts/_locks.py``, which ``run`` and
         ``scripts/prove_failability.py`` both take); it holds its holder's
         copy, owner, machine and pid for the waiting line.
+    ``basedpyright.lock``
+        The same lock for basedpyright, which ``run``, ``gate`` and
+        ``scripts/workspace.py`` take.
     ``land-journal.json``
         Every touched path's state before and after a landing, written
         (atomically) before the first path is; a landing that fails or is
@@ -326,7 +329,9 @@ Commands
         imported; every command check-only, never pytest) in the copy, as ``run`` runs a
         command (the same environment, ``.venv`` rebuild and import check),
         each through ``sh -c`` with ``SINCE`` and ``UNTIL`` unset, so the
-        suppression checkers skip their growth walks. Content equal to the
+        suppression checkers skip their growth walks. Each command that starts
+        basedpyright waits its turn on ``.work/basedpyright.lock``, as under
+        ``run``. Content equal to the
         copy's ``HEAD`` prints ``nothing to gate``. First the copy's own index
         takes its content (``add -A``: new files and deletions too, which the
         tracked-path constants and ``docs/TREE.md`` generators read) and must
@@ -511,7 +516,9 @@ Commands
         naming the holder, and starts with ``DSF_PYTEST_LOCK_HELD`` so a
         pytest it starts again never waits on it (``scripts/_locks.py``).
         A pytest started outside ``run`` and ``prove_failability.py`` takes no
-        lock and is not seen. A copy
+        lock and is not seen. A command that names ``basedpyright`` or
+        ``check_public_types.py``, inside an ``sh -c`` string too, waits the
+        same way on ``.work/basedpyright.lock``. A copy
         whose git directory holds ``dsf-work-venv-stale`` (``fleet_sync.py``
         writes it on a replica, whose ``.venv`` never travels) has its
         ``.venv`` rebuilt with ``uv sync --frozen`` first. Returns the
@@ -638,7 +645,9 @@ PIN_STORE = "pins.git"
 LAND_LOCK = "land.lock"
 LAND_JOURNAL = "land-journal.json"
 #: The kernel lock one pytest at a time holds (``scripts/_locks.py``).
-PYTEST_LOCK = _locks.PYTEST_LOCK
+PYTEST_LOCK = _locks.PYTEST.file
+#: The kernel lock one basedpyright at a time holds (``scripts/_locks.py``).
+BASEDPYRIGHT_LOCK = _locks.BASEDPYRIGHT.file
 JOURNAL_KEPT = "the journal is kept for the next land or repair"
 #: ``docs/fleet/scripts/fleet_sync.py``'s folder (its holder token, evidence manifests) and its
 #: lock.
@@ -671,6 +680,7 @@ FILE_ENTRIES = (
     LAND_JOURNAL,
     FLEET_LOCK,
     PYTEST_LOCK,
+    BASEDPYRIGHT_LOCK,
 )
 SENTINEL_TEXT = "gitdir: /nonexistent/dsf-work-sentinel\n"
 PIN_PREFIX = "refs/work/"
@@ -6685,7 +6695,13 @@ def cmd_gate(args: _Args) -> int:
     env.update(settings)
     results: list[GateResult] = []
     for command in commands:
-        code, output = run_in_copy(root, env, ("sh", "-c", command), capture=True)
+        with _tool_locks_held(args.repo, copy, shlex.split(command)) as held:
+            code, output = run_in_copy(
+                root,
+                {**env, **held},
+                ("sh", "-c", command),
+                capture=True,
+            )
         results.append(GateResult(command, code, output))
         if not args.json:
             _say(f"gate {gate_label(command)}: {'pass' if code == 0 else f'FAIL (exit {code})'}")
@@ -7569,26 +7585,40 @@ def is_pytest(argv: Sequence[str]) -> bool:
 
 
 @contextlib.contextmanager
-def _pytest_lock_held(repo: Path, holder: str) -> Generator[dict[str, str], None, None]:
-    """Hold this checkout's pytest lock for one ``run`` (``scripts/_locks.py::hold_pytest``).
+def _tool_locks_held(
+    repo: Path,
+    copy: Copy,
+    argv: Sequence[str],
+) -> Generator[dict[str, str], None, None]:
+    """Hold the lock of each heavy tool ``argv`` runs (``scripts/_locks.py::ToolLock.hold``).
 
-    Yields the variables the command is started with, so a pytest it starts again never
-    waits on this run.
+    Pytest's is taken before basedpyright's, so two commands naming both never wait on each
+    other. Yields the variables the command is started with, so a tool it starts again never
+    waits on this run; none, and no lock, for any other command.
 
     Raises:
-        WorkError: the lock cannot be opened or taken for a reason but another holder.
+        WorkError: a lock cannot be opened or taken for a reason but another holder.
 
     """
-    _ = ensure_sentinel(repo)
-    check_layout(repo)
+    tools = [
+        tool
+        for tool, runs in (
+            (_locks.PYTEST, is_pytest(argv)),
+            (_locks.BASEDPYRIGHT, _locks.names_basedpyright(argv)),
+        )
+        if runs
+    ]
+    held: dict[str, str] = {}
+    if tools:
+        _ = ensure_sentinel(repo)
+        check_layout(repo)
+    holder = f"{copy.name} {copy.note.get('owner') or '-'} {machine_id()} pid {os.getpid()}"
     try:
-        with _locks.hold_pytest(
-            repo,
-            f"{holder} {machine_id()} pid {os.getpid()}",
-            say=_say,
-        ) as held:
+        with contextlib.ExitStack() as locks:
+            for tool in tools:
+                held.update(locks.enter_context(tool.hold(repo, holder, say=_say)))
             yield held
-    except _locks.PytestLockError as error:
+    except _locks.ToolLockError as error:
         raise WorkError(str(error)) from error
 
 
@@ -7652,13 +7682,7 @@ def cmd_run(args: _Args) -> int:
     copy = locate(args.repo, args.name)
     copy_root, env = copy_run_env(copy)
     _say(f"run {copy.name} in {copy_root} (.venv {env['VIRTUAL_ENV']})")
-    no_hold: dict[str, str] = {}
-    serialise = (
-        _pytest_lock_held(args.repo, f"{copy.name} {copy.note.get('owner') or '-'}")
-        if is_pytest(args.tail)
-        else contextlib.nullcontext(no_hold)
-    )
-    with serialise as held:
+    with _tool_locks_held(args.repo, copy, args.tail) as held:
         env.update(held)
         code, _output = run_in_copy(copy_root, env, args.tail)
     return code

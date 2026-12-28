@@ -289,7 +289,7 @@ Each item's commit holds the detail (`git log --grep 'item <N>'` or `git log -S`
 ## Measuring
 
 ```bash
-uv run basedpyright && uv run basedpyright -p pyrightconfig.floor.json
+uv run python scripts/work.py run <copy> -- sh -c 'basedpyright && basedpyright -p pyrightconfig.floor.json'
 uv run python scripts/check_type_suppressions.py          # prints the ignore and cast totals
 uv run python scripts/typing_delta.py <base-rev> --worktree
 ```

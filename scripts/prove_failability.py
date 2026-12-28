@@ -2224,7 +2224,7 @@ def _stop_on_signals() -> Generator[None, None, None]:
 
 
 def _say_waiting(line: str) -> None:
-    """Print the pytest lock's waiting line (``scripts/_locks.py::hold_pytest``) on stderr."""
+    """Print the pytest lock's waiting line (``scripts/_locks.py::ToolLock.hold``) on stderr."""
     print(f"prove_failability: {line}", file=sys.stderr)
 
 
@@ -2242,7 +2242,7 @@ def _run_scope(entry: ProofEntry, capture: RunCapture | None = None) -> RunOutco
     started after a stop is sent that signal as soon as it is recorded.
     Either way this raises :class:`RunInterruptedError` instead of returning:
     a cut-short run measured nothing. The scope runs under the checkout's pytest
-    lock (``scripts/_locks.py::hold_pytest``), waiting while another pytest holds
+    lock (``scripts/_locks.py::ToolLock.hold``), waiting while another pytest holds
     it; a run started under a holder (``work.py run -- pytest`` whose tests run
     this) inherits the hold and never waits on it.
     """
@@ -2271,7 +2271,7 @@ def _run_scope(entry: ProofEntry, capture: RunCapture | None = None) -> RunOutco
         }
     started = time.monotonic()
     with (
-        _locks.hold_pytest(
+        _locks.PYTEST.hold(
             REPO_ROOT,
             f"prove_failability {REPO_ROOT.name} pid {os.getpid()}",
             say=_say_waiting,

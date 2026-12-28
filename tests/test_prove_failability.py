@@ -4719,7 +4719,7 @@ def test_pre_image_site_without_a_source_refuses_to_apply() -> None:
 
 def _hold_lock(root: Path) -> int:
     """Take ``root``'s pytest lock on a descriptor of its own, as another pytest run would."""
-    lock = _locks.pytest_lock_path(root)
+    lock = _locks.PYTEST.path(root)
     lock.parent.mkdir(exist_ok=True)
     descriptor = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
     assert _locks.try_lock(descriptor)
@@ -4729,7 +4729,7 @@ def _hold_lock(root: Path) -> int:
 
 _HELD_SCOPE = (
     "import os, sys; "
-    f"print(os.environ.get({_locks.HELD_ENV!r}, 'none'), file=sys.stderr); "
+    f"print(os.environ.get({_locks.PYTEST.held_env!r}, 'none'), file=sys.stderr); "
     "print('1 passed in 0.1s')"
 )
 
@@ -4757,7 +4757,7 @@ def test_a_scope_waits_for_another_pytest_in_its_checkout(
     assert (
         "prove_failability: waiting for another pytest in this checkout (other-run pid 7)" in err
     )
-    lock = _locks.pytest_lock_path(fake_repo)
+    lock = _locks.PYTEST.path(fake_repo)
     assert lock.read_text(encoding="utf-8").startswith("prove_failability repo pid ")
 
 
@@ -4767,8 +4767,8 @@ def test_a_scope_under_a_holder_never_waits_on_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``work.py run -- pytest`` whose tests run this: the scope inherits the hold."""
-    lock = _locks.pytest_lock_path(fake_repo)
-    environment = {**os.environ, _locks.HELD_ENV: str(lock)}
+    lock = _locks.PYTEST.path(fake_repo)
+    environment = {**os.environ, _locks.PYTEST.held_env: str(lock)}
     monkeypatch.setattr(
         prove_failability,
         "_resolve_scope_launch",

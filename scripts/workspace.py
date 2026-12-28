@@ -267,6 +267,9 @@ Guarantees, each one a hand-run failure this encodes away:
   as well: the copy reads ``RUNNING`` and ``gc`` and ``release`` refuse
   until it ends. pytest's xdist workers and the prover's scopes are
   started with ``close_fds``, so they never hold them.
+* **One basedpyright at a time.** A command that names basedpyright, and the
+  gate's lint suite, waits its turn on the checkout's lock with one line naming
+  the holder (:func:`basedpyright_turn`, ``scripts/_locks.py``).
 * **A stop signal stops the command, then the run.** ``SIGINT``, ``SIGTERM``,
   ``SIGHUP`` and ``SIGQUIT`` to this script (Ctrl-C, ``kill`` or a parent's
   ``terminate()``, a closed terminal, Ctrl-backslash) are relayed to the
@@ -3011,6 +3014,36 @@ def stream(
     return Finished(128 - code if code < 0 else code, relay.signum)
 
 
+@contextlib.contextmanager
+def basedpyright_turn(
+    repo_root: Path,
+    command: Sequence[str],
+    holder: str,
+) -> Generator[dict[str, str], None, None]:
+    """Hold the checkout's basedpyright lock while ``command`` runs, if it names basedpyright.
+
+    One whole-tree check holds gigabytes, so one runs at a time across every copy
+    (``scripts/_locks.py::ToolLock.hold``). Yields the variables the command is started
+    with, so a basedpyright it starts again never waits on this run.
+
+    Raises:
+        WorkspaceError: the lock cannot be opened or taken for a reason but another holder.
+
+    """
+    if not _locks.names_basedpyright(command):
+        yield {}
+        return
+    try:
+        with _locks.BASEDPYRIGHT.hold(
+            repo_root,
+            f"{holder} pid {os.getpid()}",
+            say=lambda line: print(f"workspace: {line}", file=sys.stderr, flush=True),
+        ) as held:
+            yield held
+    except _locks.ToolLockError as error:
+        raise WorkspaceError(str(error)) from error
+
+
 def _short(names: list[str], limit: int = 4) -> str:
     shown = ", ".join(names[:limit])
     return f"{shown}, +{len(names) - limit} more" if len(names) > limit else shown
@@ -3125,16 +3158,17 @@ def _execute_leased(
         header = render_header(record)
         _ = sys.stderr.write(header)
         _ = sys.stderr.flush()
-        started = time.monotonic()
-        finished = stream(
-            launch,
-            launch_env,
-            log_path,
-            header,
-            held.directory,
-            holding=held.holding,
-        )
-        seconds = round(time.monotonic() - started, 2)
+        with basedpyright_turn(layout.repo_root, command, f"workspace {address}") as turn:
+            started = time.monotonic()
+            finished = stream(
+                launch,
+                {**launch_env, **turn},
+                log_path,
+                header,
+                held.directory,
+                holding=held.holding,
+            )
+            seconds = round(time.monotonic() - started, 2)
         record.update(exit=finished.code, seconds=seconds)
         stopped = ""
         if finished.stopped_by is not None:
@@ -3685,22 +3719,24 @@ def gate(layout: Layout, suites: Sequence[str]) -> int:
                 continue
             header = f"workspace gate {run_id} suite={suite} cell={cell} copy={layout.gate_dir}\n"
             _ = sys.stderr.write(header)
-            started = time.monotonic()
-            finished = stream(
-                launch,
-                env,
-                log_path,
-                header,
-                cwd=layout.gate_dir,
-                holding=holding,
-            )
+            with basedpyright_turn(repo_root, arguments, f"workspace gate {layout.flow}") as turn:
+                started = time.monotonic()
+                finished = stream(
+                    launch,
+                    {**env, **turn},
+                    log_path,
+                    header,
+                    cwd=layout.gate_dir,
+                    holding=holding,
+                )
+                seconds = round(time.monotonic() - started, 2)
             code = finished.code
             ran: _GateRun = {
                 "run_id": run_id,
                 "cell": cell,
                 "command": list(arguments),
                 "exit": code,
-                "seconds": round(time.monotonic() - started, 2),
+                "seconds": seconds,
                 "database": database,
                 "log": str(log_path),
                 **summarize_suite(log_path.read_text(encoding="utf-8", errors="replace")),

@@ -39,7 +39,7 @@ import pytest
 from typing_extensions import override
 
 from django_strawberry_framework.utils.typing import object_result
-from scripts import prove_failability, workspace
+from scripts import _locks, prove_failability, workspace
 from tests._idioms import json_list, json_loads, json_object, run_once_before_reading
 from tests._subprocess import git_fixture
 from tests._subprocess import process_is_running as _is_running
@@ -6257,6 +6257,25 @@ def test_a_stopped_gate_runs_no_later_suite_and_ends_by_the_signal(
     result = json_object(json_loads(result_path.read_text(encoding="utf-8")))
     assert result["stopped_by"] == "SIGINT"
     assert list(json_object(result, "suites")) == ["lint"]
+
+
+def test_a_command_naming_basedpyright_holds_the_checkouts_lock_while_it_runs(
+    tmp_path: Path,
+) -> None:
+    """The lint suite's shell string counts; any other command takes no lock."""
+    arguments, _cell = workspace.GATE_SUITES["lint"]
+    lock = _locks.BASEDPYRIGHT.path(tmp_path)
+    with workspace.basedpyright_turn(tmp_path, ["pytest", "-x"], "other") as turn:
+        assert turn == {}
+        assert not lock.exists()
+    with workspace.basedpyright_turn(tmp_path, arguments, "workspace gate review") as turn:
+        assert turn == {_locks.BASEDPYRIGHT.held_env: str(lock)}
+        assert lock.read_text(encoding="utf-8") == f"workspace gate review pid {os.getpid()}\n"
+        descriptor = os.open(lock, os.O_RDWR)
+        try:
+            assert not _locks.try_lock(descriptor)
+        finally:
+            os.close(descriptor)
 
 
 @pytest.mark.parametrize(
