@@ -4443,8 +4443,8 @@ def test_cascade_composes_with_filter_and_order_live() -> None:
 # that view method, which decodes them once with strict UTF-8: the success set is
 # UTF-8, and UTF-8 only. UTF-16 and UTF-32 (BOM or BOM-less) and a leading UTF-8
 # BOM are all a controlled 400 - the BOM'd multi-byte forms fail at that decode,
-# while the BOM-less ones and the UTF-8 BOM decode cleanly and are then refused
-# by upstream's own `json.loads` (spec-046 Decision 10 chose rejection over
+# while the BOM-less ones of these ASCII documents and the UTF-8 BOM decode cleanly
+# and are then refused by upstream's own `json.loads` (spec-046 Decision 10 chose rejection over
 # stripping). No dedicated rejection branch exists for any of them. Both
 # transports answer identically because both views inherit the one mixin method;
 # the async colour of these rows lives in `test_transport_api.py`, and the

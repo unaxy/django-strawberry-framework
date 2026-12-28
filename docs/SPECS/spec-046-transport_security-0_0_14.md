@@ -608,17 +608,20 @@ DJANGO_STRAWBERRY_FRAMEWORK = {
   both patterns deliberately.
 - **WebSocket path matching is the router's, and is exact.** `r"^graphql/?$"` matches
   `/graphql` and `/graphql/` and rejects every prefix extension.
-- **A body over the cap gets `413`** with a `text/plain` reason, before `parse_json` and
+- **A body over the cap gets `413`** (a multipart form when it *declares* a length over the
+  cap) with a `text/plain` reason, before `parse_json` and
   before schema execution — and, on a multipart request, before `request.POST`,
   `request.FILES`, `MultiPartParser`, or any upload handler, because the ordering is supplied
   either by the chain, where `GraphQLRequestBodyBoundaryMiddleware` is installed, or by the
   view itself, which is `csrf_exempt` on the outside and re-enters `csrf_protect` on the inside
   of the gate
-  ([Decision 18](#decision-18--the-body-gate-runs-before-djangos-multipart-parser)). The one
-  exception is the documented limit of a callback that dispatches a view other than the one the
-  chain prepared: the dispatched view's own multipart check can follow the chain's CSRF parse.
+  ([Decision 18](#decision-18--the-body-gate-runs-before-djangos-multipart-parser)). Three
+  shapes can lose that order and still get the `413`: project middleware that reads
+  `request.POST` first, a hand-written wrapper that drops the callback's attributes, and a
+  callback that dispatches a view other than the one the chain prepared, whose own multipart
+  check can follow the chain's CSRF parse.
   That exemption is an **ordering mechanism, not a CSRF bypass**: every request past the
-  size boundary still undergoes Django's complete CSRF implementation.
+  body boundary still undergoes Django's complete CSRF implementation.
 - **Non-UTF-8 request JSON gets `400`** — the same controlled response malformed JSON
   already gets, on both package views, whatever `APPLY_UPSTREAM_PATCHES` says.
 - **An integer literal longer than the interpreter's integer string conversion limit is
@@ -691,10 +694,11 @@ DJANGO_STRAWBERRY_FRAMEWORK = {
   `async def` resolvers and `DjangoGraphQLView` for plain `def` ones. The explicit-`None` branch
   exists so a caller passing `None` gets that prose instead of a `TypeError`.
 - **Body over the cap** — `413` with reason `"Request body exceeded the configured
-  GraphQL request-body limit."`, produced by the view before any parse. Distinct from
-  Django's own rejection when the consumer's `DATA_UPLOAD_MAX_MEMORY_SIZE` is the lower
-  ceiling and fires first, which is a **`400`** `SuspiciousOperation` on both transports
-  rather than a `413` (see [Current state](#current-state) for why the `413` branch in
+  GraphQL request-body limit."`, raised by the body boundary before the view parses
+  anything. Distinct from Django's own rejection when the consumer's
+  `DATA_UPLOAD_MAX_MEMORY_SIZE` is the lower ceiling and fires first, which is a **`400`**
+  `SuspiciousOperation` on both transports rather than a `413` (see
+  [Current state](#current-state) for why the `413` branch in
   `ASGIHandler.create_request` is unreachable here) — both are correct, and the tests
   assert which one fired. The `413` is therefore the package's own signature.
 - **Non-UTF-8 body** — `HTTPException(400, "Unable to parse request body as JSON")` for a
@@ -922,7 +926,8 @@ body boundary and before CSRF and execution. It evaluates the proxy in place, by
 synchronous `login` replaces `request.user` but not `request.auser`, so a primed `auser` cache
 would keep answering the pre-login actor for the rest of a request in which a project called
 it (the package's own `login` field sets both, [`spec-040`][spec-040] Decision 11). A request without
-`AuthenticationMiddleware` has no `user` and skips the worker; a failure inside the evaluation
+`AuthenticationMiddleware` has no `user`, and its worker runs the CSRF check alone
+([Decision 18](#decision-18--the-body-gate-runs-before-djangos-multipart-parser)); a failure inside the evaluation
 (a session or user store outage) propagates. The sync view needs no counterpart, because its
 resolvers already run in a sync context.
 
@@ -954,9 +959,8 @@ request-body ceiling before `parse_json` and before schema execution:
    [`Upload` scalar][glossary-upload-scalar] path this package ships. Per-file count,
    per-file size, and aggregate size are [`DONE-047-0.0.14`][kanban]'s;
    this card's contract for multipart is the declared-size gate plus an explicit
-   statement of what it does and does not bound. The gate precedes Django's parser for the
-   mount the middleware recognizes or the view checks locally. If a wrapper copies one
-   mount and dispatches another, the second check can follow the CSRF parse. See
+   statement of what it does and does not bound. The gate precedes Django's parser except in
+   the three shapes [Consumer-visible behavior](#consumer-visible-behavior) names. See
    [Decision 18](#decision-18--the-body-gate-runs-before-djangos-multipart-parser).
 4. **The limit is configured once, overridable per mount.** `MAX_REQUEST_BODY_BYTES` in
    `DJANGO_STRAWBERRY_FRAMEWORK`, overridden by a `max_request_body_bytes=` view kwarg —
@@ -1060,7 +1064,8 @@ server or Django's `read_body` from *receiving* the bytes — `read_body` drains
 request into a spooled temporary file before any cap is evaluated, and no application code
 can change that. What the view *can* guarantee, and
 does, is that the application never parses, allocates a document from, or executes a
-schema against an over-limit body, and that the rejection is a tested package contract
+schema against an over-limit body (for a multipart form, one that declares a length over the
+limit: item 3), and that the rejection is a tested package contract
 with a controlled `413`. The un-fixable half is [Decision 8](#decision-8--the-deployment-layer-cap-is-a-co-requirement-not-an-alternative).
 
 *Rejected alternatives: [rationale companion, Decision 7][rationale-d7].*
@@ -1096,10 +1101,8 @@ application *processes*, not what the server *accepts*.
   [Decision 7](#decision-7--the-app-level-body-cap-lives-in-the-package-django-view-counted-not-declared)'s
   method scoping, and the carve-out must be stated with that scope so a reader cannot read
   the looser half as the whole rule) — and, alongside it, the statement that the
-  recognized mount's declared limit precedes the parser and upload handlers. Document
-  the routed-wrapper exception from
-  [Decision 18](#decision-18--the-body-gate-runs-before-djangos-multipart-parser).
-  A different mount reached at dispatch can check its limit after CSRF parses the form.
+  declared limit precedes the parser and upload handlers, with the three shapes that can lose
+  that order ([Consumer-visible behavior](#consumer-visible-behavior)).
 
 **Why this is a decision and not a documentation footnote.** The most likely failure is not
 a code bug — it is a reader concluding "routing through Django bounds the body." Django's
@@ -1263,8 +1266,9 @@ the four undecodable shapes ride the single `except UnicodeDecodeError` the boun
 and the other five are refused by upstream's own parser with no package branch at all. The
 authoritative split across the nine rejected shapes is
 **4 `UnicodeDecodeError` / 5 `json.JSONDecodeError`**: the BOM'd multi-byte
-forms carry a leading byte that is not valid UTF-8, while the BOM-less multi-byte forms
-decode into NUL-studded text that only the parser refuses. Status and message are
+forms carry a BOM that is not valid UTF-8, while the BOM-less multi-byte forms of an ASCII
+document, the ones tabulated, decode into NUL-studded text that only the parser refuses
+(non-ASCII text can make them undecodable too). Status and message are
 identical across all nine — deliberately, so one byte sequence has one interpretation at
 every hop — which makes `__cause__` the only thing that records which mechanism fired, and
 the only way a test can pin the five **inherited** rejections against a future `json`
@@ -2125,7 +2129,8 @@ header-only, so they run earlier, inside the request boundary `run` enforces
 (`_RequestBodyBoundaryMixin._enforce_multipart_form_encoding`); the delegate carries the
 replacement-marker check, and answers a malformed `map`, or an `operations` document nested past
 the recursion limit, that fails inside upstream's `replace_placeholders_with_files` with
-Strawberry's own multipart `400`. No new module, and the mixin is the single home of the request-body
+Strawberry's own multipart `400`; a `map` that puts a file in place of a whole operation of a
+batch gets the same answer. No new module, and the mixin is the single home of the request-body
 boundary
 ([Decision 6](#decision-6--the-graphql-http-endpoint-is-a-package-owned-django-view-in-the-consumers-urlconf)).
 
@@ -2208,7 +2213,8 @@ read would parse the body.
    a declared multipart size exceeds it — **before** `request.POST`, `request.FILES`,
    `MultiPartParser`, or any upload handler;
 3. otherwise enter a private continuation wrapped with Django's public `csrf_protect`, which
-   delegates to Strawberry's inherited `run`.
+   delegates to Strawberry's inherited `run`. The async view makes the check just before it,
+   in a worker (consequence (a) below).
 
 The exemption is stamped by the package, once, on the callback `as_view()` returns — each
 view's `as_view` hands upstream's callback to the one private `views.py::_boundary_view`, so
@@ -2279,20 +2285,20 @@ uninstalled**. A guard around the boundary would sit across the body cap's own e
 
 **The outer exemption is an ORDERING MECHANISM, NOT a CSRF bypass**, and this spec says so in
 those words because it is the single sentence most likely to be misread. Every request that
-gets past the size boundary still undergoes Django's **complete** CSRF implementation, from
+gets past the body boundary still undergoes Django's **complete** CSRF implementation, from
 Django's own code: cookie and header tokens, form tokens, `Origin` / `Referer` checks,
-`CSRF_FAILURE_VIEW`, cookie rotation, and `Vary: Cookie`. The protected continuation is
+`CSRF_FAILURE_VIEW`, cookie rotation, and `Vary: Cookie`. The view's own CSRF step is
 package-owned and non-optional; there is **no consumer bypass switch**, no setting, and no
 view kwarg that disables it.
 
-**The invariant it buys.** Because the inner `csrf_protect` is entered unconditionally, the
-GraphQL POST endpoint stays CSRF-protected **even if a consumer omits `CsrfViewMiddleware` from
+**The invariant it buys.** Because the view takes its own CSRF step whatever the chain holds,
+the GraphQL POST endpoint stays CSRF-protected **even if a consumer omits `CsrfViewMiddleware` from
 `MIDDLEWARE` entirely**. The reordering therefore strengthens the boundary it reorders.
 Django's own `csrf_protect` docstring settles the double-processing question — "Using both, or
 using the decorator multiple times, is harmless and efficient" — so a project with the global
-middleware installed pays a second cookie-secret read and nothing else. Where a CSRF check has
-already run for this request, Django's own `csrf_processing_done` makes the continuation's
-`process_view` a no-op, which is what makes **exactly one complete CSRF check** the guarantee in
+middleware installed pays one more cookie-secret read on the sync view, two more on the async
+one, and nothing else. Where a CSRF check has already run for this request, Django's own
+`csrf_processing_done` makes every later `process_view` a no-op, which is what makes **exactly one complete CSRF check** the guarantee in
 all three states rather than one-or-two.
 
 **Why the declared gate needs this at all.** `CsrfViewMiddleware._check_token` reads
@@ -2314,10 +2320,14 @@ case; that half is unfixable in the application and is
 deployment-layer co-requirement. What the reorder buys is that Django's **parser** and
 **upload handlers** no longer run on a payload the package has already decided to refuse.
 
-**Two consequences worth naming rather than discovering.** (a) On
-`AsyncDjangoGraphQLView`, `csrf_protect`'s pre-processing is synchronous inside its async
-wrapper, so the token check's `request.POST` read happens on the event loop — for a request
-that has already passed the size gate, which is precisely why the gate comes first. (b) An
+**Two consequences worth naming rather than discovering.** (a) `csrf_protect`'s
+pre-processing is synchronous inside its async wrapper, so on the event loop
+`CSRF_FAILURE_VIEW`, the upload handlers the token check's `request.POST` read drives, and the
+session read under `CSRF_USE_SESSIONS` could not read the database. `AsyncDjangoGraphQLView`
+therefore runs `process_request` and `process_view` of Django's stock `CsrfViewMiddleware` in the
+worker hop that evaluates the actor, after it, and returns a refusal from there; a request with
+no `user` makes the hop too. The continuation then checks nothing again
+(`csrf_processing_done`) and still sets the cookie. (b) An
 `HTTPException` raised inside the continuation (a `400` from the wire contract, say) unwinds
 past `csrf_protect` without reaching its `process_response`, so those error responses do not
 carry a rotated CSRF cookie; the `413` is raised outside the continuation entirely.
@@ -2512,7 +2522,8 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
 - **Neither CSRF arrangement reimplements any part of Django's check.** The fallback uses
   Django's two public decorators — `csrf_exempt` on the callback `as_view()` returns,
   `csrf_protect` around the private continuation, both views' `as_view` stamping through the
-  one `_boundary_view` so the two views cannot diverge. The chain-supplied arrangement runs the deployment's own
+  one `_boundary_view` so the two views cannot diverge — and, on the async view, Django's own
+  `CsrfViewMiddleware` called in a worker. The chain-supplied arrangement runs the deployment's own
   configured CSRF class untouched, in its own chain position. No package-authored token
   validation, cookie rotation, or `Vary` handling exists anywhere, and the ordering audit
   resolves `MIDDLEWARE` entries by class and wraps none
@@ -2542,8 +2553,9 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   Each of those three per-view pairs delegates thinly onto the shared bodies and carries no body
   policy of its own beyond the malformed-`map` refusal: the `except` clause in which each
   `parse_multipart` catches the shared `_MULTIPART_TRAVERSAL_ERRORS` and raises the shared
-  `_MULTIPART_PARSE_REASON`. The async `run` alone also evaluates the
-  request actor ([Decision 6](#decision-6--the-graphql-http-endpoint-is-a-package-owned-django-view-in-the-consumers-urlconf)) through asgiref's `sync_to_async`; that step has no sync counterpart and so no mixin home. The view also sets `request_adapter_class` to the
+  `_MULTIPART_PARSE_REASON`; what the parse returned goes through the mixin's one check for a
+  replaced operation. The async `run` alone also evaluates the
+  request actor ([Decision 6](#decision-6--the-graphql-http-endpoint-is-a-package-owned-django-view-in-the-consumers-urlconf)) and runs the CSRF check in one asgiref `sync_to_async` worker; that step has no sync counterpart and so no mixin home. The view also sets `request_adapter_class` to the
   package's own `_RawBodyRequestAdapter`, which is a class-attribute substitution rather than
   a method override. Every other behavior is inherited from
   `strawberry.django.views.GraphQLView` / `AsyncGraphQLView`.
@@ -2807,9 +2819,9 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   alongside an injected class, because it configures nothing either way and is already the
   public default: the rule keys on the window's effect, not on its presence in the call, and
   the alternative would be a private omitted-value sentinel in a public signature.
-- **The async view's actor evaluation is eager.** Every admitted request that has a `user`
-  pays one thread hop (a request without `AuthenticationMiddleware` has none and skips it), and
-  a request carrying a session cookie pays the session and user
+- **The async view's actor evaluation is eager.** Every admitted request
+  pays one thread hop, which also runs the CSRF check, and
+  a request that has a `user` and carries a session cookie pays the session and user
   lookup even when nothing reads the actor — a lazy read on the event loop cannot await, so
   evaluating up front is the only way a plain sync resolver, or an `async def get_queryset`
   before its first `await`, can read `request.user` there at all.
@@ -3129,7 +3141,9 @@ live, real multipart requests, **both** package views):
     Each refusal is paired with the otherwise-identical request that executes normally, so no
     row can pass on a boundary that refuses everything. Both package views, since the guard's
     sync and async delegates are different code paths, except the `DEFAULT_CHARSET` pair and the
-    `\uXXXX`-escape success, which run on the sync view.
+    `\uXXXX`-escape success, which run on the sync view. A `map` that puts a file in place of
+    a whole operation of a batch → `400` on both views, also when its other targets are good,
+    beside the batch whose `map` fills a variable of each operation and executes.
 44. The upload path still works: an accepted multipart request with a real file reaches the
     [`Upload` scalar][glossary-upload-scalar] mutation unchanged, so the guard is shown to
     have added a boundary without taking Django's streaming upload handling away.
@@ -3144,11 +3158,15 @@ live):
     ordering, which is why the sentinel is the assertion and the status is the control.
 46. The exemption is not a bypass: with the global `CsrfViewMiddleware` installed, an
     under-limit POST with a missing token → rejected, a wrong token → rejected, a correct
-    token → succeeds (the row 4 matrix, re-earned through the inner `csrf_protect`); and
+    token → succeeds (the row 4 matrix, re-earned behind the body boundary); and
     **with the global middleware removed entirely**, the same three outcomes still hold —
     which is the invariant the re-entry buys and the single most important row of this block.
-    Both package views, since the sync and async `csrf_protect` wrappers are different code
-    paths in Django.
+    Both package views, since the async one makes the check in its own worker hop. On the
+    async view a `CSRF_FAILURE_VIEW` and an upload handler that read the database answer as on
+    any other view, with and without the boundary middleware and the CSRF entry, and a token
+    kept in the session (`CSRF_USE_SESSIONS`) is checked with and without
+    `AuthenticationMiddleware`. On both views the cookie the response sets carries the secret
+    of the token `get_token` gave the operation.
 
 **The WebSocket Host boundary**
 ([Decision 19](#decision-19--a-django-backed-websocket-host-boundary-beside-channels-origin-check);
@@ -3189,7 +3207,8 @@ package, communicator-driven):
     answers per actor: anonymous reads as anonymous, a non-staff and a staff session each read
     their own user, and none raises `SynchronousOnlyOperation` (`test_transport_api.py`). At
     the package tier (`tests/test_views.py`) the lazy actor is evaluated exactly once, in a
-    worker thread rather than on the event loop, and `request.auser` is never awaited.
+    worker thread rather than on the event loop, and `request.auser` is never awaited; a
+    request with no `user` still has its CSRF check made in a worker thread.
 
 **The GET query string** (live, `test_transport_encoding_api.py`, [Decision 9](#decision-9--the-strict-utf-8-wire-contract-is-enforced-by-the-package-view-its-own-body-source-one-strict-decode)):
 
@@ -3330,7 +3349,8 @@ Every generated doc is regenerated from its source, never hand-edited.
 - [ ] `AsyncDjangoGraphQLView` evaluates the lazy `request.user` in one sync boundary
       before execution, so a plain sync resolver or an `async def get_queryset` reading the
       actor on the event loop never raises `SynchronousOnlyOperation`, and `request.auser`'s
-      cache stays unprimed.
+      cache stays unprimed. The view's own CSRF check runs in that boundary, with or without a
+      `user`, so the project code Django calls from it may read the database.
 - [ ] A cumulative request-body cap is enforced pre-parse and pre-execution on the
       GraphQL HTTP path, counting received bytes rather than trusting `Content-Length`,
       with an early `413` proving neither JSON parsing nor schema execution ran; the
@@ -3349,9 +3369,8 @@ Every generated doc is regenerated from its source, never hand-edited.
       fire — and the ordering is shown to be an ordering mechanism and not a bypass, including
       with the global `CsrfViewMiddleware` removed. Proven in **both** arrangements: with
       `GraphQLRequestBodyBoundaryMiddleware` in the chain, and with the chain supplying nothing
-      so the view-local re-entry is what holds. For a wrapper that copies one mount and
-      dispatches another, the chain supplies this ordering only for the copied mount.
-      The dispatched view checks its own cap if reached, potentially after the CSRF parse.
+      so the view-local re-entry is what holds. Three shapes can lose the order
+      and still get the `413` ([Consumer-visible behavior](#consumer-visible-behavior)).
 - [ ] `GraphQLRequestBodyBoundaryMiddleware` runs a package view's boundary only for a callback
       carrying the package marker over a `view_class` that is a class and a `view_initkwargs`
       mapping; a callback it declines keeps the view-local arrangement with the cap still

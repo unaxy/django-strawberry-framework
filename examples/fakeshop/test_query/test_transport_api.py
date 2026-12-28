@@ -36,11 +36,17 @@ Django 5.2.20 floor) is a separately-invoked run of this same file, not a separa
 test.
 
 The multipart delegates are pinned on ``/graphql/`` and on further mounts that accept
-uploads. A ``map`` that fails inside Strawberry's upload utility gets Strawberry's own
-``400`` text; a scalar ``operations`` or a ``null`` ``map`` never reaches the utility
-and gets the package's envelope ``400``. A consumer view's own JSON-hook failure of a
-non-traversal type reaches the server as raised, and a batched ``operations`` list
-keeps its batch on a batching holder.
+uploads. A ``map`` that fails inside Strawberry's upload utility, or puts a file in
+place of a whole operation of a batch, gets Strawberry's own ``400`` text; a scalar
+``operations`` or a ``null`` ``map`` never reaches the utility and gets the package's
+envelope ``400``. A consumer view's own JSON-hook failure of a non-traversal type
+reaches the server as raised, and a batched ``operations`` list keeps its batch on a
+batching holder.
+
+The CSRF rows run the whole matrix through each view, and a missing, a wrong and a valid
+header token again with no CSRF entry in the chain. On the async view the project code
+Django calls from its check - the failure view, an upload handler, the session store -
+may read the database.
 
 One async test drives the UTF-16 and UTF-8 BOM refusals. The strict UTF-8 decode of a
 request body (Decision 9) is in ``views.py::_RequestBodyBoundaryMixin.parse_json``,
@@ -87,8 +93,8 @@ from django.conf import settings
 from django.contrib.auth.models import Permission, User
 from django.core.files.uploadhandler import MemoryFileUploadHandler
 from django.core.handlers.asgi import ASGIHandler
-from django.http import HttpRequest, HttpResponseBase, HttpResponseForbidden
-from django.middleware.csrf import CsrfViewMiddleware, get_token
+from django.http import HttpRequest, HttpResponseBase, HttpResponseForbidden, JsonResponse
+from django.middleware.csrf import CSRF_SESSION_KEY, CsrfViewMiddleware, get_token
 from django.test import AsyncClient, Client, RequestFactory, override_settings
 from django.urls import include, path
 from graphql import NoSchemaIntrospectionCustomRule
@@ -612,6 +618,38 @@ def _batching_multipart_view(
     return view(request, *args, **kwargs)
 
 
+@_carrying_the_packages_csrf_mark(AsyncDjangoGraphQLView)
+async def _async_batching_multipart_view(
+    request: HttpRequest,
+    *args: object,
+    **kwargs: object,
+) -> HttpResponseBase:
+    """The async twin of ``multipart-batching/``."""
+    view = AsyncDjangoGraphQLView.as_view(
+        schema=_batching_upload_schema(),
+        max_request_body_bytes=_ROOMY_CAP,
+        multipart_uploads_enabled=True,
+    )
+    return await view(request, *args, **kwargs)
+
+
+def _resolve_csrf_token(info: strawberry.Info[object, object]) -> str:
+    """Hand out the request's CSRF token, as a page that renders a form would."""
+    request = read_attr(info.context, "request")
+    assert isinstance(request, HttpRequest)
+    return get_token(request)
+
+
+@strawberry.type
+class _CsrfProbeQuery(_UploadEchoQuery):
+    csrf_token: str = strawberry.field(resolver=_resolve_csrf_token)
+
+
+#: Served by two real ``as_view(schema=...)`` mounts, which carry both ordering marks, so the
+#: chain's boundary entry recognizes them where it is installed. No project type is in it.
+_CSRF_PROBE_SCHEMA = strawberry.Schema(query=_CsrfProbeQuery, mutation=_UploadEchoMutation)
+
+
 urlpatterns = [
     path("", include("config.urls")),
     path("ide-off/", _ide_off_view),
@@ -633,6 +671,15 @@ urlpatterns = [
         _capped_view(_FailingJsonHookView, _ROOMY_CAP, uploads=True),
     ),
     path("multipart-batching/", _batching_multipart_view),
+    path("async-multipart-batching/", _async_batching_multipart_view),
+    path("csrf-probe/", DjangoGraphQLView.as_view(schema=_CSRF_PROBE_SCHEMA)),
+    path(
+        "async-csrf-probe/",
+        AsyncDjangoGraphQLView.as_view(
+            schema=_CSRF_PROBE_SCHEMA,
+            multipart_uploads_enabled=True,
+        ),
+    ),
 ]
 
 
@@ -643,6 +690,7 @@ class _PostExtra(TypedDict, total=False):
     CONTENT_LENGTH: str
     HTTP_HOST: str
     HTTP_X_CSRFTOKEN: str
+    headers: Mapping[str, str]
 
 
 @overload
@@ -879,8 +927,8 @@ class _RecordingUploadHandler(MemoryFileUploadHandler):
     project's handlers are reached - lazily, from
     ``HttpRequest.parse_file_upload`` - and it records the two events that prove
     Django's multipart machinery ran: ``handle_raw_input``, which
-    ``MultiPartParser.parse`` calls on every handler for **any** multipart body
-    (fields included, files or not), and ``new_file`` /
+    ``MultiPartParser.parse`` calls on every handler for any multipart body with a
+    declared length (fields included, files or not), and ``new_file`` /
     ``receive_data_chunk``, which are called only for a file payload.
 
     Subclassing Django's handler rather than faking one keeps the accepted
@@ -1866,10 +1914,10 @@ def test_post_not_json_body_is_upstreams_malformed_json_400() -> None:
 
 @pytest.mark.django_db
 def test_a_multipart_request_over_the_declared_cap_is_refused() -> None:
-    """Multipart gets the declared-size gate (spec-046 Decision 7).
+    """A multipart form declaring more than the cap gets the ``413`` (spec-046 Decision 7).
 
-    The declared gate is the whole of the view's multipart contract: per-file
-    count, per-file size, and aggregate size lie outside it. What the view must
+    The declared length, files included, is all this cap checks of a form; file count,
+    per-file size and total file size are ``ResourcePolicy``'s bounds. What the view must
     NOT do is read ``request.body`` to measure a multipart payload - that would
     defeat Django's streaming upload handlers and break the ``Upload``-scalar
     path - so the un-broken direction of this row is earned by
@@ -2213,9 +2261,8 @@ async def test_the_cap_is_a_no_op_on_get_even_with_a_hostile_content_length(
 async def test_the_async_package_view_enforces_the_same_body_cap() -> None:
     """The async colour of the JSON cap boundary: the same ``413``, from the ``async def run``.
 
-    The two ``run`` overrides differ only in ``async`` / ``await``, which is the
-    same irreducible split upstream carries in its own ``dispatch`` pair - so the
-    contract needs proving on both. DB-free for the same reason as the sibling
+    Each view has its own ``run``, the split upstream carries in its own ``dispatch``
+    pair - so the contract needs proving on both. DB-free for the same reason as the sibling
     async row: the subject is the transport.
     """
     with override_settings(ROOT_URLCONF=__name__):
@@ -2664,6 +2711,114 @@ def test_a_batched_multipart_operations_document_keeps_its_batch() -> None:
     assert json.loads(response.content) == [{"data": {"echoUpload": "upload.txt:upload body"}}]
 
 
+def _upload_operations(count: int) -> bytes:
+    """A batched ``operations`` document of ``count`` uploads, each file variable ``null``."""
+    operation = {
+        "query": "mutation($upload: Upload!) { echoUpload(upload: $upload) }",
+        "variables": {"upload": None},
+    }
+    return json.dumps([operation] * count).encode()
+
+
+async def _batched_multipart_response(
+    operations: bytes,
+    files_map: Mapping[str, list[str]],
+    *,
+    is_async: bool,
+) -> "_TestResponse":
+    """POST a batch with one file per ``files_map`` key to the batching mount of one view."""
+    fields = [("operations", operations), ("map", json.dumps(files_map).encode())]
+    files = [(name, f"{name}.txt", b"body") for name in files_map]
+    with override_settings(ROOT_URLCONF=__name__):
+        if is_async:
+            return await _post_multipart(
+                AsyncClient(raise_request_exception=False),
+                "/async-multipart-batching/",
+                fields,
+                files=files,
+            )
+        return _post_multipart(
+            Client(raise_request_exception=False),
+            "/multipart-batching/",
+            fields,
+            files=files,
+        )
+
+
+@pytest.mark.parametrize("index", ["0", "-1"], ids=["first", "last"])
+@pytest.mark.parametrize("is_async", _TRANSPORTS)
+async def test_a_multipart_map_cannot_replace_a_whole_batched_operation(
+    *,
+    is_async: bool,
+    index: str,
+) -> None:
+    """A ``map`` path naming only a batch index is a malformed ``map``: the multipart ``400``.
+
+    The upload utility puts the file where the path points, which here is the operation
+    itself, after every item of the batch was checked to be an object.
+    """
+    response = await _batched_multipart_response(
+        _upload_operations(1),
+        {"0": [index]},
+        is_async=is_async,
+    )
+
+    assert response.status_code == 400
+    assert response.content == b"Unable to parse the multipart body"
+
+
+@pytest.mark.parametrize(
+    "files_map",
+    [
+        pytest.param({"0": ["0.variables.upload", "0"]}, id="filled-then-replaced"),
+        pytest.param({"0": ["0", "0.variables.upload"]}, id="replaced-then-entered"),
+        pytest.param({"0": ["0.variables.upload"], "1": ["1"]}, id="second-file-replaces"),
+        pytest.param(
+            {"0": ["0.variables.upload", "1.variables.upload.name"]},
+            id="path-through-a-null",
+        ),
+    ],
+)
+@pytest.mark.parametrize("is_async", _TRANSPORTS)
+async def test_one_bad_target_in_a_multipart_map_refuses_the_whole_batch(
+    *,
+    is_async: bool,
+    files_map: dict[str, list[str]],
+) -> None:
+    """One target that replaces an operation or enters a ``null`` refuses the whole ``map``.
+
+    Which target is bad and the order they come in do not matter, and the operation whose
+    own target is good does not run.
+    """
+    response = await _batched_multipart_response(
+        _upload_operations(2),
+        files_map,
+        is_async=is_async,
+    )
+
+    assert response.status_code == 400
+    assert response.content == b"Unable to parse the multipart body"
+
+
+@pytest.mark.parametrize("is_async", _TRANSPORTS)
+async def test_a_multipart_map_fills_a_variable_in_each_operation_of_a_batch(
+    *,
+    is_async: bool,
+) -> None:
+    """Paths into the operations are the ``map`` a batch is for: each gets its own file."""
+    response = await _batched_multipart_response(
+        _upload_operations(2),
+        {"0": ["0.variables.upload"], "1": ["1.variables.upload"]},
+        is_async=is_async,
+    )
+
+    assert response.status_code == 200
+    assert json.loads(response.content) == [
+        {"data": {"echoUpload": "0.txt:body"}},
+        {"data": {"echoUpload": "1.txt:body"}},
+    ]
+
+
 async def test_the_async_view_rejects_the_same_multipart_map_shape() -> None:
     """The async multipart parser gets the same malformed-map boundary."""
     with override_settings(ROOT_URLCONF=__name__):
@@ -2720,11 +2875,10 @@ def test_a_multipart_operations_document_nested_past_the_c_stack_is_refused(
     """Valid-JSON ``operations`` whose depth overflows the upload utility.
 
     ``json.loads`` survives this document, so the generic guard passes
-    it as a well-typed object - and ``replace_placeholders_with_files``'s
-    unconditional ``copy.deepcopy`` then raised ``RecursionError``, which the
-    delegates' traversal tuple missed: an unhandled ``500`` for a tiny body.
-    The translated answer is the delegates' own multipart-parse ``400``,
-    provenance-scoped to the utility's frame.
+    it as a well-typed object, and ``replace_placeholders_with_files``'s
+    unconditional ``copy.deepcopy`` raises ``RecursionError``. The delegates
+    answer it with the multipart-parse ``400``, where upstream lets it escape
+    as a ``500``.
     """
     seed_data(1)
 
@@ -2742,7 +2896,7 @@ def test_a_multipart_operations_document_nested_past_the_c_stack_is_refused(
 async def test_the_async_view_refuses_the_same_deep_operations_document(
     deepcopy_overflow_operations_text: str,
 ) -> None:
-    """The async delegate scopes the deepcopy recursion identically."""
+    """The async delegate answers the deepcopy's recursion with the same ``400``."""
     with override_settings(ROOT_URLCONF=__name__):
         response = await _post_multipart(
             AsyncClient(),
@@ -2945,12 +3099,11 @@ _LATIN1_CONTROL_DOCUMENT = _operations_bytes(note=b"\xe9")
 def test_a_middleware_set_request_encoding_is_not_masked_by_a_declared_utf8_charset() -> None:
     """The deployment the gate exists for, on the shipped mount.
 
-    The wire contract is re-breakable behind one line of consumer
-    middleware. ``HttpRequest.parse_file_upload`` hands ``MultiPartParser`` nothing
-    but ``request.encoding``, and ``content_params`` is never re-read at parse
-    time - so a client declaring ``charset=utf-8`` while a middleware has assigned
-    ``request.encoding = "iso-8859-1"`` got the declaration validated and the
-    override applied. The client picked which value the gate consulted.
+    ``HttpRequest.parse_file_upload`` hands ``MultiPartParser`` nothing but
+    ``request.encoding``, and ``content_params`` is never re-read at parse time. A
+    gate that read the declaration alone would pass a client declaring
+    ``charset=utf-8`` while a middleware has assigned
+    ``request.encoding = "iso-8859-1"``, which is what Django decodes with.
 
     Three answers make this a statement about the encoding rung rather than about
     the body:
@@ -2989,7 +3142,7 @@ async def test_the_async_view_is_not_masked_by_a_declared_utf8_charset_either() 
     """The async colour of the encoding gate, from the one shared mixin method.
 
     The gate lives on ``_RequestBodyBoundaryMixin`` and is called from each
-    transport's own ``run``, so it is a seam where a fix can silently apply to one
+    transport's own ``run``, so it is a seam where the gate can silently apply to one
     transport only - the same reason every other multipart row in this file has an
     async twin. The control in the same row is the identical request with the
     middleware removed.
@@ -3288,24 +3441,25 @@ def _assert_csrf_matrix(
 def test_a_within_cap_request_still_faces_djangos_complete_csrf_check() -> None:
     """The exemption is an ordering mechanism: everything past the gate still gets CSRF.
 
-    Six directions plus the failure-view override, all of them Django's own
-    implementation running from inside the view instead of ahead of it:
+    Six directions plus the failure-view override, on fakeshop's own mount. The boundary
+    entry of its chain measures the body and withdraws the exemption, so the project's
+    CSRF entry behind it makes every one of these checks:
 
     * no token at all -> ``403``, and no GraphQL envelope;
     * a wrong header token -> ``403``;
     * the header token -> ``200``;
     * the ``csrfmiddlewaretoken`` FORM field, with no header -> ``200``. This is the
       path ``_check_token`` reads ``request.POST`` for in the first place, so it
-      would be the first casualty of an ordering fix that skipped the form;
+      would be the first casualty of an ordering that skipped the form;
     * a hostile ``Origin`` with a valid token -> ``403``;
     * HTTPS with a valid token and no ``Referer`` -> ``403``, the strict-Referer
       branch that only runs on a secure request;
     * a custom ``CSRF_FAILURE_VIEW`` -> that view's own response body, which proves
-      the setting is still consulted from the re-entry point.
+      the setting is consulted.
 
     Together these are what makes "``csrf_exempt`` on the outer callback" a claim
     about ORDER rather than about protection: nothing in the CSRF implementation
-    stopped running, it just stopped running before the body boundary.
+    is skipped, it only runs after the body boundary.
     """
     seed_data(1)
     token = _csrf_token()
@@ -3330,10 +3484,10 @@ def test_a_within_cap_request_still_faces_djangos_complete_csrf_check() -> None:
 
 
 async def test_the_async_view_faces_the_same_complete_csrf_check() -> None:
-    """The async colour of the whole CSRF matrix, through the awaited continuation.
+    """The async colour of the whole CSRF matrix, on a mount whose view makes the check.
 
-    The two ``run`` overrides differ only in ``async`` / ``await``, and the CSRF
-    re-entry is the part of them that is NOT shared code: ``csrf_protect`` picks an
+    The CSRF step is the part of the two ``run`` overrides that is NOT shared code. The
+    async one makes the check in its worker hop, and ``csrf_protect`` picks an
     awaiting or a non-awaiting wrapper by inspecting the callable it was handed, so
     the async view rides a second continuation function. A wrong pairing there
     would hand a coroutine to ``process_response`` in place of a response, so every
@@ -3388,8 +3542,7 @@ def _async_csrf_direction(
     """Post one CSRF direction to ``/async-multipart/``, awaited from a sync row.
 
     Driven through ``asyncio.run`` - the entry point the ``_asgi_post`` rows use - so
-    the row keeps the sync row's database setup while the request runs Django's
-    async ``csrf_protect`` wrapper.
+    the row keeps the sync row's database setup while the request runs on an event loop.
     """
 
     async def post() -> "_MonkeyPatchedASGIResponse":
@@ -3439,12 +3592,12 @@ def test_the_endpoint_stays_csrf_protected_with_the_global_middleware_removed(
     This is the row that distinguishes the re-entry from a bypass in the one direction
     nothing else can. With ``CsrfViewMiddleware`` deleted from the project entirely,
     a consumer who mounts the package view still cannot post to it without a valid
-    token, because the continuation inside ``run`` is package-owned, unconditional,
+    token, because the CSRF step inside ``run`` is package-owned, unconditional,
     and carries Django's real implementation with it. A reordering that had merely
     disabled the check would answer ``200``.
 
-    Both transports, because the sync and async ``csrf_protect`` wrappers are
-    different code paths in Django. The tokened post that still executes is
+    Both transports, because the sync view checks inside ``csrf_protect`` and the async
+    view in its own worker hop. The tokened post that still executes is
     ``test_a_tokened_post_executes_with_the_global_csrf_middleware_removed``.
     """
     seed_data(1)
@@ -3462,8 +3615,8 @@ def test_a_tokened_post_executes_with_the_global_csrf_middleware_removed(
 ) -> None:
     """With ``CsrfViewMiddleware`` removed, the header token still passes and the operation runs.
 
-    The view's own continuation checks the token, so a valid one is served on both
-    transports: the protection is a check, not a blanket refusal.
+    A valid token is served on both transports: the protection is a check, not a blanket
+    refusal.
     """
     seed_data(1)
 
@@ -3471,6 +3624,177 @@ def test_a_tokened_post_executes_with_the_global_csrf_middleware_removed(
 
     assert response.status_code == 200
     assert response.json() == {"data": {"__typename": "Query"}}
+
+
+def _counting_csrf_failure(_request: HttpRequest, reason: str = "") -> JsonResponse:
+    """A ``CSRF_FAILURE_VIEW`` that reads the database, as one that records refusals does."""
+    del reason  # Django passes it by keyword
+    return JsonResponse({"users": User.objects.count()}, status=403)
+
+
+def _after_a_database_read(hook: Callable[_HookP, _HookR]) -> Callable[_HookP, _HookR]:
+    """``hook`` with its exact signature, called once a query has run."""
+
+    def reader(*args: _HookP.args, **kwargs: _HookP.kwargs) -> _HookR:
+        assert User.objects.count() == 0
+        return hook(*args, **kwargs)
+
+    return reader
+
+
+class _QuotaUploadHandler(MemoryFileUploadHandler):
+    """An upload handler that reads the database, as one that enforces a quota does."""
+
+    new_file = _after_a_database_read(MemoryFileUploadHandler.new_file)
+
+
+def _without_middleware(*names: str) -> list[str]:
+    """Fakeshop's ``MIDDLEWARE`` without the entries whose class is named."""
+    configured = middleware()
+    remaining = [entry for entry in configured if entry.rpartition(".")[2] not in names]
+    assert len(remaining) == len(configured) - len(names), configured
+    return remaining
+
+
+_BOUNDARY_ENTRY = "GraphQLRequestBodyBoundaryMiddleware"
+
+
+@pytest.mark.parametrize(
+    "removed",
+    [
+        pytest.param((), id="boundary-installed"),
+        pytest.param((_BOUNDARY_ENTRY,), id="no-boundary-entry"),
+        pytest.param((_BOUNDARY_ENTRY, "CsrfViewMiddleware"), id="no-csrf-entry-either"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("hook", "sends_token", "answer"),
+    [
+        pytest.param(
+            {"CSRF_FAILURE_VIEW": f"{__name__}.{_counting_csrf_failure.__name__}"},
+            False,
+            (403, {"users": 0}),
+            id="failure-view",
+        ),
+        pytest.param(
+            {"FILE_UPLOAD_HANDLERS": [f"{__name__}.{_QuotaUploadHandler.__qualname__}"]},
+            True,
+            (200, {"data": {"echoUpload": "note.txt:body"}}),
+            id="upload-handler",
+        ),
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+async def test_the_async_view_checks_csrf_off_the_event_loop(
+    *,
+    hook: dict[str, object],
+    sends_token: bool,
+    answer: tuple[int, dict[str, object]],
+    removed: tuple[str, ...],
+) -> None:
+    """The project code Django's CSRF check calls may read the database on the async view.
+
+    A refused request calls ``CSRF_FAILURE_VIEW``, and reading the token of a form parses
+    it, which calls the upload handlers. Django's own middleware makes the check in a
+    worker thread; where the view makes it, in the last two chains, it does the same, so a
+    refusal stays the project's ``403`` and an accepted upload executes.
+    """
+    token = _csrf_token("/async-csrf-probe/")
+    with override_settings(
+        ROOT_URLCONF=__name__,
+        MIDDLEWARE=_without_middleware(*removed),
+        **hook,
+    ):
+        response = await _post_multipart(
+            AsyncClient(enforce_csrf_checks=True, raise_request_exception=False),
+            "/async-csrf-probe/",
+            [
+                ("operations", json.dumps(json.loads(_upload_operations(1))[0]).encode()),
+                ("map", b'{"0": ["variables.upload"]}'),
+            ],
+            files=[("0", "note.txt", b"body")],
+            token=token,
+            send_header=sends_token,
+        )
+
+    assert (response.status_code, response.json()) == answer
+
+
+@pytest.mark.parametrize("has_user", [True, False], ids=["auth-entry", "no-auth-entry"])
+@pytest.mark.django_db(transaction=True)
+async def test_the_async_view_checks_a_token_kept_in_the_session(*, has_user: bool) -> None:
+    """Under ``CSRF_USE_SESSIONS`` the check reads the session, which is a database read.
+
+    The view supplies the only CSRF check of this chain. Without
+    ``AuthenticationMiddleware`` nothing has loaded the session before it, so the check
+    itself must not run on the event loop.
+    """
+    token = _csrf_token("/async-csrf-probe/")
+    client = AsyncClient(enforce_csrf_checks=True, raise_request_exception=False)
+    session = await client.asession()
+    await session.aset(CSRF_SESSION_KEY, token)
+    await session.asave()
+    chain = ["django.contrib.sessions.middleware.SessionMiddleware"]
+    if has_user:
+        chain.append("django.contrib.auth.middleware.AuthenticationMiddleware")
+
+    with override_settings(ROOT_URLCONF=__name__, MIDDLEWARE=chain, CSRF_USE_SESSIONS=True):
+        response = await _post_bytes(
+            client,
+            b'{"query": "{ ok }"}',
+            path="/async-csrf-probe/",
+            headers={"x-csrftoken": token},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {"data": {"ok": True}}
+
+
+async def _answered(
+    pending: "_TestResponse | Awaitable[_MonkeyPatchedASGIResponse]",
+) -> "_TestResponse":
+    """What either client's request answers, awaited on the async side."""
+    return await pending if isinstance(pending, Awaitable) else pending
+
+
+@pytest.mark.parametrize(
+    "cookie",
+    [pytest.param(None, id="no-cookie"), pytest.param("broken", id="unusable-cookie")],
+)
+@pytest.mark.parametrize("is_async", _TRANSPORTS)
+async def test_the_views_own_csrf_check_sets_the_cookie_of_the_token_it_handed_out(
+    *,
+    is_async: bool,
+    cookie: str | None,
+) -> None:
+    """With no CSRF entry in the chain, the token an operation reads and the cookie match.
+
+    Django mints a secret when the request brings none it can use, ``get_token`` hands
+    out a token for it, and the same secret must leave as the cookie, with ``Vary: Cookie``.
+    The follow-up post is the proof that the two belong together: it is accepted. Both
+    views, since each makes the check in its own place.
+    """
+    path_ = "/async-csrf-probe/" if is_async else "/csrf-probe/"
+    client: Client | AsyncClient = (AsyncClient if is_async else Client)(enforce_csrf_checks=True)
+    if cookie is not None:
+        client.cookies["csrftoken"] = cookie
+
+    with override_settings(ROOT_URLCONF=__name__, MIDDLEWARE=[]):
+        page = await _answered(client.get(path_, {"query": "{ csrfToken }"}))
+        token = json_str(response_json(page), "data", "csrfToken")
+        accepted = await _answered(
+            _post_bytes(
+                client,
+                b'{"query": "{ ok }"}',
+                path=path_,
+                headers={"x-csrftoken": token},
+            ),
+        )
+
+    assert page.cookies["csrftoken"].value != cookie
+    assert page.headers["Vary"] == "Cookie"
+    assert accepted.status_code == 200
+    assert accepted.json() == {"data": {"ok": True}}
 
 
 @pytest.mark.django_db
@@ -3521,11 +3845,9 @@ class _RecordingCsrfMiddleware(CsrfViewMiddleware):
     never saw. It records and then delegates, so the endpoint keeps behaving exactly
     as it does in the shipped chain - the row's second half depends on that.
 
-    Both deferrals are honoured for the same reason
-    ``tests/test_views.py::_RejectingCsrfMiddleware`` honours them: a safe method is
-    not something ``CsrfViewMiddleware`` checks and an exempt callback is one it
-    declines, so recording only what is left is what turns ``calls`` into evidence
-    about the exemption having withdrawn itself.
+    Both deferrals matter: a safe method is not something ``CsrfViewMiddleware`` checks
+    and an exempt callback is one it declines, so recording only what is left is what
+    turns ``calls`` into evidence about the exemption having withdrawn itself.
     """
 
     calls: list[str] = []
@@ -3619,8 +3941,8 @@ def test_the_csrf_cookie_and_vary_header_survive_the_outer_exemption() -> None:
 def test_an_accepted_file_upload_still_streams_through_djangos_upload_handlers() -> None:
     """The un-broken direction: Django keeps owning multipart framing and files.
 
-    The whole design constraint on both fixes was that Django's parser, limits and
-    upload handlers stay in charge - no private multipart parser, no double read,
+    Django's parser, limits and upload handlers stay in charge of an accepted form -
+    no private multipart parser, no double read,
     no ``handle_raw_input`` takeover - so the accepted path has to be asserted too,
     not just the refused one. A real file part on a request that passes the
     boundary reaches the project's handler chain through ``new_file`` and

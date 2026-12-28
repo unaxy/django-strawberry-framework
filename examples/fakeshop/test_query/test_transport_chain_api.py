@@ -771,7 +771,7 @@ async def test_fallback_callbacks_keep_the_cap_ahead_of_multipart_parsing(
 
 @_TRANSPORTS
 async def test_a_partial_callback_serves_a_request_carrying_its_token(*, is_async: bool) -> None:
-    """An unrecognized wrapper's continuation accepts a valid token and executes.
+    """The view behind a wrapper that copies only the exemption accepts a valid token.
 
     The missing token's refusal is ``test_a_partial_callback_still_checks_the_requests_token``.
     """
@@ -782,7 +782,7 @@ async def test_a_partial_callback_serves_a_request_carrying_its_token(*, is_asyn
 
 @_TRANSPORTS
 async def test_a_partial_callback_still_checks_the_requests_token(*, is_async: bool) -> None:
-    """An unrecognized wrapper keeps the full token check in the view's continuation."""
+    """The view behind a wrapper that copies only the exemption makes the token check itself."""
     with _mounted([_BOUNDARY_ENTRY, _STOCK_CSRF_ENTRY]):
         response = await _json_response(is_async=is_async, shape="partial", token=False)
         assert response.status_code == 403

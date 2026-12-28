@@ -675,10 +675,10 @@ observe that ordering; status `413` alone is never evidence of it.
   for callbacks it recognizes as package views, at the recognized mount's own
   `max_request_body_bytes`, reached by building the view as `View.as_view` does (a wrapper that
   copies one mount and dispatches another is the spec's documented limit).
-- **Relying on the view-local `csrf_protect` re-entry alone.** It is built from Django's
+- **Relying on the view-local check alone.** It is Django's
   *stock* `CsrfViewMiddleware`, so on a project whose `MIDDLEWARE` names a subclass —
-  strengthened token binding, tenant checks, a different rejection policy — the continuation
-  runs the base implementation in that subclass's place. The configured class is a property of
+  strengthened token binding, tenant checks, a different rejection policy — the base
+  implementation runs in that subclass's place. The configured class is a property of
   the chain and cannot be recovered from inside the view, which is why the ordering also has to
   be available *from* the chain.
 - **Removing the exemption and the stock re-entry outright,** so the middleware is the only

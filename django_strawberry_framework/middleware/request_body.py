@@ -176,7 +176,7 @@ class GraphQLRequestBodyBoundaryMiddleware:
         # Chain-build time, so a misordered deployment fails at startup. Entries
         # resolve to classes so a subclass of either middleware counts; a function
         # middleware is skipped. The first entry of each type decides; a chain with
-        # no CSRF middleware passes (the view's own CSRF continuation protects it).
+        # no CSRF middleware passes (the view's own CSRF check protects it).
         boundary_index = csrf_index = None
         for index, path in enumerate(list_of(django_setting("MIDDLEWARE"))):
             entry = _import_entry(require(path, is_str))

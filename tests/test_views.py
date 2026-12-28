@@ -17,7 +17,8 @@ What stays here:
 - *where* the async twin evaluates the lazy request actor: in a worker thread,
   never on the event loop, and without awaiting ``request.auser`` - the live
   staff-session row in ``test_transport_api.py`` proves the verdict, but a wire
-  response cannot show which thread did the lookup or which accessor it used;
+  response cannot show which thread did the lookup or which accessor it used - and
+  that a request with no actor still has its CSRF check made in that worker;
 - the body-cap knob: the ``max_request_body_bytes`` precedence ladder and
   its validation (properties of a pure function, not of a request), plus the
   enforcement branches whose subject is view-internal state a wire response
@@ -65,7 +66,7 @@ import logging
 import sys
 import tempfile
 import threading
-from collections.abc import Callable, Coroutine, Generator
+from collections.abc import Callable, Generator
 from io import BytesIO
 from typing import NoReturn, TypeAlias
 from unittest import mock
@@ -86,7 +87,6 @@ from django.http import (
     HttpRequest,
     HttpResponse,
     HttpResponseBase,
-    HttpResponseForbidden,
     RawPostDataException,
     UnreadablePostError,
 )
@@ -120,11 +120,10 @@ from django_strawberry_framework.middleware.request_body import (
     GraphQLRequestBodyBoundaryMiddleware,
     _package_view_instance,
 )
-from django_strawberry_framework.utils._narrowing import instance_state, is_awaitable, read_attr
+from django_strawberry_framework.utils._narrowing import instance_state, read_attr
 from django_strawberry_framework.utils.typing import (
     call_forwarded,
     is_marked_coroutine_function,
-    object_result,
 )
 from django_strawberry_framework.views import (
     _BODY_LIMIT_REASON,
@@ -142,9 +141,8 @@ from tests._soft_dependency import evicted_modules, simulated_absence
 
 # Captured at import so the ``channels``-absence test can compare UPSTREAM's own
 # class objects across the simulated absence. Comparing the package view's
-# ``__base__`` would silently stop proving anything the moment the base list
-# changes (which the body-cap mixin did); upstream's class identity is the thing
-# the assertion is actually about.
+# ``__base__`` would prove nothing about upstream: the package's own mixin is the
+# first base. Upstream's class identity is the thing the assertion is actually about.
 _UPSTREAM_VIEWS = (GraphQLView, AsyncGraphQLView)
 
 # ``"channels"`` is the sentinel name and heads the prefix list inside the
@@ -208,15 +206,12 @@ def test_views_module_imports_with_channels_absent() -> None:
     class objects, so ``is not`` against the module-scope imports is direct
     evidence the bodies really ran under the sentinel instead of answering from
     the module cache. Modules already imported BELOW that boundary
-    (``strawberry.http``, ``cross_web``, ``django``, and the package's own
-    ``conf`` / ``exceptions``) stay cached; the first three are upstream's own
-    contract and the last two are proven ``channels``-free by inspection - they
-    reach only for the standard library, ``typing_extensions``, ``django.conf`` and
-    the package's own ``utils`` readers.
+    (``strawberry.http``, ``cross_web``, ``django``, and every other package module
+    ``views.py`` imports) stay cached, so this row says nothing about them.
 
     Upstream's side is pinned by UPSTREAM's own class identity rather than by the
     package view's ``__base__``: ``_RequestBodyBoundaryMixin`` sits first in
-    the bases, so a ``__base__`` comparison would now compare the PACKAGE's mixin
+    the bases, so a ``__base__`` comparison would compare the PACKAGE's mixin
     to itself and pass while proving nothing about upstream. Asserting the fresh
     upstream class ``is not`` the captured one AND appears in the fresh package
     view's ``__mro__`` is strictly stronger and independent of the base list.
@@ -278,7 +273,7 @@ def test_views_module_imports_with_channels_absent() -> None:
 def test_every_upstream_as_view_kwarg_still_binds_on_the_package_views(
     view_class: _ViewClass,
 ) -> None:
-    """Every upstream ``as_view()`` keyword keeps working, unchanged (Decision 6).
+    """The upstream ``as_view()`` keywords the docs name keep working, unchanged (Decision 6).
 
     All four are declared class attributes upstream (``schema``,
     ``graphql_ide``, ``allow_queries_via_get`` on the Django views;
@@ -381,23 +376,37 @@ async def test_async_as_view_dispatches_fresh_and_middleware_prepared_instances(
     assert dispatched[1] is not prepared
 
 
-async def test_the_async_view_skips_the_actor_hop_when_the_request_has_no_user(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A mount with no ``AuthenticationMiddleware`` never pays the worker-thread hop."""
-    evaluated: list[object] = []
+#: The thread of every call of the failure view below, newest last.
+_CSRF_FAILURE_THREADS: list[int] = []
 
-    async def record_evaluation(user: object) -> None:
-        evaluated.append(user)
 
-    monkeypatch.setattr(views_module, "_evaluate_request_user_async", record_evaluation)
+def _recording_csrf_failure(_request: HttpRequest, reason: str = "") -> HttpResponse:
+    """A project's ``CSRF_FAILURE_VIEW`` that records the thread Django called it on."""
+    _CSRF_FAILURE_THREADS.append(threading.get_ident())
+    return HttpResponse(reason, status=403)
 
-    request = AsyncRequestFactory().get("/graphql/", {"query": "{ ping }"})
-    response = await AsyncDjangoGraphQLView.as_view(schema=SCHEMA)(request)
 
-    assert isinstance(response, HttpResponse)
-    assert json.loads(response.content) == {"data": {"ping": "pong"}}
-    assert evaluated == []
+async def test_the_async_view_checks_csrf_off_the_loop_when_the_request_has_no_user() -> None:
+    """A request without a ``user`` makes the worker hop too, for the CSRF check.
+
+    With no ``AuthenticationMiddleware`` there is no actor to evaluate, but the check still
+    calls project code - here ``CSRF_FAILURE_VIEW`` - which may read the database, so it
+    must not run on the event loop.
+    """
+    _CSRF_FAILURE_THREADS.clear()
+    request = AsyncRequestFactory().post(
+        "/graphql/",
+        data=b'{"query": "{ ping }"}',
+        content_type="application/json",
+    )
+    assert hasattr(request, "user") is False
+
+    with override_settings(CSRF_FAILURE_VIEW=f"{__name__}._recording_csrf_failure"):
+        response = await AsyncDjangoGraphQLView.as_view(schema=SCHEMA)(request)
+
+    assert response.status_code == 403
+    assert len(_CSRF_FAILURE_THREADS) == 1
+    assert _CSRF_FAILURE_THREADS[0] != threading.get_ident()
 
 
 async def test_the_async_view_evaluates_the_lazy_actor_off_the_loop_without_auser() -> None:
@@ -554,10 +563,10 @@ def test_a_cap_value_too_large_to_render_still_raises_configuration_error(rung: 
 
     A separate row from the matrix above on purpose: that one proves the message
     NAMES the received type, while this one proves the message cannot itself
-    fail. CPython 3.11+ refuses to convert an integer with more than
+    fail. CPython refuses to convert an integer with more than
     ``sys.get_int_max_str_digits()`` digits to a string, and the ``got``
     tail is built by an f-string at the RAISE SITE, before any exception object
-    exists. Interpolating ``{value!r}`` directly therefore raised
+    exists. Interpolating ``{value!r}`` directly would therefore raise
     ``ValueError`` instead of ``ConfigurationError`` on exactly the
     hostile-configuration path where the typed error is the contract; the tail is
     rendered by ``utils/introspection.py::describe`` so it degrades to a
@@ -629,9 +638,10 @@ def test_the_declared_length_reader_is_none_for_every_unmeasurable_shape(
 ) -> None:
     """An absent or garbage ``CONTENT_LENGTH`` reads as ``None``, never as a number.
 
-    ``None`` is the fail-safe direction: an unmeasurable declaration falls
-    through to the counted check rather than being trusted, so a hostile client
-    cannot buy a larger body by omitting or corrupting the header. An absent
+    ``None`` is the fail-safe direction: the cap then measures the body instead of
+    trusting the header, so a client cannot buy a larger body by omitting or
+    corrupting it (a multipart form is not measured, and Django parses nothing of
+    one whose declared length it cannot read). An absent
     header is not a string, so it reads as ``None`` before ``int`` is asked, as does
     a non-string a hand-built ``META`` carries (a real WSGI or ASGI header is always
     text, and ``int`` would accept these); ``"not-a-number"`` reads as ``None``
@@ -782,17 +792,19 @@ def test_the_counted_check_fires_when_no_content_length_is_declared_at_all() -> 
 def test_a_disabled_cap_skips_the_check_entirely() -> None:
     """``MAX_REQUEST_BODY_BYTES = None`` leaves the body untouched by the view.
 
-    The witness is again ``_body``: "disabled" must mean the view never measures,
-    not that it measures against infinity, so a disabled mount imposes no read
-    the request would not otherwise have taken.
+    "Disabled" must mean the view never measures, not that it measures against
+    infinity, so a disabled mount imposes no read the request would not otherwise
+    have taken. The witness is the untouched stream: a WSGI body can only be measured
+    by reading it, which would replace the stream.
     """
     view = _capped_view(None)
     request = RequestFactory().post("/graphql/", data=b"x" * 4096, content_type="application/json")
+    stream = request._stream
 
     with _settings_with(None):
         view._enforce_request_body_limit(request)
 
-    assert hasattr(request, "_body") is False
+    assert request._stream is stream
 
 
 def test_the_body_boundary_mixin_stays_private_and_sits_first_in_both_base_lists() -> None:
@@ -805,12 +817,10 @@ def test_the_body_boundary_mixin_stays_private_and_sits_first_in_both_base_lists
     assertion here would be trivially true and would not fail for a real
     regression.
 
-    Ordering is load-bearing rather than stylistic: the mixin's ``run`` overrides
-    live on the view classes themselves, but the class attribute, the shared
-    enforcement method, and ``parse_json`` must resolve to the package's
-    implementation rather than to anything upstream might later define under the
-    same names. Being first is also what lets a consumer subclass override any
-    part.
+    Ordering is load-bearing rather than stylistic: the ``run`` overrides live on
+    the view classes themselves, but the class attribute, the shared enforcement
+    methods and the parse overrides must resolve to the package's implementation
+    rather than to upstream's, whatever it later defines under the same names.
     """
     mixin = views_module._RequestBodyBoundaryMixin
 
@@ -1026,45 +1036,31 @@ def _spooled(
 
 
 def _asgi_request(stream: object, content_length: str | None) -> ASGIRequest:
-    """A real ``ASGIRequest`` whose body file is ``stream``.
+    """A real ``ASGIRequest`` for a JSON body whose body file is ``stream``.
 
-    ``AsyncRequestFactory`` builds the genuine ``ASGIRequest`` (``_read_started``
-    already ``False``, ``META`` populated the way the ASGI handler populates it)
-    but wraps its payload in a ``LimitedStream``, which is a test-client artifact
-    rather than production shape. Replacing ``_stream`` with a spooled file moves
-    the request *closer* to production, not further from it: that is exactly what
-    ``ASGIHandler.create_request`` assigns.
+    ``AsyncRequestFactory`` builds the genuine ``ASGIRequest`` but wraps its payload in a
+    ``LimitedStream``, a test-client artifact. Replacing ``_stream`` with a spooled file
+    moves the request *closer* to production: that is what ``ASGIHandler.create_request``
+    assigns.
 
-    The ``content_type=`` argument is what makes the factory treat the payload as
-    a raw body at all (the default is ``MULTIPART_CONTENT``, which would try to
-    encode ``data`` as a form dict), but it does NOT reach ``META`` here:
-    ``RequestFactory.generic`` populates ``CONTENT_TYPE``, ``CONTENT_LENGTH`` and
-    ``wsgi.input`` only ``if data``, and the payload is empty. Measured: ``META``
-    carries neither key and ``request.content_type`` is ``""``. Both headers are
-    therefore installed explicitly, and the two asserts keep that a statement
-    about the factory rather than an assumption about it:
-
-    * ``application/json`` always, because it is the content type the cap's
-      multipart carve-out must NOT match, and running these rows through an empty
-      content type would exercise a shape no GraphQL client sends. The carve-out
-      itself is exercised with a real ``multipart/form-data`` request in
-      ``test_a_multipart_request_under_the_declared_gate_is_never_materialized``.
-    * no ``Content-Length`` by default - the chunked-transfer shape, which is
-      exactly the declaration the gate structurally cannot see. ``content_length``
-      installs one when a row wants to understate it instead.
+    The payload is empty, and for an empty one the factory sends no content headers of its
+    own, so both ride ``headers=``. There is no ``Content-Length`` by default - the
+    chunked-transfer shape, the declaration the gate structurally cannot see;
+    ``content_length`` sends one when a row wants to understate it instead.
     """
+    headers = {"Content-Type": "application/json"}
+    if content_length is not None:
+        headers["Content-Length"] = content_length
     request = AsyncRequestFactory().post(
         "/graphql/",
         data=b"",
         content_type="application/json",
+        headers=headers,
     )
+    assert request.content_type == "application/json"
+    assert request.META.get("CONTENT_LENGTH") == content_length
     # basedpyright: a recording stand-in stream; django-stubs types the slot as BinaryIO
     request._stream = stream  # pyright: ignore[reportAttributeAccessIssue]
-    assert "CONTENT_LENGTH" not in request.META
-    assert "CONTENT_TYPE" not in request.META
-    request.META["CONTENT_TYPE"] = "application/json"
-    if content_length is not None:
-        request.META["CONTENT_LENGTH"] = content_length
     return request
 
 
@@ -1779,7 +1775,7 @@ def test_the_sync_view_hands_parse_json_raw_bytes() -> None:
     to a one-property subclass. This row is the attribution the live rows cannot
     make: the package adapter yields the untouched bytes while upstream's own
     eagerly-decoding adapter raises on the identical request. The subclass check is
-    what keeps it a one-property override rather than a fork of the other ten
+    what keeps it a one-property override rather than a fork of the other
     adapter members.
     """
     raw = '{"a": 1}'.encode("utf-16")
@@ -1802,8 +1798,7 @@ async def test_the_async_view_needs_no_adapter_override_because_upstream_hands_b
     oversight unless the reason is asserted: upstream's
     ``AsyncDjangoHTTPRequestAdapter.get_body`` already returns
     ``self.request.body`` untouched, so the async transport reaches ``parse_json``
-    with raw bytes with or without any patch - which is why the wire contract never
-    degraded there. If a future upstream release decoded in ``get_body`` too, or if
+    with raw bytes. If a future upstream release decoded in ``get_body`` too, or if
     someone "symmetrized" the views by pointing the async one at the sync adapter,
     this row fails instead of the async transport silently losing the 400.
     """
@@ -1955,9 +1950,9 @@ def test_a_multipart_declaration_is_left_to_the_form_encoding_guard() -> None:
     body-charset guard has to return without judging it - Django's own promotion
     rules and ``MultiPartParser``'s ``encoding or DEFAULT_CHARSET`` are what decide
     a form's encoding, and the multipart guard is written against exactly those.
-    A second, coarser opinion here would refuse forms Django decodes precisely as
-    the contract promises (a declared ``charset=utf-8`` under a Latin-1
-    ``DEFAULT_CHARSET``, say).
+    The body guard asks only whether the declaration is honourable, which is the
+    multipart guard's first condition; answering it twice would give one request
+    shape two owners.
     """
     view = _capped_view(_PROBE_CAP)
 
@@ -2044,8 +2039,8 @@ def test_each_csrf_continuation_matches_the_transport_it_protects() -> None:
     (the ``5.2.20`` floor) as well as on current.
 
     Neither continuation may be ``csrf_exempt``: the exemption belongs to the outer
-    callback alone, and one on the inner function would turn the re-entry into the
-    bypass it must never be.
+    callback alone, and one on the sync continuation, which ``csrf_protect`` checks the
+    token for, would be the bypass it must never be.
     """
     assert is_marked_coroutine_function(views_module._async_run_after_csrf_check)
     assert is_marked_coroutine_function(views_module._csrf_protected_async_run)
@@ -2069,55 +2064,15 @@ def test_each_csrf_continuation_matches_the_transport_it_protects() -> None:
 # view: ``GraphQLRequestBodyBoundaryMiddleware`` runs the boundary from
 # ``process_view`` and the exemption on the view callback withdraws itself, so the
 # deployment's OWN ``CsrfViewMiddleware`` - base class or subclass - is what runs
-# behind the boundary. These rows need a project whose ``MIDDLEWARE`` names a
-# custom CSRF subclass and a URLconf that mounts the package views, which is a
-# whole-chain shape fakeshop's single settings module cannot express, so the
-# module doubles as its own ROOT_URLCONF.
+# behind the boundary. What a response shows of it is live in
+# ``examples/fakeshop/test_query/test_transport_chain_api.py``; these rows drive the
+# middleware's hooks and its startup audit directly, and this module doubles as its
+# own ROOT_URLCONF for the one that sends a request.
 # ---------------------------------------------------------------------------
 
 
-class _RejectingCsrfMiddleware(CsrfViewMiddleware):
-    """A project's own CSRF middleware: it records its calls and refuses the request.
-
-    Stands in for the real thing a deployment installs - a subclass that binds the
-    token to a session, adds a tenant check, or logs failures. Two behaviors, both
-    load-bearing: recording proves whether Django's chain reached it at all, and
-    rejecting proves its policy is what decides the response rather than merely
-    running. Django's base implementation could prove neither, because a test client
-    request passes its check and is indistinguishable from one it never saw.
-    """
-
-    calls: list[str] = []
-
-    @override
-    def process_view(
-        self,
-        request: HttpRequest,
-        callback: Callable[..., HttpResponseBase],
-        callback_args: tuple[object, ...],
-        callback_kwargs: dict[str, object],
-    ) -> HttpResponseForbidden | None:
-        """Apply the extra policy to exactly the callbacks the base class would check.
-
-        The two deferrals are what make the recording meaningful rather than
-        universal: a safe method is not something ``CsrfViewMiddleware`` checks, and
-        an exempt callback is one it declines - so honouring both is what turns
-        ``calls`` into evidence about whether Django's chain brought a *checkable*
-        request here, which is the whole question these rows ask.
-        """
-        if request.method in (
-            "GET",
-            "HEAD",
-            "OPTIONS",
-            "TRACE",
-        ) or getattr(
-            callback,
-            "csrf_exempt",
-            False,
-        ):
-            return super().process_view(request, callback, callback_args, callback_kwargs)
-        type(self).calls.append(request.path)
-        return HttpResponseForbidden("the project's own CSRF policy refused this")
+class _ProjectCsrfMiddleware(CsrfViewMiddleware):
+    """A project's own CSRF middleware: the ordering audit must know it as a subclass."""
 
 
 def _passthrough_middleware(
@@ -2147,7 +2102,7 @@ class _PlainClassBasedView(View):
 class _DerivedBoundaryMiddleware(GraphQLRequestBodyBoundaryMiddleware):
     """A deployment's own subclass of the boundary middleware.
 
-    The mirror image of :class:`_RejectingCsrfMiddleware`: the ordering audit
+    The mirror image of :class:`_ProjectCsrfMiddleware`: the ordering audit
     resolves entries and compares them by class rather than by dotted path, so a
     project that subclasses either side of the comparison must be recognized as
     what it is. A path-matching audit would see this entry as an unrelated
@@ -2164,61 +2119,6 @@ class _NonCallableSetupView(DjangoGraphQLView):
 
 
 _NON_CALLABLE_SETUP_CALLBACK = _NonCallableSetupView.as_view(schema=SCHEMA)
-
-
-def _wrapper_copying_only_csrf_exempt(
-    view: Callable[..., HttpResponseBase | Coroutine[object, object, HttpResponseBase]],
-) -> Callable[..., HttpResponseBase] | Callable[..., Coroutine[object, object, HttpResponseBase]]:
-    """A hand-written wrapper of the shape ``as_view``'s docstring names as live.
-
-    It forwards the call and copies ``csrf_exempt`` - the one mark a view-local CSRF
-    exemption puts on a callback - plus Django's ``view_class``
-    / ``view_initkwargs`` bookkeeping, and knows nothing about
-    ``_BOUNDARY_MARKER``. Anyone who wrote a wrapper against the shipped surface
-    wrote this shape, and the repository itself contains a leaner member of the
-    same class - ``examples/fakeshop/test_query/test_transport_api.py``'s probe
-    mount copies ``csrf_exempt`` and nothing else - so a marker-dropping wrapper
-    is the reachable input rather than an invented one.
-
-    Deliberately not ``functools.wraps``-based: ``wraps`` copies ``__dict__``, so
-    both marks would travel together and the interesting callback would not exist.
-    """
-    if is_marked_coroutine_function(view):
-
-        async def async_wrapped(
-            request: HttpRequest,
-            *args: object,
-            **kwargs: object,
-        ) -> HttpResponseBase:
-            pending = object_result(view, request, *args, **kwargs)
-            assert is_awaitable(pending), pending
-            response = await pending
-            assert isinstance(response, HttpResponseBase)
-            return response
-
-        wrapped = async_wrapped
-
-    else:
-
-        def sync_wrapped(
-            request: HttpRequest,
-            *args: object,
-            **kwargs: object,
-        ) -> HttpResponseBase:
-            response = view(request, *args, **kwargs)
-            assert isinstance(response, HttpResponseBase)
-            return response
-
-        wrapped = sync_wrapped
-
-    # Django's ``View.as_view()`` sets these three marks in the callback function's namespace.
-    view_marks = vars(view)
-    vars(wrapped).update(
-        csrf_exempt=view_marks["csrf_exempt"],
-        view_class=view_marks["view_class"],
-        view_initkwargs=view_marks["view_initkwargs"],
-    )
-    return wrapped
 
 
 class _NotAPackageView:
@@ -2300,48 +2200,21 @@ _BOUNDARY_MIDDLEWARE_PATH = (
     "django_strawberry_framework.middleware.request_body.GraphQLRequestBodyBoundaryMiddleware"
 )
 _DERIVED_BOUNDARY_MIDDLEWARE_PATH = "tests.test_views._DerivedBoundaryMiddleware"
-_CSRF_MIDDLEWARE_PATH = "tests.test_views._RejectingCsrfMiddleware"
+_CSRF_MIDDLEWARE_PATH = f"tests.test_views.{_ProjectCsrfMiddleware.__qualname__}"
 _PASSTHROUGH_MIDDLEWARE_PATH = "tests.test_views._passthrough_middleware"
 
 _ORDERED_CHAIN = [_PASSTHROUGH_MIDDLEWARE_PATH, _BOUNDARY_MIDDLEWARE_PATH, _CSRF_MIDDLEWARE_PATH]
 
-#: The mount cap the over-limit rows are refused by. Small enough that an ordinary
-#: multipart envelope exceeds it, so the refusal is a property of the boundary
-#: rather than of an enormous fixture.
-_MOUNTED_CAP = 32
-
-_CAPPED_SYNC_CALLBACK = DjangoGraphQLView.as_view(
-    schema=SCHEMA,
-    max_request_body_bytes=_MOUNTED_CAP,
-)
-_CAPPED_ASYNC_CALLBACK = AsyncDjangoGraphQLView.as_view(
-    schema=SCHEMA,
-    max_request_body_bytes=_MOUNTED_CAP,
-)
-
-urlpatterns = [
-    path("graphql/", DjangoGraphQLView.as_view(schema=SCHEMA)),
-    path("async-graphql/", AsyncDjangoGraphQLView.as_view(schema=SCHEMA)),
-    path("capped/", _CAPPED_SYNC_CALLBACK),
-    path("async-capped/", _CAPPED_ASYNC_CALLBACK),
-    path("wrapped-capped/", _wrapper_copying_only_csrf_exempt(_CAPPED_SYNC_CALLBACK)),
-    path("wrapped-async-capped/", _wrapper_copying_only_csrf_exempt(_CAPPED_ASYNC_CALLBACK)),
-    path("plain/", _PlainClassBasedView.as_view()),
-]
+urlpatterns = [path("plain/", _PlainClassBasedView.as_view())]
 
 
-#: The same two capped mounts reached through the marker-dropping wrapper, paired
-#: with the stamped mount they must now answer identically to.
 @contextlib.contextmanager
 def _chain(middleware: list[str]) -> Generator[None, None, None]:
-    """Serve this module as the project's URLconf, with ``middleware`` as the whole chain.
+    """Make ``middleware`` the project's whole chain, with this module as its URLconf.
 
-    ``ROOT_URLCONF`` points at this module because the rows' subject is Django's
-    real request path through a chain: the view callback the URL resolver holds is
-    what carries both ordering marks, and a ``RequestFactory`` call on a view
-    instance would bypass every middleware hook that is being asserted.
+    The boundary middleware audits ``settings.MIDDLEWARE`` when it is built, so a row that
+    builds one and calls its hooks needs the chain as much as the row that sends a request.
     """
-    _RejectingCsrfMiddleware.calls = []
     with override_settings(ROOT_URLCONF=__name__, MIDDLEWARE=middleware):
         yield
 
@@ -2480,7 +2353,7 @@ def test_a_chain_the_boundary_audit_accepts_builds_the_middleware(chain: list[st
     """The startup audit refuses only a CSRF read listed before the boundary.
 
     The documented order builds, a chain with no CSRF middleware at all builds (there
-    is no read to precede, and the view's own continuation still protects the
+    is no read to precede, and the view's own CSRF check still protects the
     endpoint), a chain listing the CSRF middleware alone builds, and a function-style
     entry - which ``issubclass`` cannot be asked about - is skipped rather than
     probed. The refusal is
