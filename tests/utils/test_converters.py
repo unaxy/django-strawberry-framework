@@ -168,8 +168,9 @@ def test_registry_walk_scans_a_snapshot_not_a_live_items_view() -> None:
 # ---------------------------------------------------------------------------
 
 
+@dataclass(kw_only=True, slots=True, eq=False)
 class _Conv(FieldConversionBase):
-    __slots__ = ()
+    """A flavor's own conversion type."""
 
 
 @dataclass(frozen=True)

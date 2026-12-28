@@ -1891,8 +1891,8 @@ statement, with deliberately **no read/write classification** (a lexical keyword
 bypassable — leading SQL comments, PostgreSQL `EXPLAIN ANALYZE UPDATE`, write-capable
 functions invoked through `SELECT`) and **before the query executes**, since post-hoc
 detection could not roll back an already-escaped cross-alias write. That covers the
-signal-less `QuerySet.update()` / `bulk_create` / raw-cursor paths by construction; a
-thread-scoped `pre_save` guard gives the `Model.save()` path an earlier, clearer error.
+signal-less `QuerySet.update()` / `bulk_create` / raw-cursor paths by construction, and a
+`Model.save()`, which is refused at its first statement.
 The guard grants exactly **one** narrow, phase-scoped exception: a dedicated
 **authorization phase** (`utils/write_transaction.py::authorization_phase`) wraps only the
 single permission-evaluation call and permits statements on the explicitly identified
@@ -2218,9 +2218,9 @@ The pipeline steps:
      actual writes through `post_save`, with the pk at the signal, and through a `pre_save`
      arm each backing-model save that started and whose `post_save` it has not received,
      with that save's `update_fields`: the row a refused save leaves for the
-     `IntegrityError` diagnosis, and the columns it wrote. The alias guard's `pre_save`
-     receiver connects first, so a cross-alias save is refused before the arm records
-     it. Django
+     `IntegrityError` diagnosis, and the columns it wrote. A cross-alias save the alias
+     guard refuses at its first statement stays recorded; its `ConfigurationError` is no
+     `IntegrityError`, so it names no column. Django
      sends `pre_save` / `post_save` with the saved row's own class, so both recorders
      hear a save of the model, a proxy of it or a multi-table child (and their proxies
      and children), the classes the saved-result check accepts a returned row of
@@ -2854,7 +2854,7 @@ the Slice-1 DRY bullet enumerates, and that one is executable
 | [`serializer_converter.py`][rf-converter] | `exceptions`, `registry`, `scalars`, `mutations/inputs.py`, `types/converters.py`, `utils/converters.py`, `utils/inputs.py`, `utils/relations.py`, `utils/typing.py`, `utils/introspection.py`, `utils/_narrowing.py`, `utils/_array_field.py`, `.accessors` | the shared fail-loud dispatch skeleton, the shared conversion base + field spec, the four input-kind constants, the read-side scalar / enum core (`convert_scalar`, `scalar_for_field`, `build_enum_from_choices`, `choice_enum_name`), the model-column relation classifiers (`model_column_write_kind`, `model_column_write_annotation`, `annotate_queryset_relation`), the [`Upload`][glossary-upload-scalar] scalar, `predicted_input_field_name`, the `register_subsystem_clear` seam |
 | [`inputs.py`][rf-inputs] | `exceptions`, `registry`, `mutations/inputs.py`, `utils/inputs.py`, `utils/relations.py`, `utils/introspection.py`, `utils/_narrowing.py`, `write_mixins.py`, `.accessors`, `.serializer_converter` | the input-namespace one-ledger trio, the shape-build lookup (`get_or_store_shape_build`), `build_strawberry_input_class`, `generated_input_type_name`, `iter_input_field_collisions`, `optional_input_field`, `resolve_effective_fields`, `normalize_field_name_sequence`, `pascalize_token`, `InputFieldSpec`, `predicted_input_field_name`, the `CREATE` / `PARTIAL` kinds, the `register_subsystem_clear` seam |
 | [`sets.py`][rf-sets] | `exceptions`, `mutations/inputs.py`, `mutations/operations.py`, `mutations/sets.py`, `utils/inputs.py`, `utils/introspection.py`, `utils/_narrowing.py`, `write_mixins.py`, `.inputs`, `.serializer_converter` | `DjangoMutation`, `_ValidatedMutationMeta`, `model_backed_permission_and_lock`, `reject_unknown_meta_keys`, `MODEL_BACKED_WRITE_META_KEYS`, `NON_DELETE_OPERATION_INPUT_KIND`, `NON_DELETE_WRITE_OPERATIONS` + `require_operation`, `build_and_stash_input`, `normalize_meta_field_selection`, `own_backing_class`, `require_backing_class` / `require_subclass`, `resolve_backed_model_or_raise` (the no-model raise + `require_model_class`) / `resolve_meta_model`, `normalize_field_name_sequence` |
-| [`resolvers.py`][rf-resolvers] | `exceptions`, `mutations/resolvers.py`, `utils/errors.py`, `utils/inputs.py`, `utils/introspection.py`, `utils/_narrowing.py`, `utils/permissions.py`, `utils/querysets.py`, `utils/relations.py`, `utils/typing.py`, `utils/write_transaction.py`, `utils/write_values.py`, `write_mixins.py`, `.accessors`, `.hook_context`, `.inputs`, `.serializer_converter`, `.validator_guard` | the shared sync-pipeline skeleton `run_write_pipeline_sync` + `make_resolver_entry`, the shared decode primitives in `utils/write_values.py` — `decode_visible_relation`, `decode_visible_relation_ids`, `decode_provided_fields`, `decode_field_handlers`, `decoded_into` — the shared leaf-error constructors in `utils/errors.py`, the `NON_FIELD_ERROR_KEY` sentinel and `FieldError`, the write-transaction substrate (`require_write_pipeline`, `pipeline_write_phase`, `pin_write_queryset`, `base_locked_queryset`, `pks_match`, `make_cross_alias_save_guard`), `related_visibility_queryset`, `request_from_info` |
+| [`resolvers.py`][rf-resolvers] | `exceptions`, `mutations/resolvers.py`, `utils/errors.py`, `utils/inputs.py`, `utils/introspection.py`, `utils/_narrowing.py`, `utils/permissions.py`, `utils/querysets.py`, `utils/relations.py`, `utils/typing.py`, `utils/write_transaction.py`, `utils/write_values.py`, `write_mixins.py`, `.accessors`, `.hook_context`, `.inputs`, `.serializer_converter`, `.validator_guard` | the shared sync-pipeline skeleton `run_write_pipeline_sync` + `make_resolver_entry`, the shared decode primitives in `utils/write_values.py` — `decode_visible_relation`, `decode_visible_relation_ids`, `decode_provided_fields`, `decode_field_handlers`, `decoded_into` — the shared leaf-error constructors in `utils/errors.py`, the `NON_FIELD_ERROR_KEY` sentinel and `FieldError`, the write-transaction substrate (`require_write_pipeline`, `pipeline_write_phase`, `pin_write_queryset`, `base_locked_queryset`, `pks_match`), `related_visibility_queryset`, `request_from_info` |
 | [`__init__.py`][rf-init] | `utils/imports.py` | the shared `require_optional_module` core behind the soft-import guard (Decision 12) |
 | [`hook_context.py`][rf-hook-context] | nothing | — (one frozen dataclass, no framework dependency) |
 | `accessors.py` | `utils/_narrowing.py` | the narrowing reads (`dict_of`, `read_attr`, `require`) |

@@ -112,7 +112,6 @@ from django.core.exceptions import NON_FIELD_ERRORS, ObjectDoesNotExist, Validat
 from django.db import IntegrityError, transaction
 from django.db.models import (
     BaseConstraint,
-    CompositePrimaryKey,
     DurationField,
     GeneratedField,
     Model,
@@ -953,82 +952,53 @@ def _column_field_names(model: type[models.Model]) -> set[str]:
     return {field.name for field in model._meta.get_fields() if hasattr(field, "column")}
 
 
-def _unprovided_exclude(model: type[models.Model], provided_attrs: AbstractSet[str]) -> list[str]:
+def _unprovided_exclude(row: models.Model, provided_attrs: AbstractSet[str]) -> list[str]:
     """Compute the ``validate_unique`` / ``validate_constraints`` exclude for a decoded row.
 
     The set of model fields the ``PartialInput`` did NOT provide, **minus any
     unprovided field co-participating in a constraint, a ``unique_together`` entry
-    or a ``unique`` check with a *provided* field**. So a ``name``-only update still
-    validates ``unique_item_per_category`` (the unprovided ``category`` is
-    co-constrained with the provided ``name``, so it is NOT excluded), while a
-    genuinely-unrelated unprovided field stays excluded (DRF ``partial=True`` parity -
-    an unsent, unconstrained field never raises a spurious ``FieldError``).
+    or a ``unique`` check with a *provided* field** (``_constraint_groups``). So a
+    ``name``-only update still validates ``unique_item_per_category`` (the unprovided
+    ``category`` is co-constrained with the provided ``name``, so it is NOT excluded),
+    while a genuinely-unrelated unprovided field stays excluded (DRF ``partial=True``
+    parity - an unsent, unconstrained field never raises a spurious ``FieldError``).
 
-    The groups come from ``_constraint_groups``: every constraint and
-    ``unique_together`` entry declared on the model or a parent, and per-field
-    ``field.unique``; a group with a provided member pins its other members out of
-    the exclude set.
+    ``pk`` is never excluded: Django names a composite key's check by its member columns
+    and skips it when either ``pk`` or a member is excluded.
     """
-    unprovided = _column_field_names(model) - provided_attrs
-
-    keep_validating: set[str] = set()
-    for group in _constraint_groups(model):
+    keep_validating = {"pk"}
+    for group in _constraint_groups(row):
         if group & provided_attrs:
             keep_validating |= group
 
-    return sorted(unprovided - keep_validating)
+    return sorted(_column_field_names(type(row)) - provided_attrs - keep_validating)
 
 
-def _constraint_groups(model: type[models.Model]) -> list[set[str]]:
-    """Return the field-name set of every check ``full_clean`` runs for a row.
+def _constraint_groups(row: models.Model) -> list[set[str]]:
+    """Return the field-name set of every multi-field check ``full_clean`` runs for ``row``.
 
-    A group is the set of fields that participate in one check: each constraint
-    (``UniqueConstraint``, ``CheckConstraint``, or any ``BaseConstraint`` reading the
-    same attributes) and each ``unique_together`` tuple declared on ``model`` or any of
-    its parents (Django keeps a concrete model's declarations on that model's ``_meta``
-    and ``Model.get_constraints`` / ``_get_unique_checks`` read them from every parent,
-    so a proxy and a multi-table child are validated against them), each field's
-    ``unique_for_date`` / ``unique_for_month`` / ``unique_for_year`` pair (the field
-    and the date field it names, skipped by ``_get_unique_checks`` when either is
-    excluded), each composite primary key with its member columns, and each
-    single-field ``field.unique`` column (a 1-element group). A constraint's group is
-    every field its ``validate`` tests against ``exclude`` (``_constraint_members``).
-    The exclude carve-out keeps any unprovided member of a group whose other members
-    were provided.
+    Django's own answers over the model and every parent: ``Model.get_constraints``, each
+    constraint's group being every field its ``validate`` tests against ``exclude``
+    (``_constraint_members``), and ``Model._get_unique_checks``, whose unique checks are
+    ``(model, names)`` (``unique_together``, a composite primary key) and whose date checks
+    are ``(model, lookup, field, date field)`` (``unique_for_date`` / ``_month`` /
+    ``_year``). A one-field check has no co-member to keep, so it forms no group.
     """
-    groups: list[set[str]] = []
-    for declarer in (model, *model._meta.all_parents):
-        groups.extend(
-            _constraint_members(declarer, constraint) for constraint in declarer._meta.constraints
-        )
-        groups.extend(
-            _member_field_names(declarer, together) for together in declarer._meta.unique_together
-        )
-        groups.extend(_date_check_groups(declarer))
-        pk_field = declarer._meta.pk
-        if isinstance(pk_field, CompositePrimaryKey):
-            groups.append({pk_field.name, *(field.name for field in declarer._meta.pk_fields)})
-    groups.extend(
-        {field.name}
-        for field in model._meta.get_fields()
-        if is_concrete_field(field) and getattr(field, "unique", False) and not field.primary_key
-    )
-    return groups
-
-
-def _date_check_groups(declarer: type[models.Model]) -> list[set[str]]:
-    """Return ``{field, date field}`` for each ``unique_for_date`` / ``_month`` / ``_year`` declaration.
-
-    Read from ``declarer``'s own local fields, as ``Model._get_unique_checks`` reads them
-    per class; it skips the date check when ``exclude`` names either field.
-    """
-    groups: list[set[str]] = []
-    for field in declarer._meta.local_fields:
-        for option in ("unique_for_date", "unique_for_month", "unique_for_year"):
-            date_field = read_attr(field, option, None)
-            if is_str(date_field) and date_field:
-                groups.append({field.name, date_field})
-    return groups
+    unique_checks, date_checks = list_of(call_method(row, "_get_unique_checks"))
+    unique_names = [list_of(list_of(check)[1]) for check in list_of(unique_checks)]
+    return [
+        *(
+            _constraint_members(declarer, constraint)
+            for declarer, constraints in row.get_constraints()
+            for constraint in constraints
+        ),
+        *(
+            _member_field_names(type(row), map(str, names))
+            for names in unique_names
+            if len(names) > 1
+        ),
+        *(set(map(str, list_of(check)[2:])) for check in list_of(date_checks)),
+    ]
 
 
 def _constraint_members(declarer: type[models.Model], constraint: BaseConstraint) -> set[str]:
@@ -1279,7 +1249,7 @@ def _model_decode_step(
     }
     exclude = CleanExcludes(
         fields=sorted(_column_field_names(model) - provided),
-        checks=_unprovided_exclude(model, provided),
+        checks=_unprovided_exclude(target, provided),
     )
     return _ModelDecoded(target, m2m_assignments, exclude, excluded_values)
 

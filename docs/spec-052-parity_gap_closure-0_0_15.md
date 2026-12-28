@@ -360,7 +360,7 @@ Built in Slice 2. This Decision is the one home of its contract.
 `django_strawberry_framework/utils/relations.py::generated_column` returns the
 column a `GeneratedField` computes: a clone of its `output_field` bound under
 the generated field's model, `db_column` and name (an `ArrayField` output
-binds its `base_field` with it). One clone is filed per field, under a lock.
+binds its `base_field` with it). One clone is filed per field and model.
 
 - `choices`, `blank` and `help_text` are the generated field's own. Choices on
   the `output_field` are ignored, because Django never validates them.

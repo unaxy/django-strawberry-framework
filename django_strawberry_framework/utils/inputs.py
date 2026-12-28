@@ -28,7 +28,7 @@ import sys
 from collections import Counter
 from collections.abc import Collection, Mapping
 from dataclasses import MISSING, dataclass, replace
-from typing import TYPE_CHECKING, Annotated, ClassVar, Generic, TypeGuard, TypeVar, cast, final
+from typing import TYPE_CHECKING, Annotated, ClassVar, Generic, TypeGuard, TypeVar, cast
 from weakref import WeakKeyDictionary
 
 import strawberry
@@ -42,7 +42,6 @@ from strawberry.types.base import (
 )
 from strawberry.types.enum import StrawberryEnumDefinition
 from strawberry.types.lazy_type import LazyType
-from typing_extensions import override
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.registry import register_subsystem_clear
@@ -392,6 +391,7 @@ RELATION_MULTI: str = "relation_multi"
 FILE: str = "file"
 
 
+@dataclass(kw_only=True, slots=True, eq=False)
 class FieldConversionBase:
     """The annotation + decode kind + required-ness value object.
 
@@ -408,19 +408,9 @@ class FieldConversionBase:
     explicitly.
     """
 
-    __slots__: tuple[str, ...] = ("annotation", "kind", "required")
-
-    def __init__(
-        self,
-        *,
-        annotation: object,
-        kind: str = SCALAR,
-        required: bool,
-    ) -> None:
-        """Carry the ``annotation``, decode ``kind`` and ``required`` flag of one conversion."""
-        self.annotation: object = annotation
-        self.kind: str = kind
-        self.required: bool = required
+    annotation: object
+    kind: str = SCALAR
+    required: bool
 
 
 @dataclass(frozen=True)
@@ -855,33 +845,6 @@ def is_re_readable_field_declaration(value: object) -> TypeGuard[Collection[obje
     return issubclass(type(value), Collection) and not is_text_atom(value)
 
 
-@final
-class _PlainNames(Collection[object]):
-    """The plain-text copy of a re-readable ``Meta.fields`` that is no built-in container.
-
-    Its kind stands in for the declaration's: an ordered collection walked any
-    number of times, and no ``list`` / ``tuple`` / ``set``, so every reader that
-    branches on the container kind takes the branch the declaration took.
-    """
-
-    __slots__ = ("_names",)
-
-    def __init__(self, names: tuple[object, ...]) -> None:
-        self._names = names
-
-    @override
-    def __iter__(self) -> Iterator[object]:
-        return iter(self._names)
-
-    @override
-    def __len__(self) -> int:
-        return len(self._names)
-
-    @override
-    def __contains__(self, value: object) -> bool:
-        return value in self._names
-
-
 def plain_set_meta_fields(fields: object) -> object:
     """Return a set family's ``Meta.fields`` / ``Meta.exclude`` with every name as plain ``str``.
 
@@ -901,7 +864,7 @@ def plain_set_meta_fields(fields: object) -> object:
     (``utils/canonical.py::base_container_values``); a lookup-bag ``dict`` keeps
     its key order with plain keys and plain lookups; any other re-readable
     collection (a ``dict`` view, a custom ``Collection``, an enum class) has no
-    base slot, so it is iterated once into ``_PlainNames``, which is re-readable
+    base slot, so it is iterated once into a ``dict`` values view, which is re-readable
     like the declaration and, like it, neither a ``list`` / ``tuple`` (so
     django-filter's declared-filter allowance for those two kinds does not newly
     apply) nor a ``set`` (so the canonical sort does not newly apply). Members
@@ -942,7 +905,7 @@ def plain_set_meta_fields(fields: object) -> object:
     if is_re_readable_field_declaration(fields):
         members = tuple(fields)
         plain = tuple(introspection.plain_str(member) for member in members)
-        return fields if _unchanged(members, plain) else _PlainNames(plain)
+        return fields if _unchanged(members, plain) else dict(enumerate(plain)).values()
     return introspection.plain_str(fields)
 
 
@@ -988,27 +951,12 @@ def get_or_store_shape_build(
 ) -> _ValueT:
     """Return the cached value for ``key``, storing ``factory()`` on a miss.
 
-    The get-or-store spine the three write-flavor shape caches share:
-
-    - model bind (``mutations/sets.py::DjangoMutation.build_input``) keys
-      ``MutationInputShape.cache_key`` and puts ``build_mutation_input`` in
-      the factory so a hit never re-walks editable columns;
-    - form ``forms/sets.py::_cached_build_form_input`` keys the pre-build name-set after
-      the per-declaration guard;
-    - serializer ``dedupe_serializer_input_shape`` keys the post-build
-      ``SerializerInputShape`` descriptor (nested opt-in and top-level bind).
-
-    ``factory`` is how timing differs without a mode flag: a pre-build key
-    puts the generator in the factory; a post-build key puts the already
-    walked ``(cls, shape)`` pair in the factory (cheap). Descriptor-vs-name-set
-    identity and each flavor's cache dict stay at the call site.
+    The lookup the three write-flavor shape caches share. ``cache`` holds built classes or
+    ``(class, ...)`` pairs, never a falsy value. A flavor that knows its key before the
+    build puts the generator in ``factory``; one whose key is the built shape puts the
+    finished pair there.
     """
-    cached = cache.get(key)
-    if cached is not None:
-        return cached
-    built = factory()
-    cache[key] = built
-    return built
+    return cache.get(key) or cache.setdefault(key, factory())
 
 
 def pascalize_token(name: str) -> str:

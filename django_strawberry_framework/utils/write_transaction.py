@@ -74,15 +74,13 @@ SQLite ``PRAGMA query_only`` reentrancy argument, which is unique to
 from __future__ import annotations
 
 import re
-import threading
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import KW_ONLY, dataclass
 from typing import TYPE_CHECKING, TypeVar
 
 from django.core.exceptions import ValidationError
 from django.db import DEFAULT_DB_ALIAS, DatabaseError, connections, router, transaction
-from django.db.models.signals import pre_save
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils.errors import FIELD_ERROR_CODE_CONFLICT, field_error
@@ -399,45 +397,20 @@ def authorization_phase(auth_aliases: Iterable[str]) -> Generator[None, None, No
     barrier_aliases = [alias for alias in aliases if alias != context.alias]
     prev_aliases = context.auth_aliases
     context.auth_aliases = aliases
-    disarms: list[Callable[[], None]] = []
     try:
-        try:
-            with ExitStack() as stack:
-                # Opened AFTER auth_aliases is set so the barrier's own BEGIN + read-only
-                # arming pass the guard. A rejected write poisons the atomic (Django
-                # forbids further queries until it ends), so the connection-level
-                # disarm (e.g. SQLite ``PRAGMA query_only = OFF``) must run only AFTER
-                # the atomics have rolled back - hence the separate ``disarms`` list
-                # unwound in the outer ``finally`` rather than a stack callback.
-                for barrier_alias in barrier_aliases:
-                    stack.enter_context(transaction.atomic(using=barrier_alias))
-                    disarms.append(_enforce_read_only_barrier(barrier_alias))
-                try:
-                    yield
-                finally:
-                    for barrier_alias in barrier_aliases:
-                        transaction.set_rollback(True, using=barrier_alias)
-        finally:
-            # The atomics have exited (rolled back) here, so the connections are in a
-            # clean state and restoring a connection-level read-only flag cannot hit a
-            # poisoned transaction. Still inside the auth phase, so the guard permits
-            # the disarm statement on the auth alias. Every disarm runs even when an
-            # earlier one fails: a failed disarm must not skip the rest, whose
-            # connections would stay in the read-only mode this phase armed (the
-            # SQLite flag outlives the transaction on the thread-local connection),
-            # poisoning later work on that thread. The failure that stopped the
-            # loop is re-raised after the later disarms ran, so the phase still
-            # fails closed.
-            index = 0
-            try:
-                while index < len(disarms):
-                    disarms[index]()
-                    index += 1
-            except BaseException:
-                for later in disarms[index + 1 :]:
-                    with suppress(Exception):
-                        later()
-                raise
+        # Opened AFTER auth_aliases is set so the barrier's own BEGIN, read-only arming and
+        # disarm pass the guard. A rejected write poisons the atomic (Django forbids further
+        # queries until it ends), so ``disarms`` unwinds outside ``stack``: every atomic has
+        # rolled back before a connection-level flag (SQLite ``PRAGMA query_only``) is
+        # restored. ``ExitStack`` runs every callback even when another fails, so no
+        # connection is left read-only for later work on its thread, and then raises, so
+        # the phase still fails closed.
+        with ExitStack() as disarms, ExitStack() as stack:
+            for barrier_alias in barrier_aliases:
+                stack.enter_context(transaction.atomic(using=barrier_alias))
+                _ = stack.callback(transaction.set_rollback, rollback=True, using=barrier_alias)
+                _ = disarms.callback(_enforce_read_only_barrier(barrier_alias))
+            yield
     finally:
         context.auth_aliases = prev_aliases
 
@@ -496,36 +469,6 @@ def is_read_only_sql(sql: object) -> bool:
     return _sql_statement_token(sql) in _READ_ONLY_SQL_PREFIXES
 
 
-def make_cross_alias_save_guard(alias: str, *, actor: str, recourse: str) -> Callable[..., None]:
-    """Build the thread-scoped ``pre_save`` receiver rejecting a cross-alias save.
-
-    The ``pre_save`` cross-alias blocker of the pipeline's alias guard
-    (``pipeline_alias_guard``). ``Model.save()`` on a non-pinned alias would
-    escape the mutation's transaction (it could not be rolled back with it), so
-    the guard connects this receiver to give the save path a clearer, earlier
-    error than the connection-level statement guard. ``actor`` and ``recourse``
-    are the message halves (who attempted the save; where to route it). The receiver
-    is thread-scoped explicitly (``pre_save`` is a global signal) - scoped to
-    the creating thread.
-    """
-    owner_thread = threading.get_ident()
-
-    def _block_cross_alias_save(sender: type[models.Model], using: str, **kwargs: object) -> None:
-        del kwargs
-        if threading.get_ident() != owner_thread:
-            return
-        if using != alias:
-            raise ConfigurationError(
-                f"{actor} attempted to save a {introspection.name(sender)} row on "
-                f"database alias {using!r}, but the mutation's transaction is pinned to "
-                f"{alias!r}; a write outside the pinned alias would escape the transaction "
-                "(it could not be rolled back with the mutation). Route the custom save "
-                f"through {recourse}.",
-            )
-
-    return _block_cross_alias_save
-
-
 @contextmanager
 def pipeline_alias_guard(owner: str, alias: str) -> Generator[None, None, None]:
     """Police the pipeline's SQL by alias AND phase (fail closed).
@@ -567,10 +510,7 @@ def pipeline_alias_guard(owner: str, alias: str) -> Generator[None, None, None]:
       flavor's own writes.
 
     Django connections are thread-local, so the ``execute_wrapper`` net polices
-    only this request's thread; the ``pre_save`` receiver (a global signal) is
-    thread-scoped explicitly, and exists only to give the ``Model.save()`` path
-    a clearer, earlier error - before Django even opens the cross-alias
-    connection.
+    only this request's thread.
     """
     pipeline = _WRITE_PIPELINE.get()
 
@@ -625,12 +565,6 @@ def pipeline_alias_guard(owner: str, alias: str) -> Generator[None, None, None]:
 
         return _reject
 
-    block_cross_alias_save = make_cross_alias_save_guard(
-        alias,
-        actor=f"{owner}: the mutation pipeline",
-        recourse="the pinned write alias",
-    )
-
     with ExitStack() as stack:
         for name in connections:
             if name == alias:
@@ -643,11 +577,7 @@ def pipeline_alias_guard(owner: str, alias: str) -> Generator[None, None, None]:
                 )
                 continue
             stack.enter_context(connections[name].execute_wrapper(_reject_statements(name)))
-        pre_save.connect(block_cross_alias_save, weak=False)
-        try:
-            yield
-        finally:
-            _ = pre_save.disconnect(block_cross_alias_save)
+        yield
 
 
 def current_write_pipeline() -> WriteAliasContext | None:

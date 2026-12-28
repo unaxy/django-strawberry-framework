@@ -268,18 +268,6 @@ def request_from_info(info: object, *, family_label: str) -> object:
     )
 
 
-def _safe_get_model(label: str) -> type[models.Model] | None:
-    """Return the ``"app_label.ModelName"`` model, or ``None`` when it is not installed.
-
-    ``apps.get_model`` answers an uninstalled app or model with ``LookupError`` and a
-    label that is not two dotted parts with ``ValueError``.
-    """
-    try:
-        return apps.get_model(label)
-    except (LookupError, ValueError):
-        return None
-
-
 def resolve_auth_aliases() -> frozenset[str]:
     """Return the database aliases the auth machinery reads from (for the authorization phase).
 
@@ -299,17 +287,18 @@ def resolve_auth_aliases() -> frozenset[str]:
     does its real work on the auth alias directly, which fills the same
     per-user cache as a side effect, so later ``has_perm`` reads stay cache-only.
     """
-    # ``AUTH_USER_MODEL`` is ``"app_label.ModelName"``; resolving it through the
-    # same ``_safe_get_model`` as the other auth models keeps ONE code path (an
-    # uninstalled / misconfigured model is skipped, never an error).
-    candidates = [
-        _safe_get_model(require(django_setting("AUTH_USER_MODEL"), is_str)),
-        _safe_get_model("auth.Permission"),
-        _safe_get_model("auth.Group"),
-        _safe_get_model("contenttypes.ContentType"),
-        _safe_get_model("sessions.Session"),
-    ]
-    return frozenset(router.db_for_read(model) for model in candidates if model is not None)
+    labels = {
+        require(django_setting("AUTH_USER_MODEL"), is_str).lower(),
+        "auth.permission",
+        "auth.group",
+        "contenttypes.contenttype",
+        "sessions.session",
+    }
+    return frozenset(
+        router.db_for_read(model)
+        for model in apps.get_models()
+        if model._meta.label_lower in labels
+    )
 
 
 def extract_branch_value(input_value: object, field_name: str) -> object:

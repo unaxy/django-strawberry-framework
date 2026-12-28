@@ -66,8 +66,7 @@ columns, by the serializer converter), C11 (the orphan formatter's family words 
 B2's metaclass merge (`write_mixins.py::DjangoMutationMetaclass`) and
 logic-operator flatten (`filters/inputs.py::LogicOperatorDescriptor`),
 B4's `open_write_pipeline`, substituted-row helper
-(`utils/write_transaction.py::reject_substituted_row`), pre_save guard
-(`utils/write_transaction.py::make_cross_alias_save_guard`) and resolver
+(`utils/write_transaction.py::reject_substituted_row`) and resolver
 entries (`mutations/resolvers.py::make_resolver_entry`), B5's `require_subclass` /
 the `(name, depth)`-keyed fragment visit in
 `optimizer/extension.py::_walk_cache_relevant_vars` / the sidecar gate in
@@ -200,7 +199,7 @@ independently verifiable; the weight is breadth, not depth.
         `name_set_input_type_name`, `optional_field_kwargs` fusion).
   - [ ] B4 resolvers micro batch (id coercion is closed, since every id path
         shares `coerce_field_value_or_none`; substituted-row helper,
-        `open_write_pipeline`, shared pre_save cross-alias guard, kwargs
+        `open_write_pipeline`, kwargs
         resolver entries).
   - [ ] B5 root/optimizer/types small batch (`schema_config_from_info`,
         `assert_relay_pagination_bound`, `declared_cursor_state_for_definition`, the

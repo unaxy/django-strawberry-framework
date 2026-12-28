@@ -9,7 +9,7 @@ Shipped filter/order input names live in
 import importlib.util
 import re
 import sys
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, ValuesView
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, ClassVar, NoReturn
@@ -52,7 +52,6 @@ from django_strawberry_framework.utils._narrowing import (
     is_tuple,
     read_attr,
     require,
-    require_instance,
 )
 from django_strawberry_framework.utils.canonical import base_container_values
 from django_strawberry_framework.utils.input_values import UNSET
@@ -61,7 +60,6 @@ from django_strawberry_framework.utils.inputs import (
     GeneratedFieldSources,
     GeneratedInputFieldSpec,
     InputFieldSpec,
-    _PlainNames,
     _sorted_meta_values,
     _type_name_claims,
     build_strawberry_input_class,
@@ -848,7 +846,7 @@ def _plain_text_only(value: object) -> bool:
         )
     if is_list(value) or is_tuple(value) or is_set_or_frozenset(value):
         return all(_plain_text_only(member) for member in base_container_values(value))
-    if isinstance(value, _PlainNames):
+    if isinstance(value, ValuesView):
         return all(_plain_text_only(member) for member in value)
     return True
 
@@ -960,11 +958,18 @@ def test_plain_set_meta_fields_reads_a_view_or_collection_as_an_ordered_re_reada
 
     assert calls == []
     assert _plain_text_only(plain)
-    assert type(plain) is _PlainNames
-    copy = require_instance(plain, _PlainNames)
-    assert list(copy) == expected_members
-    assert list(copy) == expected_members
-    assert is_re_readable_field_declaration(copy)
+    assert not isinstance(
+        plain,
+        (
+            list,
+            tuple,
+            set,
+            frozenset,
+        ),
+    )
+    assert is_re_readable_field_declaration(plain)
+    assert list(plain) == expected_members
+    assert list(plain) == expected_members
 
 
 @pytest.mark.parametrize("shape", list(_PLAIN_SHAPES))

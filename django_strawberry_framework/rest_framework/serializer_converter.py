@@ -68,6 +68,7 @@ import types
 import typing
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from types import GenericAlias
 from typing import TYPE_CHECKING, Any, NoReturn, TypeGuard, cast
 
@@ -166,6 +167,7 @@ NESTED_SINGLE: str = "nested_single"
 NESTED_MULTI: str = "nested_multi"
 
 
+@dataclass(kw_only=True, slots=True, eq=False)
 class SerializerFieldConversion(FieldConversionBase):
     """The annotation + decode kind + required-ness ``convert_serializer_field`` returns.
 
@@ -182,8 +184,6 @@ class SerializerFieldConversion(FieldConversionBase):
     relies on - is the shared
     ``utils/inputs.py::FieldConversionBase``.
     """
-
-    __slots__: tuple[str, ...] = ()
 
 
 SerializerFieldConverter = Callable[["DRFField"], SerializerFieldConversion]

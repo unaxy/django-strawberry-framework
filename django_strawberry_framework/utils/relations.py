@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import threading
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import (
@@ -28,6 +27,7 @@ from django_strawberry_framework.exceptions import (
     PathResolutionError,
 )
 from django_strawberry_framework.utils._narrowing import (
+    instance_state,
     is_class,
     is_concrete_field,
     is_str,
@@ -965,14 +965,8 @@ def reverse_relation_by_accessor(model: type[models.Model], part: str) -> Foreig
     """
     if introspection.mro_attr(model, "_meta", None) is None:
         return None
-    for candidate in model._meta.get_fields():
-        if not isinstance(candidate, ForeignObjectRel):
-            # Forward relations carry no accessor: their field-map name is it.
-            continue
-        accessor: object = candidate.get_accessor_name()
-        if type(accessor) is str and accessor == part:
-            return candidate
-    return None
+    reverse = (rel for rel in model._meta.get_fields() if isinstance(rel, ForeignObjectRel))
+    return next((rel for rel in reverse if rel.get_accessor_name() == part), None)
 
 
 def field_by_attribute(model: type[models.Model], name: str) -> ModelField | None:
@@ -1103,12 +1097,6 @@ def is_stored_column(field: object) -> TypeGuard[ConcreteField]:
     return is_concrete_field(field) and field in field.model._meta.concrete_fields
 
 
-# The attribute a ``GeneratedField`` files its computed column under, and the lock its
-# filing holds; see ``generated_column``.
-_GENERATED_COLUMN_ATTR = "_dsf_generated_column"
-_GENERATED_COLUMN_LOCK = threading.Lock()
-
-
 def generated_column(field: object) -> ConcreteField | None:
     """Return the column a ``GeneratedField`` computes, or ``None`` for any other field.
 
@@ -1131,12 +1119,11 @@ def generated_column(field: object) -> ConcreteField | None:
     may register its own (``Field.register_lookup`` on an instance). A lookup is read off
     that registry, and a walk starts from the generated field's own column
     (``lookup_operand``; ``generated_column_source`` reads the field back from the clone).
-    One column is filed per field, on the field itself (under a lock, so a concurrent first
-    read files no second one), and every caller gets the one filed, so an identity test
-    between two reads of it holds; the column lives exactly as long as its field, so a
-    discarded model (a test's isolated app) is collected with it. A column filed for
-    another model (a copy Django's abstract inheritance takes of a field already read) is
-    filed again.
+    One column is filed per field and model, on the field itself (``dict.setdefault``, so a
+    concurrent first read files no second one), and every caller gets the one filed, so an
+    identity test between two reads of it holds; the column lives exactly as long as its
+    field, so a discarded model (a test's isolated app) is collected with it. A copy
+    Django's abstract inheritance takes of a field already read files its own.
     Type output conversion reads it through ``types/converters.py::generated_output_field``;
     filter resolution reads it directly, then checks the same output policy in the
     declaring FilterSet's context before input dispatch. The identity codec reads it
@@ -1144,23 +1131,11 @@ def generated_column(field: object) -> ConcreteField | None:
     """
     if not isinstance(field, models.GeneratedField):
         return None
-    filed = _filed_generated_column(field)
-    if filed is not None:
-        return filed
-    with _GENERATED_COLUMN_LOCK:
-        filed = _filed_generated_column(field)
-        if filed is None:
-            filed = _computed_column(field)
-            setattr(field, _GENERATED_COLUMN_ATTR, filed)
-        return filed
-
-
-def _filed_generated_column(field: models.GeneratedField) -> ConcreteField | None:
-    """Return the column ``generated_column`` filed on ``field`` for its own model, or ``None``."""
-    filed = read_attr(field, _GENERATED_COLUMN_ATTR, None)
-    if is_concrete_field(filed) and filed.model is field.model:
-        return filed
-    return None
+    # Keyed by the model, whose id no other model takes while the filed column holds it.
+    key = f"_dsf_generated_column_{id(field.model)}"
+    state = instance_state(field)
+    filed = state.get(key) or state.setdefault(key, _computed_column(field))
+    return require(filed, is_concrete_field)
 
 
 def _computed_column(field: models.GeneratedField) -> ConcreteField:

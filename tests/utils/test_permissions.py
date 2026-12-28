@@ -49,7 +49,6 @@ from django_strawberry_framework.utils.permissions import (
     DeclaredHop,
     UndeclaredHop,
     _request_from_context,
-    _safe_get_model,
     extract_branch_value,
     flat_path_gates,
     invoke_permission_method,
@@ -1491,12 +1490,6 @@ def test_resolve_auth_aliases_includes_the_session_store_alias_while_sessions_is
     assert resolve_auth_aliases() == frozenset({"default", "session_store"})
     with modify_settings(INSTALLED_APPS={"remove": ["django.contrib.sessions"]}):
         assert resolve_auth_aliases() == frozenset({"default"})
-
-
-def test_resolve_auth_aliases_skips_uninstalled_models() -> None:
-    """A model the deployment does not install is skipped, never an error."""
-    assert _safe_get_model("nonexistent_app.Nope") is None
-    assert _safe_get_model("auth.Nope") is None
 
 
 def test_channels_request_in_object_context_is_adapted_to_channels_request_adapter() -> None:

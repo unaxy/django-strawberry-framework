@@ -1147,8 +1147,8 @@ def _write_witness(model: type[models.Model]) -> Generator[_Witness, None, None]
     Two receivers scoped to the write phase (hooks, validation, and ``serializer.save()``),
     on THIS thread only (concurrent requests in other threads are untouched - each request
     installs its own witness). Cross-alias enforcement is the pipeline skeleton's
-    ``pipeline_alias_guard`` (``utils/write_transaction.py``), whose ``pre_save`` guard
-    connects before this witness, so a save it refuses is never recorded as attempted:
+    ``pipeline_alias_guard`` (``utils/write_transaction.py``), which refuses a cross-alias
+    save at its first statement, so that save stays recorded as attempted:
 
     - a ``pre_save`` recorder for the mutation's backing model
       (``utils/write_values.py::attempted_saves``): the yielded witness's ``attempted``

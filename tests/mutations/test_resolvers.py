@@ -298,7 +298,7 @@ def test_unprovided_exclude_keeps_constrained_co_member_drops_unrelated() -> Non
     co-participate in ``unique_item_per_category``) while ``description`` /
     ``is_private`` (unconstrained, unprovided) stay excluded.
     """
-    exclude = resolvers._unprovided_exclude(product_models.Item, {"name"})
+    exclude = resolvers._unprovided_exclude(product_models.Item(), {"name"})
     assert "category" not in exclude  # co-constrained with provided ``name``
     assert "description" in exclude  # unrelated, unprovided
     assert "is_private" in exclude
@@ -308,7 +308,7 @@ def test_unprovided_exclude_single_field_unique_group_kept() -> None:
     """A provided single-``unique`` field is its own group; an unprovided unrelated field is excluded."""
     # ``Category.name`` is ``unique=True`` (a 1-element group). Providing ``name``
     # keeps it validating; the unprovided ``description`` is excluded.
-    exclude = resolvers._unprovided_exclude(product_models.Category, {"name"})
+    exclude = resolvers._unprovided_exclude(product_models.Category(), {"name"})
     assert "name" not in exclude
     assert "description" in exclude
 
@@ -702,7 +702,7 @@ def test_unprovided_exclude_keeps_every_member_of_a_group_a_provided_field_joins
     The refusals the kept members buy are live, in
     ``test_model_mutation_columns_api.py``; the exclude set itself is on no response.
     """
-    assert resolvers._unprovided_exclude(model, provided) == exclude
+    assert resolvers._unprovided_exclude(model(), provided) == exclude
 
 
 def test_clean_excludes_field_validates_only_provided_columns() -> None:
@@ -712,7 +712,7 @@ def test_clean_excludes_field_validates_only_provided_columns() -> None:
     the uniqueness / constraint exclude while staying in the ``clean_fields`` one.
     """
     assert sorted(resolvers._column_field_names(UqStatus) - {"n"}) == ["a", "id", "status"]
-    assert resolvers._unprovided_exclude(UqStatus, {"n"}) == ["a", "id"]
+    assert resolvers._unprovided_exclude(UqStatus(), {"n"}) == ["a", "id"]
 
 
 @pytest.mark.django_db

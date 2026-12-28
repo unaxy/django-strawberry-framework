@@ -2215,21 +2215,6 @@ def test_write_witness_records_only_its_own_threads_saves() -> None:
         assert witness.attempted == []
 
 
-def test_pipeline_guard_refuses_a_cross_alias_save_before_the_witness_records_it() -> None:
-    """The pipeline guard connects before the witness, so a refused save is never an attempt."""
-    with (
-        pipeline_alias_guard("G", "default"),
-        serializer_resolvers._write_witness(product_models.Item) as witness,
-    ):
-        with pytest.raises(ConfigurationError, match="G: the mutation pipeline attempted to save"):
-            pre_save.send(
-                sender=product_models.Item,
-                instance=product_models.Item(name="x"),
-                using="other",
-            )
-        assert witness.attempted == []
-
-
 def _execute_nothing(*_args: object) -> None:
     return None
 
@@ -2392,38 +2377,6 @@ def test_authorization_phase_enforces_db_read_only_on_non_pinned_auth_aliases(
             BaseDatabaseWrapper.close(connections["auth_barrier"])
             del connections["auth_barrier"]
             del connections.databases["auth_barrier"]
-
-
-def test_pipeline_alias_guard_blocks_cross_alias_pre_save_and_ignores_other_threads() -> None:
-    """The guard's ``pre_save`` receiver: cross-alias saves fail early, same-alias and other threads pass."""
-    with pipeline_alias_guard("GuardMut", "default"):
-        with pytest.raises(ConfigurationError, match="attempted to save"):
-            pre_save.send(
-                sender=product_models.Item,
-                instance=product_models.Item(name="x"),
-                using="other",
-            )
-        # Same-alias saves pass through the guard untouched.
-        pre_save.send(
-            sender=product_models.Item,
-            instance=product_models.Item(name="x"),
-            using="default",
-        )
-
-        # A DIFFERENT thread's cross-alias save is not this request's to police.
-        errors: list[BaseException] = []
-
-        def _other_thread_save() -> None:
-            pre_save.send(
-                sender=product_models.Item,
-                instance=product_models.Item(name="x"),
-                using="other",
-            )
-
-        thread = threading.Thread(target=run_capturing, args=(errors, _other_thread_save))
-        thread.start()
-        thread.join()
-        assert errors == []
 
 
 @pytest.mark.django_db
