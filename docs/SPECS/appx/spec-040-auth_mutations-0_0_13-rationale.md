@@ -133,7 +133,7 @@ A new write flavor re-spells a converter, an input generator and an orchestratio
 layer. The register rider needs none of them: the model-column converter covers the
 `AbstractBaseUser` columns, the standard `Meta.fields` narrowing generates the input,
 and the shared write skeleton orchestrates. Only the password work is genuinely new,
-so it is the one decode / write step pair the rider supplies. This is also upstream's
+so its write step is the one step the rider supplies. This is also upstream's
 shape — `DjangoRegisterMutation(DjangoCreateMutation)` overriding the create step with
 `validate_password` + a `set_password` pre-save hook — adapted to the package's seams,
 plus the validator-gets-the-user improvement in
@@ -151,9 +151,9 @@ plus the validator-gets-the-user improvement in
 - **A `pre_save` / per-instance write hook on the shared
   [`DjangoMutation`][glossary-djangomutation] base instead of the resolver-seam
   override.** Rejected: it widens the base every flavor shares for one internal
-  consumer, while the per-flavor `resolve_sync` / `resolve_async` seam plus
-  `run_write_pipeline_sync`'s `decode_step` / `write_step` parameters already exist for
-  exactly this and the form / serializer flavors use them.
+  consumer, while the per-flavor `resolve_sync` / `resolve_async` seam, which the form /
+  serializer flavors use too, plus the `write_step` parameter of `run_model_write` already
+  serve exactly this.
 - **Include `email` unconditionally.** Rejected: `REQUIRED_FIELDS` already carries it
   for the default user model, and hardcoding it would break a custom user model that
   omits it. The `(USERNAME_FIELD, *REQUIRED_FIELDS, "password")` set is model-derived.

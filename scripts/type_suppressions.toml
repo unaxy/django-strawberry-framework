@@ -9,7 +9,7 @@
 "django_strawberry_framework/auth/mutations.py::_channels_logout" = { reportArgumentType = 1 }
 "django_strawberry_framework/auth/mutations.py::_declare_auth_surface" = { cast = 1 }
 "django_strawberry_framework/auth/mutations.py::_login_authenticate" = { reportArgumentType = 1 }
-"django_strawberry_framework/auth/mutations.py::_register_decode_step" = { cast = 1 }
+"django_strawberry_framework/auth/mutations.py::_register_write_step" = { cast = 1 }
 "django_strawberry_framework/auth/mutations.py::bind_auth_mutations" = { cast = 1 }
 "django_strawberry_framework/auth/sessions.py::require_session" = { cast = 1 }
 "django_strawberry_framework/connection.py::DjangoConnection" = { reportInvalidTypeArguments = 1 }

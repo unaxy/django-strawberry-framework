@@ -20,7 +20,6 @@ the distinct-class collision guard.
 
 from __future__ import annotations
 
-import functools
 from typing import TYPE_CHECKING
 
 from asgiref.sync import sync_to_async
@@ -28,14 +27,12 @@ from asgiref.sync import sync_to_async
 from django_strawberry_framework.mutations import resolvers
 from django_strawberry_framework.mutations.fields import _lazy_ref
 from django_strawberry_framework.utils._narrowing import optional_annotation
-from django_strawberry_framework.utils.directives import validated_field_directives
 from django_strawberry_framework.utils.inputs import make_input_namespace
 from django_strawberry_framework.utils.permissions import request_from_info
 
 from .mutations import (
     _AUTH_FAMILY_LABEL,
     _authenticated_actor_or_none,
-    _declare_fixed_auth_surface,
     _make_auth_field,
 )
 
@@ -128,19 +125,16 @@ def current_user(
     one-declaration-per-process conflict rule) and typed through the
     bind-materialized ``CurrentUserAlias`` lazy forward-ref.
     """
-    # Same validate-before-declare ordering as ``login_mutation``: a rejected
-    # directives value leaves no phantom declared surface behind.
-    directives = validated_field_directives("auth field", directives)
-    holder_cls = _declare_fixed_auth_surface("current_user", "CurrentUser", permission_classes)
-    sync_body = functools.partial(_current_user_resolve_body, holder_cls)
-
     return _make_auth_field(
-        sync_body=sync_body,
+        "current_user",
+        "CurrentUser",
+        permission_classes,
+        sync_body=_current_user_resolve_body,
         # The async body bridges to ``sync_body`` through the ONE shared sync boundary
         # (spec-040 Decision 10): request resolution, the permission gate (whose
         # ``instance=request.user`` forces the ``SimpleLazyObject``, a sync ORM touch)
         # and the actor read all run inside it.
-        async_body=sync_to_async(sync_body),
+        async_body=sync_to_async(_current_user_resolve_body),
         arguments=[],
         # ``_lazy_ref`` builds an ``Annotated[...]`` typing alias, whose ``__or__``
         # builds the ``Optional`` at runtime.

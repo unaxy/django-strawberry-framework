@@ -1,16 +1,17 @@
 """Session-auth mutation factories + the phase-2.5 auth bind.
 
-The package's opt-in session-auth surface: ``login_mutation()`` /
-``logout_mutation()`` (this module), ``register_mutation()`` (this module - a
-narrow ``DjangoMutation`` rider, spec-040 Decision 6), and ``current_user()``
-(``auth/queries.py``). Everything here is a thin layer over the frozen write
-foundation - the declaration-ledger mechanics come from ``write_mixins``,
-payload construction from ``mutations.inputs``, authorization + the envelope
-leaf ctors from ``mutations.resolvers``, and request resolution from
-``utils.permissions`` (the spec-040 Helper-reuse obligations). The genuinely new
-machinery is the session resolver pair (``django.contrib.auth.authenticate`` /
-``login`` / ``logout`` behind the ``FieldError`` envelope), the register rider's
-password-aware decode / write step pair, and ``bind_auth_mutations()`` - the
+The package's opt-in session-auth surface: ``login_mutation()``,
+``logout_mutation()`` and ``register_mutation()`` (a narrow ``DjangoMutation``
+rider, spec-040 Decision 6) here, and ``current_user()`` in ``auth/queries.py``.
+Everything here is a thin layer over the write foundation - the
+declaration-ledger mechanics come from ``write_mixins``, payload construction
+from ``mutations.inputs``, authorization and the write pipeline from
+``mutations.resolvers``, the envelope leaf ctors from ``utils.errors``, and
+request resolution from ``utils.permissions``. This module's own machinery is the
+session resolver pair (``django.contrib.auth``'s ``authenticate`` / ``login`` /
+``logout``, with ``channels.auth``'s ``login`` / ``logout`` on a Channels scope,
+behind the transport checks of ``auth/sessions.py``), the register rider's
+password-aware write step, and ``bind_auth_mutations()`` - the
 surface-keyed phase-2.5 bind ``types/finalizer.py`` runs BEFORE
 ``bind_mutations()`` (spec-040 Decision 9).
 
@@ -18,8 +19,8 @@ Lifecycle (Decision 9): the auth **declaration** ledger below is a
 ``make_declaration_registry`` instance cleared by ``TypeRegistry.clear()`` only
 (an owner-registered callback without the ``before_bind`` phase flag, so the
 finalizer cannot drain declarations before this module's bind reads them). The **emit** artifacts ride
-the pre-bind seam: ``LoginPayload`` / ``LogoutPayload`` ride the existing
-``mutations.inputs`` row (imported transitively here), and the ``current_user``
+the pre-bind seam: ``LoginPayload`` / ``LogoutPayload`` ride the
+``mutations.inputs`` row, which that module registers, and the ``current_user``
 alias namespace rides ``auth/queries.py``'s own row. The ledger is ALSO the
 holders' / rider's same-args cache and conflict state: draining it drains the
 cache, so a post-``registry.clear()`` re-declaration with different
@@ -29,7 +30,8 @@ conflict raise.
 
 from __future__ import annotations
 
-import functools
+import asyncio
+import contextlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeAlias, TypeVar, cast, final
 
@@ -61,11 +63,7 @@ from django_strawberry_framework.mutations.inputs import (
     payload_object_slot,
     payload_type_name,
 )
-from django_strawberry_framework.mutations.resolvers import run_write_pipeline_sync
 from django_strawberry_framework.mutations.sets import DjangoMutation
-from django_strawberry_framework.mutations.sets import (
-    register_mutation as record_mutation_declaration,
-)
 from django_strawberry_framework.registry import register_subsystem_clear, registry
 from django_strawberry_framework.resource_policy import check_deadline
 from django_strawberry_framework.types.base import DjangoType
@@ -89,7 +87,6 @@ from django_strawberry_framework.utils.errors import (
     null_field_error,
 )
 from django_strawberry_framework.utils.execution_mode import async_execution
-from django_strawberry_framework.utils.inputs import published_input_specs
 from django_strawberry_framework.utils.permissions import ChannelsRequestAdapter, request_from_info
 from django_strawberry_framework.utils.sessions import actor_transition, is_authenticated_actor
 from django_strawberry_framework.utils.write_values import unstorable_text_error
@@ -116,17 +113,13 @@ if TYPE_CHECKING:
     from django_strawberry_framework.mutations.resolvers import (
         StepFailure,
         _GeneratedPayload,
-        _M2MAssignments,
+        _ModelDecoded,
     )
     from django_strawberry_framework.utils.inputs import InputFieldSpec
     from django_strawberry_framework.write_mixins import (
         DeclarationRegistry,
         _ValidatedMutationMeta,
     )
-
-    # The register decode product: the constructed (unsaved) user, the M2M
-    # replace-sets, the ``full_clean`` excludes, and the captured raw password.
-    _RegisterDecoded: TypeAlias = tuple[_User, _M2MAssignments, resolvers.CleanExcludes, object]
 
     class _AuthLedgerEntry(Protocol):
         """One auth-ledger declaration (a fixed-surface holder or the register rider)."""
@@ -150,12 +143,11 @@ _AUTH_FAMILY_LABEL = "AuthMutation"
 _INCORRECT_CREDENTIALS_MESSAGE = "Incorrect username/password"
 
 # The actionable WebSocket-login rejection: login rotates the session key, but an
-# established
-# WebSocket cannot return the replacement cookie, so a "success" would establish a
-# server-side session the browser can never claim. The rejection fires BEFORE any
-# authentication or session mutation. This is NOT part of the byte-compatible
-# failed-login envelope (it is a transport-capability configuration error, a
-# top-level GraphQL error), so its wording is free.
+# established WebSocket cannot return the replacement cookie, so a "success" would
+# establish a server-side session the browser can never claim. The rejection fires
+# BEFORE any authentication or session mutation. This is NOT part of the
+# byte-compatible failed-login envelope (it is a transport-capability configuration
+# error, a top-level GraphQL error), so its wording is free.
 _WEBSOCKET_LOGIN_UNSUPPORTED = (
     "login_mutation() cannot establish a session over a WebSocket connection: an "
     "established WebSocket cannot return the rotated session cookie that login produces, "
@@ -163,11 +155,10 @@ _WEBSOCKET_LOGIN_UNSUPPORTED = (
     "(Django HTTP or Channels HTTP) and connect the authenticated WebSocket afterwards."
 )
 
-# The actionable signed-cookie WebSocket-logout rejection: logout is supportable
-# on a server-side
-# session engine (deleting the record invalidates the old cookie without sending a
-# new one), but a signed-cookie-engine WebSocket has NO server-side record to
-# revoke and cannot delete or replace the browser cookie over an established
+# The actionable signed-cookie WebSocket-logout rejection: logout is supportable on a
+# server-side session engine (deleting the record invalidates the old cookie without
+# sending a new one), but a signed-cookie-engine WebSocket has NO server-side record
+# to revoke and cannot delete or replace the browser cookie over an established
 # socket, so a "success" would falsely claim durable invalidation. The rejection
 # fires BEFORE any session mutation. Like the login rejection it is a
 # transport-capability configuration error (a top-level GraphQL error), NOT part
@@ -193,8 +184,9 @@ _REGISTER_INPUT_NAME = "RegisterInput"
 # its provided-marker preserved.
 _REGISTER_EXCLUDED_INPUT_FIELDS = frozenset({"password"})
 
-# Account-control fields Django's stock auth mixins place on user models. A
-# custom user model may list ordinary identity/profile fields in
+# The account-control fields of Django's stock user model (``AbstractUser`` and the
+# ``PermissionsMixin`` it inherits). A custom user model may list ordinary
+# identity/profile fields in
 # ``REQUIRED_FIELDS``, but making one of these fields client-selectable on the
 # package's public registration surface would turn a model declaration into a
 # privilege or activation-control input.
@@ -208,9 +200,9 @@ _REGISTER_PROTECTED_FIELDS = frozenset(
     },
 )
 
-# surface key -> the consumer-facing factory name the bind errors cite (spec-040
-# Decision 8: the three user-typed arms fail with the same actionable auth
-# message, each naming the factory the consumer actually wrote).
+# surface key -> the consumer-facing factory name the errors cite: every surface's
+# ``permission_classes`` and second-declaration errors, and the bind's missing or
+# ambiguous user type for the three user-typed ones (spec-040 Decision 8).
 _SURFACE_FACTORY_NAMES = {
     "login": "login_mutation()",
     "logout": "logout_mutation()",
@@ -240,8 +232,8 @@ class _AuthMutationMetaSnapshot:
 
     ``DjangoMutation.check_permission`` reads only
     ``type(self)._mutation_meta.permission_classes`` (spec-040 Decision 5), so the
-    holder's snapshot needs exactly the normalized ``permission_classes`` (its
-    ``_auth_surface`` pins the operation) - deliberately NOT a ``_ValidatedMutationMeta``
+    holder's snapshot needs exactly the normalized ``permission_classes`` (each
+    resolver body passes its operation) - deliberately NOT a ``_ValidatedMutationMeta``
     (which would require ``model`` / ``operation`` constructor kwargs a model-less
     session field does not have). Frozen like ``write_mixins.py::_ValidatedMutationMeta``:
     authorization configuration is captured once at declaration time.
@@ -280,16 +272,18 @@ def _make_permission_holder(
     """Synthesize the module-internal permission holder for one fixed auth surface.
 
     The ONE holder-synthesis site the three fixed factories share (spec-040 Decision 5):
-    a tiny zero-arg-constructible class carrying the duck-typed shape
-    ``authorize_or_raise`` requires - a ``_mutation_meta``-shaped snapshot (the
-    normalized ``permission_classes``), the pinned ``_auth_surface`` operation string, a
+    a tiny zero-arg-constructible class. For ``authorize_or_raise`` it carries a
+    ``_mutation_meta``-shaped snapshot (the normalized ``permission_classes``), a
     ``_primary_type`` slot (set at bind for ``login`` / ``current_user``; left
     ``None`` for the model-less ``logout``, whose denial target then falls back to
     the holder ``__name__`` - which is why the logout holder is named ``Session``,
     so its denial string reads ``"Not authorized to logout Session."``), and
     ``DjangoMutation.check_permission`` bound directly, so the permission
-    iteration, the ``GraphQLError`` denial, and the async-hook ``SyncMisuseError``
-    guard are all reused **by call**. A custom ``has_permission``
+    iteration and the async-hook ``SyncMisuseError`` guard are reused **by call**, as
+    ``authorize_or_raise``'s ``GraphQLError`` denial is. For this module it carries
+    ``_auth_surface``, the key the ledger lookup and the bind read, and
+    ``_payload_type_name``, which the bind fills for ``login`` / ``logout`` and
+    ``payload_cls_for`` reads. A custom ``has_permission``
     receives the holder itself as its ``mutation`` positional - it carries no
     ``Meta.model`` / ``_resolve_model``, so gates must key on ``info`` /
     ``operation`` / ``data``, never on the mutation object (spec-040 Decision 5).
@@ -348,17 +342,18 @@ def _declare_auth_surface(
     Then either return the ledger-cached class (a
     same-``permission_classes`` repeat call), raise on a conflicting repeat, or
     mint a fresh class via ``synthesize(normalized)`` (a permission holder for the
-    fixed fields; the ``Register`` rider for ``register_mutation``). Ledger
-    RECORDING stays at the call sites - the fixed path appends to the auth ledger
-    only, while ``register_mutation`` appends to BOTH ledgers - so the every-call
-    re-record semantics (the reload contract) are explicit where they differ.
+    fixed fields; the ``Register`` rider for ``register_mutation``). Every call
+    records the class it returns in the auth ledger: recording a cached class adds
+    nothing, but refuses the call once the registry is finalized. After
+    ``registry.clear()`` the ledger holds no class to return, so the next call mints
+    a fresh one.
 
     The one-declaration-per-process rule (spec-040 Decision 6 / Edge cases): the
-    fixed payload names (``LoginPayload`` / ``RegisterPayload`` / ...) cannot serve
-    two distinct permission-specialized classes, so a repeat call with a DIFFERENT
-    normalized ``permission_classes`` raises loudly instead of colliding late at
-    materialize; ``description`` / ``deprecation_reason`` / ``directives`` are
-    per-field presentation kwargs and never enter the comparison.
+    ledger and the bind hold one class for each surface, and its payload name
+    (``LoginPayload`` / ``RegisterPayload`` / ...) is fixed, so a repeat call with a
+    DIFFERENT normalized ``permission_classes`` raises here; ``description`` /
+    ``deprecation_reason`` / ``directives`` are per-field presentation kwargs and never
+    enter the comparison.
     """
     factory = _SURFACE_FACTORY_NAMES[surface]
     normalized = _validate_permission_classes(
@@ -368,49 +363,30 @@ def _declare_auth_surface(
         model_less=model_less,
     )
     declared_cls = _declared_auth_surface(surface)
-    if declared_cls is not None:
+    if declared_cls is None:
+        declaration = synthesize(normalized)
+    else:
         declared = declared_cls._mutation_meta.permission_classes
         if declared != normalized:
             raise ConfigurationError(
                 f"auth {factory} is already declared in this process with permission_classes="
                 f"{[cls.__name__ for cls in declared]!r}; a second call with a different "
-                f"permission_classes ({[cls.__name__ for cls in normalized]!r}) cannot mint "
-                "a second fixed-name auth payload. Declare each auth surface once per process "
+                f"permission_classes ({[cls.__name__ for cls in normalized]!r}) cannot share "
+                "its fixed-name declaration. Declare each auth surface once per process "
                 "with one permission set (registry.clear() resets the declaration).",
             )
         # One surface is only ever minted by one ``synthesize`` (a holder for the fixed
         # fields, the ``Register`` rider for ``register``), so the cached entry is that
         # factory's type.
-        return cast("_AuthDeclarationT", declared_cls)
-    return synthesize(normalized)
-
-
-def _declare_fixed_auth_surface(
-    surface: str,
-    holder_name: str,
-    permission_classes: Iterable[type[object]] | None,
-) -> _AuthHolderMeta:
-    """Record (or re-record) one fixed auth surface; return its permission holder.
-
-    The shared fixed-field declaration path ``login_mutation`` /
-    ``logout_mutation`` / ``current_user`` all route through:
-    ``_declare_auth_surface`` resolves the holder (cached / conflict-raise /
-    fresh-minted via ``_make_permission_holder``), then the holder is
-    re-registered so a drained ledger re-appends (the reload contract). The
-    ``register_auth_mutation`` call also enforces the standing
-    declare-after-finalize ``ConfigurationError``.
-    """
-    holder_cls = _declare_auth_surface(
-        surface,
-        permission_classes,
-        lambda normalized: _make_permission_holder(surface, holder_name, normalized),
-        model_less=True,
-    )
-    register_auth_mutation(holder_cls)
-    return holder_cls
+        declaration = cast("_AuthDeclarationT", declared_cls)
+    register_auth_mutation(declaration)
+    return declaration
 
 
 def _make_auth_field(
+    surface: str,
+    holder_name: str,
+    permission_classes: Iterable[type[object]] | None,
     *,
     sync_body: Callable[..., object],
     async_body: Callable[..., object],
@@ -420,9 +396,11 @@ def _make_auth_field(
     deprecation_reason: str | None,
     directives: Sequence[object],
 ) -> object:
-    """Build one fixed auth field around split sync / async gate-then-session-work bodies.
+    """Declare one fixed auth surface and build its field around split sync / async bodies.
 
-    The ONE auth field-construction helper the three fixed factories share: the
+    The ONE auth field-construction helper the three fixed factories share. It declares
+    ``surface`` through ``_declare_auth_surface``, with a permission holder named
+    ``holder_name``, and passes the holder to either body as its first argument. The
     dispatcher resolves sync-vs-async per call via ``async_execution()`` (the
     ``DjangoMutationField`` runtime dispatch). The sync path calls ``sync_body``
     directly; the async path calls ``async_body`` - a coroutine function or an
@@ -445,12 +423,22 @@ def _make_auth_field(
     on the event loop before ``async_body`` runs or invokes any ``sync_to_async``
     bridge.
     """
+    # Validated before the declaration is recorded: a rejected construction leaves no
+    # declared surface behind. ``factory_field`` re-reads the tuple, so a generator is
+    # consumed once.
+    directives = validated_field_directives("auth field", directives)
+    holder_cls = _declare_auth_surface(
+        surface,
+        permission_classes,
+        lambda normalized: _make_permission_holder(surface, holder_name, normalized),
+        model_less=True,
+    )
 
     def _resolve(info: Info[object, object], **kwargs: object) -> object:
         check_deadline(info)
         if async_execution():
-            return async_body(info, **kwargs)
-        return sync_body(info, **kwargs)
+            return async_body(holder_cls, info, **kwargs)
+        return sync_body(holder_cls, info, **kwargs)
 
     _resolve.__signature__ = build_lazy_field_signature(arguments, return_annotation)
     return factory_field("auth field", _resolve, description, deprecation_reason, directives)
@@ -594,8 +582,10 @@ def _set_request_actor(request: HttpRequest, actor: _User | AnonymousUser) -> No
 
     ``AuthenticationMiddleware`` installs the two accessors with separate caches, and
     before Django 6.1 the synchronous ``login`` / ``logout`` replace ``request.user``
-    alone; from 6.1 on only a failure needs this. An accessor the request does not have is
-    not added. Adapted from Django 6.1's ``auth._set_auth_user`` (BSD; LICENSE.django).
+    alone. From 6.1 on they replace both, so only two cases need this: a failure, and
+    code that a login's session rotation runs before Django replaces them. An accessor
+    the request does not have is not added. Adapted from Django 6.1's
+    ``auth._set_auth_user`` (BSD; LICENSE.django).
     """
     if hasattr(request, "user"):
         request.user = actor
@@ -605,6 +595,40 @@ def _set_request_actor(request: HttpRequest, actor: _User | AnonymousUser) -> No
             return actor
 
         request.auser = auser
+
+
+def _undo_django_http_login(request: HttpRequest) -> None:
+    """Make both actor accessors anonymous and flush the session."""
+    _set_request_actor(request, AnonymousUser())
+    request.session.flush()
+
+
+async def _undo_login_in_worker(undo: Callable[[], None], primary: BaseException) -> None:
+    """Run ``undo`` in the thread-sensitive worker and wait for it to end.
+
+    A cancelled ``sync_to_async`` call may still be running in the worker, which is one
+    thread, so ``undo`` starts after that call has ended and sees all that it wrote. The
+    caller then re-raises ``primary``, the failure being handled. An ordinary ``undo``
+    failure raises ``primary`` here, chained via ``__context__`` (PEP 3134). A
+    cancellation that lands meanwhile does not end the wait; it is raised after it, in
+    place of ``primary``.
+    """
+    undoing = asyncio.ensure_future(sync_to_async(undo)())
+    outcome = primary
+    while not undoing.done():
+        with contextlib.suppress(asyncio.CancelledError):
+            _ = await asyncio.wait((undoing,))
+            continue
+        outcome = asyncio.CancelledError()
+    if undoing.cancelled():
+        outcome = asyncio.CancelledError()
+    else:
+        try:
+            undoing.result()
+        except Exception:  # noqa: BLE001 - cleanup failure must not mask the primary
+            raise outcome  # noqa: B904 - cleanup failure chains via __context__ (PEP 3134)
+    if outcome is not primary:
+        raise outcome
 
 
 def _django_http_login_establish(request: HttpRequest, user: _User) -> None:
@@ -621,16 +645,16 @@ def _django_http_login_establish(request: HttpRequest, user: _User) -> None:
     and emits the rotated cookie (clearing it would suppress the cookie transition
     that makes the durable session usable).
 
-    On ANY failure after partial mutation (backend-selection ``ValueError``, a
-    ``cycle_key``/``flush``/``save`` store outage, or a raising ``user_logged_in``
-    receiver) the local actor is made anonymous and the partially established
-    session is flushed - clearing the in-memory auth keys AND deleting the durable
-    rotated/empty row ``cycle_key``/``flush`` already wrote. If cleanup also raises an
-    ordinary ``Exception``, the ORIGINAL failure is re-raised with the cleanup error
-    chained via ``__context__`` (PEP 3134), never a false clean-state claim, and never
-    a success payload. A cancellation or process-level exception raised by the cleanup
-    propagates itself, with the original failure as its ``__context__``. This path
-    holds no asyncio lock - the lock is Channels-scope-only.
+    On ANY failure here (a backend-selection ``ValueError``, a ``cycle_key`` / ``flush`` /
+    ``save`` store outage or a raising ``user_logged_in`` receiver, for example) the local
+    actor is made anonymous and the session is flushed - clearing the in-memory auth keys
+    AND deleting what is stored under the key it then holds, if anything. That can be the
+    session the request came with, when the login had not replaced it. If cleanup
+    also raises an ordinary ``Exception``, the ORIGINAL failure is re-raised with the
+    cleanup error chained via ``__context__`` (PEP 3134), never a false clean-state
+    claim, and never a success payload. A cancellation or process-level exception raised
+    by the cleanup propagates itself, with the original failure as its ``__context__``.
+    This path holds no asyncio lock - the lock is Channels-scope-only.
     """
     try:
         _set_request_actor(request, user)
@@ -638,8 +662,7 @@ def _django_http_login_establish(request: HttpRequest, user: _User) -> None:
         request.session.save()
     except BaseException as primary:  # incl. asyncio.CancelledError: compensate + re-raise
         try:
-            _set_request_actor(request, AnonymousUser())
-            request.session.flush()
+            _undo_django_http_login(request)
         except Exception:  # noqa: BLE001 - cleanup failure must not mask the primary
             raise primary  # noqa: B904 - cleanup failure chains via __context__ (PEP 3134)
         raise
@@ -652,8 +675,10 @@ async def _channels_http_login_establish(
 ) -> None:
     """Establish + durably persist the Channels HTTP session; compensate fail-closed.
 
-    The Channels twin of ``_django_http_login_establish``, awaited natively (never a
-    nested ``async_to_sync`` on the router's async consumer). ``channels.auth.login``
+    The Channels twin of ``_django_http_login_establish``: the async login body awaits
+    it, and the sync body runs it through its one ``async_to_sync`` bridge. The package
+    router serves no GraphQL over HTTP, so the scope comes from a consumer the project
+    mounted itself. ``channels.auth.login``
     (a ``database_sync_to_async`` callable) performs the same rotation, selects the
     backend from ``user.backend``, writes the auth keys, sets ``scope["user"]``, and
     fires ``user_logged_in`` (``request=None``, but ``update_last_login`` keys on
@@ -666,14 +691,21 @@ async def _channels_http_login_establish(
     ONCE here (``scope_session_lock`` is non-reentrant, so compensation runs inside
     the already-held lock and calls no helper that re-acquires it). Compensation
     makes the scope actor anonymous and flushes the session (clearing the in-memory
-    auth keys AND deleting the durable rotated/empty row); an ordinary cleanup failure
-    is chained onto the original failure via ``__context__`` (PEP 3134), while a
-    cleanup-time cancellation propagates with the original as its ``__context__``.
+    auth keys AND deleting its durable row, if it has one) through
+    ``_undo_login_in_worker``: a cancelled ``login`` or save may still be running in the
+    worker thread. An ordinary cleanup failure is chained onto the original failure via
+    ``__context__`` (PEP 3134), while a cleanup-time cancellation propagates with the
+    original in its ``__context__`` chain.
     """
     from channels.auth import login as channels_login  # noqa: PLC0415 - channels is optional
 
     async with sessions.scope_session_lock(request):
         scope = require(request.scope, is_mutable_mapping)
+
+        def undo_login() -> None:
+            scope["user"] = AnonymousUser()
+            session.flush()
+
         try:
             # basedpyright: channels-stubs types ``login``'s scope as its private ``_ChannelScope``
             # (a WebSocket scope); ``login`` only reads the ``session`` / ``user`` keys and writes
@@ -681,11 +713,7 @@ async def _channels_http_login_establish(
             await channels_login(scope, user)  # pyright: ignore[reportArgumentType]
             await session.asave()
         except BaseException as primary:  # incl. asyncio.CancelledError: compensate + re-raise
-            try:
-                scope["user"] = AnonymousUser()
-                await session.aflush()
-            except Exception:  # noqa: BLE001 - cleanup failure must not mask the primary
-                raise primary  # noqa: B904 - cleanup chains via __context__ (PEP 3134)
+            await _undo_login_in_worker(undo_login, primary)
             raise
 
 
@@ -742,21 +770,38 @@ async def _login_resolve_body_async(
 
     A Django ``HttpRequest`` under async execution stays inside the existing
     thread-sensitive sync boundary (``sync_to_async`` around the sync body
-    exactly once - the same bridge the other auth fields use). A classified Channels
+    exactly once - the same bridge the other auth fields use). A Channels WebSocket
+    takes that arm too, and the sync body's prologue refuses it. A classified Channels
     HTTP scope runs the all-sync prologue (gate + preflight + ``authenticate``) inside
     ONE sync boundary, constructs the success payload before mutation, then awaits the
     native ``channels.auth.login`` + ``session.asave()`` establishment - no nested
     ``async_to_sync``. The transport classification runs on the event loop (pure, no
     ORM), so it never trips ``SynchronousOnlyOperation``.
+
+    A sync body the worker has begun can go on after a cancellation and sign in, so the
+    bridged arm undoes a login that did (``_undo_login_in_worker``) before the cancellation
+    propagates. A body still queued then never runs, and one that fails needs no undo here.
     """
     request = request_from_info(info, family_label=_AUTH_FAMILY_LABEL)
     if sessions.classify_transport(request) is not sessions.Transport.CHANNELS_HTTP:
-        return await sync_to_async(_login_resolve_body)(
-            holder_cls,
-            info,
-            username=username,
-            password=password,
-        )
+        signed_in = False
+
+        def login() -> object:
+            nonlocal signed_in
+            payload = _login_resolve_body(holder_cls, info, username=username, password=password)
+            signed_in = not read_attr(payload, "errors")
+            return payload
+
+        def undo_login() -> None:
+            # A refused login left the session alone, and so does its undo.
+            if signed_in:
+                _undo_django_http_login(require_instance(request, HttpRequest))
+
+        try:
+            return await sync_to_async(login)()
+        except asyncio.CancelledError as primary:
+            await _undo_login_in_worker(undo_login, primary)
+            raise
     request, _transport, session, payload_cls, slot, user = await sync_to_async(
         _login_authenticate,
     )(holder_cls, info, username, password)
@@ -827,18 +872,19 @@ async def _channels_logout(
     request: ChannelsRequestAdapter,
     payload_cls: type[_GeneratedPayload],
 ) -> object:
-    """Run the Channels twin of the Django HTTP logout, awaited natively under the scope lock.
+    """Run the Channels twin of the Django HTTP logout under the scope lock.
 
     ``channels.auth.logout`` (a ``database_sync_to_async`` callable) fires
-    ``user_logged_out``, then ``session.flush()`` (the durable invalidation: on a
+    ``user_logged_out`` when the scope actor is signed in (Django's own ``logout`` fires
+    it for an anonymous one too), then ``session.flush()`` (the durable invalidation: on a
     server-side engine the record is deleted so the old cookie can never be
     reclaimed, and on Channels HTTP the response middleware sees the emptied session
     and deletes/replaces the browser cookie), then sets
     ``scope["user"] = AnonymousUser()``. Channels' flush is itself durable, so no
-    explicit ``asave()`` is added here (a save after ``flush()`` would persist a
-    fresh empty row); logout's durability
-    requirement is complete via the native teardown, unlike login's key-write which
-    needs the explicit save.
+    explicit ``asave()`` is added here (it would only store the emptied session as a new
+    row, which on Channels HTTP the session middleware does once anyway); logout's
+    durability requirement is complete via the native teardown, unlike login's key-write
+    which needs the explicit save.
 
     The whole critical section runs under the per-scope ``asyncio.Lock`` acquired
     ONCE here (``scope_session_lock`` is non-reentrant): the under-lock actor capture
@@ -870,10 +916,11 @@ async def _channels_logout(
     The ``was_authenticated`` latch is read from the ``ok`` observation - the actor
     captured under this lock, before the teardown replaces it - so a WebSocket
     connection's provenance survives its own logout, and the next checkpoint can
-    refuse it without a session read. The consequence on a WebSocket, pinned in
-    ``consumers.py``'s module docstring: this teardown is a connection-scoped
-    revocation event, so the socket is closed at its next protected checkpoint and
-    this payload does not reach the client.
+    refuse it without a session read. The consequence on a WebSocket of the package's
+    own consumer, pinned in ``consumers.py``'s module docstring: a signed-in actor's
+    teardown is a connection-scoped revocation event, so the socket is closed at its
+    next protected checkpoint and this payload does not reach the client. A consumer
+    the project injects has no such checkpoint.
     """
     from channels.auth import logout as channels_logout  # noqa: PLC0415 - channels is optional
 
@@ -895,7 +942,7 @@ async def _channels_logout(
 def _logout_resolve_body(holder_cls: _AuthHolderMeta, info: Info[object, object]) -> object:
     """Run the native SYNC logout body: prologue, then the transport critical section.
 
-    ``ok`` is ``true`` only when an authenticated actor existed under the lock before
+    ``ok`` is ``true`` only when an authenticated actor existed before
     teardown, and an already-anonymous logout returns ``{ok: false, errors: []}``
     after still flushing any residual session data (idempotent teardown with an
     observational result). A Channels WebSocket cannot reach the sync body (the
@@ -906,11 +953,8 @@ def _logout_resolve_body(holder_cls: _AuthHolderMeta, info: Info[object, object]
     # ``sessions.classify_transport`` returns ``DJANGO_HTTP`` only for an ``HttpRequest``
     # and a Channels transport only for a ``ChannelsRequestAdapter``.
     if transport is sessions.Transport.DJANGO_HTTP:
-        # The Django HTTP teardown. The ``ok`` observation is captured BEFORE teardown via
-        # ``_authenticated_actor_or_none`` (the ONE anonymity definition shared with
-        # ``current_user``) and the payload is built before mutation, so ``ok`` describes the
-        # state being transitioned and payload construction cannot fail after teardown.
-        # Django's native ``logout`` fires ``user_logged_out``, then ``request.session.flush()``
+        # The Django HTTP teardown. Django's native ``logout`` fires
+        # ``user_logged_out``, then ``request.session.flush()``
         # (``clear()`` + ``delete()``: the durable invalidation, no resolver-side save), then
         # assigns ``request.user = AnonymousUser()``; it runs unconditionally, including for an
         # anonymous request carrying residual session data. Both actor accessors are made
@@ -967,15 +1011,12 @@ def login_mutation(
     defaults to the explicit empty list (allow-any - the documented auth
     inversion of deny-by-default).
     """
-    # Validate directives BEFORE the declaration is recorded: a rejected
-    # construction must not leave a phantom declared surface behind (the
-    # ``relay.py::DjangoNodeField`` ordering). ``_make_auth_field`` re-reads
-    # the materialized tuple, so a generator is consumed exactly once.
-    directives = validated_field_directives("auth field", directives)
-    holder_cls = _declare_fixed_auth_surface("login", "Login", permission_classes)
     return _make_auth_field(
-        sync_body=functools.partial(_login_resolve_body, holder_cls),
-        async_body=functools.partial(_login_resolve_body_async, holder_cls),
+        "login",
+        "Login",
+        permission_classes,
+        sync_body=_login_resolve_body,
+        async_body=_login_resolve_body_async,
         arguments=[("username", str), ("password", str)],
         return_annotation=_lazy_ref(payload_type_name("Login"), INPUTS_MODULE_PATH),
         description=description,
@@ -1000,12 +1041,12 @@ def logout_mutation(
     references no user type and the surface-keyed bind never resolves one
     (Decision 8's structural exemption).
     """
-    # Same validate-before-declare ordering as ``login_mutation``.
-    directives = validated_field_directives("auth field", directives)
-    holder_cls = _declare_fixed_auth_surface("logout", "Session", permission_classes)
     return _make_auth_field(
-        sync_body=functools.partial(_logout_resolve_body, holder_cls),
-        async_body=functools.partial(_logout_resolve_body_async, holder_cls),
+        "logout",
+        "Session",
+        permission_classes,
+        sync_body=_logout_resolve_body,
+        async_body=_logout_resolve_body_async,
         arguments=[],
         return_annotation=_lazy_ref(payload_type_name("Logout"), INPUTS_MODULE_PATH),
         description=description,
@@ -1072,66 +1113,21 @@ def derive_register_fields(user_model: type[AbstractBaseUser]) -> tuple[str, ...
     return deduped
 
 
-def _register_decode_step(
-    mutation_cls: type[DjangoMutation],
-    data: object,
-    info: Info[object, object],
-    instance: models.Model | None,
-    *,
-    specs: Sequence[InputFieldSpec],
-) -> _RegisterDecoded | StepFailure:
-    """Run the register ``decode_step``: the shared model decode + the password capture.
-
-    Rides ``_model_decode_step``; bind stashes ``password`` as kind ``EXCLUDED``
-    (spec-040 Decision 6) so the ONE shared UNSET-strip walk captures it into
-    ``excluded_values``, never the model attrs (the raw value never touches
-    ``model(**scalar_and_fk_attrs)``) while the exclude calculation still
-    counts it as provided. Returns the extended decoded tuple
-    ``(user, m2m_assignments, exclude, raw_password)`` - the raw password travels
-    as explicit decoded state, never an implicit closure. ``password`` is a
-    required input field (``AbstractBaseUser.password`` has no default / blank),
-    so the real path always provides it; an UNSET password yields ``None`` here
-    and the write step rejects it as null.
-    """
-    # The rider is a model-backed create: its snapshot carries the user model and the
-    # bind stashed the decode's reverse maps.
-    model = backing_model_of(mutation_cls._mutation_meta)
-    decoded = resolvers._model_decode_step(
-        model,
-        data,
-        info,
-        instance=instance,
-        specs=specs,
-        model_fields=resolvers._bound_model_fields(mutation_cls),
-    )
-    if isinstance(decoded, resolvers.StepFailure):
-        return decoded
-    # The row is constructed from ``get_user_model()``, which Django admits without
-    # requiring an ``AbstractBaseUser`` subclass, and the register bind refuses no
-    # such model; the write step reads only the ``set_password`` / password-validator
-    # surface of the stub's user type.
-    return (
-        cast("_User", decoded.target),
-        decoded.m2m_assignments,
-        decoded.exclude,
-        decoded.excluded_values.get("password"),
-    )
-
-
 def _register_write_step(
     mutation_cls: type[DjangoMutation],
     instance: models.Model | None,
-    decoded: _RegisterDecoded,
+    decoded: _ModelDecoded,
     *,
     specs: Sequence[InputFieldSpec],
 ) -> models.Model | StepFailure:
-    """Run the register ``write_step``: validate + hash the password, then the shared tail.
+    """Run the register ``write_step``: check + hash the password, then the shared tail.
 
-    ``validate_password(raw_password, user)`` runs with the constructed (unsaved)
+    The captured password is preflighted first: ``None``, a non-``str`` and an
+    unstorable text are each the ``password`` field's error.
+    ``validate_password(raw_password, user)`` then runs with the constructed (unsaved)
     instance so ``UserAttributeSimilarityValidator`` compares against the
-    submitted username/email (the deliberate improvement over upstream's
-    user-less call). A failure is keyed to the ``password`` input field DIRECTLY at the
-    call site (a deliberate non-reuse: ``validate_password`` raises a list-style
+    submitted username/email. A failure is keyed to the ``password`` input field
+    DIRECTLY at the call site (a deliberate non-reuse: ``validate_password`` raises a list-style
     ``ValidationError`` with no ``error_dict``, and the generic
     ``validation_error_to_field_errors`` mapper would key it to the ``"__all__"``
     sentinel), under the name the executing schema published for it
@@ -1142,11 +1138,20 @@ def _register_write_step(
     the shared model write tail, which
     keys every ``full_clean`` error to the GraphQL input field the client sent
     through ``specs``, the request's published specs (``first_name`` -> ``firstName``
-    by default; ``utils/inputs.py::published_input_specs``) -
-    ``validate_password`` + ``set_password`` are the ONLY auth-specific steps.
+    by default; ``utils/inputs.py::published_input_specs``) - the
+    preflight, ``validate_password`` and ``set_password`` are the ONLY auth-specific
+    steps.
     """
-    user, m2m_assignments, exclude, raw_password = decoded
-    # The bind stashes ``password`` as an ``EXCLUDED`` spec (``_register_decode_step``).
+    # The row is constructed from ``get_user_model()``, which Django admits without
+    # requiring an ``AbstractBaseUser`` subclass, and the register bind refuses no
+    # such model; this step reads only the ``set_password`` / password-validator
+    # surface of the stub's user type.
+    user = cast("_User", decoded.target)
+    # The bind stashes ``password`` as an ``EXCLUDED`` spec (spec-040 Decision 6), so the decode
+    # captured it beside the row, never on it. It is a required input field unless the user
+    # model redeclares its column with a default, ``null=True`` or ``blank=True``; an omitted
+    # one reads ``None``.
+    raw_password = decoded.excluded_values.get("password")
     password = next(spec.graphql_name for spec in specs if spec.input_attr == "password")
     if raw_password is None:
         # The user model's ``password`` column's message, as the decode's explicit-null
@@ -1176,12 +1181,7 @@ def _register_write_step(
         codes = [leaf.code for leaf in exc.error_list if leaf.code]
         return resolvers.StepFailure([field_error(password, exc.messages, codes=codes)])
     user.set_password(raw_password)
-    return resolvers._model_write_step(
-        mutation_cls,
-        instance,
-        resolvers._ModelDecoded(user, m2m_assignments, exclude, {}),
-        specs=specs,
-    )
+    return resolvers._model_write_step(mutation_cls, instance, decoded, specs=specs)
 
 
 def _run_register_pipeline_sync(
@@ -1190,36 +1190,17 @@ def _run_register_pipeline_sync(
     data: object,
     id_: object,
 ) -> object:
-    """Run the register create through the shared write skeleton (spec-040 Decision 6).
+    """Run the register create: the model pipeline with the password-aware write step.
 
-    Rides ``run_write_pipeline_sync`` unchanged - the ``transaction.atomic()``
-    boundary, the authorize-before-decode ordering, the envelope short-circuits
-    with rollback, and the closing by-pk-without-visibility ``refetch_optimized``
-    (the ``036`` own-write exception: a staff-only ``UserType.get_queryset`` must
-    not hide the account it just created) - supplying only the password-aware
-    decode / write step pair. Structurally a fourth decode/write STEP PAIR, not a
-    fourth plumbing kit.
+    The pipeline's closing re-fetch applies no visibility hook, so a staff-only
+    ``UserType.get_queryset`` does not hide the account it just created.
     """
-    # Every error of the request is keyed through the names the executing schema published.
-    specs = published_input_specs(info, mutation_cls._input_field_specs)
-    return run_write_pipeline_sync(
+    return resolvers.run_model_write(
         mutation_cls,
         info,
         data,
         id_,
-        decode_step=lambda instance: _register_decode_step(
-            mutation_cls,
-            data,
-            info,
-            instance,
-            specs=specs,
-        ),
-        write_step=lambda _mutation, instance, decoded: _register_write_step(
-            mutation_cls,
-            instance,
-            decoded,
-            specs=specs,
-        ),
+        write_step=_register_write_step,
     )
 
 
@@ -1322,12 +1303,12 @@ def register_mutation(
     """Return the ``register(data: RegisterInput!)`` mutation field (Decision 6).
 
     Synthesizes (once, cached through the auth declaration ledger) the
-    ``Register`` rider and exposes it through the unchanged
-    ``DjangoMutationField``. EVERY call - cached or not - re-records the rider
-    into BOTH declaration ledgers (the mutation ledger, so ``bind_mutations()``
-    re-binds it after a ``registry.clear()``; the auth ledger, so the spec-040 Decision 8
-    register-arm validation still covers it on a post-clear second finalize),
-    identity-deduped on both. A second call with a DIFFERENT
+    ``Register`` rider and exposes it through ``DjangoMutationField``. Creating the
+    rider records it in the mutation ledger, from which ``bind_mutations()`` binds it.
+    Every call records it in the auth ledger, from which ``bind_auth_mutations()``
+    validates its user type (spec-040 Decision 8); a call after finalization raises
+    ``ConfigurationError``. ``registry.clear()`` drains both ledgers, so the next call
+    synthesizes a fresh rider. A second call with a DIFFERENT
     ``permission_classes`` raises ``ConfigurationError`` (the fixed
     ``RegisterInput`` / ``RegisterPayload`` names cannot serve two
     permission-specialized classes); presentation kwargs never enter that key.
@@ -1343,11 +1324,6 @@ def register_mutation(
         _synthesize_register_rider,
         model_less=False,
     )
-    # The every-call re-record on BOTH ledgers (identity-deduped): a live ledger
-    # is a no-op; a drained one re-appends, so the rider - and its auth-specific
-    # bind validation - survive the complete-reload fixtures.
-    record_mutation_declaration(rider_cls)
-    register_auth_mutation(rider_cls)
     return DjangoMutationField(
         rider_cls,
         description=description,
@@ -1417,8 +1393,7 @@ def bind_auth_mutations() -> None:
     if current_user_holder is not None:
         current_user_holder._primary_type = primary
         # Function-local import: ``queries`` imports this module, so the edge back
-        # must stay lazy - and the alias namespace only matters when the consumer
-        # imported ``current_user`` (which imported ``queries``).
+        # must stay lazy.
         from .queries import CURRENT_USER_ALIAS_NAME, materialize_current_user_alias  # noqa: PLC0415 - import cycle
 
         # A ``current_user`` holder is user-typed, so ``primary`` was resolved above.

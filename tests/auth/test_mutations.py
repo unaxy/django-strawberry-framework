@@ -25,13 +25,14 @@ import importlib
 import itertools
 import json
 import threading
-from collections.abc import Callable, Generator, Iterable, Iterator, MutableMapping
+from collections.abc import Callable, Coroutine, Generator, Iterable, Iterator, MutableMapping
 from typing import TYPE_CHECKING, NoReturn, Protocol, runtime_checkable
 
 import channels.auth
 import pytest
 import strawberry
 from apps.products.services import TEST_USER_PASSWORD, create_users
+from asgiref.sync import sync_to_async
 from channels.auth import AuthMiddlewareStack
 from channels.db import database_sync_to_async
 from channels.routing import ProtocolTypeRouter, URLRouter
@@ -41,6 +42,7 @@ from django.conf import settings
 from django.contrib import auth
 from django.contrib.auth import (
     BACKEND_SESSION_KEY,
+    HASH_SESSION_KEY,
     SESSION_KEY,
     get_user_model,
     login,
@@ -57,7 +59,7 @@ from django.contrib.sessions.backends.db import SessionStore as DBSessionStore
 from django.contrib.sessions.models import Session
 from django.db import connection
 from django.db import models as djmodels
-from django.db.models.signals import pre_save
+from django.db.models.signals import pre_delete, pre_save
 from django.dispatch import Signal
 from django.http import HttpRequest, HttpResponse
 from django.test import RequestFactory, override_settings
@@ -87,7 +89,6 @@ from django_strawberry_framework.auth import (
 from django_strawberry_framework.auth import mutations as auth_mutations
 from django_strawberry_framework.auth.mutations import (
     _declared_auth_surface,
-    _register_decode_step,
     _register_write_step,
     bind_auth_mutations,
     derive_register_fields,
@@ -106,7 +107,9 @@ from django_strawberry_framework.mutations.inputs import (
 from django_strawberry_framework.mutations.resolvers import (
     CleanExcludes,
     StepFailure,
+    _bound_model_fields,
     _model_decode_step,
+    _ModelDecoded,
 )
 from django_strawberry_framework.mutations.sets import iter_mutations
 from django_strawberry_framework.registry import (
@@ -138,7 +141,6 @@ from tests.auth._helpers import _drain_until, _session_request
 if TYPE_CHECKING:
     from typing import TypeAlias
 
-    from django_strawberry_framework.auth.mutations import _RegisterDecoded
     from django_strawberry_framework.utils.errors import FieldError
 
     # Each field's descriptor types as django-stubs declares them (set type, get type), spelled
@@ -181,7 +183,7 @@ def _unique_app_label() -> str:
 
 
 def _declared_holder(surface: str) -> auth_mutations._AuthHolderMeta:
-    """The ledger's permission holder for a fixed auth ``surface`` (never the register rider)."""
+    """Return the ledger's holder for a fixed auth ``surface`` (never the register rider)."""
     holder = _declared_auth_surface(surface)
     assert holder is not None
     # At run time a holder is a bare ``DjangoMutationMetaclass`` class; the register rider is
@@ -232,8 +234,8 @@ def _finalize_schema(mutation_type: type, *, query_type: type = PingQuery) -> st
     session-cycle or logout-flush error, the cleanup exception chained onto it, the
     concurrent-deletion ``UpdateError``, and the ``SyncMisuseError`` an async
     permission hook earns. Each of those is a plain Python exception, so the
-    spec-048 error policy would replace exactly the message under test with its
-    stable production one. The policy is opted out of here
+    production error policy would replace exactly the message under test with its
+    stable one. The policy is opted out of here
     (``error_policy={"enabled": False}``) rather than claiming these in-process
     schemas run a debug deployment; masking is pinned on its own in
     ``tests/test_error_policy.py`` and the live tier.
@@ -336,7 +338,8 @@ def test_presentation_kwargs_never_enter_the_conflict_key() -> None:
     """``description`` / ``deprecation_reason`` / ``directives`` deltas never raise."""
     login_mutation(description="A")
     holder = _declared_auth_surface("login")
-    login_mutation(description="B", deprecation_reason="old")
+    login_mutation(description="B", deprecation_reason="old", directives=())
+    login_mutation(directives=[object()])
     assert _declared_auth_surface("login") is holder
     assert len(iter_auth_mutations()) == 1
 
@@ -618,8 +621,29 @@ def test_factory_after_finalize_raises_the_standing_configuration_error() -> Non
         register_mutation()
 
 
+@pytest.mark.parametrize(
+    "factory",
+    [
+        login_mutation,
+        logout_mutation,
+        register_mutation,
+        current_user,
+    ],
+)
+def test_cached_factory_call_after_finalize_is_refused(factory: Callable[[], object]) -> None:
+    """A repeat of an already declared surface is refused once the registry is finalized."""
+    _declare_user_type()
+    factory()
+    finalize_django_types()
+    with pytest.raises(
+        ConfigurationError,
+        match=r"Cannot declare AuthMutation .* after finalization",
+    ):
+        factory()
+
+
 def test_register_factory_recache_and_reregister_on_every_call() -> None:
-    """Same-args ``register_mutation()`` reuses the one rider and re-records BOTH ledgers."""
+    """Same-args ``register_mutation()`` reuses the one rider, which each ledger holds once."""
     register_mutation()
     rider = _declared_auth_surface("register")
     assert rider is not None
@@ -775,10 +799,9 @@ def test_reload_idempotence_cycle_rebuilds_the_full_auth_surface() -> None:
 def test_register_arm_error_survives_a_reload_cycle() -> None:
     """After clear + re-declare, the SECOND finalize still fires the auth-specific arm.
 
-    Pins the every-call auth-ledger re-record (spec-040 Decision 8): were the
-    auth-ledger record written once behind the cache guard, the drained ledger
-    would leave ``bind_auth_mutations()`` blind to ``register`` on the second
-    finalize and the generic ``_resolve_primary_type`` message would regress in.
+    The clear drains the auth ledger, so the second ``register_mutation()`` synthesizes
+    a fresh rider and records it there. ``bind_auth_mutations()`` therefore refuses it
+    (spec-040 Decision 8) before ``_resolve_primary_type``'s generic message can.
     """
     register_mutation()
     with pytest.raises(ConfigurationError, match=_REGISTER_ARM_ERROR):
@@ -796,19 +819,22 @@ def test_register_arm_error_survives_a_reload_cycle() -> None:
 
 
 def test_auth_field_dispatch_splits_sync_and_async_resolver_bodies() -> None:
-    """``_make_auth_field`` picks the sync body vs the async body by ``async_execution``."""
+    """An auth field under sync execution runs the sync body, never the async one."""
     sync_calls: list[dict[str, object]] = []
     async_calls: list[dict[str, object]] = []
 
-    def _sync_body(_info: object, **kwargs: object) -> str:
+    def _sync_body(_holder: object, _info: object, **kwargs: object) -> str:
         sync_calls.append(kwargs)
         return "sync"
 
-    async def _async_body(_info: object, **kwargs: object) -> str:
+    async def _async_body(_holder: object, _info: object, **kwargs: object) -> str:
         async_calls.append(kwargs)
         return "async"
 
     field = auth_mutations._make_auth_field(
+        "logout",
+        "Session",
+        None,
         sync_body=_sync_body,
         async_body=_async_body,
         arguments=[],
@@ -1078,7 +1104,7 @@ def test_gate_introspecting_the_mutation_object_raises_on_the_model_less_fields(
     the internal permission holder - no ``Meta.model``, no ``_resolve_model`` -
     so gates must key on ``info`` / ``operation`` / ``data`` (spec-040 Decision
     5); one keyed that way authorizes fine, one that introspects the object
-    raises the request-time error the ``DenyAll`` precedent documents.
+    raises at request time.
     """
     seen_holders: list[type[object]] = []
 
@@ -1235,7 +1261,7 @@ _COMPETING_ACCOUNT_DISPATCH_UID = "tests.auth.competing_client_keyed_account"
 
 
 def _client_keyed_register_schema(monkeypatch: pytest.MonkeyPatch) -> strawberry.Schema:
-    """A ``register`` schema over ``ClientKeyedUser``, the user model it is pointed at."""
+    """Point the auth surface at ``ClientKeyedUser``; return a ``register`` schema over it."""
     monkeypatch.setattr(auth_mutations, "get_user_model", lambda: ClientKeyedUser)
     type(
         "ClientKeyedUserT",
@@ -1576,12 +1602,13 @@ def test_register_with_explicit_none_password_returns_null_field_error() -> None
         password: str | None = None
 
     data = _RegisterInput(username="testuser", email="u@example.com", password=None)
-    failure = _register_decode_step(
-        rider,
+    failure = _model_decode_step(
+        User,
         data,
         info=unread_info(),
         instance=None,
         specs=rider._input_field_specs,
+        model_fields=_bound_model_fields(rider),
     )
     assert isinstance(failure, StepFailure)
     errors = failure.errors
@@ -1604,11 +1631,11 @@ _PASSWORD_SPECS = (
 def test_register_write_step_none_password_defense_in_depth() -> None:
     """_register_write_step safely rejects None password without crashing validate_password."""
     user = User(username="testuser")
-    decoded: _RegisterDecoded = (
+    decoded = _ModelDecoded(
         user,
         [],
         CleanExcludes(fields=[], checks=[]),
-        None,
+        {},
     )
     failure = _register_write_step(DjangoMutation, None, decoded, specs=_PASSWORD_SPECS)
     assert isinstance(failure, StepFailure)
@@ -1618,8 +1645,8 @@ def test_register_write_step_none_password_defense_in_depth() -> None:
     assert errors[0].codes == ["null"]
 
 
-def test_register_decode_step_with_unset_password_returns_none_password() -> None:
-    """_register_decode_step returns None when password is omitted/UNSET instead of raising KeyError."""
+def test_decode_with_unset_password_captures_no_excluded_value() -> None:
+    """An omitted ``password`` is absent from ``excluded_values``; the row still decodes."""
     rider = _register_rider()
 
     @strawberry.input
@@ -1629,18 +1656,19 @@ def test_register_decode_step_with_unset_password_returns_none_password() -> Non
         password: str | UnsetType = UNSET
 
     data = _RegisterInput(username="testuser", email="u@example.com", password=UNSET)
-    decoded = _register_decode_step(
-        rider,
+    decoded = _model_decode_step(
+        User,
         data,
         info=unread_info(),
         instance=None,
         specs=rider._input_field_specs,
+        model_fields=_bound_model_fields(rider),
     )
     assert not isinstance(decoded, StepFailure)
-    user, _m2m, _exclude, raw_password = decoded
+    user = decoded.target
     assert isinstance(user, User)
     assert user.username == "testuser"
-    assert raw_password is None
+    assert decoded.excluded_values == {}
 
 
 @pytest.mark.parametrize(
@@ -1667,11 +1695,11 @@ def test_register_decode_step_with_unset_password_returns_none_password() -> Non
 def test_register_write_step_non_str_password_defense_in_depth(bad_password: object) -> None:
     """_register_write_step safely rejects non-string password with an invalid field error."""
     user = User(username="testuser")
-    decoded: _RegisterDecoded = (
+    decoded = _ModelDecoded(
         user,
         [],
         CleanExcludes(fields=[], checks=[]),
-        bad_password,
+        {"password": bad_password},
     )
     failure = _register_write_step(DjangoMutation, None, decoded, specs=_PASSWORD_SPECS)
     assert isinstance(failure, StepFailure)
@@ -1836,13 +1864,9 @@ class _DeleteCancelled(DBSessionStore):
     def delete(self, session_key: str | None = None) -> NoReturn:
         raise asyncio.CancelledError("session delete cancelled")
 
-    @override
-    async def adelete(self, session_key: str | None = None) -> NoReturn:
-        raise asyncio.CancelledError("async session delete cancelled")
-
 
 def _request_with_store(store: SessionBase) -> HttpRequest:
-    """A Django request wired to an explicit session store, anonymous actor."""
+    """Build a Django request over ``store`` with an anonymous actor."""
     request = RequestFactory().post("/graphql/")
     request.session = store
     request.user = AnonymousUser()
@@ -2019,7 +2043,7 @@ def test_login_cleanup_cancellation_propagates_with_the_primary_as_context() -> 
 
 
 def _signed_in_request(store: SessionBase) -> HttpRequest:
-    """``staff_1``'s request as ``AuthenticationMiddleware`` leaves it: lazy ``user``, ``auser``."""
+    """Build ``staff_1``'s request as ``AuthenticationMiddleware`` leaves it, both accessors set."""
     user = get_user_model().objects.get(username="staff_1")
     request = _establish_authenticated_django_session(user, store)
     AuthenticationMiddleware(lambda _request: HttpResponse()).process_request(request)
@@ -2392,9 +2416,9 @@ async def test_channels_http_login_signal_failure_compensates_scope_and_durable(
     """The Channels twin of the login-signal row: a raising ``user_logged_in`` receiver.
 
     Drives ``_channels_http_login_establish`` directly over a Channels HTTP scope. The
-    receiver fires inside ``channels.auth.login`` (after the rotated/empty durable row
+    receiver fires inside ``channels.auth.login`` (after the rotated durable row
     exists), so establishment raises before the success payload. Compensation makes the
-    scope actor anonymous and ``aflush`` deletes the durable row; the original error
+    scope actor anonymous and ``flush`` deletes the durable row; the original error
     surfaces (no false clean-state claim, no success).
     """
     await _acreate_users(1)
@@ -2409,23 +2433,15 @@ async def test_channels_http_login_signal_failure_compensates_scope_and_durable(
 
 @pytest.mark.django_db(transaction=True)
 async def test_channels_http_login_cleanup_failure_retains_primary_and_chains_cleanup() -> None:
-    """The Channels twin of the cleanup-failure row: establishment AND ``aflush`` raise.
+    """The Channels twin of the cleanup-failure row: establishment AND ``flush`` raise.
 
     A raising ``user_logged_in`` receiver (primary) plus a store whose ``delete`` raises
-    (the compensating ``aflush`` fails). The ORIGINAL establishment error is retained and
+    (the compensating ``flush`` fails). The ORIGINAL establishment error is retained and
     the cleanup failure chains via ``__context__`` (PEP 3134) - never a false clean state.
     """
     await _acreate_users(1)
     user = await get_user_model().objects.aget(username="staff_1")
-
-    class _AsyncDeleteRaises(DBSessionStore):
-        """A real DB store whose async ``adelete`` raises (the ``aflush`` cleanup fails)."""
-
-        @override
-        async def adelete(self, session_key: str | None = None) -> NoReturn:
-            raise OSError("async session delete failed")
-
-    store = _AsyncDeleteRaises()
+    store = _DeleteRaises()
     adapter = _channels_adapter(store=store)
     with (
         _raising_login_receiver(),
@@ -2434,7 +2450,7 @@ async def test_channels_http_login_cleanup_failure_retains_primary_and_chains_cl
         await auth_mutations._channels_http_login_establish(adapter, store, user)
     primary = excinfo.value
     assert isinstance(primary.__context__, OSError)  # cleanup chained via PEP 3134
-    assert "async session delete failed" in str(primary.__context__)
+    assert "session delete failed" in str(primary.__context__)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -2448,7 +2464,7 @@ async def test_channels_http_login_cleanup_cancellation_propagates_with_the_prim
     adapter = _channels_adapter(store=store)
     with (
         _raising_login_receiver(),
-        pytest.raises(asyncio.CancelledError, match="async session delete cancelled") as excinfo,
+        pytest.raises(asyncio.CancelledError) as excinfo,
     ):
         await auth_mutations._channels_http_login_establish(adapter, store, user)
     primary = excinfo.value.__context__
@@ -2463,7 +2479,7 @@ async def test_channels_http_login_cancelled_between_key_write_and_asave_compens
     Compensation must cover ``BaseException`` (not just ``Exception``) so a task
     cancellation landing after ``channels.auth.login`` wrote the rotated durable row
     but at the explicit ``asave`` still fails closed: the scope actor is reset to
-    ``AnonymousUser`` and ``aflush`` deletes the rotated row, and the
+    ``AnonymousUser`` and ``flush`` deletes the rotated row, and the
     ``CancelledError`` propagates (never swallowed, never a false clean state).
     """
     await _acreate_users(1)
@@ -2482,6 +2498,273 @@ async def test_channels_http_login_cancelled_between_key_write_and_asave_compens
         await auth_mutations._channels_http_login_establish(adapter, store, user)
     assert isinstance(adapter.scope["user"], AnonymousUser)  # scope actor made anonymous
     assert await Session.objects.acount() == 0  # durable rotated row flushed
+
+
+# --- A login cancelled while the worker thread runs it -------------------------
+
+
+class _Hold:
+    """A point the worker thread reaches and waits at until the test releases it."""
+
+    def __init__(self) -> None:
+        self.reached = threading.Event()
+        self.released = threading.Event()
+
+    def __call__(self) -> None:
+        """Report the point as reached and wait for the release."""
+        self.reached.set()
+        assert self.released.wait(10)
+
+
+async def _cancel_while_held(
+    login: Coroutine[object, object, object],
+    hold: _Hold,
+    *,
+    times: int = 1,
+) -> asyncio.CancelledError:
+    """Cancel ``login`` while the worker waits at ``hold``; return the error it raised.
+
+    Returns once the worker, which is one thread, has run everything ``login`` left it.
+    """
+
+    async def _run() -> asyncio.CancelledError:
+        with pytest.raises(asyncio.CancelledError) as excinfo:
+            await login
+        return excinfo.value
+
+    async def _settle() -> None:
+        for _ in range(10):
+            await asyncio.sleep(0)
+
+    task = asyncio.create_task(_run())
+    try:
+        assert await asyncio.to_thread(hold.reached.wait, 10)
+        await _settle()
+        for _ in range(times):
+            assert task.cancel()
+            await _settle()
+    finally:
+        hold.released.set()
+    raised = await task
+    await sync_to_async(int)()
+    return raised
+
+
+@contextlib.contextmanager
+def _held_at(point: str) -> Generator[_Hold]:
+    """Yield a ``_Hold`` the login reaches at ``point``.
+
+    ``rotation`` is the first write to the session table, the new row of ``cycle_key`` or
+    the delete of ``flush``; ``receiver`` is ``user_logged_in``; ``save`` is the write that
+    stores the auth keys; ``delete`` is the first deleted row, the undo's own when the
+    session was not stored before.
+    """
+    hold = _Hold()
+
+    def _on_signal(sender: object, **_kwargs: object) -> None:
+        del sender
+        hold()
+
+    def _on_write(sender: object, instance: Session, **_kwargs: object) -> None:
+        del sender
+        if (point == "save") == (SESSION_KEY in instance.get_decoded()):
+            hold()
+
+    if point == "receiver":
+        auth_signals.user_logged_in.connect(_on_signal)
+    if point in {"rotation", "save"}:
+        pre_save.connect(_on_write, sender=Session)
+    if point in {"rotation", "delete"}:
+        pre_delete.connect(_on_signal, sender=Session)
+    try:
+        yield hold
+    finally:
+        hold.released.set()
+        auth_signals.user_logged_in.disconnect(_on_signal)
+        pre_save.disconnect(_on_write, sender=Session)
+        pre_delete.disconnect(_on_signal, sender=Session)
+
+
+def _login_target(transport: str, store: SessionBase, user: AbstractBaseUser | None) -> object:
+    """Build the ``transport`` request a login runs over, with its session and its actor."""
+    if transport == "channels":
+        return _channels_adapter(store=store, user=user)
+    request = _request_with_store(store)
+    if user is not None:
+        request.user = user
+    return request
+
+
+def _login_body(
+    target: object,
+    *,
+    password: str = TEST_USER_PASSWORD,
+) -> Coroutine[object, object, object]:
+    """Return ``staff_1``'s login over ``target``, run by the native async body."""
+    return auth_mutations._login_resolve_body_async(
+        _declared_holder("login"),
+        make_info(context=_StubContext(target)),
+        username="staff_1",
+        password=password,
+    )
+
+
+def _stored_session(user: AbstractBaseUser | None) -> DBSessionStore:
+    """Return a saved session holding a cart, signed in as ``user`` when one is given."""
+    store = DBSessionStore()
+    store["cart"] = 1
+    if user is not None:
+        store[SESSION_KEY] = str(read_attr(user, "pk"))
+        store[BACKEND_SESSION_KEY] = _MODEL_BACKEND
+        store[HASH_SESSION_KEY] = user.get_session_auth_hash()
+    store.save()
+    return store
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("held", ["session insert", "signal receiver"])
+async def test_channels_http_login_cancelled_inside_the_native_call_compensates(
+    held: str,
+) -> None:
+    """A login cancelled while its worker thread runs leaves no actor, auth key or row."""
+    await _acreate_users(1)
+    user = await get_user_model().objects.aget(username="staff_1")
+    store = DBSessionStore()
+    adapter = _channels_adapter(store=store)
+    with _held_at("rotation" if held == "session insert" else "receiver") as hold:
+        await _cancel_while_held(
+            auth_mutations._channels_http_login_establish(adapter, store, user),
+            hold,
+        )
+    assert isinstance(adapter.scope["user"], AnonymousUser)
+    assert SESSION_KEY not in store
+    assert await Session.objects.acount() == 0
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("password", [TEST_USER_PASSWORD, "wrong"])
+async def test_async_django_http_login_cancelled_in_the_worker_compensates(
+    password: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancelled login is undone once its worker ends; a refused one leaves the session alone."""
+    await _acreate_users(1)
+    await sync_to_async(_login_logout_schema)()
+    hold = _Hold()
+    real_authenticate = auth.authenticate
+
+    def _held(request: HttpRequest | None, **kwargs: object) -> AbstractBaseUser | None:
+        hold()
+        return real_authenticate(request, **kwargs)
+
+    monkeypatch.setattr(auth, "authenticate", _held)
+    store = await sync_to_async(_stored_session)(None)
+    request = _request_with_store(store)
+    await _cancel_while_held(_login_body(request, password=password), hold)
+    assert isinstance(request.user, AnonymousUser)
+    assert SESSION_KEY not in store
+    assert await Session.objects.acount() == (0 if password == TEST_USER_PASSWORD else 1)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["django", "channels"])
+@pytest.mark.parametrize("held", ["rotation", "receiver", "save"])
+@pytest.mark.parametrize("actor", [None, "regular_1"])
+async def test_login_cancelled_over_a_stored_session_signs_nobody_in(
+    transport: str,
+    held: str,
+    actor: str | None,
+) -> None:
+    """Cancelled in its rotation, receiver or save, a login ends anonymous and its session empty."""
+    await _acreate_users(1)
+    await sync_to_async(_login_logout_schema)()
+    user = await get_user_model().objects.filter(username=actor).afirst()
+    store = await sync_to_async(_stored_session)(user)
+    target = _login_target(transport, store, user)
+    with _held_at(held) as hold:
+        await _cancel_while_held(_login_body(target), hold)
+    assert isinstance(read_attr(target, "user"), AnonymousUser)
+    assert store.is_empty()
+    assert await Session.objects.acount() == 0
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["django", "channels"])
+@pytest.mark.parametrize("actor", [None, "regular_1"])
+async def test_login_cancelled_before_the_worker_starts_it_changes_nothing(
+    transport: str,
+    actor: str | None,
+) -> None:
+    """A login still queued behind other work never runs, so its session stays as it was."""
+    await _acreate_users(1)
+    await sync_to_async(_login_logout_schema)()
+    user = await get_user_model().objects.filter(username=actor).afirst()
+    store = await sync_to_async(_stored_session)(user)
+    before = dict(store.items())
+    target = _login_target(transport, store, user)
+    actor_before = read_attr(target, "user")
+    hold = _Hold()
+    other_work = asyncio.create_task(sync_to_async(hold)())
+    await _cancel_while_held(_login_body(target), hold)
+    await other_work
+    assert read_attr(target, "user") is actor_before
+    assert dict(store.items()) == before
+    assert await Session.objects.filter(session_key=store.session_key).aexists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["django", "channels"])
+async def test_login_cancelled_twice_ends_after_its_undo(transport: str) -> None:
+    """A second cancellation neither drops the undo nor ends the login before it."""
+    await _acreate_users(1)
+    await sync_to_async(_login_logout_schema)()
+    store = DBSessionStore()
+    target = _login_target(transport, store, None)
+    ended_while_held: list[bool] = []
+
+    async def _login() -> None:
+        try:
+            await _login_body(target)
+        finally:
+            ended_while_held.append(not hold.released.is_set())
+
+    with _held_at("rotation") as hold:
+        await _cancel_while_held(_login(), hold, times=2)
+    assert ended_while_held == [False]
+    assert isinstance(read_attr(target, "user"), AnonymousUser)
+    assert store.is_empty()
+    assert await Session.objects.acount() == 0
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_channels_http_login_cancelled_during_the_undo_of_a_failure_raises_both() -> None:
+    """The cancellation propagates once the undo has ended, with the failure as its context."""
+    await _acreate_users(1)
+    await sync_to_async(_login_logout_schema)()
+    store = DBSessionStore()
+    adapter = _channels_adapter(store=store)
+    with _raising_login_receiver(), _held_at("delete") as hold:
+        raised = await _cancel_while_held(_login_body(adapter), hold)
+    assert isinstance(raised.__context__, RuntimeError)
+    assert "login-signal boom" in str(raised.__context__)
+    assert isinstance(adapter.scope["user"], AnonymousUser)
+    assert await Session.objects.acount() == 0
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["django", "channels"])
+async def test_cancelled_login_whose_undo_fails_raises_the_cancellation(transport: str) -> None:
+    """The cancellation is raised, with the store's failure to delete the row as its context."""
+    await _acreate_users(1)
+    await sync_to_async(_login_logout_schema)()
+    store = _DeleteRaises()
+    target = _login_target(transport, store, None)
+    with _held_at("receiver") as hold:
+        raised = await _cancel_while_held(_login_body(target), hold)
+    assert isinstance(raised.__context__, OSError)
+    assert "session delete failed" in str(raised.__context__)
+    assert isinstance(read_attr(target, "user"), AnonymousUser)
+    assert SESSION_KEY not in store
 
 
 @pytest.mark.django_db(transaction=True)
@@ -2809,7 +3092,7 @@ def test_websocket_signed_cookie_logout_rejected_before_any_mutation() -> None:
 
 @pytest.mark.django_db(transaction=True)
 def test_sync_channels_http_logout_bridge_tears_down_the_session() -> None:
-    """The ``transport is CHANNELS_HTTP`` arm of the SYNC logout body: one ``async_to_sync`` bridge.
+    """The Channels arm of the SYNC logout body: one ``async_to_sync`` bridge.
 
     Drives ``_logout_resolve_body`` directly over a Channels HTTP scope adapter (the
     directly-invoked Strawberry ``SyncGraphQLHTTPConsumer`` shape) under synchronous
@@ -2955,10 +3238,10 @@ async def test_websocket_server_side_logout_invalidates_and_survives_reconnect()
 # Same-scope auth serialization and race behavior
 # =============================================================================
 #
-# These prove the concurrent-mutation policy: same-scope Channels
-# operations are linearized by the ONE scope-owned ``asyncio.Lock`` (security
-# invariant 12), and cross-request HTTP session deletion propagates the upstream
-# interruption instead of recreating the logged-out session.
+# These prove the concurrent-mutation policy: same-scope Channels operations are
+# linearized by the ONE scope-owned ``asyncio.Lock`` (spec-040 Decision 11), and
+# cross-request HTTP session deletion propagates the upstream interruption instead
+# of recreating the logged-out session.
 #
 # Race-driving approach: the two multiplexed
 # WebSocket races drive the resolver bodies (``_channels_logout`` /

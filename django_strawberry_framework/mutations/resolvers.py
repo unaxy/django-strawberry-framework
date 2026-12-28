@@ -276,6 +276,20 @@ if TYPE_CHECKING:
     _MutationClassT = TypeVar("_MutationClassT")
     _MutationClassT_contra = TypeVar("_MutationClassT_contra", contravariant=True)
 
+    class _ModelWriteStep(Protocol):
+        """The write step ``run_model_write`` takes: ``_model_write_step`` or register's."""
+
+        def __call__(
+            self,
+            mutation_cls: type[DjangoMutation],
+            instance: models.Model | None,
+            decoded: _ModelDecoded,
+            *,
+            specs: Sequence[InputFieldSpec],
+        ) -> models.Model | StepFailure:
+            """Validate and save the decoded row."""
+            ...
+
     class _SyncResolverEntry(Protocol[_MutationClassT_contra]):
         """A flavor's module-level sync resolver entry (``make_resolver_entry``)."""
 
@@ -1141,18 +1155,40 @@ def _run_pipeline_sync(
 
     The ``resolve_async`` seam submits this same ORM body in one thread-sensitive call.
     Dispatches on ``meta.operation``: create / update
-    ride ``run_write_pipeline_sync`` with the model decode/write callbacks;
-    delete rides the same skeleton with a snapshot-before-delete ``write_step``
+    ride ``run_model_write`` with the model write step;
+    delete rides ``run_write_pipeline_sync`` with a snapshot-before-delete ``write_step``
     and a snapshot ``tail_step`` (no data, no decode, the re-fetch happens
     BEFORE the row is deleted).
     """
     meta = mutation_cls._mutation_meta
-    primary_type = mutation_cls._primary_type
 
     if meta.operation == "delete":
         return _run_delete(mutation_cls, info, id_)
 
-    model = model_for(primary_type)
+    return run_model_write(
+        mutation_cls,
+        info,
+        data,
+        id_,
+        write_step=_model_write_step,
+    )
+
+
+def run_model_write(
+    mutation_cls: type[DjangoMutation],
+    info: Info[object, object],
+    data: object,
+    id_: object,
+    *,
+    write_step: _ModelWriteStep,
+) -> object:
+    """Run a model create / update through the shared skeleton with ``write_step``.
+
+    The ONE model wiring of ``run_write_pipeline_sync``: the model flavor passes
+    ``_model_write_step`` and the register rider its password-aware one
+    (``auth/mutations.py::_register_write_step``).
+    """
+    model = model_for(mutation_cls._primary_type)
     # A create / update has an input, so the bind stashed the decode's reverse maps;
     # their wire names are read from the executing schema once per request.
     specs = published_input_specs(info, mutation_cls._input_field_specs)
@@ -1169,7 +1205,7 @@ def _run_pipeline_sync(
             specs=specs,
             model_fields=_bound_model_fields(mutation_cls),
         ),
-        write_step=lambda _mutation, instance, decoded: _model_write_step(
+        write_step=lambda _mutation, instance, decoded: write_step(
             mutation_cls,
             instance,
             decoded,
@@ -1306,8 +1342,8 @@ def _model_write_step(
 
     ``decoded``'s ``excluded_values`` are never read: an excluded value
     (spec-040 Decision 6) is by definition one this generic tail cannot write - only a
-    flavor that knows what the value MEANS can. The register flavor hashes its
-    ``password`` and calls this with no excluded values left
+    flavor that knows what the value MEANS can. The register flavor writes its hashed
+    ``password`` onto the target before it calls this
     (``auth/mutations.py::_register_write_step``); the model flavor's bind stashes no
     ``EXCLUDED`` spec.
     """

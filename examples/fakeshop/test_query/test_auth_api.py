@@ -293,7 +293,7 @@ class PermissionDeniedBackend:
     backends" and returns ``None``, so this is the fourth distinguishable failure
     class - a backend that actively refuses, rather than one that merely finds no
     match. It is a module-level class so ``AUTHENTICATION_BACKENDS`` can name it by
-    import path (the ``DictFormPasswordValidator`` precedent above).
+    import path, as ``AUTH_PASSWORD_VALIDATORS`` names ``DictFormPasswordValidator``.
     """
 
     def authenticate(self, _request: HttpRequest | None, **_kwargs: object) -> User | None:
@@ -800,7 +800,7 @@ def test_register_decode_failure_returns_the_field_keyed_envelope() -> None:
     """A register DECODE failure (pre-write) rides the same field-keyed envelope.
 
     An unpaired-surrogate username is rejected by the shared decode walk before
-    any password work or DB write - the register step pair short-circuits the
+    any password work or DB write - the pipeline short-circuits the
     decode ``FieldError`` exactly like the model flavor (spec-040 Decision 6:
     the shared skeleton's envelope short-circuits are reused, not re-spelled).
     """

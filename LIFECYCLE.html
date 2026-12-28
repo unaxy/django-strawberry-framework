@@ -524,7 +524,7 @@ const LIFECYCLE_DATA = {
               errors: ["ConfigurationError — protected user field in register input"] },
             { title: "Decode with the password carve-out",
               detail: "password is captured OUT of the constructed model attrs — the raw value never reaches model(**attrs).",
-              module: "auth/mutations.py::_register_decode_step" },
+              module: "mutations/resolvers.py::_model_decode_step" },
             { title: "validate_password against the unsaved instance", kind: "gate",
               detail: "So UserAttributeSimilarityValidator sees username/email. Failure keys directly to the password field.",
               errors: ["FieldError password — validator failure"] },
