@@ -247,7 +247,7 @@ Each item's commit holds the detail (`git log --grep 'item <N>'` or `git log -S`
 32. `testing/client.py`'s `Response` is generic in its raw response.
 33. Closed: no `ClassVar` on metaclass-filled attributes.
 34. `reportUnreachable` locked.
-35. Moved to the board as `TODO-ALPHA-054-0.0.15`: a `get_queryset` hook sees the planning resolver's `info` on the
+35. Moved to the board as `TODO-ALPHA-054-0.0.16`: a `get_queryset` hook sees the planning resolver's `info` on the
     prefetch path, a behaviour change rather than a typing one.
 36. Cast sweep, phase 1: 399 to 239 package casts, with no new branch and no behaviour change.
 37. Cast sweep, phase 2: 191 to 85 package casts, each new raise or branch landing with its test.

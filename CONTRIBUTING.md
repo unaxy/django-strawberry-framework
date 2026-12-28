@@ -134,8 +134,8 @@ uv build
 Releases publish from CI through PyPI Trusted Publishing; no PyPI API token exists. Land the version bump on `main`, then tag that commit and push the tag:
 
 ```bash
-git tag v0.0.15
-git push origin v0.0.15
+git tag v0.0.16
+git push origin v0.0.16
 ```
 
 Release tags carry the `v` prefix that the `0.0.7`-`0.0.14` tags lack; `publish.yml` triggers only on `v*`.

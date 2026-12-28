@@ -1,7 +1,7 @@
 # Spec: `DjangoListField` argument surface (`offset`, `limit`, and `orderBy`)
 
 Target card: [`DONE-050-0.0.15`][kanban]
-Status: **Shipped** in the `0.0.15` line; it ships in the `0.0.15` release. This `Status:`
+Status: **Shipped** in the `0.0.15` release. This `Status:`
 line is the lifecycle source of truth; the Slice checklist is the contract ledger and its
 boxes stay unticked by repository convention.
 
@@ -13,10 +13,8 @@ Predecessors: [`spec-020`][spec-020] (the non-Relay list field),
 [`spec-030`][spec-030] (the connection field's Meta-derived sidecar arguments),
 and [`spec-047`][spec-047] (the execution resource policy and raw-list bound).
 
-Release: [`django_strawberry_framework.__version__`][package-init] reads `"0.0.15"`, the open
-`0.0.15` development line, and this card's glossary rows read `shipped (0.0.15)`.
-[`TODO-ALPHA-055-0.0.15`][kanban] cuts the `0.0.15` release: the
-[`CHANGELOG.md`][changelog] release notes and the release-status flips.
+Release: `0.0.15`, published on 2026-11-12; its notes are in [`CHANGELOG.md`][changelog], and
+this card's glossary rows read `shipped (0.0.15)`.
 
 ## Key glossary references
 
@@ -47,8 +45,8 @@ Release: [`django_strawberry_framework.__version__`][package-init] reads `"0.0.1
   path, which receives the final sliced queryset unchanged.
 - [`strawberry_config`][glossary-strawberry_config] - the supported schema naming boundary;
   error payloads use the argument spelling the executable schema published.
-- [Joint version cut][glossary-joint-version-cut] - the release rule under which
-  `TODO-ALPHA-055-0.0.15` cuts the `0.0.15` release this card ships in.
+- [Joint version cut][glossary-joint-version-cut] - the release rule for cards that
+  share a patch version, as this card shared `0.0.15` with `DONE-051-0.0.15`.
 - The [visibility boundary][glossary-visibility-boundary] and its
   [sealed execution queryset][glossary-sealed-execution-queryset] - the shared seam whose
   `require_unevaluated` option the list field's post-sidecar seal uses.
@@ -302,8 +300,8 @@ flat list with direct offset arguments and a Relay connection with cursors.
   not make it. The bound holds against the wire and against ordinary application code; a
   construction built to defeat a check is a robustness row where one is cheap and never a
   reason for another admission layer (Decision 19).
-- **Release notes.** The `0.0.15` [`CHANGELOG.md`][changelog] notes belong to
-  `TODO-ALPHA-055-0.0.15`'s release cut.
+- **Release notes.** No slice of this card writes the `0.0.15` [`CHANGELOG.md`][changelog]
+  notes; they belong to the release.
 
 ## Borrowing posture
 
@@ -2643,10 +2641,10 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
 ## Out of scope (explicitly tracked elsewhere)
 
 - The other upstream parity gaps and an `extensions.code` on connection pagination rejections
-  belong to [`WIP-ALPHA-052-0.0.15`][kanban].
-- Debug-extension extraction belongs to [`TODO-ALPHA-053-0.0.15`][kanban].
-- The boundary/DRY squeeze and the `0.0.15` release cut belong to
-  [`TODO-ALPHA-055-0.0.15`][kanban].
+  belong to [`WIP-ALPHA-052-0.0.16`][kanban].
+- Debug-extension extraction belongs to [`TODO-ALPHA-053-0.0.16`][kanban].
+- The boundary/DRY squeeze and the `0.0.16` release cut belong to
+  [`TODO-ALPHA-055-0.0.16`][kanban].
 - The complete migration/adoption guide, including the mapping table in Decision 11,
   belongs to [`TODO-BETA-074-0.1.8`][kanban].
 - Beta-release verification and the final parity claim belong to

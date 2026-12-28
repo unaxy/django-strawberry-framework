@@ -1,11 +1,10 @@
 # Spec: Boundary hardening + system-wide DRY squeeze — enforce the optimizer/core seams inside one distribution, then compress ~1,100–1,300 duplicated lines across four verified axes
 
-Planned for `0.0.15` (card `TODO-ALPHA-055-0.0.15`); **this card shares the
-`0.0.15` line with five others (`050` list-field arguments, `051` input
-field naming, `052` parity-gap closure, `053` debug extraction, `054` the `get_queryset`
+Planned for `0.0.16` (card `TODO-ALPHA-055-0.0.16`); **this card shares the
+`0.0.16` line with three others (`052` parity-gap closure, `053` debug extraction, `054` the `get_queryset`
 relation info) and, landing last, owns
 the joint version bump for the line**
-([Decision 11](#decision-11--joint-0015-cut--slice-5-owns-the-version-bump)).
+([Decision 11](#decision-11--joint-0016-cut--slice-5-owns-the-version-bump)).
 This card is a **maintainability card**: it ships no new consumer feature
 (the one consumer-visible artifact is the packaging-extras advertisement,
 [Decision 5](#decision-5--packaging-extras-advertise-the-existing-soft-dependency-seams)).
@@ -88,11 +87,11 @@ provably-coinciding behavior), Slice 3 (**structural DRY batch** —
 dispatch-table unification), Slice 4 (**contract-level DRY** — the
 single-window planner unification, the walker dual-contract retirement, the
 model relation-decoder re-expression), Slice 5 (**docs fold-in + the joint
-`0.0.15` version cut + card wrap**).
+`0.0.16` version cut + card wrap**).
 
 Permission caveat: `AGENTS.md` prohibits `CHANGELOG.md` edits without
 explicit permission; this spec's Slice 5 grants that permission for the
-`0.0.15` release entry — which covers every card on the line as well as
+`0.0.16` release entry — which covers every card on the line as well as
 this card's work — and no earlier slice touches it.
 
 ---
@@ -238,22 +237,22 @@ independently verifiable; the weight is breadth, not depth.
   - [x] D3 model relation decoder re-expressed over the shared spine
         (`decode_provided_fields` rider; bind-stashed specs; handler map
         composed directly from the `*_into` primitives).
-- [ ] **Slice 5 — Docs fold-in + the joint `0.0.15` cut + card wrap**
+- [ ] **Slice 5 — Docs fold-in + the joint `0.0.16` cut + card wrap**
   - [ ] GLOSSARY/TREE/KANBAN fold-in per the completing-spec rules;
         `docs/GLOSSARY.md` status flips for anything this card shipped **and
         for every other card on the line** whose rows do not already read
-        `shipped (0.0.15)` (card 050's do)
-        ([Decision 11](#decision-11--joint-0015-cut--slice-5-owns-the-version-bump)).
+        `shipped (0.0.16)`
+        ([Decision 11](#decision-11--joint-0016-cut--slice-5-owns-the-version-bump)).
   - [ ] The version triplet:
         `django_strawberry_framework/__init__.py::__version__` (the single
         version literal — `pyproject.toml` is `dynamic = ["version", "readme"]` and
         `uv.lock` records no version for the editable root package),
         `tests/base/test_init.py::test_version`, which compares the installed
         metadata with that literal, and the GLOSSARY package-version row.
-        The literal and the row already read `0.0.15` for the open development
+        The literal and the row already read `0.0.16` for the open development
         line; Slice 5 verifies all three and moves none.
-  - [ ] `CHANGELOG.md` `0.0.15` release notes under the existing
-        `## [0.0.15] - Unreleased` heading, covering every card on the line,
+  - [ ] `CHANGELOG.md` `0.0.16` release notes under the line's
+        `## [0.0.16] - Unreleased` heading, covering every card on the line,
         with every entry `CHANGELOGTODO.md` holds folded in and ticked there
         (permission granted by this slice).
   - [ ] Card flip to Done + `KANBAN.md`/`KANBAN.html` regeneration from the
@@ -302,8 +301,8 @@ duplication that makes every cross-cutting change cost more than it should.
   the other.
 - Card `DONE-044-0.0.14`
   ([`DjangoDebugExtension`][glossary-djangodebugextension]) shipped in the
-  `0.0.14` joint cut; card `TODO-ALPHA-053-0.0.15`
-  ([`docs/SPECS/spec-053-debug_extraction-0_0_15.md`][spec-053]) then **extracts
+  `0.0.14` joint cut; card `TODO-ALPHA-053-0.0.16`
+  ([`docs/SPECS/spec-053-debug_extraction-0_0_16.md`][spec-053]) then **extracts
   that extension into the standalone `django-strawberry-debug` package**.
   This card is sequenced behind BOTH: by the time its slices run,
   `extensions/debug.py` is gone, `DjangoDebugExtension` is the directory's
@@ -671,15 +670,14 @@ improvement, pinned here as an accepted behavior change. The spine's
 it refuses an empty selection: a consumer `input_class` may name only
 members of that selection, so no override can fill an empty one.
 
-### Decision 11 — Joint `0.0.15` cut — Slice 5 owns the version bump
+### Decision 11 — Joint `0.0.16` cut — Slice 5 owns the version bump
 
-This card shares `0.0.15` with cards `050` (list-field arguments), `051`
-(input field naming), `052` (parity-gap closure), the debug-extraction card
-`TODO-ALPHA-053-0.0.15` ([`spec-053`][spec-053]) and the `get_queryset`
-relation-info card `TODO-ALPHA-054-0.0.15`, so the line is a
+This card shares `0.0.16` with cards `052` (parity-gap closure), the debug-extraction card
+`TODO-ALPHA-053-0.0.16` ([`spec-053`][spec-053]) and the `get_queryset`
+relation-info card `TODO-ALPHA-054-0.0.16`, so the line is a
 [joint version cut][glossary-joint-version-cut] and the **last** card to land
 owns the bump. That is this card, and not by accident: it declares
-dependencies on `050`, `052`, `053` and `054` (the `053` edge because it writes its
+dependencies on `052`, `053` and `054` (the `053` edge because it writes its
 `django_strawberry_debug` contract against the post-extraction tree; the `052`
 edge because the joint cut ships `052`'s work; the `054` edge because `054`
 rewrites `optimizer/walker.py` and `optimizer/nested_planner.py`, which this
@@ -688,9 +686,9 @@ card's `optimizer/*` axis covers), so its Slice 5 cannot precede them
 (`django_strawberry_framework/__init__.py::__version__`,
 the GLOSSARY package-version row, and `tests/base/test_init.py::test_version`,
 which compares the installed metadata with `__version__`) already stands at
-`0.0.15` for the open development line; Slice 5 carries the release-status
+`0.0.16` for the open development line; Slice 5 carries the release-status
 doc moves, the glossary status flips for every card on the line whose rows do
-not already read `shipped (0.0.15)` (card 050's do), and the `CHANGELOG.md`
+not already read `shipped (0.0.16)`, and the `CHANGELOG.md`
 release notes (`spec-053` Decision 7).
 
 ### Decision 12 — TODO anchors stage the unbuilt slices
@@ -698,7 +696,7 @@ release notes (`spec-053` Decision 7).
 Per the repo's staging discipline, staged-but-unbuilt slices carry
 `TODO(spec-055 Slice N)` source anchors at the sites they will change,
 removed in the change that ships the slice. None are placed; the
-version-triplet sites need none: the literal and the GLOSSARY row already read `0.0.15`.
+version-triplet sites need none: the literal and the GLOSSARY row already read `0.0.16`.
 
 ## Implementation plan
 
@@ -840,8 +838,8 @@ symbol before closing each item): `ActiveInputPermissionMixin`
 
 ## Risks and open questions
 
-- **Sequencing behind the rest of the `0.0.15` line**: cards 052, 053 and
-  054 land first on this card's `0.0.15` line (the board records dependency
+- **Sequencing behind the rest of the `0.0.16` line**: cards 052, 053 and
+  054 land first on this card's `0.0.16` line (the board records dependency
   edges on each, and on the Done card 050; card 053's debug extraction is
   the one this card's Slice 1 contract wording and Slice 5 cut both
   assume). This card must not start Slice 5 until all three have wrapped.
@@ -849,8 +847,8 @@ symbol before closing each item): `ActiveInputPermissionMixin`
   (they are cheap to hold and the contract wording depends on it); an item in
   any slice that edits `optimizer/walker.py` or `optimizer/nested_planner.py`
   waits for card 054, which rewrites both; Slice 5
-  is then the joint `0.0.15` cut for the line
-  ([Decision 11](#decision-11--joint-0015-cut--slice-5-owns-the-version-bump)).
+  is then the joint `0.0.16` cut for the line
+  ([Decision 11](#decision-11--joint-0016-cut--slice-5-owns-the-version-bump)).
   Fallback: if the queue stalls and the maintainer re-orders the cards,
   the joint-cut ownership follows whichever lands last, and contract 3's
   `extensions` wording reverts to the pre-extraction (hard-import) shape.
@@ -883,10 +881,10 @@ symbol before closing each item): `ActiveInputPermissionMixin`
   beta and closes the Alpha column) — this
   card's squeeze does not absorb its verification scope.
 - The `DjangoDebugExtension` extraction — card `053`
-  ([`docs/SPECS/spec-053-debug_extraction-0_0_15.md`][spec-053]), which this card
-  depends on and shares the `0.0.15` line with.
-- The `get_queryset` relation-info fix — card `TODO-ALPHA-054-0.0.15`, which this
-  card depends on and shares the `0.0.15` line with.
+  ([`docs/SPECS/spec-053-debug_extraction-0_0_16.md`][spec-053]), which this card
+  depends on and shares the `0.0.16` line with.
+- The `get_queryset` relation-info fix — card `TODO-ALPHA-054-0.0.16`, which this
+  card depends on and shares the `0.0.16` line with.
 
 ## Definition of done
 
@@ -904,8 +902,8 @@ symbol before closing each item): `ActiveInputPermissionMixin`
       verified or added (Decision 6).
 - [ ] Full suite green under `fail_under = 100`; zero error-string assertion
       edits outside Decisions 6/10; bench deltas at noise level.
-- [ ] Slice 5 shipped: version triplet at `0.0.15`, GLOSSARY rows for
-      every card on the line read `shipped (0.0.15)`, `CHANGELOG.md` release notes with no entry of
+- [ ] Slice 5 shipped: version triplet at `0.0.16`, GLOSSARY rows for
+      every card on the line read `shipped (0.0.16)`, `CHANGELOG.md` release notes with no entry of
       `CHANGELOGTODO.md` left open, card flipped Done,
       `KANBAN.md`/`KANBAN.html` regenerated from the DB, `import_spec_terms`
       green.
@@ -954,7 +952,7 @@ symbol before closing each item): `ActiveInputPermissionMixin`
 [glossary-upload-scalar]: ../GLOSSARY.md#upload-scalar
 
 <!-- docs/SPECS/ -->
-[spec-053]: spec-053-debug_extraction-0_0_15.md
+[spec-053]: spec-053-debug_extraction-0_0_16.md
 
 <!-- docs/builder/ -->
 

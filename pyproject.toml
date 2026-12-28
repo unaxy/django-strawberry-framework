@@ -8,6 +8,15 @@ build-backend = "hatchling.build"
 [tool.hatch.version]
 path = "django_strawberry_framework/__init__.py"
 
+# ``uv sync`` rebuilds the installed package when one of these files changes. The
+# version lives in ``__init__.py``, so without it a version bump leaves the old
+# number in every existing environment and ``test_version`` fails there.
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "django_strawberry_framework/__init__.py" },
+]
+
 [tool.hatch.build.targets.wheel]
 packages = ["django_strawberry_framework"]
 

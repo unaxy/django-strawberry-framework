@@ -112,7 +112,7 @@ Coming from `graphene-django`: your `Meta` stays, `DjangoObjectType` becomes `Dj
 
 ## Status
 
-**`0.0.15`, alpha, single maintainer.** Good for internal tools and prototypes, not production yet; public names are stable, edge cases are still hardening. The bundled `examples/fakeshop/` is a development fixture and refuses to run with `DEBUG` off. Going to production means your own project built against the [production security profile][readme-security].
+**`0.0.16`, alpha, single maintainer.** Good for internal tools and prototypes, not production yet; public names are stable, edge cases are still hardening. The bundled `examples/fakeshop/` is a development fixture and refuses to run with `DEBUG` off. Going to production means your own project built against the [production security profile][readme-security].
 
 ## Migrating nested filters
 

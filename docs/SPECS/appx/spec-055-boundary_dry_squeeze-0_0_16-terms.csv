@@ -31,7 +31,7 @@ Relation handling,relation-handling,relation decoder D3
 Relay Node integration,relay-node-integration,relation_id_scalar B3
 `Ordering`,ordering,orders input leaf
 `ConfigurationError`,configurationerror,raise type for hoisted validators
-Joint version cut,joint-version-cut,shares 0.0.15 with cards 050-054; this card lands last and owns the release cut
+Joint version cut,joint-version-cut,shares 0.0.16 with cards 052-054; this card lands last and owns the release cut
 Live-first coverage mandate,live-first-coverage-mandate,test plan discipline
 Cookbook parity,cookbook-parity,decides whether a delegate with no package-internal caller may be deleted; none exists (Risks)
 `DjangoDebugExtension`,djangodebugextension,spec-044 ships it; spec-053 extracts it - both sequencing dependencies

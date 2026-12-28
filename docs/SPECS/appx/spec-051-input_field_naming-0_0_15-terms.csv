@@ -16,4 +16,4 @@ Execution resource policy,execution-resource-policy,budget charges a generated r
 `ConfigurationError`,configurationerror,raise type of the per-schema collision refusal
 `Meta.fields`,metafields,collision remedy lever
 `Meta.exclude`,metaexclude,collision remedy lever
-Joint version cut,joint-version-cut,0.0.15 line; card 055 owns the cut (Decision 7)
+Joint version cut,joint-version-cut,Shared 0.0.15 with card 050 (Decision 7)

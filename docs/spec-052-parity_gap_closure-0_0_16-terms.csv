@@ -35,5 +35,5 @@ OrderSet,orderset,a generated column orders as a real column; no help_text on or
 auto-typed annotations,auto-typed-annotations,an auto field is synthesized and gets the help_text
 Schema introspection management command,schema-introspection-management-command,prints GeneratedField -> <output label>
 Schema export management command,schema-export-management-command,refreshes the committed fakeshop SDL snapshot in Slice 3
-Joint version cut,joint-version-cut,card 055 owns the 0.0.15 cut; this card moves nothing
+Joint version cut,joint-version-cut,card 055 owns the 0.0.16 cut; this card moves nothing
 Live-first coverage mandate,live-first-coverage-mandate,live tests first; a refusal that stops the schema from loading is package tier

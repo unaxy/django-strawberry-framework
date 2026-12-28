@@ -1,7 +1,7 @@
 # Spec: Generated input field names follow the schema's naming config
 
 Target card: [`DONE-051-0.0.15`][kanban]
-Status: **Shipped** in the `0.0.15` line; it ships in the `0.0.15` release. This `Status:`
+Status: **Shipped** in the `0.0.15` release. This `Status:`
 line is the lifecycle source of truth; the Slice checklist is the contract ledger and its
 boxes stay unticked by repository convention.
 
@@ -11,8 +11,7 @@ Predecessors: [`spec-027`][spec-027] (the filter input pipeline and `LOOKUP_NAME
 inputs), and [`spec-050`][spec-050] (the `DjangoListField` arguments, which already followed
 the naming config).
 
-Release: [`django_strawberry_framework.__version__`][package-init] reads `"0.0.15"`, the open
-`0.0.15` development line. [`TODO-ALPHA-055-0.0.15`][kanban] cuts the `0.0.15` release
+Release: `0.0.15`, published on 2026-11-12
 ([Decision 7](#decision-7--joint-0015-cut--this-card-bumps-nothing)).
 
 ## Key glossary references
@@ -270,11 +269,9 @@ instead of asking it, and Strawberry offers no injective seam to adapt. The per-
 
 ### Decision 7 — Joint `0.0.15` cut — this card bumps nothing
 
-This card ships in the `0.0.15` line beside `DONE-050-0.0.15`, `WIP-ALPHA-052-0.0.15`,
-`TODO-ALPHA-053-0.0.15`, `TODO-ALPHA-054-0.0.15` and `TODO-ALPHA-055-0.0.15`, six cards in all, so
-the line is a [joint version cut][glossary-joint-version-cut]: card `055` lands last and owns the version
-triplet, the release-status flips and the `CHANGELOG.md` entry. This card's change notes ride
-`CHANGELOGTODO.md` for that cut.
+This card shipped in `0.0.15` beside `DONE-050-0.0.15`, a
+[joint version cut][glossary-joint-version-cut]: no slice of this card moves the version or writes a
+`CHANGELOG.md` entry. Its change notes are in `CHANGELOGTODO.md`.
 
 ## Edge cases and constraints
 
@@ -373,12 +370,12 @@ Package tier (lines no real query reaches):
 - [`spec-027`][spec-027], [`spec-028`][spec-028], [`spec-036`][spec-036],
   [`spec-038`][spec-038] and [`spec-039`][spec-039] restate their naming sentences and point
   here.
-- `CHANGELOGTODO.md` carries the change notes for the joint cut (Decision 7).
+- `CHANGELOGTODO.md` carries the change notes (Decision 7).
 
 ## Risks and open questions
 
 - **Wire break for default-config consumers at digit boundaries.** Accepted: the rename makes
-  each input field match its output field. The `0.0.15` release notes name the fakeshop
+  each input field match its output field. The change notes name the fakeshop
   fields' shape and the hashed serializer type.
 - **Answered: per schema or per class?** Names resolve per schema at build, never per class
   (Decision 3); the open question the card carried is closed.
@@ -436,7 +433,6 @@ Package tier (lines no real query reaches):
 <!-- docs/builder/ -->
 
 <!-- django_strawberry_framework/ -->
-[package-init]: ../../django_strawberry_framework/__init__.py
 
 <!-- tests/ -->
 

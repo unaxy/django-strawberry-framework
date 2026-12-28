@@ -55,7 +55,7 @@ from .utils.connections import PaginationArgumentError
 # DjangoDebugExtension is not root-exported; import it from django_strawberry_framework.extensions.
 
 # Hatchling reads this release literal through ``[tool.hatch.version]`` in pyproject.toml.
-__version__ = "0.0.15"
+__version__ = "0.0.16"
 
 
 # The optional DRF export table maps root names to their defining modules.

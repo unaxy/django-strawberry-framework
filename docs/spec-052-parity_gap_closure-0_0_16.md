@@ -1,8 +1,8 @@
 # Spec: Upstream parity-gap closure — close the six build-side deltas the `0.1.0` parity audit left, before the beta cut
 
-Planned for `0.0.15` (card `WIP-ALPHA-052-0.0.15`). Card `055` lands last on
-the shared `0.0.15` line and carries the version bump; this card bumps nothing
-([Decision 9](#decision-9--joint-0015-cut--this-card-bumps-nothing)).
+Planned for `0.0.16` (card `WIP-ALPHA-052-0.0.16`). Card `055` lands last on
+the shared `0.0.16` line and carries the version bump; this card bumps nothing
+([Decision 9](#decision-9--joint-0016-cut--this-card-bumps-nothing)).
 
 This is a **parity card**: six small items, each against a named
 ⚛️ graphene-django or 🍓 strawberry-graphql-django behavior, grouped because
@@ -33,7 +33,7 @@ wrap (Slice 5).
 
 Permission caveat: `AGENTS.md` prohibits `CHANGELOG.md` edits without
 explicit permission, and **this spec grants none**. Card `055` writes the
-`0.0.15` entry.
+`0.0.16` entry.
 
 ---
 
@@ -125,7 +125,7 @@ package lines together. The only migration left is Slice 3's.
   - [ ] Verify the rows on cards `074` and `055`, amend the seven card rows and
         add card `055`'s row
         ([Decision 11](#decision-11--board-rows-cross-card-rows-are-verified-the-cards-own-stale-rows-are-amended)).
-  - [ ] Verify the version reads `0.0.15` and move nothing.
+  - [ ] Verify the version reads `0.0.16` and move nothing.
   - [ ] Fold the docs in and flip the card to Done, in the order
         [Doc updates](#doc-updates) gives.
 
@@ -636,12 +636,12 @@ carries `extensions.code`
 which the production error policy passes through unmasked.
 `examples/fakeshop/test_query/test_connection_pagination_api.py` pins it.
 
-### Decision 9 — Joint `0.0.15` cut — this card bumps nothing
+### Decision 9 — Joint `0.0.16` cut — this card bumps nothing
 
-Cards `050` to `055` share `0.0.15`, a joint version cut owned by the last to
+Cards `052` to `055` share `0.0.16`, a joint version cut owned by the last to
 land, card `055` ([`spec-055`][spec-055], Decision 11). The version already
-reads `0.0.15`. This card moves no version, writes no `CHANGELOG.md` entry and
-flips no GLOSSARY status; its new GLOSSARY rows read planned for `0.0.15`.
+reads `0.0.16`. This card moves no version, writes no `CHANGELOG.md` entry and
+flips no GLOSSARY status; its new GLOSSARY rows read planned for `0.0.16`.
 
 ### Decision 10 — TODO anchors stage the unbuilt slices
 
@@ -718,7 +718,7 @@ what ships. The other rows stay.
 
 - **1504** (note) becomes:
 
-  > `docs/spec-052-parity_gap_closure-0_0_15.md` is the card's spec of record.
+  > `docs/spec-052-parity_gap_closure-0_0_16.md` is the card's spec of record.
 
 ## Implementation plan
 
@@ -846,7 +846,7 @@ the live schema cannot show, such as a refusal that stops it from loading.
 
 - `through_defaults` support: refused on card `074`.
 - Enum naming and the enum cache: card `068`.
-- The `0.0.15` cut, `CHANGELOG.md` entry and GLOSSARY status flips: card
+- The `0.0.16` cut, `CHANGELOG.md` entry and GLOSSARY status flips: card
   `055`.
 - The beta cut and its parity claim: card `059`.
 
@@ -914,7 +914,7 @@ the live schema cannot show, such as a refusal that stops it from loading.
 [glossary-specialized-scalar-conversions]: GLOSSARY.md#specialized-scalar-conversions
 
 <!-- docs/SPECS/ -->
-[spec-055]: SPECS/spec-055-boundary_dry_squeeze-0_0_15.md
+[spec-055]: SPECS/spec-055-boundary_dry_squeeze-0_0_16.md
 
 <!-- docs/builder/ -->
 

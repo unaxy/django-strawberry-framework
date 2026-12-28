@@ -13,7 +13,7 @@ Every card uses the form `<STATUS>[-<MILESTONE>]-NNN-X.Y.Z`:
 - `<STATUS>` — the card workflow state: `BACKLOG` (unscheduled investigation / strategic-differentiation candidate), `TODO` (committed to a milestone, not yet active), `WIP` (actively being worked), or `DONE` (shipped). Updated when the card moves between workflow states. Blocking is not part of the workflow status; blocked cards render a derived `blocked` badge from unfinished `blocked_by` references and stay in their normal planning column.
 - `<MILESTONE>` *(optional)* — the development phase the card lives in while it's still pre-shipping: `ALPHA` (pre-`0.1.0`), `BETA` (post-`0.1.0` / pre-`1.0.0`), or `STABLE` (post-`1.0.0`). Used on `BACKLOG`, `TODO`, and `WIP` cards. The two release cards themselves are tagged with the phase they usher in: `TODO-ALPHA-059-0.1.0` is the alpha → beta cut-over and `TODO-STABLE-076-1.0.0` is the beta → stable cut-over. **Dropped when the card ships** — `DONE` cards use the bare `DONE-NNN-X.Y.Z` form (no milestone segment). The card's version tag (`X.Y.Z`) already encodes which phase the shipment belongs to, and the bare form keeps the shipped-card cluster compact and uniform across the package's history.
 - `NNN` — a 3-digit sequence number indicating the order the card was completed (`DONE` cards) or is being tracked (everything else; scheduled cards are ordered by planned ship version, and backlog cards sort after the scheduled board). **Unlike status, milestone, and version, this number is not stable** — it is recomputed whenever a card's position in the shipping sequence changes (reordered, new card inserted between two existing cards, version-tag bumped). Use the card title, not the NNN, when referencing a card from long-lived documents.
-- `X.Y.Z` — the package version the card shipped in (`DONE` cards), is planned to ship in (scheduled cards), or is provisionally bucketed under (`BACKLOG` cards). Alpha cards span `0.0.1` through `0.0.17` leading up to `0.1.0`; Beta cards span `0.1.1` through `0.1.8` leading up to `1.0.0`. The `0.1.0` and `1.0.0` tags are reserved for the two release cards themselves. Backlog cards may use post-`1.0.0` buckets as ordering placeholders; they stay unscheduled until promoted to `TODO`.
+- `X.Y.Z` — the package version the card shipped in (`DONE` cards), is planned to ship in (scheduled cards), or is provisionally bucketed under (`BACKLOG` cards). Alpha cards span `0.0.1` through `0.0.18` leading up to `0.1.0`; Beta cards span `0.1.1` through `0.1.8` leading up to `1.0.0`. The `0.1.0` and `1.0.0` tags are reserved for the two release cards themselves. Backlog cards may use post-`1.0.0` buckets as ordering placeholders; they stay unscheduled until promoted to `TODO`.
 
 For install, local development, testing, and the canonical documentation map, start from [`README.md`][readme].
 
@@ -43,17 +43,17 @@ Every card on the board, in board order. Links jump to the card.
 
 | Card | Title | Column |
 | --- | --- | --- |
-| [`WIP-ALPHA-052-0.0.15`](#upstream_parity_gap_closure) | Upstream parity-gap closure | In progress |
-| [`TODO-ALPHA-053-0.0.15`](#extract_djangodebugextension_into_the_standalone_django_strawberry_debug_package) | Extract DjangoDebugExtension into the standalone django-strawberry-debug package | In progress |
-| [`TODO-ALPHA-054-0.0.15`](#get_queryset_sees_its_own_relations_info_on_the_optimizers_prefetch_path) | `get_queryset` sees its own relation's `info` on the optimizer's prefetch path | In progress |
-| [`TODO-ALPHA-055-0.0.15`](#boundary_hardening_and_system_wide_dry_squeeze) | Boundary hardening and system-wide DRY squeeze | In progress |
-| [`TODO-ALPHA-056-0.0.16`](#pluggable_field_conversion_registry) | Pluggable field-conversion registry | To Do - Alpha (0.1.0) |
-| [`TODO-ALPHA-057-0.0.16`](#apollo_federation_as_the_standalone_django_strawberry_federation_package) | Apollo Federation as the standalone django-strawberry-federation package | To Do - Alpha (0.1.0) |
-| [`TODO-ALPHA-058-0.0.17`](#alpha_documentation_debt_discharge) | Alpha documentation-debt discharge | To Do - Alpha (0.1.0) |
+| [`WIP-ALPHA-052-0.0.16`](#upstream_parity_gap_closure) | Upstream parity-gap closure | In progress |
+| [`TODO-ALPHA-053-0.0.16`](#extract_djangodebugextension_into_the_standalone_django_strawberry_debug_package) | Extract DjangoDebugExtension into the standalone django-strawberry-debug package | In progress |
+| [`TODO-ALPHA-054-0.0.16`](#get_queryset_sees_its_own_relations_info_on_the_optimizers_prefetch_path) | `get_queryset` sees its own relation's `info` on the optimizer's prefetch path | In progress |
+| [`TODO-ALPHA-055-0.0.16`](#boundary_hardening_and_system_wide_dry_squeeze) | Boundary hardening and system-wide DRY squeeze | In progress |
+| [`TODO-ALPHA-056-0.0.17`](#pluggable_field_conversion_registry) | Pluggable field-conversion registry | To Do - Alpha (0.1.0) |
+| [`TODO-ALPHA-057-0.0.17`](#apollo_federation_as_the_standalone_django_strawberry_federation_package) | Apollo Federation as the standalone django-strawberry-federation package | To Do - Alpha (0.1.0) |
+| [`TODO-ALPHA-058-0.0.18`](#alpha_documentation_debt_discharge) | Alpha documentation-debt discharge | To Do - Alpha (0.1.0) |
 | [`TODO-ALPHA-059-0.1.0`](#beta_release_cleanup_verification_alpha_beta) | Beta release (cleanup, verification, alpha → beta) | To Do - Alpha (0.1.0) |
-| [`TODO-ALPHA-080-0.0.17`](#owning_spec_for_the_nested_connection_fetch_strategy_seam) | Owning spec for the nested-connection fetch-strategy seam | To Do - Alpha (0.1.0) |
-| [`TODO-ALPHA-081-0.0.17`](#owning_spec_for_the_mutation_write_pipeline_transaction_locks_write_alias_authorization) | Owning spec for the mutation write pipeline (transaction, locks, write alias, authorization) | To Do - Alpha (0.1.0) |
-| [`TODO-ALPHA-082-0.0.17`](#scriptsarchive_specpy_mechanize_the_spec_and_build_plan_archive_sweep) | `scripts/archive_spec.py`: mechanize the spec and build-plan archive sweep | To Do - Alpha (0.1.0) |
+| [`TODO-ALPHA-080-0.0.18`](#owning_spec_for_the_nested_connection_fetch_strategy_seam) | Owning spec for the nested-connection fetch-strategy seam | To Do - Alpha (0.1.0) |
+| [`TODO-ALPHA-081-0.0.18`](#owning_spec_for_the_mutation_write_pipeline_transaction_locks_write_alias_authorization) | Owning spec for the mutation write pipeline (transaction, locks, write alias, authorization) | To Do - Alpha (0.1.0) |
+| [`TODO-ALPHA-082-0.0.18`](#scriptsarchive_specpy_mechanize_the_spec_and_build_plan_archive_sweep) | `scripts/archive_spec.py`: mechanize the spec and build-plan archive sweep | To Do - Alpha (0.1.0) |
 | [`TODO-BETA-060-0.1.1`](#graph_substrate_shared_graph_policy_and_dependency_planning) | Graph substrate: shared graph policy and dependency planning | To Do - Beta (1.0.0) |
 | [`TODO-BETA-061-0.1.1`](#fieldset_declarative_field_level_behavior_metafields_class) | `FieldSet` declarative field-level behavior (`Meta.fields_class`) | To Do - Beta (1.0.0) |
 | [`TODO-BETA-062-0.1.2`](#declared_row_visibility_rule_visibility) | Declared row visibility (`Rule`, `visibility`) | To Do - Beta (1.0.0) |
@@ -130,14 +130,14 @@ Every card on the board, in board order. Links jump to the card.
 Cards actively being implemented — WIP is kept small (typically one or two) so work finishes before new work starts.
 
 <a id="upstream_parity_gap_closure"></a>
-### [WIP-ALPHA-052-0.0.15 - Upstream parity-gap closure](KANBAN.html#upstream_parity_gap_closure)
+### [WIP-ALPHA-052-0.0.16 - Upstream parity-gap closure](KANBAN.html#upstream_parity_gap_closure)
 
 - Priority: High
 - Parity: ⚛️ graphene-django (Required), 🍓 strawberry-graphql-django (Required)
 - Status: WIP
 - Relative size: M
 - Labels: `mutations`, `public-api`, `scalars`, `types`
-- Spec: [spec-052-parity_gap_closure-0_0_15.md](docs/spec-052-parity_gap_closure-0_0_15.md)
+- Spec: [spec-052-parity_gap_closure-0_0_16.md](docs/spec-052-parity_gap_closure-0_0_16.md)
 
 #### Planning note
 
@@ -161,9 +161,9 @@ The six code gaps left by the `0.1.0` parity audit after everything homeable was
 - [ ] `FieldError.field` keying is uniform across model, relation-decode, and serializer flavors; a live test pins a multi-word snake_case field on each flavor with a stock fakeshop shape (model `houseCode`, plain form `statusKey`, serializer `shelfCode`); `register` (the stock user model has no multi-word required field) and `ModelForm` (no stock form can fail validation on a multi-word field) are pinned at package tier.
 - [x] Connection pagination rejections ([`PaginationArgumentError`](docs/GLOSSARY.md#paginationargumenterror)) carry the audited `extensions.code` `PAGINATION_INVALID` (`django_strawberry_framework/utils/errors.py::PAGINATION_INVALID_ERROR_CODE`); TODO-ALPHA-059-0.1.0's open question is closed against this card.
 - [ ] TODO-BETA-074-0.1.8's upstream-settings disposition table gains its `CAMELCASE_ERRORS` row stating the keying story that ships (no toggle: keys are always the input name; `__all__` kept, not graphene's `_All__`) — ⚛️'s key is a toggle (`graphene_django/types.py` camelizes only when true, default on) and no equivalent knob exists here, so the row is owed under any outcome.
-- [ ] TODO-ALPHA-055-0.0.15's Slice 5 joint-cut sentence and its GLOSSARY-flip DoD were amended for every card on the line, and the dependency edge sequencing it behind this card was added, at the 2026-08-29 board review; verify both still hold at wrap.
+- [ ] TODO-ALPHA-055-0.0.16's Slice 5 joint-cut sentence and its GLOSSARY-flip DoD were amended for every card on the line, and the dependency edge sequencing it behind this card was added, at the 2026-08-29 board review; verify both still hold at wrap.
 - [ ] Docs fold-in and card wrap: GLOSSARY terms via the DB, TREE regenerated, card flipped Done, KANBAN regenerated, `import_spec_terms` green.
-- [ ] Full suite green under `fail_under = 100`; live-first placement respected. No version triplet, GLOSSARY status flip or CHANGELOG entry — all three ride TODO-ALPHA-055-0.0.15's joint `0.0.15` cut, which lands last on this line.
+- [ ] Full suite green under `fail_under = 100`; live-first placement respected. No version triplet, GLOSSARY status flip or CHANGELOG entry — all three ride TODO-ALPHA-055-0.0.16's joint `0.0.16` cut, which lands last on this line.
 
 #### Files likely touched
 
@@ -186,24 +186,24 @@ The six code gaps left by the `0.1.0` parity audit after everything homeable was
 
 #### Dependencies
 
-- Nothing blocks this card. TODO-ALPHA-055-0.0.15's Slice 5, the joint `0.0.15` cut, waits for it; that card's other slices do not. The dependency edge and its note are on that card.
-- This card lands before the DRY squeeze's joint cut; the DRY squeeze lands last on the shared `0.0.15` line and owns that cut.
+- Nothing blocks this card. TODO-ALPHA-055-0.0.16's Slice 5, the joint `0.0.16` cut, waits for it; that card's other slices do not. The dependency edge and its note are on that card.
+- This card lands before the DRY squeeze's joint cut; the DRY squeeze lands last on the shared `0.0.16` line and owns that cut.
 
 #### Card references
 
 - Related: Its masked-rejections open question is discharged by this card. -> `TODO-ALPHA-059-0.1.0` - Beta release (cleanup, verification, alpha → beta)
 - Related: Carries the `CAMELCASE_ERRORS` row on its upstream-settings disposition table, and the `through_defaults` refusal that relies on this card's `through=` guard for required through columns. -> `TODO-BETA-074-0.1.8` - Migration and adoption guides
-- Related: Its Slice 5, the joint `0.0.15` cut, waits for this card. -> `TODO-ALPHA-055-0.0.15` - Boundary hardening and system-wide DRY squeeze
+- Related: Its Slice 5, the joint `0.0.16` cut, waits for this card. -> `TODO-ALPHA-055-0.0.16` - Boundary hardening and system-wide DRY squeeze
 - Related: Owns `convert_choices_to_enum()` naming and the enum-reuse cache on the far side of the beta cut; this card lands the enum-reuse behaviour that card then names. -> `TODO-BETA-068-0.1.4` - Stable choice enum naming override
 
 <a id="extract_djangodebugextension_into_the_standalone_django_strawberry_debug_package"></a>
-### [TODO-ALPHA-053-0.0.15 - Extract DjangoDebugExtension into the standalone django-strawberry-debug package](KANBAN.html#extract_djangodebugextension_into_the_standalone_django_strawberry_debug_package)
+### [TODO-ALPHA-053-0.0.16 - Extract DjangoDebugExtension into the standalone django-strawberry-debug package](KANBAN.html#extract_djangodebugextension_into_the_standalone_django_strawberry_debug_package)
 
 - Priority: Medium
 - Status: To Do
 - Relative size: M
 - Labels: `internal`
-- Spec: [spec-053-debug_extraction-0_0_15.md](docs/SPECS/spec-053-debug_extraction-0_0_15.md)
+- Spec: [spec-053-debug_extraction-0_0_16.md](docs/SPECS/spec-053-debug_extraction-0_0_16.md)
 
 #### Dependencies
 
@@ -213,7 +213,7 @@ The six code gaps left by the `0.1.0` parity audit after everything homeable was
 
 - Slice 1 - the new package: brand-new standalone repo unaxy/django-strawberry-debug; pyproject (deps Django>=5.2.20 + strawberry-graphql>=0.316.0, NO dependency on django-strawberry-framework), src layout, MIT, README ported from spec-044's user-facing API (posture, wire contract, graphene narrowing table, async boundary); debug.py moved VERBATIM except its package-import seams (the logger becomes logging.getLogger("django_strawberry_debug"); spec-053 Decision 3 covers the others); the package-tier suite moved onto a self-contained harness; CI matrix green; 0.1.0 published to PyPI.
 - Slice 2 - the framework seam: delete extensions/debug.py + tests/extensions/test_debug.py; add to extensions/__init__.py, beside its eager re-exports of the two security extensions, the require_optional_module-guarded PEP 562 lazy re-export of [DjangoDebugExtension](docs/GLOSSARY.md#djangodebugextension); add [project.optional-dependencies] debug = ["django-strawberry-debug>=0.1.0"] (+ dev-group pin); absence test on the None-sentinel shape; ONE live-tier re-export + optimizer-composability proof; the probe scaffold slims to that seam test; fail_under = 100 re-verified.
-- Slice 3 - docs fold-in (GLOSSARY via DB, README, TREE regen) and card wrap; the 0.0.15 version-triplet cut and CHANGELOG entry belong to the boundary-hardening/DRY-squeeze card, which shares this patch line and lands last.
+- Slice 3 - docs fold-in (GLOSSARY via DB, README, TREE regen) and card wrap; the 0.0.16 version-triplet cut and CHANGELOG entry belong to the boundary-hardening/DRY-squeeze card, which shares this patch line and lands last.
 
 #### Definition of done
 
@@ -221,7 +221,7 @@ The six code gaps left by the `0.1.0` parity audit after everything homeable was
 - [ ] This repo: extensions/debug.py and its package-tier suite deleted; extensions/__init__.py carries the guarded lazy re-export of DjangoDebugExtension beside its eager re-exports of the two security extensions; [debug] extra added; absence sentinel test + one live seam/composability test in place; probe scaffold slimmed.
 - [ ] pip install django-strawberry-framework[debug] resolves in an isolated venv and `from django_strawberry_framework.extensions import DjangoDebugExtension` works; with the extra absent, import-innocence + the install-hint error hold.
 - [ ] Full suite green under fail_under = 100 after the deletion.
-- [ ] Docs fold-in, card flipped Done, KANBAN regenerated, import_spec_terms green - no version triplet, GLOSSARY status flip or CHANGELOG entry, all of which ride the boundary-hardening/DRY-squeeze card's joint 0.0.15 cut.
+- [ ] Docs fold-in, card flipped Done, KANBAN regenerated, import_spec_terms green - no version triplet, GLOSSARY status flip or CHANGELOG entry, all of which ride the boundary-hardening/DRY-squeeze card's joint 0.0.16 cut.
 
 #### Files likely touched
 
@@ -251,7 +251,7 @@ The six code gaps left by the `0.1.0` parity audit after everything homeable was
 - Dependency: `DONE-044-0.0.14` - Response-extensions debug middleware
 
 <a id="get_queryset_sees_its_own_relations_info_on_the_optimizers_prefetch_path"></a>
-### [TODO-ALPHA-054-0.0.15 - `get_queryset` sees its own relation's `info` on the optimizer's prefetch path](KANBAN.html#get_queryset_sees_its_own_relations_info_on_the_optimizers_prefetch_path)
+### [TODO-ALPHA-054-0.0.16 - `get_queryset` sees its own relation's `info` on the optimizer's prefetch path](KANBAN.html#get_queryset_sees_its_own_relations_info_on_the_optimizers_prefetch_path)
 
 - Priority: High
 - Parity: 🍓 strawberry-graphql-django (Required)
@@ -292,28 +292,28 @@ When the optimizer prefetches a relation, the target type's `get_queryset` recei
 #### Dependencies
 
 - Nothing blocks this card. The sequencing runs the other way: the boundary-hardening / DRY-squeeze card's four-DRY-axes file list covers `optimizer/*`, which holds both `django_strawberry_framework/optimizer/walker.py` and `django_strawberry_framework/optimizer/nested_planner.py`, so that card must be sequenced behind this one, exactly as it is already sequenced behind the parity-gap closure and the debug extraction on the same line. That card carries the dependency edge and its note.
-- This card lands before the DRY squeeze on the shared `0.0.15` line; the DRY squeeze still lands last and owns the joint cut.
+- This card lands before the DRY squeeze on the shared `0.0.16` line; the DRY squeeze still lands last and owns the joint cut.
 
 #### Card references
 
-- Related: Its four-DRY-axes file list covers `optimizer/*`, so it is sequenced behind this card the same way it is sequenced behind the parity-gap closure and the debug extraction. -> `TODO-ALPHA-055-0.0.15` - Boundary hardening and system-wide DRY squeeze
+- Related: Its four-DRY-axes file list covers `optimizer/*`, so it is sequenced behind this card the same way it is sequenced behind the parity-gap closure and the debug extraction. -> `TODO-ALPHA-055-0.0.16` - Boundary hardening and system-wide DRY squeeze
 
 <a id="boundary_hardening_and_system_wide_dry_squeeze"></a>
-### [TODO-ALPHA-055-0.0.15 - Boundary hardening and system-wide DRY squeeze](KANBAN.html#boundary_hardening_and_system_wide_dry_squeeze)
+### [TODO-ALPHA-055-0.0.16 - Boundary hardening and system-wide DRY squeeze](KANBAN.html#boundary_hardening_and_system_wide_dry_squeeze)
 
 - Priority: High
 - Status: To Do
 - Relative size: XL
 - Labels: `internal`
-- Spec: [spec-055-boundary_dry_squeeze-0_0_15.md](docs/SPECS/spec-055-boundary_dry_squeeze-0_0_15.md)
+- Spec: [spec-055-boundary_dry_squeeze-0_0_16.md](docs/SPECS/spec-055-boundary_dry_squeeze-0_0_16.md)
 
 #### Dependencies
 
 - `DONE-044-0.0.14` - Response-extensions debug middleware
 - `DONE-050-0.0.15` - `DjangoListField` argument surface: `offset` / `limit` and `orderBy`
-- `WIP-ALPHA-052-0.0.15` - Upstream parity-gap closure
-- `TODO-ALPHA-053-0.0.15` - Extract DjangoDebugExtension into the standalone django-strawberry-debug package
-- `TODO-ALPHA-054-0.0.15` - `get_queryset` sees its own relation's `info` on the optimizer's prefetch path
+- `WIP-ALPHA-052-0.0.16` - Upstream parity-gap closure
+- `TODO-ALPHA-053-0.0.16` - Extract DjangoDebugExtension into the standalone django-strawberry-debug package
+- `TODO-ALPHA-054-0.0.16` - `get_queryset` sees its own relation's `info` on the optimizer's prefetch path
 
 #### Scope
 
@@ -321,7 +321,7 @@ When the optimizer prefetches a relation, the target type's `get_queryset` recei
 - WP-B mechanical DRY batch (~450-550 lines): query-side delegate absorption into `sets_mixins.py`, write-side `PermissionClassesMixin` + metaclass merge, inputs micro-hoists, resolvers micro batch, root/optimizer/types small batch.
 - WP-C structural DRY batch (~500-600 lines): fold `_run_delete` and the plain-form pipeline onto the shared write skeleton, filter converter/normalizer dispatch table, `make_input_namespace()` / `make_set_input_namespace()` (built), bind-drain merge, connection dispatch tails, `slot_child_selections()`, `iter_relation_path()`, budgeted-walk primitive, column-backed conversion sharing (mutations+forms only), finalizer error formatters, underscore alias deletion, `editable_input_fields` onto `resolve_effective_fields`.
 - WP-D contract-level DRY (~150 lines + doc debt): single-window planner scheme through `_divergent_key_windows`, walker `_resolve_field_map` dual-contract retirement (FieldMeta fallback), model relation decoder over the shared spine.
-- Slice 5: docs fold-in, the joint `0.0.15` release cut (shared with the other five `0.0.15` cards; this card lands last so it owns the cut, and verifies the version triplet, which already reads `0.0.15`), CHANGELOG entry, card wrap.
+- Slice 5: docs fold-in, the joint `0.0.16` release cut (shared with the other three `0.0.16` cards; this card lands last so it owns the cut, and verifies the version triplet, which already reads `0.0.16`), CHANGELOG entry, card wrap.
 - `views.py::_canonicalizes_to_utf8` catches `ValueError` (its `UnicodeEncodeError` subclass included) alongside `LookupError`, so a declared codec name `codecs.lookup` cannot search for is refused like an unknown one. Built.
 - A shared "is this one of our views?" recognizer with `middleware/debug_toolbar.py` is now a decidable question: the constraint that forced `middleware/request_body.py` to recognize by marker attribute (it must not import `views.py`) was removed when the ordering marks moved to `_boundary_ordering.py`. `debug_toolbar` recognizes a package view by class through an *upstream* `BaseView` import, so a narrower shared recognition needs no `views.py` import either. Revisit only when a third middleware needs the same recognition, or when two need to agree about one callback - not as a DRY sweep for its own sake.
 - `middleware/request_body.py::_package_view_instance`'s docstring scopes its absolute to the outcomes the recognition decides: `None` means "not a callback this middleware can run a boundary for", and forging the marker is outside the threat model.
@@ -394,7 +394,7 @@ When the optimizer prefetches a relation, the target type's `get_queryset` recei
 - [ ] Every WP-B/C/D candidate landed or recorded rejected-with-reason in the spec; the deliberate-duplication ledger preserved.
 - [ ] Plain-form mutations run inside `pipeline_alias_guard` + `authorization_phase` with live coverage (approved behavior change); `editable_input_fields` strictness tightening covered (approved behavior change).
 - [ ] Full suite green under `fail_under = 100`; zero error-string assertion edits outside the two approved behavior changes; optimizer bench deltas at noise level.
-- [ ] Version triplet verified at `0.0.15`, GLOSSARY rows for every card on the line read `shipped (0.0.15)`, CHANGELOG entry, card flipped Done, KANBAN regenerated, `import_spec_terms` green.
+- [ ] Version triplet verified at `0.0.16`, GLOSSARY rows for every card on the line read `shipped (0.0.16)`, CHANGELOG entry, card flipped Done, KANBAN regenerated, `import_spec_terms` green.
 
 #### Files likely touched
 
@@ -417,9 +417,9 @@ When the optimizer prefetches a relation, the target type's `get_queryset` recei
 
 #### Dependencies
 
-- Sequenced behind DONE-044-0.0.14, whose `0.0.14` joint cut has landed; this card's Slice 5 owns the `0.0.15` release cut.
-- Also sequenced behind TODO-ALPHA-053-0.0.15: the debug extraction lands first on this card's own `0.0.15` line and removes `extensions/debug.py`, so this card's import-linter leaf wording (contract 3, which names the external `django_strawberry_debug` package) and its extras additions (Decision 5) build on the post-extraction tree - hold all slices until that card wraps.
-- Shares `optimizer/walker.py` and `optimizer/nested_planner.py` with the relation-info card, so this card is sequenced behind it; it lands last on the shared `0.0.15` line and owns the cut.
+- Sequenced behind DONE-044-0.0.14, whose `0.0.14` joint cut has landed; this card's Slice 5 owns the `0.0.16` release cut.
+- Also sequenced behind TODO-ALPHA-053-0.0.16: the debug extraction lands first on this card's own `0.0.16` line and removes `extensions/debug.py`, so this card's import-linter leaf wording (contract 3, which names the external `django_strawberry_debug` package) and its extras additions (Decision 5) build on the post-extraction tree - hold all slices until that card wraps.
+- Shares `optimizer/walker.py` and `optimizer/nested_planner.py` with the relation-info card, so this card is sequenced behind it; it lands last on the shared `0.0.16` line and owns the cut.
 
 #### Open question
 
@@ -429,17 +429,17 @@ When the optimizer prefetches a relation, the target type's `get_queryset` recei
 #### Card references
 
 - Dependency: `DONE-044-0.0.14` - Response-extensions debug middleware
-- Dependency: `TODO-ALPHA-053-0.0.15` - Extract DjangoDebugExtension into the standalone django-strawberry-debug package
-- Dependency: The list-field card lands first on the shared `0.0.15` line; this card lands last and its Slice-5 version-triplet cut waits for every `0.0.15` card. -> `DONE-050-0.0.15` - `DjangoListField` argument surface: `offset` / `limit` and `orderBy`
-- Dependency: This card's Slice 5, the joint `0.0.15` cut, waits for the parity-gap card; its other slices do not. -> `WIP-ALPHA-052-0.0.15` - Upstream parity-gap closure
-- Dependency: Shares `optimizer/walker.py` and `optimizer/nested_planner.py` with the relation-info card, so this card is sequenced behind it; it lands last on the shared `0.0.15` line and owns the cut. -> `TODO-ALPHA-054-0.0.15` - `get_queryset` sees its own relation's `info` on the optimizer's prefetch path
+- Dependency: `TODO-ALPHA-053-0.0.16` - Extract DjangoDebugExtension into the standalone django-strawberry-debug package
+- Dependency: The list-field card shipped in `0.0.15`; this card lands last on the `0.0.16` line and its Slice-5 version-triplet cut waits for every `0.0.16` card. -> `DONE-050-0.0.15` - `DjangoListField` argument surface: `offset` / `limit` and `orderBy`
+- Dependency: This card's Slice 5, the joint `0.0.16` cut, waits for the parity-gap card; its other slices do not. -> `WIP-ALPHA-052-0.0.16` - Upstream parity-gap closure
+- Dependency: Shares `optimizer/walker.py` and `optimizer/nested_planner.py` with the relation-info card, so this card is sequenced behind it; it lands last on the shared `0.0.16` line and owns the cut. -> `TODO-ALPHA-054-0.0.16` - `get_queryset` sees its own relation's `info` on the optimizer's prefetch path
 
 ## To Do - Alpha (0.1.0)
 
-Cards required to reach feature parity with both upstreams (`⚛️ graphene-django` and `🍓 strawberry-graphql-django`). Cards target `0.0.x` patches on the road to **0.1.0**; the remaining alpha work spans three joint-cut lines - `0.0.15` (050-055, DRY squeeze owns the cut), `0.0.16` (056-057, federation owns the cut), and `0.0.17` (058 and 080-082). The final card in this column is the `0.1.0` release itself (cleanup, verification, alpha → beta cut-over). Cards in NNN order = planned ship order; dependency and parallelism notes live on each card.
+Cards required to reach feature parity with both upstreams (`⚛️ graphene-django` and `🍓 strawberry-graphql-django`). Cards target `0.0.x` patches on the road to **0.1.0**; the remaining alpha work spans three joint-cut lines - `0.0.16` (052-055, DRY squeeze owns the cut), `0.0.17` (056-057, federation owns the cut), and `0.0.18` (058 and 080-082). The final card in this column is the `0.1.0` release itself (cleanup, verification, alpha → beta cut-over). Cards in NNN order = planned ship order; dependency and parallelism notes live on each card.
 
 <a id="pluggable_field_conversion_registry"></a>
-### [TODO-ALPHA-056-0.0.16 - Pluggable field-conversion registry](KANBAN.html#pluggable_field_conversion_registry)
+### [TODO-ALPHA-056-0.0.17 - Pluggable field-conversion registry](KANBAN.html#pluggable_field_conversion_registry)
 
 - Priority: Medium-high
 - Parity: ⚛️ graphene-django (Required), 🍓 strawberry-graphql-django (Parity-adjacent)
@@ -453,7 +453,7 @@ Created 2026-08-29 from the DIV-033 discussion: turn the field-conversion escape
 
 #### Dependencies
 
-- `WIP-ALPHA-052-0.0.15` - Upstream parity-gap closure
+- `WIP-ALPHA-052-0.0.16` - Upstream parity-gap closure
 
 #### Scope
 
@@ -493,12 +493,12 @@ Created 2026-08-29 from the DIV-033 discussion: turn the field-conversion escape
 #### Card references
 
 - Related: This registry decides how much of the GIS card a consumer-side recipe can cover. -> `BACKLOG-STABLE-079-1.1.0` - GIS / GeoDjango field-type support (geo scalars)
-- Related: The doc-debt card documents the new registry surface from the `0.0.17` line; the `0.0.16` release state is owned by the federation card's cut. -> `TODO-ALPHA-058-0.0.17` - Alpha documentation-debt discharge
-- Dependency: The parity-gap card's `GeneratedField` entry lands in the converter table this card migrates onto the registry; sequenced behind it. -> `WIP-ALPHA-052-0.0.15` - Upstream parity-gap closure
+- Related: The doc-debt card documents the new registry surface from the `0.0.18` line; the `0.0.17` release state is owned by the federation card's cut. -> `TODO-ALPHA-058-0.0.18` - Alpha documentation-debt discharge
+- Dependency: The parity-gap card's `GeneratedField` entry lands in the converter table this card migrates onto the registry; sequenced behind it. -> `WIP-ALPHA-052-0.0.16` - Upstream parity-gap closure
 - Related: The file-column read-side `Meta.exclude` row is pinned before this card's bundle migration un-shares that path from the scalar case, so the migration is measured against it. -> `DONE-037-0.0.11` - Upload scalar and file / image field mapping
 
 <a id="apollo_federation_as_the_standalone_django_strawberry_federation_package"></a>
-### [TODO-ALPHA-057-0.0.16 - Apollo Federation as the standalone django-strawberry-federation package](KANBAN.html#apollo_federation_as_the_standalone_django_strawberry_federation_package)
+### [TODO-ALPHA-057-0.0.17 - Apollo Federation as the standalone django-strawberry-federation package](KANBAN.html#apollo_federation_as_the_standalone_django_strawberry_federation_package)
 
 - Priority: Medium-high
 - Parity: 🍓 strawberry-graphql-django (Required)
@@ -512,7 +512,7 @@ Maintainer decision 2026-08-29 on the parity register's federation cut blocker: 
 
 #### Dependencies
 
-- `TODO-ALPHA-055-0.0.15` - Boundary hardening and system-wide DRY squeeze
+- `TODO-ALPHA-055-0.0.16` - Boundary hardening and system-wide DRY squeeze
 
 #### Scope
 
@@ -528,7 +528,7 @@ Maintainer decision 2026-08-29 on the parity register's federation cut blocker: 
 - [ ] django-strawberry-federation 0.1.0 on PyPI: `DjangoFederationSchema`, Meta-driven `@key` / `@shareable` / `@tag`, entity resolution through `get_queryset` (a hidden row is as unreachable via `_entities` as via a root field, proven by test), supergraph-composition + `_entities` round-trip integration coverage.
 - [ ] `pip install django-strawberry-framework[federation]` resolves in an isolated venv; with the extra absent, nothing in core imports or references the satellite.
 - [ ] Guides note and GLOSSARY entry land; the beta release card's parity claim cites the package for the federation carve-out.
-- [ ] Full suite green under `fail_under = 100` for the in-repo slice. Version triplet at `0.0.16`, GLOSSARY status flips for the line, CHANGELOG entry - this card lands last on the `0.0.16` line (after the registry) and owns the joint cut.
+- [ ] Full suite green under `fail_under = 100` for the in-repo slice. Version triplet at `0.0.17`, GLOSSARY status flips for the line, CHANGELOG entry - this card lands last on the `0.0.17` line (after the registry) and owns the joint cut.
 
 #### Files likely touched
 
@@ -548,13 +548,13 @@ Maintainer decision 2026-08-29 on the parity register's federation cut blocker: 
 
 #### Card references
 
-- Dependency: Slice 1's public-seam audit runs against the import-linter boundary contracts this card lands. -> `TODO-ALPHA-055-0.0.15` - Boundary hardening and system-wide DRY squeeze
-- Related: The satellite pattern this card follows - with the inverse dependency posture: debug has no core dependency, federation requires one. -> `TODO-ALPHA-053-0.0.15` - Extract DjangoDebugExtension into the standalone django-strawberry-debug package
+- Dependency: Slice 1's public-seam audit runs against the import-linter boundary contracts this card lands. -> `TODO-ALPHA-055-0.0.16` - Boundary hardening and system-wide DRY squeeze
+- Related: The satellite pattern this card follows - with the inverse dependency posture: debug has no core dependency, federation requires one. -> `TODO-ALPHA-053-0.0.16` - Extract DjangoDebugExtension into the standalone django-strawberry-debug package
 - Related: Owes the federation note in the strawberry-graphql-django guide: upstream's federation subpackage maps to django-strawberry-federation. -> `TODO-BETA-074-0.1.8` - Migration and adoption guides
 - Related: The parity claim's federation carve-out cites this card's satellite package. -> `TODO-ALPHA-059-0.1.0` - Beta release (cleanup, verification, alpha → beta)
 
 <a id="alpha_documentation_debt_discharge"></a>
-### [TODO-ALPHA-058-0.0.17 - Alpha documentation-debt discharge](KANBAN.html#alpha_documentation_debt_discharge)
+### [TODO-ALPHA-058-0.0.18 - Alpha documentation-debt discharge](KANBAN.html#alpha_documentation_debt_discharge)
 
 - Priority: Medium
 - Status: To Do
@@ -567,8 +567,8 @@ Documentation-consistency debt accumulated across the alpha line, split off the 
 
 #### Dependencies
 
-- `TODO-ALPHA-056-0.0.16` - Pluggable field-conversion registry
-- `TODO-ALPHA-057-0.0.16` - Apollo Federation as the standalone django-strawberry-federation package
+- `TODO-ALPHA-056-0.0.17` - Pluggable field-conversion registry
+- `TODO-ALPHA-057-0.0.17` - Apollo Federation as the standalone django-strawberry-federation package
 
 #### Scope
 
@@ -629,10 +629,10 @@ Documentation-consistency debt accumulated across the alpha line, split off the 
 - `docs/SPECS/spec-038-form_mutations-0_0_12.md` #"### Reference-package parity checkpoint" carries no verdict on `graphene_django/forms/types.py::DjangoFormInputObjectType`, the one graphene-django forms surface that otherwise-thorough table omits. Measured 2026-08-28: `DjangoFormInputObjectType` greps to 0 in that spec, so the omission is silent rather than deferred, and a reader auditing forms parity against it finds a gap with no disposition. The verdict that belongs in the table is a refusal, and the card's own design already supplies the reasoning: a standalone form-derived input object exists upstream so a hand-written Relay mutation can borrow a form's shape as a nested `data:` argument, which is a workaround for not having a form mutation flavor rather than a capability of one. Here `Meta.form_class` on [`DjangoModelFormMutation`](docs/GLOSSARY.md#djangomodelformmutation) / [`DjangoFormMutation`](docs/GLOSSARY.md#djangoformmutation) generates inputs bound to the mutation that validates them. Add the row so the absence reads as decided rather than missed.
 - The node-identity refusal is recorded for graphene-django's spelling and not for strawberry-graphql-django's, so half of it is invisible to a migrant searching the other name. Measured 2026-08-28: `lookup_field` resolves across `docs/SPECS/spec-039-serializer_mutations-0_0_13.md` at five sites including its out-of-scope entry, while a combined `key_attr` / `DEFAULT_PK_FIELD_NAME` grep over `docs/`, `BACKLOG.md`, `KANBAN.md` and `README.md` returns 0. Those are strawberry-graphql-django's spelling of the same idea - `strawberry_django/settings.py` `DEFAULT_PK_FIELD_NAME` plus `key_attr` on the relay node - and one argument rejects both: resolving a global ID against a configurable non-pk column makes node identity a function of settings, so the same opaque ID then means different rows in two deployments of the same schema. The answer is the pk, with a consumer-authored resolver where a natural key must be addressable. Add the second spelling beside the recorded one; a verdict that names only one upstream's word for a surface both ship is a half-recorded verdict.
 - BACKLOG.md's 'Moved out of this file' section states items 36/37/38 'move to `AGENTS.md` / `CONTRIBUTING.md`' (public-surface promotion discipline; shared queryset introspection helpers - note the shipped module is `utils/querysets.py`, plural, not the `utils/queryset.py` the note names; layered manual relation override test policy). Verified 2026-08-29: none of the three rules is present in either target file - the transfer never landed. Land the three rules (or record where each actually belongs) and correct the BACKLOG note.
-- The 2026-09-01 census found twelve live-source `(line NNN)` self-citations and two `cookbook line(s)` sites with no owning card, because this card's line-number-citation item explicitly routes them to "a live-code batch, not a documentation pass" and no batch had named them at the time. Measured 2026-09-01 by the spec-035 residual cycle over the 433-file `.py` corpus with a per-file `re.sub(r"\s+", " ", text)` flatten (the only instrument that survives both a wrap and a `#` comment-continuation): `grep -rnoE '\(lines? [0-9]+' --include='*.py'` returns **9 in `tests/types/test_resolvers.py`** (`:1797, :1802, :1808, :1817, :1828, :1908, :1915, :1920, :1931`) and **3 in `tests/test_exceptions.py`** (`:459, :464, :481`), plus the cookbook references in `tests/orders/test_sets.py::test_orderset_meta_fields_list_form` and `tests/orders/test_factories.py::test_factory_skips_related_order_with_none_target`. The order set test prose now describes the declared field order and scalar entries. The factory test prose replaced its cookbook line citation with a description of building the root input with a placeholder. The live-source self-citations cite a package source file's own line numbers, which the `AGENTS.md` source-refs rule wants as `path::Symbol` or `#"substring"`, and they are actively rotting: `types/resolvers.py` has moved under at least three of them. **Routing rule, not a sweep:** each site folds into whichever `TODO-ALPHA-055-0.0.15` WP batch legitimately opens its file, and only the residue no batch opens belongs to this card - the same boundary this card's spec-016 source-refs item already draws. Precedent for the fix shape: the spec-035 residual cycle closed one citation of exactly this class in `tests/types/test_resolvers.py` (`git show 8c05f7fc:docs/builder/bld-035-final.md` D12) because that cycle already owned the file, replacing the line number with a `path::Symbol` `#"substring"` pair and proving the anchor resolves exactly once - do that, never a bare `path:NN` to `path::Symbol` mechanical rewrite, since three of these targets have moved and the symbol must be re-read against the live body first.
+- The 2026-09-01 census found twelve live-source `(line NNN)` self-citations and two `cookbook line(s)` sites with no owning card, because this card's line-number-citation item explicitly routes them to "a live-code batch, not a documentation pass" and no batch had named them at the time. Measured 2026-09-01 by the spec-035 residual cycle over the 433-file `.py` corpus with a per-file `re.sub(r"\s+", " ", text)` flatten (the only instrument that survives both a wrap and a `#` comment-continuation): `grep -rnoE '\(lines? [0-9]+' --include='*.py'` returns **9 in `tests/types/test_resolvers.py`** (`:1797, :1802, :1808, :1817, :1828, :1908, :1915, :1920, :1931`) and **3 in `tests/test_exceptions.py`** (`:459, :464, :481`), plus the cookbook references in `tests/orders/test_sets.py::test_orderset_meta_fields_list_form` and `tests/orders/test_factories.py::test_factory_skips_related_order_with_none_target`. The order set test prose now describes the declared field order and scalar entries. The factory test prose replaced its cookbook line citation with a description of building the root input with a placeholder. The live-source self-citations cite a package source file's own line numbers, which the `AGENTS.md` source-refs rule wants as `path::Symbol` or `#"substring"`, and they are actively rotting: `types/resolvers.py` has moved under at least three of them. **Routing rule, not a sweep:** each site folds into whichever `TODO-ALPHA-055-0.0.16` WP batch legitimately opens its file, and only the residue no batch opens belongs to this card - the same boundary this card's spec-016 source-refs item already draws. Precedent for the fix shape: the spec-035 residual cycle closed one citation of exactly this class in `tests/types/test_resolvers.py` (`git show 8c05f7fc:docs/builder/bld-035-final.md` D12) because that cycle already owned the file, replacing the line number with a `path::Symbol` `#"substring"` pair and proving the anchor resolves exactly once - do that, never a bare `path:NN` to `path::Symbol` mechanical rewrite, since three of these targets have moved and the symbol must be re-read against the live body first.
 
   Closed 2026-12-27: the census in this item, rerun over 706 first-party `.py` files, finds none of the twelve self-citations and neither cookbook site. The `(line NNN)` strings left in `tests/test_typing_delta.py` and `tests/test_count_queries.py` are program output those tests assert.
-- The `0.0.14` mutation write hardening (the completion-spanning transaction, the `DjangoSchema` requirement, `Meta.select_for_update`'s lock semantics, single-write-alias pinning, the retryable `conflict` envelope, the immutable authorized-pk snapshot, the phased alias guard, the strict-`bool` authorization contract and the point-in-time authorization rule) gets its owning spec on TODO-ALPHA-081-0.0.17. `spec-036`'s corrected Decisions 8, 10 and 15 stay the boundary of what `spec-036` claims.
+- The `0.0.14` mutation write hardening (the completion-spanning transaction, the `DjangoSchema` requirement, `Meta.select_for_update`'s lock semantics, single-write-alias pinning, the retryable `conflict` envelope, the immutable authorized-pk snapshot, the phased alias guard, the strict-`bool` authorization contract and the point-in-time authorization rule) gets its owning spec on TODO-ALPHA-081-0.0.18. `spec-036`'s corrected Decisions 8, 10 and 15 stay the boundary of what `spec-036` claims.
 - **A failed generated mutation field nulls the whole response, hiding earlier fields that already committed.** Generated mutation payloads are non-null (`CreateItemPayload!`), so an error on a top-level generated mutation field - a completion failure, or a window whose connection was closed inside it (`django_strawberry_framework/schema.py::DjangoMutationExecutionContext._run_window`) - propagates to the `Mutation` root and the response carries `data: null`, although each serial field before it committed its own transaction. This is spec-correct non-null propagation, stated in `docs/README.md`'s `DjangoSchema` paragraph; the only fix is nullable generated payloads, a public-schema change for every consumer. Decide it with the owning spec for the `0.0.14` write hardening (the item above). Measured 2026-09-25.
 - `scripts/check_source_rules.py::staged_anchor_entries` fails any `TODO(spec-<NNN> ...)` anchor in first-party source whose spec has no card on the board or whose card is `Done`, so a staged anchor cannot outlive the spec that staged it.
 - `docs/GLOSSARY.md`'s [`FieldError` envelope](docs/GLOSSARY.md#fielderror-envelope) entry describes the 2-member shape and never mentions `FieldError.codes` or `FieldError.path`, the two additive client-ergonomics members shipped at `0.0.13`. They are the whole point of the envelope for a client that wants to branch without parsing localized human text or the dotted `field` string, so their absence from the glossary is an ABSENT-surface gap rather than a wording nit. Edit via the DB and re-render, never by hand. Measured 2026-09-01 by the spec-036 residual cycle.
@@ -664,14 +664,14 @@ Documentation-consistency debt accumulated across the alpha line, split off the 
 
 #### Open question
 
-- Answered: `scripts/archive_spec.py` gets its own card, TODO-ALPHA-082-0.0.17, which scopes the three rewrite directions, the link-definition group relocation, the `SpecDoc` sync and a `--check` mode.
+- Answered: `scripts/archive_spec.py` gets its own card, TODO-ALPHA-082-0.0.18, which scopes the three rewrite directions, the link-definition group relocation, the `SpecDoc` sync and a `--check` mode.
 
 #### Card references
 
-- Dependency: This card lands on the `0.0.17` line after the `0.0.16` cut, owns the `0.0.17` cut, and documents the registry surface. -> `TODO-ALPHA-056-0.0.16` - Pluggable field-conversion registry
-- Dependency: This card lands on the `0.0.17` line after the `0.0.16` cut; the federation `[federation]` extra and carve-out citation land before it. -> `TODO-ALPHA-057-0.0.16` - Apollo Federation as the standalone django-strawberry-federation package
-- Related: Takes over this card's write-hardening owning-spec item. -> `TODO-ALPHA-081-0.0.17` - Owning spec for the mutation write pipeline (transaction, locks, write alias, authorization)
-- Related: Takes over this card's `scripts/archive_spec.py` open question. -> `TODO-ALPHA-082-0.0.17` - `scripts/archive_spec.py`: mechanize the spec and build-plan archive sweep
+- Dependency: This card lands on the `0.0.18` line after the `0.0.17` cut, owns the `0.0.18` cut, and documents the registry surface. -> `TODO-ALPHA-056-0.0.17` - Pluggable field-conversion registry
+- Dependency: This card lands on the `0.0.18` line after the `0.0.17` cut; the federation `[federation]` extra and carve-out citation land before it. -> `TODO-ALPHA-057-0.0.17` - Apollo Federation as the standalone django-strawberry-federation package
+- Related: Takes over this card's write-hardening owning-spec item. -> `TODO-ALPHA-081-0.0.18` - Owning spec for the mutation write pipeline (transaction, locks, write alias, authorization)
+- Related: Takes over this card's `scripts/archive_spec.py` open question. -> `TODO-ALPHA-082-0.0.18` - `scripts/archive_spec.py`: mechanize the spec and build-plan archive sweep
 
 <a id="beta_release_cleanup_verification_alpha_beta"></a>
 ### [TODO-ALPHA-059-0.1.0 - Beta release (cleanup, verification, alpha → beta)](KANBAN.html#beta_release_cleanup_verification_alpha_beta)
@@ -689,7 +689,7 @@ Documentation-consistency debt accumulated across the alpha line, split off the 
 
 #### Dependencies
 
-- `TODO-ALPHA-058-0.0.17` - Alpha documentation-debt discharge
+- `TODO-ALPHA-058-0.0.18` - Alpha documentation-debt discharge
 
 #### Scope
 
@@ -701,7 +701,7 @@ Documentation-consistency debt accumulated across the alpha line, split off the 
 
 #### Definition of done
 
-- [ ] Every other Alpha card (`DONE-013-0.0.4` through `DONE-044-0.0.14` plus `DONE-024-0.0.7` and `DONE-045-0.0.14`) is in `DONE`. The alpha documentation-debt card (`TODO-ALPHA-058-0.0.17`) is `DONE` as well: its own gate is that every bullet it carries is discharged or explicitly deferred onto a named card.
+- [ ] Every other Alpha card (`DONE-013-0.0.4` through `DONE-044-0.0.14` plus `DONE-024-0.0.7` and `DONE-045-0.0.14`) is in `DONE`. The alpha documentation-debt card (`TODO-ALPHA-058-0.0.18`) is `DONE` as well: its own gate is that every bullet it carries is discharged or explicitly deferred onto a named card.
 - [ ] Full test pass under each supported `(Python, Django, Strawberry)` combination, and the PostgreSQL workflow (`postgres.yml`) green, both on the commit to be tagged.
 - [ ] Coverage stays at 100% for the package source tree.
 - [ ] Version verified at `0.1.0` (it moves when the line opens) in `django_strawberry_framework/__init__.py` `__version__` (hatchling derives the packaging version from it), with the `docs/GLOSSARY.md` package-version line in step and `tests/base/test_init.py::test_version` passing.
@@ -741,10 +741,10 @@ Documentation-consistency debt accumulated across the alpha line, split off the 
 - Related: Every other Alpha card (`DONE-013-0.0.4` through `DONE-044-0.0.14` plus `DONE-024-0.0.7` and `DONE-045-0.0.14`) is in `DONE`. -> `DONE-044-0.0.14` - Response-extensions debug middleware
 - Related: Every other Alpha card (`DONE-013-0.0.4` through `DONE-044-0.0.14` plus `DONE-024-0.0.7` and `DONE-045-0.0.14`) is in `DONE`. -> `DONE-024-0.0.7` - Django Trac #37064 hardening + `safe_wrap_connection_method`
 - Related: Every other Alpha card (`DONE-013-0.0.4` through `DONE-044-0.0.14` plus `DONE-024-0.0.7` and `DONE-045-0.0.14`) is in `DONE`. -> `DONE-045-0.0.14` - Sealed get_queryset visibility-boundary policy artifacts
-- Dependency: The alpha documentation-debt card discharges before the 0.1.0 cut. -> `TODO-ALPHA-058-0.0.17` - Alpha documentation-debt discharge
+- Dependency: The alpha documentation-debt card discharges before the 0.1.0 cut. -> `TODO-ALPHA-058-0.0.18` - Alpha documentation-debt discharge
 
 <a id="owning_spec_for_the_nested_connection_fetch_strategy_seam"></a>
-### [TODO-ALPHA-080-0.0.17 - Owning spec for the nested-connection fetch-strategy seam](KANBAN.html#owning_spec_for_the_nested_connection_fetch_strategy_seam)
+### [TODO-ALPHA-080-0.0.18 - Owning spec for the nested-connection fetch-strategy seam](KANBAN.html#owning_spec_for_the_nested_connection_fetch_strategy_seam)
 
 - Priority: Medium
 - Status: To Do
@@ -800,10 +800,10 @@ Goal: author one spec, through docs/SPECS/NEXT.md, whose subject is the pluggabl
 
 - Dependency: The seam and its strategy contracts were introduced under spec-033; the new spec takes them over and spec-033 then cites it. -> `DONE-033-0.0.9` - Connection-aware optimizer planning
 - Related: spec-071 Decision 9 (strategies consume the sidecar pipeline) is a constraint on this seam; the strategy-interface half moves onto this card's spec. -> `TODO-BETA-071-0.1.6` - Structural optimization templates and nested sidecar batching
-- Related: Sibling Alpha documentation-debt card for surfaces without an owning spec. -> `TODO-ALPHA-058-0.0.17` - Alpha documentation-debt discharge
+- Related: Sibling Alpha documentation-debt card for surfaces without an owning spec. -> `TODO-ALPHA-058-0.0.18` - Alpha documentation-debt discharge
 
 <a id="owning_spec_for_the_mutation_write_pipeline_transaction_locks_write_alias_authorization"></a>
-### [TODO-ALPHA-081-0.0.17 - Owning spec for the mutation write pipeline (transaction, locks, write alias, authorization)](KANBAN.html#owning_spec_for_the_mutation_write_pipeline_transaction_locks_write_alias_authorization)
+### [TODO-ALPHA-081-0.0.18 - Owning spec for the mutation write pipeline (transaction, locks, write alias, authorization)](KANBAN.html#owning_spec_for_the_mutation_write_pipeline_transaction_locks_write_alias_authorization)
 
 - Priority: Medium
 - Status: To Do
@@ -864,11 +864,11 @@ Goal: author one spec, through docs/SPECS/NEXT.md, whose subject is the shared w
 - Related: spec-039 Decision 8 and its row-locking section restate the alias guard, authorization phase, snapshot and lock semantics for the serializer flavor; they cite this card's spec instead. -> `DONE-039-0.0.13` - DRF serializer mutations (`SerializerMutation`)
 - Related: spec-040 Decision 5 restates the strict-bool authorization result contract the auth mutations share; it cites this card's spec instead. -> `DONE-040-0.0.13` - Auth mutations (login / logout / register)
 - Related: spec-047 Decision 9 describes the completion-spanning rollback the execution deadline relies on; that account moves onto this card's spec. -> `DONE-047-0.0.14` - Execution resource policy: central budget object + value-cardinality walker
-- Related: Its write-hardening item tracks this missing owning spec, and its nullable-payload item is decided with it. -> `TODO-ALPHA-058-0.0.17` - Alpha documentation-debt discharge
-- Related: Sibling owning-spec card for another shipped surface that no spec defines. -> `TODO-ALPHA-080-0.0.17` - Owning spec for the nested-connection fetch-strategy seam
+- Related: Its write-hardening item tracks this missing owning spec, and its nullable-payload item is decided with it. -> `TODO-ALPHA-058-0.0.18` - Alpha documentation-debt discharge
+- Related: Sibling owning-spec card for another shipped surface that no spec defines. -> `TODO-ALPHA-080-0.0.18` - Owning spec for the nested-connection fetch-strategy seam
 
 <a id="scriptsarchive_specpy_mechanize_the_spec_and_build_plan_archive_sweep"></a>
-### [TODO-ALPHA-082-0.0.17 - `scripts/archive_spec.py`: mechanize the spec and build-plan archive sweep](KANBAN.html#scriptsarchive_specpy_mechanize_the_spec_and_build_plan_archive_sweep)
+### [TODO-ALPHA-082-0.0.18 - `scripts/archive_spec.py`: mechanize the spec and build-plan archive sweep](KANBAN.html#scriptsarchive_specpy_mechanize_the_spec_and_build_plan_archive_sweep)
 
 - Priority: Medium
 - Status: To Do
@@ -919,7 +919,7 @@ Goal: replace the hand-run archive procedure in docs/SPECS/NEXT.md Step 8 (and i
 
 #### Card references
 
-- Related: Its documentation-debt item asks whether `scripts/archive_spec.py` should exist and whether it warrants its own card; this card is that card. -> `TODO-ALPHA-058-0.0.17` - Alpha documentation-debt discharge
+- Related: Its documentation-debt item asks whether `scripts/archive_spec.py` should exist and whether it warrants its own card; this card is that card. -> `TODO-ALPHA-058-0.0.18` - Alpha documentation-debt discharge
 - Related: The closing gate of its build cycle named `scripts/archive_spec.py` as a future maintainer card. -> `DONE-044-0.0.14` - Response-extensions debug middleware
 
 ## To Do - Beta (1.0.0)
@@ -949,7 +949,7 @@ The first of two graph foundation cards — the framework-internal graph-plannin
 
 #### Dependencies
 
-- `TODO-ALPHA-055-0.0.15` - Boundary hardening and system-wide DRY squeeze
+- `TODO-ALPHA-055-0.0.16` - Boundary hardening and system-wide DRY squeeze
 
 #### Scope
 
@@ -992,7 +992,7 @@ The first of two graph foundation cards — the framework-internal graph-plannin
 
 #### Card references
 
-- Dependency: The boundary/DRY squeeze freezes optimizer subsystem boundaries; the `graph/` package must sit below them, and Slice 3's predicate relocation composes with the post-squeeze tree. -> `TODO-ALPHA-055-0.0.15` - Boundary hardening and system-wide DRY squeeze
+- Dependency: The boundary/DRY squeeze freezes optimizer subsystem boundaries; the `graph/` package must sit below them, and Slice 3's predicate relocation composes with the post-squeeze tree. -> `TODO-ALPHA-055-0.0.16` - Boundary hardening and system-wide DRY squeeze
 - Related: Amendment obligation: `FieldSet` normalizes `Meta.depends_on` into `FieldDependencyPlan` and consumes the substrate's field-dependency vocabulary instead of a private map shape. -> `TODO-BETA-061-0.1.1` - `FieldSet` declarative field-level behavior (`Meta.fields_class`)
 - Related: Amendment obligation: search path planning moves onto `GraphPathPlan` / `GraphPathPlanSet` (path classification + arm grouping); `LOOKUP_PREFIXES` rejection and permission dispatch stay card-local. -> `TODO-BETA-063-0.1.2` - `Meta.search_fields` support
 - Related: Amendment obligation: related / permissioned aggregation consumes `EdgeScope` for child visibility instead of a private child-visibility hook. -> `TODO-BETA-065-0.1.3` - Aggregation subsystem
@@ -1555,7 +1555,7 @@ Strawberry port of django-graphene-filters' node-level sentinel redaction — th
 
 #### Dependencies
 
-- `WIP-ALPHA-052-0.0.15` - Upstream parity-gap closure
+- `WIP-ALPHA-052-0.0.16` - Upstream parity-gap closure
 
 #### Scope
 
@@ -1585,7 +1585,7 @@ Strawberry port of django-graphene-filters' node-level sentinel redaction — th
 
 #### Card references
 
-- Dependency: The parity-gap card lands the `django-choices-field` enum-reuse behaviour whose naming surface and cache contract this card stabilizes. -> `WIP-ALPHA-052-0.0.15` - Upstream parity-gap closure
+- Dependency: The parity-gap card lands the `django-choices-field` enum-reuse behaviour whose naming surface and cache contract this card stabilizes. -> `WIP-ALPHA-052-0.0.16` - Upstream parity-gap closure
 
 <a id="fakeshop_graphql_schema_activation"></a>
 ### [TODO-BETA-069-0.1.5 - Fakeshop GraphQL schema activation](KANBAN.html#fakeshop_graphql_schema_activation)
@@ -1728,7 +1728,7 @@ The second of two graph foundation cards, sibling to the graph substrate (TODO-B
 - Dependency: Gated on the substrate landing first: `EdgeScope` supplies the visibility-scoped child base the sidecar pipeline normalizes, `RowIdentityProof` is the vocabulary the window gate enforces, `FieldDependencyPlan` feeds the template's dependency graph, and the operation memo is the request-local tier the binding reuses. -> `TODO-BETA-060-0.1.1` - Graph substrate: shared graph policy and dependency planning
 - Related: Amendment obligation: explain renders the operation plan map (every root exactly once, shared dependencies with hit counts, redacted scope values) and retires the legacy last-wins `DST_OPTIMIZER_PLAN` context key. -> `TODO-BETA-072-0.1.6` - Optimizer explain mode
 - Related: Amendment obligation: the adversarial suite gains structural-template targets (template-store keying/under-keying, the structural/bound binding boundary, proof-gate refusal paths, sidecar cache isolation). -> `TODO-BETA-075-0.1.8` - Adversarial non-live test suite
-- Related: Owns the fetch-strategy seam whose strategy interface this card's sidecar pipeline cites. -> `TODO-ALPHA-080-0.0.17` - Owning spec for the nested-connection fetch-strategy seam
+- Related: Owns the fetch-strategy seam whose strategy interface this card's sidecar pipeline cites. -> `TODO-ALPHA-080-0.0.18` - Owning spec for the nested-connection fetch-strategy seam
 - Dependency: The visibility binding slot reads the verdict this card ships, and the R1 and R10 visibility arms need a declared rule and a schema restriction to test. -> `TODO-BETA-062-0.1.2` - Declared row visibility (`Rule`, `visibility`)
 
 <a id="optimizer_explain_mode"></a>
@@ -2031,7 +2031,7 @@ Created 2026-08-29 from the DIV-033 discussion. Post-1.0 greenfield: neither gra
 
 #### Dependencies
 
-- `TODO-ALPHA-056-0.0.16` - Pluggable field-conversion registry
+- `TODO-ALPHA-056-0.0.17` - Pluggable field-conversion registry
 
 #### Scope
 
@@ -2061,7 +2061,7 @@ Created 2026-08-29 from the DIV-033 discussion. Post-1.0 greenfield: neither gra
 
 #### Card references
 
-- Dependency: Spec field entries resolve through the registry; the registry's callable-converter shape must be settled first. -> `TODO-ALPHA-056-0.0.16` - Pluggable field-conversion registry
+- Dependency: Spec field entries resolve through the registry; the registry's callable-converter shape must be settled first. -> `TODO-ALPHA-056-0.0.17` - Pluggable field-conversion registry
 - Related: Same DIV-033 discussion; a geo-bearing external table would exercise both cards. -> `BACKLOG-STABLE-079-1.1.0` - GIS / GeoDjango field-type support (geo scalars)
 
 <a id="optimizer_planned_nodeid_and_nodesids_roots"></a>
@@ -2251,7 +2251,7 @@ Promoted from the 0.1.0 parity register's largest unaccounted finding (offset/li
 - [x] Live HTTP coverage under `examples/fakeshop/test_query/` exercises offset paging with an order, the cap interplay, and an orderBy'd list.
 - [x] `django_strawberry_framework/list_field.py`'s ordering-contract docstring is updated to describe the shipped argument.
 - [x] The migration-guides card gains the offset-mapping note (its upstream-settings/surface table).
-- [x] Full suite green under `fail_under = 100`; live-first placement respected. No version triplet or CHANGELOG entry - the `0.0.15` release state is owned by the DRY-squeeze card's joint cut, which lands last on the line.
+- [x] Full suite green under `fail_under = 100`; live-first placement respected. No version triplet or CHANGELOG entry: neither belongs to this card.
 
 #### Files likely touched
 
@@ -2262,8 +2262,8 @@ Promoted from the 0.1.0 parity register's largest unaccounted finding (offset/li
 
 #### Card references
 
-- Related: Shares the `0.0.15` line; both are pre-beta parity work, this card lands first. -> `WIP-ALPHA-052-0.0.15` - Upstream parity-gap closure
-- Related: Its archived-spec deferral sweep names spec-028's orphaned orderBy integration; adjudicated: carded here. -> `TODO-ALPHA-058-0.0.17` - Alpha documentation-debt discharge
+- Related: Shares the `0.0.16` line; both are pre-beta parity work, this card lands first. -> `WIP-ALPHA-052-0.0.16` - Upstream parity-gap closure
+- Related: Its archived-spec deferral sweep names spec-028's orphaned orderBy integration; adjudicated: carded here. -> `TODO-ALPHA-058-0.0.18` - Alpha documentation-debt discharge
 - Related: Owes the offset-mapping migration note: upstream offset surfaces map to this card's `DjangoListField` arguments; nested offset pagination maps to nested connections. -> `TODO-BETA-074-0.1.8` - Migration and adoption guides
 - Related: The parity claim's offset/limit cut blocker is closed by this card. -> `TODO-ALPHA-059-0.1.0` - Beta release (cleanup, verification, alpha → beta)
 

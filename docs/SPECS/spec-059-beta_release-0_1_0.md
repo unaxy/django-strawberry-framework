@@ -4,7 +4,7 @@ Planned for `0.1.0` (card `TODO-ALPHA-059-0.1.0`); **this card is the only
 card at `0.1.0` and owns the version bump**
 ([Decision 3](#decision-3--lone-card-at-010--the-release-slice-owns-the-version-cut)).
 Number conventions in this spec: bare three-digit numbers (`050` … `059`)
-are **kanban card numbers**, dotted numbers (`0.0.15` /
+are **kanban card numbers**, dotted numbers (`0.0.16` /
 `0.1.0` / `1.0.0`) are **package versions** — card `059` is the card that
 cuts version `0.1.0`.
 This card is a **release / verification card**: it ships no new subsystem and
@@ -20,11 +20,11 @@ sequence:
    this card's release slice may run — including the cards the card body's
    enumerated `DONE` range omits
    ([Decision 2](#decision-2--the-gating-set-is-the-whole-alpha-queue-not-the-cards-stale-done-range)):
-   the rest of the `0.0.15` line (`052` parity-gap closure, `053` debug
+   the rest of the `0.0.16` line (`052` parity-gap closure, `053` debug
    extraction [`spec-053`][spec-053], `054` the `get_queryset` relation
    info, `055` boundary+DRY squeeze
-   [`spec-055`][spec-055]; `050` and `051` are Done), the `0.0.16` line (`056`
-   conversion registry, `057` federation), and the `0.0.17` line
+   [`spec-055`][spec-055]), the `0.0.17` line (`056`
+   conversion registry, `057` federation), and the `0.0.18` line
    (`058` doc-debt discharge, `080` the nested-connection fetch-strategy
    spec, `081` the mutation write-pipeline spec, `082` the spec-archive
    script).
@@ -143,8 +143,8 @@ is a distinct gate.
   - [ ] Verify every other Alpha card is `DONE`: the card body's
         `DONE-013-0.0.4` … `DONE-044-0.0.14` range (plus `DONE-024-0.0.7`,
         `DONE-045-0.0.14` and `058`), the 0.0.14-line security cards
-        `DONE-046-0.0.14` … `DONE-049-0.0.14` the body omits, AND cards `050`–`055`
-        (`0.0.15`), `056`–`057` (`0.0.16`) and `080`–`082` (`0.0.17`)
+        `DONE-046-0.0.14` … `DONE-049-0.0.14` the body omits, AND cards `050` and `051`
+        (`0.0.15`), `052`–`055` (`0.0.16`), `056`–`057` (`0.0.17`) and `080`–`082` (`0.0.18`)
         ([Decision 2](#decision-2--the-gating-set-is-the-whole-alpha-queue-not-the-cards-stale-done-range)).
         If any is not `DONE`, this card stops here.
   - [ ] Run the parity-disposition audit
@@ -245,22 +245,21 @@ to happen once, in order, with evidence.
 
 ## Current state
 
-- The package's newest released cut is `0.0.14`; `__version__` reads
-  `0.0.15` for the open development line. Ten Alpha cards remain ahead of
+- The package's newest released cut is `0.0.15`; `__version__` reads
+  `0.0.16` for the open development line. Ten Alpha cards remain ahead of
   this one, across three
-  [joint-version-cut][glossary-joint-version-cut] lines: `0.0.15` — `052`
+  [joint-version-cut][glossary-joint-version-cut] lines: `0.0.16` — `052`
   (parity-gap closure), `053` (the
   [`DjangoDebugExtension`][glossary-djangodebugextension] extraction,
   [`spec-053`][spec-053]), `054` (the `get_queryset` relation info), and
   `055` (boundary hardening +
   DRY squeeze, [`spec-055`][spec-055]), with `055` landing last and owning
-  the cut (`050`, `DjangoListField` arguments, and `051`, input field naming,
-  are Done); `0.0.16` — `056`
-  (conversion registry) and `057` (federation, owns the cut); `0.0.17` —
+  the cut; `0.0.17` — `056`
+  (conversion registry) and `057` (federation, owns the cut); `0.0.18` —
   `058` (doc-debt discharge), `080` and `081` (owning specs for the
   nested-connection fetch-strategy seam and the mutation write pipeline) and
   `082` (the spec-archive script). All are sequenced before this card —
-  three alpha patches stand between `0.0.14` and this card's `0.1.0`.
+  three alpha patches stand between `0.0.15` and this card's `0.1.0`.
 - The card body's Definition-of-done range ("every other Alpha card
   `DONE-013-0.0.4` through `DONE-044-0.0.14` plus `DONE-024-0.0.7` and
   `DONE-045-0.0.14`", plus `058` by name) omits `DONE-046-0.0.14` …
@@ -282,8 +281,7 @@ to happen once, in order, with evidence.
 - The PyPI trove classifier says `Development Status :: 3 - Alpha`, which
   is wrong for a beta.
 - `CHANGELOG.md` has no minor-version entry; every release entry is a
-  `0.0.x` patch entry gated behind the maintainer-permission rule, and the
-  open line carries a `## [0.0.15] - Unreleased` heading. The
+  `0.0.x` patch entry gated behind the maintainer-permission rule. The
   `## [0.0.14]` entry covers cards `DONE-041-0.0.14` … `DONE-049-0.0.14`,
   marking eight breaks **BREAKING**, 047's `"connection"` relation default
   and 048's removed file/image `path` among them; 046's required
@@ -375,7 +373,7 @@ None. The consumer-visible changes are exactly:
   documentation set.
 
 Every import path, symbol, wire format, and error contract is byte-identical
-to the last shipped alpha patch (the 058 cut, planned `0.0.17`).
+to the last shipped alpha patch (the 058 cut, planned `0.0.18`).
 
 ## Architectural decisions
 
@@ -402,8 +400,8 @@ was not actually done.
 ### Decision 2 — The gating set is the whole Alpha queue, not the card's stale `DONE` range
 
 **Decision**: the Slice 1 gate is "**every other Alpha card is `DONE`**" —
-concretely cards `052`–`055` (`0.0.15`), `056`–`057` (`0.0.16`), and `058`
-and `080`–`082` (`0.0.17`), in addition to the card body's enumerated `DONE-013-0.0.4` …
+concretely cards `052`–`055` (`0.0.16`), `056`–`057` (`0.0.17`), and `058`
+and `080`–`082` (`0.0.18`), in addition to the card body's enumerated `DONE-013-0.0.4` …
 `DONE-044-0.0.14` (plus `DONE-024-0.0.7` and `DONE-045-0.0.14`) range, the
 0.0.14-line security cards `DONE-046-0.0.14` … `DONE-049-0.0.14`,
 `DONE-050-0.0.15` and `DONE-051-0.0.15`, all of which are already satisfied.
@@ -412,13 +410,13 @@ and `080`–`082` (`0.0.17`), in addition to the card body's enumerated `DONE-01
 through `DONE-045-0.0.14` plus `058` and omits the rest of the queue. The board
 column's own framing — "The final card in this column is the `0.1.0` release
 itself" — is the intent; a literal reading of the stale range would let this
-card cut `0.1.0` while `0.0.15`–`0.0.17` sit unshipped, which would strand
+card cut `0.1.0` while `0.0.16`–`0.0.18` sit unshipped, which would strand
 those patch cuts behind a minor version that already passed them. The card
 text is preferred where it decides scope, but here the card text and the
 board column conflict with each other; this Decision resolves toward the
 column and the conflict is recorded in [Risks](#risks-and-open-questions).
 
-**Alternative rejected**: cutting `0.1.0` ahead of the `0.0.15`–`0.0.17`
+**Alternative rejected**: cutting `0.1.0` ahead of the `0.0.16`–`0.0.18`
 lines and re-versioning cards 052–058 and 080–082 onto the `0.1.x` line — they are
 parity and maintainability cards, not beta features; renumbering the queue
 costs more than holding the milestone until the alpha line drains, and the
@@ -428,8 +426,8 @@ boundary card, docs-debt discharge last, all before beta).
 ### Decision 3 — Lone card at `0.1.0` — the release slice owns the version cut
 
 This card is the **only** non-Done card at `0.1.0`: its
-nearest alpha-queue neighbor is `0.0.17` (cards 058 and 080–082, 058 owning that cut,
-behind the `0.0.16` and `0.0.15` lines), and the next column starts
+nearest alpha-queue neighbor is `0.0.18` (cards 058 and 080–082, 058 owning that cut,
+behind the `0.0.17` and `0.0.16` lines), and the next column starts
 the `0.1.x` beta line. So Slice 5 verifies the version triplet —
 `django_strawberry_framework/__init__.py::__version__` (the single version
 literal; `pyproject.toml` is `dynamic = ["version", "readme"]`),
@@ -463,7 +461,7 @@ deliverables**, not afterthoughts:
 - **`## Progress to 1.0.0`**: the board section advances (Alpha row to
   100%, overall percentage recomputed) — via the kanban DB + regen.
 - **Milestone-status prose**: `README.md`'s "Status" section
-  ("`0.0.15`, alpha, single maintainer") becomes the beta framing;
+  ("`0.0.16`, alpha, single maintainer") becomes the beta framing;
   `GOAL.md`'s `0.1.0` milestone line, `TODAY.md`'s alpha-column pointer and
   the `CHANGELOG.md` Versioning block's `0.1.0` row read as reached;
   the "Alpha-quality" wording on the GLOSSARY's package-version line becomes
@@ -539,14 +537,14 @@ existing patch entries (when the open line already carries a
 carrying (a) a one-paragraph release summary — the package's positioning sentence plus the
 parity statement — and (b) cumulative `Added` / `Changed` / `Fixed` / `Removed` sections
 covering the shipped alpha line **from `0.0.6` through the last alpha patch actually shipped**
-(expected to be `0.0.17`, after the `0.0.15` / `0.0.16` / `0.0.17` lines land), matching the
+(expected to be `0.0.18`, after the `0.0.16` / `0.0.17` / `0.0.18` lines land), matching the
 card text's "covering `0.0.6` through the last shipped alpha patch". The `0.0.14` cards
 `DONE-045-0.0.14` … `DONE-049-0.0.14` (sealed visibility boundary, transport security,
 resource policy, secure output defaults, dependency + CI hardening) carry their intentional
 breaks (046's, 047's and 048's) into `Changed`. Breaking wire-format changes that shipped
 mid-alpha (the `0.0.6` `PositiveBigIntegerField` → [`BigInt`][glossary-bigint-scalar] switch,
 the `0.0.9` model-anchored `GlobalID` default, the `0.0.11` file/image structured output, the
-`0.0.15` nested to-many filter branch that takes `some`, `none` or `every`) are
+`0.0.16` nested to-many filter branch that takes `some`, `none` or `every`) are
 called out explicitly in `Changed` — a `0.0.5`-era consumer upgrading straight to `0.1.0` must
 be able to find every wire break in one entry.
 
@@ -611,7 +609,7 @@ delta is the triplet, moved when the line opens):
 
 Sequencing constraints: Slice 1 gates everything (Decision 2). Slice 2 runs
 against the tree after the last alpha patch lands (the 058 cut, planned
-`0.0.17`), not before. Slices 3 and 4 may interleave
+`0.0.18`), not before. Slices 3 and 4 may interleave
 (both are doc passes) but Slice 4's CHANGELOG entry lands last among the
 doc edits so the release date is real. Slice 5 starts only after Slices 1–4
 are green: the tag and the publish approval are the last steps, so an aborted
@@ -763,8 +761,9 @@ plus `import_spec_terms` for this spec's own term hygiene at card wrap.
 - [ ] Every other Alpha card is `DONE` — the card body's
       `DONE-013-0.0.4` … `DONE-044-0.0.14` range (plus `DONE-024-0.0.7` and
       `DONE-045-0.0.14`) and the 0.0.14-line security cards
-      `DONE-046-0.0.14` … `DONE-049-0.0.14` verified, AND cards `050`–`055` (`0.0.15`),
-      `056`–`057` (`0.0.16`), and `058` and `080`–`082` (`0.0.17`) shipped (Decision 2).
+      `DONE-046-0.0.14` … `DONE-049-0.0.14` verified, AND cards `050` and `051` (`0.0.15`),
+      `052`–`055` (`0.0.16`),
+      `056`–`057` (`0.0.17`), and `058` and `080`–`082` (`0.0.18`) shipped (Decision 2).
 - [ ] The parity artifact pins both upstream revisions and assigns a stable
       ID to every source finding; the one-to-one disposition ledger marks
       each `DONE`, `deferred`-with-reason, or `rejected`-with-decision, with
@@ -857,8 +856,8 @@ plus `import_spec_terms` for this spec's own term hygiene at card wrap.
 [glossary-visibility-boundary]: ../GLOSSARY.md#visibility-boundary
 
 <!-- docs/SPECS/ -->
-[spec-053]: spec-053-debug_extraction-0_0_15.md
-[spec-055]: spec-055-boundary_dry_squeeze-0_0_15.md
+[spec-053]: spec-053-debug_extraction-0_0_16.md
+[spec-055]: spec-055-boundary_dry_squeeze-0_0_16.md
 
 <!-- docs/builder/ -->
 

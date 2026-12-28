@@ -1,10 +1,9 @@
 # Spec: Extract `DjangoDebugExtension` into the standalone `django-strawberry-debug` package — the framework keeps a `[debug]` extra and a guarded re-export
 
-Planned for `0.0.15` (card `TODO-ALPHA-053-0.0.15`); **this card shares the
-`0.0.15` line with five others (`050` list-field arguments, `051` input
-field naming, `052` parity-gap closure, `054` the `get_queryset` relation info, and the
+Planned for `0.0.16` (card `TODO-ALPHA-053-0.0.16`); **this card shares the
+`0.0.16` line with three others (`052` parity-gap closure, `054` the `get_queryset` relation info, and the
 boundary+DRY card `055`, which lands last and owns the version bump)**
-([Decision 7](#decision-7--joint-0015-cut--card-055-owns-the-version-bump)).
+([Decision 7](#decision-7--joint-0016-cut--card-055-owns-the-version-bump)).
 This card moves the
 [`DjangoDebugExtension`][glossary-djangodebugextension] — the
 [response-extensions debug middleware][glossary-response-extensions-debug-middleware]
@@ -47,8 +46,8 @@ extra, re-shape the live tier), Slice 3
 
 Permission caveat: `AGENTS.md` prohibits `CHANGELOG.md` edits without
 explicit permission; this spec grants no such permission at any slice. The
-`0.0.15` release entry belongs to card `055`'s joint cut
-([Decision 7](#decision-7--joint-0015-cut--card-055-owns-the-version-bump)).
+`0.0.16` release entry belongs to card `055`'s joint cut
+([Decision 7](#decision-7--joint-0016-cut--card-055-owns-the-version-bump)).
 
 ---
 
@@ -143,9 +142,9 @@ new repository; Slices 2–3 land here).
         `extensions/debug.py` are rewritten to the seam and the new package
         in the same change.
   - [ ] The version triplet and the `CHANGELOG.md` entry are **not** touched
-        here: the triplet already reads `0.0.15`, and the release notes ride
-        card `055`'s joint `0.0.15` cut
-        ([Decision 7](#decision-7--joint-0015-cut--card-055-owns-the-version-bump)).
+        here: the triplet already reads `0.0.16`, and the release notes ride
+        card `055`'s joint `0.0.16` cut
+        ([Decision 7](#decision-7--joint-0016-cut--card-055-owns-the-version-bump)).
         Glossary status flips for this card's surface, and the release-status
         doc moves, stay deferred to that cut; the `README.md` edits above are
         the extraction's own install/feature wording, not release status.
@@ -213,10 +212,10 @@ evidence — is exactly right for this module, on the same evidence standard.
   (from 0.316.0).
 - Card `DONE-044-0.0.14` shipped the extension in the `0.0.14`
   [joint version cut][glossary-joint-version-cut].
-- The boundary+DRY card (`TODO-ALPHA-055-0.0.15`) is sequenced behind THIS
+- The boundary+DRY card (`TODO-ALPHA-055-0.0.16`) is sequenced behind THIS
   card and writes its import-linter contract for `django_strawberry_debug` against
-  the post-extraction tree. All six `0.0.15` cards ship as one
-  release ([Decision 7](#decision-7--joint-0015-cut--card-055-owns-the-version-bump)).
+  the post-extraction tree. All four `0.0.16` cards ship as one
+  release ([Decision 7](#decision-7--joint-0016-cut--card-055-owns-the-version-bump)).
 
 ## Goals
 
@@ -449,11 +448,10 @@ framework's own: the connection page arithmetic (from 0.322.2) and the
 graphql-core 3.3 `Executor` (from 0.328.0), which the debug extension does
 not use.
 
-### Decision 7 — Joint `0.0.15` cut — card `055` owns the version bump
+### Decision 7 — Joint `0.0.16` cut — card `055` owns the version bump
 
-This card shares `0.0.15` with cards `050` (list-field arguments), `051`
-(input field naming), `052` (parity-gap closure), `054` (the `get_queryset` relation info), and the
-boundary+DRY card `TODO-ALPHA-055-0.0.15`
+This card shares `0.0.16` with cards `052` (parity-gap closure), `054` (the `get_queryset` relation info), and the
+boundary+DRY card `TODO-ALPHA-055-0.0.16`
 ([`spec-055`][spec-055]), so the line is a
 [joint version cut][glossary-joint-version-cut] and **no slice of this spec
 moves version state**. Under that rule the last card to land owns the bump,
@@ -463,7 +461,7 @@ post-extraction tree, so `055` is necessarily last. The version triplet
 (`django_strawberry_framework/__init__.py::__version__`,
 the GLOSSARY package-version row, and `tests/base/test_init.py::test_version`,
 which compares the installed metadata with `__version__`) already stands at
-`0.0.15` for the open development line; card `055`'s Slice 5 carries the
+`0.0.16` for the open development line; card `055`'s Slice 5 carries the
 release-status doc moves, the glossary status flips, and the `CHANGELOG.md`
 release notes — for every card on the line.
 
@@ -602,9 +600,9 @@ Sequencing inside the card is strict: Slice 2 must not land until Slice 1's
 
 ## Out of scope (explicitly tracked elsewhere)
 
-- The boundary+DRY card (`TODO-ALPHA-055-0.0.15`) — depends on this card;
+- The boundary+DRY card (`TODO-ALPHA-055-0.0.16`) — depends on this card;
   its contracts are written against the post-extraction tree, and it owns the
-  joint `0.0.15` cut for the whole line (Decision 7).
+  joint `0.0.16` cut for the whole line (Decision 7).
 - The spec-044 follow-on list (async SQL capture, knobs, redaction) — moves
   to the new repository's tracker.
 - Extraction of any other module — `inspect_django_type` is
@@ -634,7 +632,7 @@ Sequencing inside the card is strict: Slice 2 must not land until Slice 1's
 - [ ] Slice 3 shipped: GLOSSARY/README/TREE fold-in, card flipped Done,
       `KANBAN.md`/`KANBAN.html` regenerated from the DB, `import_spec_terms`
       green — with no version triplet, status flip, or `CHANGELOG.md` edit,
-      all of which ride card `055`'s joint `0.0.15` cut (Decision 7).
+      all of which ride card `055`'s joint `0.0.16` cut (Decision 7).
 
 <!-- LINK DEFINITIONS -->
 
@@ -665,7 +663,7 @@ Sequencing inside the card is strict: Slice 2 must not land until Slice 1's
 
 <!-- docs/SPECS/ -->
 [spec-044]: spec-044-debug_extension-0_0_14.md
-[spec-055]: spec-055-boundary_dry_squeeze-0_0_15.md
+[spec-055]: spec-055-boundary_dry_squeeze-0_0_16.md
 
 <!-- docs/builder/ -->
 
