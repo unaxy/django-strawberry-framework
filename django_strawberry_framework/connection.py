@@ -1,39 +1,16 @@
 """``DjangoConnection[T]`` + ``DjangoConnectionField`` - the Relay cursor-pagination surface.
 
-The connection-class surface (spec-030 Decision 3 / Decision 4):
+- ``DjangoConnection[NodeType]``: the generic ``relay.ListConnection`` subclass every
+  connection inherits. It refuses ``first`` with ``last``, serves optimized nested windows, and
+  sends a ``Meta.cursor_field`` type to the package's keyset slicer; ``ListConnection`` slices
+  the rest.
+- ``_connection_type_for``: the one generated ``<TypeName>Connection`` per node type, with
+  ``totalCount`` when ``Meta.connection`` opts in.
+- ``DjangoConnectionField``: the field factory. Its resolver runs visibility, ``filter:``,
+  ``orderBy:``, default order and the optimizer plan, in that order, before the slice.
 
-- ``DjangoConnection[NodeType]`` - a generic ``strawberry.relay.ListConnection``
-  subclass that owns the package's ``first`` + ``last`` mutual-exclusivity
-  guard (which Strawberry's ``SliceMetadata.from_arguments`` does NOT provide),
-  consumes optimized nested windows, and dispatches keyset-mode connections to
-  the package slicer. It carries no ``total_count`` field; ordinary non-window
-  offset sources still delegate to Strawberry's ``ListConnection``.
-- ``_connection_type_for(target_type, definition)`` - resolves and caches the connection
-  class for a node type: always a generated concrete ``<TypeName>Connection``
-  subclass of ``DjangoConnection[target_type]``; the ``totalCount`` opt-in only
-  controls whether the ``total_count`` members are added (Strawberry
-  specializes a generic ALIAS into a ``DjangoConnection`` subclass
-  that mints offset cursors, so the bare path is concrete too and mints the
-  node type's declared keyset cursors). The opt-in is read
-  from ``definition.connection`` (the ``Meta.connection`` value stored on
-  ``DjangoTypeDefinition``), never
-  re-parsed from ``Meta``.
-
-The field surface (spec-030 Decision 5 / Decision 6 / Decision 7 / Decision 10):
-
-- ``DjangoConnectionField(target_type, *, resolver=None, ...)`` - the PascalCase
-  factory: validates the target (the four ``DjangoListField``-style guards plus
-  a Relay-Node guard), builds ``relay.connection(_connection_type_for(target_type,
-  definition), resolver=<synthesized>, ...)`` and sets its ``arguments`` to the
-  ``filter`` / ``order_by`` arguments derived from the type's sidecars.
-- The synthesized resolver runs the composition pipeline
-  (visibility -> filter -> orderBy -> default-order -> optimizer-plan) before
-  ``ConnectionExtension`` slices the queryset, with the ``Manager`` / ``QuerySet``
-  / non-queryset-iterable consumer-``resolver=`` contract.
-
-``DjangoConnection`` and ``DjangoConnectionField`` are exported from the package
-root (``django_strawberry_framework``) and dogfooded in the fakeshop example
-(e.g. ``examples/fakeshop/apps/products/schema.py`` and the ``library`` app).
+spec-030 owns the field and its classes, spec-033 the nested windows, and spec-032 Decision 6
+the synthesized relation connections.
 """
 
 from __future__ import annotations
@@ -240,37 +217,20 @@ def _page_connection(
 class _WindowedConnectionRows:
     """Internal marker handing windowed prefetch rows to ``resolve_connection``.
 
-    The synthesized relation-connection resolver (spec-033 Decision 5) returns this in
-    place of the per-parent node iterable when the walker's windowed prefetch
-    fired: ``rows`` is the list the parent holds under one of the window's
-    ``to_attrs`` (``optimizer/plans.py::PlannedWindow``), each instance carrying
-    ``_dst_row_number`` / conditionally ``_dst_total_count``, and ``fallback`` re-runs the
-    per-parent pipeline only when the wrapper cannot be served safely. Planned
-    ``first: 0``, overshot offset ``after:``, and exhausted counted keyset
-    pages retain marker rows, an exhausted count-free keyset page has no rows,
-    and all are served directly. The callable remains
-    the defensive recovery seam for a window whose planned bounds differ from
-    the ones ``resolve_connection``'s own arguments derive, a backward keyset
-    wrapper, or missing required count/seek annotations.
+    The synthesized relation-connection resolver returns it in place of a node iterable.
+    ``rows`` is the list the parent holds under one of the window's ``to_attrs``, each instance
+    carrying ``_dst_row_number`` and, for a counted window, ``_dst_total_count``. ``fallback``
+    re-runs the per-parent pipeline when ``_consume_window`` cannot serve them. The resolver
+    never sees the page arguments, so every window is classified there (spec-033 Decision 5).
 
-    The resolver lacks the pagination arguments needed to classify the rows
-    itself (Strawberry's ``ConnectionExtension.resolve`` consumes ``first`` /
-    ``last`` / ``before`` / ``after`` and forwards them only to
-    ``resolve_connection``), so all window classification happens there.
-
-    NOT a connection instance and NOT exported; ``_consume_window``
-    ``isinstance``-detects it after the ``first`` + ``last`` guard.
+    NOT a connection instance and NOT exported.
     """
 
     rows: Sequence[object]
     fallback: Callable[[], object] = dataclass_field(repr=False)
-    #: The bounds the window was fetched under and, for a keyset window, the
-    #: cursor vocabulary it was ordered and sought under
-    #: (``optimizer/plans.py::PlannedWindow``), published with the plan under the
-    #: window's resolver key and read back by the resolver, which hands off published
-    #: windows only: ``None`` is a wrapper built by hand. ``_consume_window`` refuses
-    #: that (the per-parent pipeline runs), as it refuses planned bounds that differ
-    #: from its own arguments' and a keyset window planned without a vocabulary.
+    #: The bounds the window was fetched under and, for a keyset window, the cursor
+    #: vocabulary it was ordered and sought under. ``None`` is a wrapper built by hand, which
+    #: ``_consume_window`` never serves.
     planned: PlannedWindow | None = None
 
 
@@ -336,14 +296,10 @@ def _build_windowed_fallback(
 ) -> Callable[[], object]:
     """Return a zero-arg callable re-running the per-parent pipeline.
 
-    Carried on ``_WindowedConnectionRows`` so ``resolve_connection`` can recover
-    the shipped per-parent queryset when a handed-off wrapper cannot be served
-    safely, without the walker's slice helper or the live relation manager
-    (which the resolver, not ``resolve_connection``, holds). Normal marker-only
-    empty pages do not call it. ``read_source`` is the resolver's own reader of the
-    relation's rows; it runs only when the fallback runs, so a served window constructs
-    no queryset. An active sidecar value or a required own filter leaves the selection on
-    the per-parent path, so this callback runs ``_relation_pipeline`` with empty sidecars.
+    ``_consume_window`` calls it for a window it cannot serve (spec-033 Decision 5).
+    ``read_source`` runs only then, so a served window constructs no queryset. A selection with
+    a sidecar value or a required own filter is never handed off as a window, so the sidecars
+    here are empty.
     """
     return functools.partial(
         _relation_pipeline,
@@ -364,22 +320,9 @@ def _is_edge_class(value: object) -> TypeIs[type[relay.Edge[relay.Node]]]:
 def _window_edge_class(cls: type[_ConnectionT]) -> type[relay.Edge[relay.Node]]:
     """Resolve the connection's edge class exactly as ``ListConnection`` does.
 
-    ``get_object_definition`` -> ``edges`` field -> ``resolve_type`` -> unwrap
-    the ``StrawberryContainer`` (``list[Edge[Node]]``) down to the concrete
-    ``Edge`` subclass via the bounded, container-scoped
-    ``peel_strawberry_containers`` (Power-of-Ten capped), so the fast path builds
-    edges through Strawberry's own edge type (cursor PREFIX + base64 stay owned
-    there - the fast path passes only the integer offset). Its ``CURSOR_PREFIX``
-    is the prefix ``ListConnection`` mints and decodes under and the window mints
-    under, so ``derive_connection_window_bounds`` and ``offset_engine_arguments``
-    accept exactly the cursors this connection issues: ``arrayconnection`` for
-    every generated connection, a consumer edge class's own ``CURSOR_PREFIX``
-    otherwise.
-
-    An edge class is fixed once its connection is a Strawberry type, so it is
-    memoized per class rather than resolving the ``edges`` field type again on
-    every page; the memo is cleared by ``registry.clear()`` (the documented
-    test-only registry reset), beside the connection-type cache.
+    Pages are built through Strawberry's own edge type, whose ``CURSOR_PREFIX`` is the one the
+    window and the offset slicer mint and accept (spec-030 Decision 9). An edge class is fixed
+    once its connection is a Strawberry type, so it is memoized per class.
     """
     type_def = get_object_definition(cls, strict=True)
     field_def = require_instance(type_def.get_field("edges"), StrawberryField)
@@ -434,31 +377,16 @@ def _resolve_from_window(
 ) -> _ConnectionT | None:
     """Build the Relay connection straight from the windowed prefetch rows.
 
-    The one edge / cursor / ``pageInfo`` / ``totalCount`` derivation of the offset
-    and keyset windows (spec-033 Decision 5). Returns ``None``, before any edge is
-    built, when the window lacks a count this page needs; the caller then runs the
-    per-parent pipeline.
+    The one edge / cursor / ``pageInfo`` / ``totalCount`` derivation of the offset and keyset
+    windows, whose rules spec-033 Decision 5 states. Returns ``None``, before any edge is
+    built, when the window lacks a count this page needs; the caller then runs the per-parent
+    pipeline.
 
-    How the window was fetched is read off its rows, or off its plan where it has
-    none, never off this response key's selection: aliases with equal arguments share
-    one window planned from their merged selection (spec-033 Decision 6), so an
-    edges-only alias asking its own selection would keep the sentinel row fetched for
-    its sibling.
-
-    - ``hasNextPage`` is the sentinel's presence on a bounded forward page fetched
-      without a count, ``False`` on an unbounded forward or ``last``-only page
-      (both end at the partition's last row), and otherwise the last row number
-      against the count: the post-seek count for a keyset seek, whose rows are
-      numbered from the cursor, and ``_dst_total_count`` for every other page.
-    - ``hasPreviousPage`` is a supplied keyset cursor, a first row past row 1, or a
-      positive offset on an empty page.
-    - An empty page is answered from the partition's row 1, which the window keeps
-      as a marker where no rows would be ambiguous.
-
-    Offset cursors are the forward row number minus one, ``last``-only pages
-    included, so they match the per-parent ``ListConnection`` cursors. Keyset
-    cursors are minted under ``keyset_state``, the vocabulary the window was
-    ordered and sought under, so one row's cursor is the same bytes on every path.
+    How the window was fetched is read off its rows, or off its plan where it has none, never
+    off this response key's selection: aliases with equal arguments share one window planned
+    from their merged selection, so an edges-only alias asking its own selection would keep the
+    sentinel row fetched for its sibling. ``keyset_state`` is the vocabulary the window was
+    ordered and sought under, and the one its cursors are minted under.
     """
     rows = window.rows
     keyset_seek_supplied = keyset_state is not None and is_supplied(keyset_after)
@@ -584,19 +512,12 @@ def _consume_window(
 ) -> AwaitableOrValue[_ConnectionT]:
     """Detect the windowed-row wrapper and either fast-path it or fall back.
 
-    Offset windows derive bounds with Strawberry's slice metadata.
-    Keyset windows use forward bounds from the keyset helper. Both apply the
-    same page-size cap as the planner and compare their derived bounds with
-    ``_WindowedConnectionRows.planned`` (spec-033 Decision 4 / Decision 5).
-    A usable window builds the page from ``_resolve_from_window``, including
-    marker-only empty pages.
-
-    An unwindowable offset wrapper raises ``UnwindowableConnection``, an internal
-    error and not the client's. An unwindowable keyset wrapper recovers the
-    per-parent source. Missing or mismatched planned bounds, a missing keyset cursor
-    state, and missing required annotations also use that source. Non-wrapper sources
-    and recovered per-parent sources enter the same ``_consume_fallback`` path with
-    the pagination arguments.
+    A window serves only the page it was fetched for: the bounds derived here, by the helper the
+    walker planned with, must equal the planned ones (spec-033 Decision 5). Any other wrapper,
+    and one lacking a count the page needs, recovers its per-parent source, which enters
+    ``_consume_fallback`` as a plain source does.
+    An offset wrapper no window can express raises ``UnwindowableConnection``: the planner hands
+    none off, so it is an internal error and not the client's.
     """
     fallback = functools.partial(
         _consume_fallback,
@@ -611,23 +532,15 @@ def _consume_window(
         **kwargs,
     )
     if isinstance(nodes, _WindowedConnectionRows):
-        # Derive the window through the SHARED contract the walker planned with
-        # (``utils/connections.py::derive_connection_window_bounds`` - or its
-        # keyset twin when the node type declares ``Meta.cursor_field``, since a
-        # value cursor cannot pass through the offset ``SliceMetadata`` engine:
-        # the bounds derivation FORKS AT THE CURSOR VOCABULARY), so the
-        # resolve-time window matches the plan-time one by construction (the
-        # cursor-parity invariant). Resolver arguments are already coerced by
-        # Strawberry, so an invalid argument's ``PaginationArgumentError``
-        # propagates as the field's own error (the walker, by contrast, catches
-        # it to leave the selection unplanned).
+        # A value cursor cannot pass through the offset ``SliceMetadata`` engine, so the bounds
+        # derivation forks at the cursor vocabulary. An invalid argument's
+        # ``PaginationArgumentError`` propagates as the field's own error (the walker, by
+        # contrast, catches it to leave the selection unplanned).
         keyset_mode = cls._dst_keyset_state is not None
-        # A keyset window mints under the vocabulary it was PLANNED with (the
-        # effective order's columns and fingerprint, published beside the plan
-        # and carried on the wrapper), never the class's declared one: a target
-        # ``get_queryset`` / manager order makes the two differ, and a cursor
-        # minted under one would seek wrongly under the other. No published
-        # vocabulary -> the window is unservable; the per-parent pipeline runs.
+        # A keyset window mints under the vocabulary it was PLANNED with, never the class's
+        # declared one: a target ``get_queryset`` / manager order makes the two differ, and a
+        # cursor minted under one would seek wrongly under the other. Without a published
+        # vocabulary the per-parent pipeline runs.
         planned = nodes.planned
         keyset_state = planned.cursor_state if keyset_mode and planned is not None else None
         derive_bounds = (
@@ -650,15 +563,9 @@ def _consume_window(
                     max_results=max_results,
                 )
             except UnwindowableConnection:
-                # A valid page the walker leaves per parent, so neither mode hands
-                # off a wrapper for it. Offset: a wrapper here is a planner fault, so
-                # the signal propagates as an internal error. Keyset: recover the
-                # per-parent queryset and let the keyset slicer serve the page.
+                # A keyset page recovers the per-parent queryset for the keyset slicer.
                 if not keyset_mode:
                     raise
-        # The window serves only the page it was fetched for: where the bounds
-        # derived here differ from the planned ones (a hand-built wrapper has none),
-        # its rows are another page's, so the per-parent pipeline runs.
         built = (
             None
             if bounds is None or planned is None or bounds != planned.bounds
@@ -677,11 +584,7 @@ def _consume_window(
         )
         if built is not None:
             return built
-        # Unservable window (planned-bounds drift, the conditional-count drift
-        # guard, or a keyset window with no published vocabulary): recover the per-parent
-        # queryset and run the shipped pipeline so the results stay
-        # byte-identical. The pipeline picks its coloring per call, so under
-        # the asynchronous executor the recovery is its coroutine.
+        # Under the asynchronous executor the recovery is the pipeline's coroutine.
         nodes = nodes.fallback()
         if is_awaitable(nodes):
             return _resolve_awaited_source(nodes, fallback)
@@ -760,35 +663,16 @@ def _consume_fallback(
 ) -> AwaitableOrValue[_ConnectionT]:
     """Run the non-window keyset-or-offset path over a connection source.
 
-    The one dispatch tail a non-wrapper source and the unservable-window
-    recovery share: a KEYSET connection routes to the
-    framework's codec-aware slicer (``ListConnection`` can neither decode a
-    value cursor nor mint one, so this is also what keeps fallback cursor
-    bytes identical to every windowed path's); an ordinary offset source
-    reuses ``ListConnection`` slicing - no second offset-slice implementation
-    - and the ``totalCount`` variant attaches the count when ``want_count``.
-    Both slicers receive ``first`` / ``last`` through
-    ``utils/connections.py::page_arguments``, so every page is bounded by the
-    already-clamped ``max_results`` and ``last: 0`` is the ``first: 0`` page.
-    An offset page's arguments pass
-    ``utils/connections.py::offset_engine_arguments`` first, the validator and
-    page-end bound the window derivation runs, so whatever the source shape
-    (``QuerySet``, list, tuple, generator, sync or async) an invalid cursor or
-    page size is the same ``PaginationArgumentError``, a negative or
-    non-canonical cursor is never a slice position, and a page reaching past the
-    largest index is the same past-the-end page the window serves.
-    A page selecting neither ``edges`` nor ``pageInfo``
-    (``optimizer/selections.py::connection_page_requested``) is served empty before
-    ``ListConnection`` slices, under both executors.
-    A ``QuerySet`` page asking ``last`` with no ``before`` is counted first
-    (``_resolve_last_page``), so it fetches the page's rows, not every row.
-    ``ListConnection`` is then called with no ``try`` around it: once the
-    arguments are valid, whatever it raises comes from the consumer's
-    source or from row hydration, and travels as that exception for the error
-    policy to classify, never re-raised as client-facing text.
-    ``super(DjangoConnection, cls)`` reaches ``ListConnection`` even for a
-    generated ``<TypeName>Connection`` subclass: the package override already ran
-    the guard and the window check.
+    A keyset connection goes to the package's slicer. Any other goes to ``ListConnection``, its
+    arguments validated first by ``utils/connections.py::offset_engine_arguments`` (spec-030
+    Decision 9), and a page selecting neither ``edges`` nor ``pageInfo`` is served empty before
+    the slice (spec-030 Decision 3).
+
+    ``ListConnection`` is called with no ``try`` around it: once the arguments are valid,
+    whatever it raises comes from the consumer's source or from row hydration, and travels as
+    that exception for the error policy to classify, never re-raised as client-facing text.
+    ``super(DjangoConnection, cls)`` skips the package override, which already ran its guard and
+    the window check.
     """
     # Read before ``page_arguments`` fills a default ``first``: a ``before`` cursor answers a
     # keyset page's ``hasNextPage`` only where no client ``first`` bounds it. ``last: 0``
@@ -872,22 +756,17 @@ def _keyset_order_state(
     state: CursorState,
     queryset: models.QuerySet[_ModelT, _RowT],
 ) -> tuple[tuple[CursorColumn, ...], str, models.QuerySet[_ModelT, _RowT]]:
-    """Resolve the ROOT slicing state for a keyset queryset's effective order.
+    """Resolve the slicing state for a keyset queryset's effective order.
 
-    The resolve-time caller of ``plans.py::effective_cursor_state`` - the one
-    derivation the plan-time nested window also runs - over the order
-    ``_finalize_queryset`` left on the queryset (a hook's ``extra(order_by=...)``
-    ordering and ``.reverse()`` already materialized there as explicit terms
-    under the forward flag, so the raw ``query.order_by`` read below is the
-    compiled order): the declared
-    ``Meta.cursor_field`` when no ``orderBy:`` / ``get_queryset`` order won
-    (also the defensive no-order shape, which is ordered by it here), else the
-    per-order columns and fingerprint of THAT order. An order a value cursor
-    cannot anchor raises the shared keyset ``GraphQLError``.
+    ``optimizer/plans.py::effective_cursor_state`` derives the columns and fingerprint, as it
+    does for a nested window. The raw ``query.order_by`` read below is the compiled order,
+    because ``_ordered_for_window`` already wrote a hook's ``extra(order_by=...)`` or
+    ``.reverse()`` ordering as explicit forward terms; a queryset that arrives with none is
+    ordered by the declared ``Meta.cursor_field``. An order a value cursor cannot anchor raises
+    the shared keyset ``GraphQLError``.
 
-    Also applies the related-path annotations and extends the queryset's
-    ``.only()`` projection with the LOCAL cursor columns (the mint reads their
-    attnames off the page rows) - related-path values ride their annotations.
+    The queryset comes back with the related-path annotations and with the LOCAL cursor columns
+    in any ``.only()`` projection it has, since the mint reads both off the page rows.
     """
     effective = tuple(queryset.query.order_by)
     if not effective:
@@ -916,39 +795,17 @@ def _resolve_keyset_connection(
 ) -> AwaitableOrValue[_ConnectionT]:
     """Slice a KEYSET (``Meta.cursor_field``) connection as the framework-owned slicer.
 
-    Serves every non-window keyset path - root connections AND the
-    per-parent fallback pipeline - through the one canonical codec, so a
-    cursor minted anywhere replays everywhere (the cross-strategy parity
-    invariant). Strawberry's ``ListConnection`` is never reached for a
-    keyset connection: it speaks only the offset vocabulary (its edge
-    class's ``CURSOR_PREFIX``).
+    Serves every root and per-parent keyset page by the page rules of spec-030's "Keyset
+    cursors" section: ``totalCount`` counts the queryset before any seek, the ``after:`` /
+    ``before:`` seeks compose, and one extra row answers the flag in the page's direction. A
+    ``last``-only page is fetched through the REVERSED order and restored in memory.
 
-    The Relay pagination algorithm, in the value domain:
+    The queryset arriving here is ALREADY visibility-scoped, so a cursor minted under one viewer
+    replays under another over only the rows that viewer can see.
 
-    1. Resolve the effective-order cursor columns (``_keyset_order_state``);
-       capture the PRE-seek queryset as the ``totalCount`` source (Relay's
-       "count of the pre-pagination set" - the seek IS pagination).
-    2. Apply the ``after:`` / ``before:`` seeks (they compose). The queryset
-       arriving here is ALREADY visibility-scoped (the pipeline ran
-       ``get_queryset`` / cascade permissions / filters first), so the
-       decode filter inherits the viewer's visibility by construction - a
-       cursor minted under one viewer replays under another without leaking
-       rows (the permission-aware-decode contract).
-    3. Fetch page+1: forward for ``first`` (or the ``relay_max_results`` cap
-       when neither bound is given - ``ListConnection`` parity), through the
-       REVERSED order for ``last``-only (restored to forward order in
-       memory). The overfetch answers the flag in the page's direction; a
-       supplied cursor answers under Relay's MAY rule, ``after``
-       ``hasPreviousPage`` on a forward page and ``before`` ``hasNextPage`` on
-       a page with no ``first``. So a ``first`` page's ``hasNextPage`` and a
-       backward page's ``hasPreviousPage`` read the overfetch alone, as Relay's
-       HasNextPage / HasPreviousPage do. ``first_supplied`` is whether the
-       client sent ``first``, which ``page_arguments`` has already defaulted.
-
-    Sync/async dispatch mirrors ``ListConnection.resolve_connection``: the
-    queryset is async-iterable, so under async execution the page iterates
-    with the async engine and counts via ``acount``; otherwise the sync path
-    materializes it in the resolver's context.
+    ``first_supplied`` is whether the client bounded the page forward, with ``first`` or
+    ``last: 0``; ``page_arguments`` has already defaulted ``first``. Only where it is false does a
+    ``before`` cursor answer ``hasNextPage``.
     """
     if not isinstance(nodes, models.QuerySet):
         raise keyset_contract_error(
@@ -973,11 +830,8 @@ def _resolve_keyset_connection(
             )
             queryset = queryset.filter(KeysetSeek(columns=columns, cursor=cursor, flip=flip).q())
     cap = resolve_relay_max_results(info, max_results)
-    # SliceMetadata-parity bound check (shared with derive_keyset_window_bounds)
-    # so a keyset connection's pagination errors do not fork from the offset
-    # vocabulary or from the windowed keyset path. The slicer also validates
-    # ``last`` because it serves backward pages; the window helper only sees
-    # forward shapes (backward raises UnwindowableConnection upstream).
+    # The offset path's bound check, so the errors do not fork. ``last`` is checked too:
+    # this slicer serves the backward pages the window helper refuses.
     for argument, value in (("first", first), ("last", last)):
         assert_relay_pagination_bound(argument, value, cap=cap, info=info)
     backward = is_backward_shape(first, last)
@@ -985,16 +839,11 @@ def _resolve_keyset_connection(
     # ``last`` on a backward page, ``first`` on every other.
     page_size = require_instance(last if backward else first, int)
     fetch_queryset = queryset.reverse() if backward else queryset
-    # Materialized keyset pages overfetch one sentinel for the data-driven
-    # flag: next page for forward iteration, previous page for backward.
     fetch_limit = page_size + NEXT_PAGE_PROBE_ROWS
 
     if not connection_page_requested(_raw_resolve_info(info)):
-        # ``ListConnection`` parity: nothing under ``edges`` / ``pageInfo``
-        # is selected, so no row is fetched and the placeholder flags are
-        # inert. ``totalCount`` is its own sibling selection and still
-        # counts when requested. Upstream's wire-name check is not asked: it
-        # misses renamed fields (see ``connection_page_requested``).
+        # Nothing under ``edges`` / ``pageInfo`` is selected, so no row is fetched and the
+        # placeholder flags are inert; a selected ``totalCount`` still counts.
         empty = _page_connection(cls, [])
         # ``nodes`` was proven a QuerySet above, which is always async-iterable, so the
         # async arm is decided by the execution mode alone.
@@ -1016,8 +865,6 @@ def _resolve_keyset_connection(
             total=total,
         )
 
-    # ``nodes`` was proven a QuerySet above, which is always async-iterable, so the
-    # async arm is decided by the execution mode alone.
     if async_execution():
 
         async def _resolve_async() -> _ConnectionT:
@@ -1059,22 +906,15 @@ class DjangoConnection(relay.ListConnection[NodeType], Generic[NodeType]):  # py
     field; that is the opt-in ``<TypeName>Connection`` variant's job (Decision 4).
     """
 
-    # The ONE axis on which the opted ``totalCount`` variant differs from the
-    # bare one at resolve time. Expressed as class DATA rather than as a second
-    # ``resolve_connection`` override so the upstream-pinned signature and
-    # the whole dispatch body are spelled exactly once: a generated variant that
-    # re-declared the method could drift from this one (or from
-    # ``ListConnection``'s signature) silently. ``ClassVar`` keeps it out of the
+    # The ``totalCount`` opt-in, as class DATA rather than a second ``resolve_connection``
+    # override that could drift (spec-030 Decision 4). ``ClassVar`` keeps it out of the
     # dataclass field set, so ``strawberry.type`` never surfaces it in the SDL.
     _resolves_total_count: ClassVar[bool] = False
 
-    # The keyset vocabulary a declared ``Meta.cursor_field`` fixes for every
-    # connection over the node type: ``_generate_connection_class`` derives it
-    # from the field's ONE captured definition, so the cursors a request mints
-    # and decodes are the ones the class was built with; nothing reads the node
-    # type at resolve time. A page ordered otherwise derives its own from it
-    # (``_keyset_order_state``; a planned window carries the one it was built
-    # under on ``_WindowedConnectionRows.planned``). ``None`` is offset mode.
+    # The keyset vocabulary a declared ``Meta.cursor_field`` fixes for every connection over
+    # the node type; ``None`` is offset mode. ``_generate_connection_class`` derives it from
+    # the captured definition, so nothing reads the node type at resolve time. A page ordered
+    # otherwise derives its own from it (``_keyset_order_state``).
     _dst_keyset_state: ClassVar[CursorState | None] = None
 
     @classmethod
@@ -1093,43 +933,15 @@ class DjangoConnection(relay.ListConnection[NodeType], Generic[NodeType]):  # py
     ) -> AwaitableOrValue[Self]:
         """Guard pagination, consume optimized windows, then dispatch by cursor mode.
 
-        The fast path (spec-033 Decision 5): after the guard and before Strawberry's list
-        slicing, detect the internal ``_WindowedConnectionRows`` wrapper the
-        synthesized relation-connection resolver returns when the walker's
-        windowed prefetch fired, and build the Relay object straight from the
-        row-number, conditional-count, keyset-seek, or probe annotations - one
-        window query for every parent's page, zero per-parent queries, empty
-        ``first: 0`` and overshot ``after:`` pages included.
-        Non-window keyset sources use the package's codec-aware slicer;
-        only ordinary offset sources fall through to ``ListConnection``.
-        Correctness never depends on a plan having fired.
+        The order is contract (spec-030 Decision 3): the page-size clamp, then the refusal of
+        ``first`` with ``last`` (``PaginationArgumentError``), the deadline, the ``totalCount``
+        selection walk, and only then the source. A usable ``_WindowedConnectionRows`` marker is
+        served from its rows, its count included, with no query; a keyset source goes to the
+        package's slicer and any other to ``ListConnection``. Correctness never depends on a
+        plan having fired (spec-033 Decision 5).
 
-        The page-size clamp runs first. Supplying both ``first`` and ``last``
-        raises ``PaginationArgumentError`` before the deadline check.
-        Individual sizes and cursors are validated downstream. Only a connection
-        type with ``totalCount`` checks the selection for that field, after the
-        guard and deadline. The window branch then runs before the
-        count work, so the ``_WindowedConnectionRows`` marker - which is NOT a
-        queryset - is treated as an annotated optimized source: ``totalCount`` is
-        read from ``_dst_total_count`` inside ``_resolve_from_window`` rather than
-        counted, bypassing ``_guard_total_count_countable`` / ``.count()`` entirely
-        (spec-033 Decision 5). Marker rows directly serve planned ``limit == 0`` /
-        overshot-``offset`` pages; only unservable wrappers recover through
-        ``_consume_fallback``. Pins:
-        ``test_fast_path_total_count_from_annotation_no_query`` /
-        ``test_fast_path_ambiguous_empty_served_from_marker_row`` /
-        ``test_fast_path_last_zero_serves_the_first_zero_page``.
-
-        An awaitable ``nodes`` is completed first, exactly as
-        ``ConnectionExtension.resolve_async`` completes an ``async def``
-        resolver's return before calling this method: Strawberry's sync
-        ``ConnectionExtension.resolve`` hands a sync resolver's return over
-        unawaited and returns whatever this method returns, and the asynchronous
-        executor completes that coroutine. That is how the sync-shaped resolvers
-        dispatch per call (``_pipeline_for_executor``, ``_relation_pipeline``):
-        under the asynchronous executor they return a coroutine that runs
-        ``_pipeline_async``, and every check below then runs on the pipeline's
-        result in the same order an ``async def`` resolver's result meets them.
+        An awaitable ``nodes`` is completed first, so every check meets a sync-shaped resolver's
+        coroutine in the order it meets an ``async def`` resolver's result (spec-030 Decision 10).
         """
         if is_awaitable(nodes):
             return _resolve_awaited_source(
@@ -1145,17 +957,13 @@ class DjangoConnection(relay.ListConnection[NodeType], Generic[NodeType]):  # py
                     **kwargs,
                 ),
             )
-        # The request's ``ResourcePolicy.max_page_size`` is a CEILING over the
-        # field's / schema's own ``relay_max_results`` (spec-047 Decision 7). Resolving it
-        # once here, before any window or slicing path reads it, is what stops a
-        # client from asking a root connection for a page wider than the policy -
-        # the downstream paths all receive the already-clamped integer.
+        # The request's ``ResourcePolicy.max_page_size`` is a CEILING over the field's /
+        # schema's own ``relay_max_results`` (spec-047 Decision 7), resolved once here before
+        # any window or slicing path reads it.
         max_results = resolve_relay_max_results(info, max_results)
         guard_first_and_last(first, last, info=info)
         # The cooperative deadline (spec-047 Decision 9), at the one seam every connection
-        # shape passes through: a connection is about to slice, count, or window
-        # a queryset, which is the last point before this field hands work to the
-        # database. Supplying both ``first`` and ``last`` raises before this check.
+        # shape passes through before this field hands work to the database.
         check_deadline(info)
         return _consume_window(
             cls,
@@ -1166,9 +974,6 @@ class DjangoConnection(relay.ListConnection[NodeType], Generic[NodeType]):  # py
             first=first,
             last=last,
             max_results=max_results,
-            # ``and`` short-circuits: the bare shape never calls the selection
-            # walk at all, and the opted shape only reaches it here, past the
-            # guard.
             want_count=cls._resolves_total_count
             and connection_total_count_requested(_raw_resolve_info(info)),
             **kwargs,
@@ -1195,41 +1000,18 @@ def _generate_connection_class(
 ) -> type[DjangoConnection[_DjangoTypeT]]:
     """Generate a concrete ``<TypeName>Connection`` subclass of ``DjangoConnection[target_type]``.
 
-    The single-sited generation tail shared by both ``_connection_type_for``
-    branches: ``populate`` (when given) fills the class namespace (the
-    ``totalCount`` variant's members); ``description`` is forwarded to
-    ``strawberry.type`` (the bare variant passes the parent's SDL description;
-    the opted variant ships description-less).
+    ``populate`` (when given) fills the class namespace with the ``totalCount`` variant's
+    members; ``description`` is forwarded to ``strawberry.type``. The name comes from the node
+    type's ``graphql_type_name``, never its Python ``__name__``, and each further connection of
+    one name takes its own qualname (``BranchTypeConnection[1]``), so Strawberry refuses a schema
+    serving both instead of merging them (spec-030 Decision 4). It is pinned with ``name=``
+    because Strawberry re-cases a class ``__name__`` that carries an underscore: an unpinned
+    ``Meta.name = "Cat_Node"`` would publish ``CatNodeconnection``.
 
-    Name the generated connection from the node type's canonical GraphQL type
-    name (``graphql_type_name`` - ``Meta.name`` when set, else the Python
-    ``__name__``), NOT the raw Python ``__name__``. Two DjangoType classes may
-    share a Python ``__name__`` while declaring distinct ``Meta.name`` values;
-    naming from ``__name__`` would generate two connection classes with the
-    SAME SDL type name, which Strawberry collapses into one - cross-wiring the
-    two fields' ``edges`` / node types.
-    ``graphql_type_name`` is the same surface-name source the finalizer and the
-    filter / order input types derive from. The name is pinned with ``name=``:
-    Strawberry re-cases a class ``__name__`` that carries an underscore, so an
-    unpinned ``Meta.name = "Cat_Node"`` would publish ``CatNodeconnection``.
-
-    Two targets may still share a ``graphql_type_name`` (a ``BranchType`` in each of two
-    apps). Strawberry merges two classes of one module and qualname as one type, so
-    each further connection of one name takes its own qualname (``BranchTypeConnection[1]``)
-    and a schema serving both is refused with ``DuplicatedTypeName``; two schemas may each
-    serve one.
-
-    ``definition`` is the caller's captured read, never a fresh one: the name
-    this class is generated under and the sidecar arguments the field publishes
-    beside it come from the same object, so a stateful target cannot answer a
-    second read with a different surface name.
+    ``definition`` is the caller's captured read, never a fresh one (spec-050 Decision 1).
     """
 
     def _populate(namespace: dict[str, object]) -> None:
-        # The keyset vocabulary is FIXED HERE, from the captured definition,
-        # not derived at first resolve from the target class: the cursors a
-        # connection mints and the ones it decodes are the ones the class was
-        # generated with.
         namespace["_dst_keyset_state"] = declared_cursor_state_for_definition(definition)
         if populate is not None:
             populate(namespace)
@@ -1254,26 +1036,14 @@ def _build_total_count_connection(
 ) -> type[DjangoConnection[_DjangoTypeT]]:
     """Generate the concrete ``<TypeName>Connection`` carrying ``totalCount``.
 
-    The generated class subclasses ``DjangoConnection[target_type]`` (so it
-    inherits the ``first`` + ``last`` guard AND the whole resolve dispatch),
-    declares a ``total_count`` field whose resolver reads a private instance
-    attribute, and flips ``_resolves_total_count`` so the inherited
-    ``resolve_connection`` attaches the post-filter pre-slice count ONLY when
-    ``totalCount`` is in the selection set. Optimized windows read the count
-    annotation, keyset pages count through the framework slicer, and ordinary
-    non-window offset querysets use sync ``.count()`` / async ``.acount()``: once the
-    base has sliced, on the empty page of a selection with no page, or before a
-    ``last`` page with no ``before``, which is cut at that count
-    (``_resolve_last_page``, spec-030 Decision 4).
+    Declares ``total_count`` and flips ``_resolves_total_count``. The inherited
+    ``resolve_connection`` then attaches the post-filter pre-slice count to the instance, ONLY
+    when ``totalCount`` is in the selection set (spec-030 Decision 4).
     """
 
     def _total_count(self: object) -> int:
-        # The field renders ``Int!`` (the ``__annotations__`` below win for the
-        # SDL); ``-> int`` is the honest return type because the count path is
-        # QuerySet-only (the connection field's spec-030 Decision 7 rule raises a ``GraphQLError``
-        # before a non-queryset return can reach ``totalCount``). The attribute
-        # is always set by ``resolve_connection`` when the field is selected
-        # over a queryset source.
+        # ``resolve_connection`` sets the attribute whenever the field is selected, or
+        # raises first over a source it cannot count.
         return require_instance(read_attr(self, _TOTAL_COUNT_ATTR), int)
 
     total_count = strawberry.field(
@@ -1284,28 +1054,17 @@ def _build_total_count_connection(
     def _populate(namespace: dict[str, object]) -> None:
         namespace["__annotations__"] = {"total_count": int}
         namespace["total_count"] = total_count
-        # Opt this variant into the count half of the INHERITED
-        # ``DjangoConnection.resolve_connection`` rather than re-declaring the
-        # method: the dispatch and its upstream signature stay single-sited.
-        # Declared as a ``ClassVar`` on the base, so Strawberry never reads it
-        # as a field of the generated class.
         namespace["_resolves_total_count"] = True
 
-    # ``description=None`` keeps the opted variant's shipped description-less
-    # SDL shape (the bare/opted description asymmetry is shipped surface - see
-    # ``_connection_type_for``).
+    # Only the bare variant publishes the base's SDL description.
     return _generate_connection_class(target_type, definition, _populate, description=None)
 
 
 def _guard_total_count_countable(nodes: object) -> models.QuerySet[models.Model, object]:
     """Return the queryset to count; raise for a non-queryset.
 
-    spec-030 Decision 7: ``totalCount`` renders ``Int!``, and a
-    non-queryset iterable cannot be ``.count()``-ed. Rather than skip the count
-    and leave the field no attribute to read (an ``AttributeError`` the error
-    policy masks), raise a clear package error - symmetric with the sidecar-input
-    rule in ``_guard_sidecar_input_against_non_queryset``. Single-sited so the sync
-    and async count helpers share one rule.
+    ``totalCount`` renders ``Int!`` and only a queryset can be counted, so selecting it over any
+    other source is a ``GraphQLError`` (spec-030 Decision 7).
     """
     if not is_queryset(nodes):
         raise GraphQLError(
@@ -1334,14 +1093,9 @@ async def _attach_count_async(
     want_count: bool,
 ) -> _ConnectionT:
     """Attach the post-filter pre-slice count to a resolved connection (async)."""
-    # Await-before-raise (mirrors the close-before-raise discipline in
-    # ``utils/querysets.py::apply_type_visibility_sync``, spec-030 Decision 10): resolve the
-    # queued connection coroutine BEFORE the guard can raise, so a guard-raise
-    # never leaves ``conn_awaitable`` unawaited (which would emit a
-    # ``RuntimeWarning`` - a hard failure under ``-W error``). The guard's
-    # decision depends only on ``nodes`` / ``want_count``, never on ``conn``, so
-    # awaiting first changes no answer; over an async iterable it reads the page's
-    # rows before the refusal.
+    # Awaited BEFORE the guard can raise, so a refusal never leaves ``conn_awaitable``
+    # unawaited (a ``RuntimeWarning``, a hard failure under ``-W error``). Over an async
+    # iterable this reads the page's rows before the refusal.
     conn = await await_maybe(conn_awaitable)
     if want_count:
         setattr(conn, _TOTAL_COUNT_ATTR, await _guard_total_count_countable(nodes).acount())
@@ -1354,17 +1108,10 @@ def _connection_type_for(
 ) -> type[DjangoConnection[DjangoType]]:
     """Return (and cache) the connection class for a node ``DjangoType``.
 
-    Always returns a generated concrete ``<TypeName>Connection`` subclass of
-    ``DjangoConnection[target_type]``. ``target_type``'s ``definition.connection``
-    slot (the validated ``Meta.connection`` value) only controls the shape:
-    opting into ``total_count`` adds the ``totalCount`` members to the cursor
-    vocabulary every generated class carries. Cached on ``target_type`` identity -
-    one connection class per node type, no per-field override (spec-030 Decision 5).
-
-    ``definition`` is the caller's captured read - the connection field factory's
-    own (validated against the registry by
-    ``list_field.py::_validate_djangotype_target``), or the finalizer's registry
-    lookup for a synthesized relation. A cold cache generates the class from it.
+    One generated class per node type, cached on ``target_type`` identity. The definition's
+    ``connection`` slot (the validated ``Meta.connection``) decides whether it carries
+    ``totalCount`` (spec-030 Decision 4). ``definition`` is the caller's captured read: the
+    field factory's own, or the finalizer's registry lookup for a synthesized relation.
     """
     cached = _connection_type_cache.get(target_type)
     if cached is not None:
@@ -1374,14 +1121,9 @@ def _connection_type_for(
     if connection_options and connection_options.get("total_count"):
         connection_type = _build_total_count_connection(target_type, definition)
     else:
-        # WHY concrete and not the ``DjangoConnection[target_type]`` alias:
-        # Strawberry specializes an alias into a ``DjangoConnection`` subclass of
-        # the same name that keeps ``resolve_connection`` but mints offset
-        # cursors; the generated class mints keyset cursors from the
-        # ``cursor_field`` in ``definition``, and an alias beside it in one
-        # schema collides (``DuplicatedTypeName``). The description is
-        # read from the parent's strawberry definition (never copied as a package
-        # literal), so the SDL is byte-for-byte the bare alias's.
+        # Never the ``DjangoConnection[target_type]`` alias, which mints offset cursors
+        # (spec-030 Decision 4). The description is read from the parent's strawberry
+        # definition, so the SDL is byte-for-byte the bare alias's.
         connection_type = _generate_connection_class(
             target_type,
             definition,
@@ -1453,14 +1195,8 @@ def _guard_sidecar_input_against_non_queryset(
 ) -> None:
     """Raise ``GraphQLError`` when ``filter:`` / ``orderBy:`` is supplied over a non-queryset.
 
-    The consumer-``resolver=`` contract (spec-030 Decision 7): a non-queryset iterable
-    (list / generator) may be paginated only when NO ``filter:`` / ``orderBy:``
-    input is supplied. The advertised Meta-driven filter/order behavior is a
-    queryset operation and cannot apply to a plain iterable, so supplying
-    sidecar input against one is a clear package error rather than a silently
-    ignored argument. Symmetric with the ``totalCount`` rule in
-    ``_guard_total_count_countable``. The message names both sidecars as
-    ``info``'s schema published them.
+    Both narrow a QuerySet, so over a plain iterable they are refused rather than silently
+    ignored (spec-030 Decision 7). The message names both as ``info``'s schema published them.
     """
     if has_sidecar_input and not isinstance(source, models.QuerySet):
         filter_name = published_page_argument_name(info, CONNECTION_FILTER_KWARG)
@@ -1480,22 +1216,15 @@ def _guard_source_not_pre_sliced(
 ) -> None:
     """Raise ``GraphQLError`` when the connection resolver returns an already-sliced QuerySet.
 
-    The connection requires an unsliced queryset so visibility, ordering, and
-    cursor pagination operate on the original source. Django rejects reordering after slicing.
-    The guard runs even when the selection needs no page rows or the request
-    supplies no sidecar input. It raises a package ``GraphQLError`` before the
-    pipeline reaches Django's ordering error.
+    Raised whatever the selection and the arguments, because the field reorders and re-slices
+    its source (spec-030 Decision 7). The visibility seal rejects this shape one step later with
+    an author-facing ``ConfigurationError``; this guard stays because the ``resolver=`` contract
+    owes the wire its own ``GraphQLError`` before visibility runs. The message names the page
+    arguments as ``info``'s schema published them.
 
-    Only that sliced verdict is the package's to state. Reading it runs the
-    source's own ``query`` (on a related manager's queryset, the pending
-    relation filter is applied there), so whatever that read raises comes from
-    the consumer's source and travels as that exception for the error policy to
-    classify, never re-raised as client-facing text.
-
-    The visibility seal rejects this shape one step later with author-facing
-    ``ConfigurationError``; this guard stays because the ``resolver=`` contract
-    owes the wire its own ``GraphQLError`` before visibility runs. The message
-    names the page arguments as ``info``'s schema published them.
+    Only that sliced verdict is the package's to state. Reading it runs the source's own
+    ``query``, so whatever that read raises comes from the consumer's source and travels as that
+    exception for the error policy to classify, never re-raised as client-facing text.
     """
     if source.query.is_sliced:
         page_arguments = " / ".join(
@@ -1526,47 +1255,15 @@ def _finalize_queryset(
 ) -> models.QuerySet[models.Model]:
     """Apply the sync pipeline tail: deterministic total order, then optimizer plan.
 
-    The ordering and planning tail of the spec-030 Decision 7 pipeline;
-    ``_pipeline_async`` ends in the async pipeline's twin. Both colors share
-    the total order through ``_ordered_for_window``, whose order is pure
-    queryset-method calls on a lazy queryset. The plan is not I/O-free: building
-    a plan runs each planned target's ``get_queryset``, so the async twin builds it
-    off the event loop
-    (``optimizer/extension.py::apply_connection_optimization_async``).
+    The default-order and optimizer steps of spec-030 Decision 7. Both colors order through
+    ``_ordered_for_window``. The async pipeline ends in its own plan step
+    (``optimizer/extension.py::apply_connection_optimization_async``) because building a plan
+    runs each planned target's ``get_queryset``, which it keeps off the event loop.
 
-    - Deterministic TOTAL ordering - the connection's positional offset cursors
-        (Strawberry's ``ListConnection``) are only stable across separate
-        requests when the ``ORDER BY`` is a unique total order. The effective
-        order comes from ``optimizer/plans.py::effective_connection_order``,
-        which also supplies the plan-time window order (spec-033 Decision 4).
-        The declared keyset order fills the default when the compiled queryset has no explicit order.
-        An explicit order can come from a sidecar, hook, or manager. Offset
-        connections add a primary-key tiebreaker when needed to make the order
-        total. A target hook / manager ``extra(order_by=...)`` ordering is first
-        rewritten as the ``order_by`` terms it compiles as, and a ``.reverse()``
-        is materialized as the reverse of that forward total order under the
-        forward flag (``optimizer/plans.py::normalize_order_direction``), after
-        the sidecars, so an ``orderBy:`` beside it is inverted the way Django's
-        ``order_by()`` inverts it, the tiebreaker extends the extra ordering
-        rather than replacing it, and the order applied, sought and minted is
-        the one compiled.
-    - Optimizer plan - ``apply_connection_optimization`` applies
-        ``select_related`` / ``prefetch_related`` / ``only()`` using the node
-        type / model explicitly (the connection field's own cooperation
-        point, spec-030 Decision 11), because the schema middleware never
-        sees the pre-slice queryset behind ``ConnectionExtension``.
-
-    ``definition`` is the field's captured construction-time read. The model the
-    total order is derived over and the ``cursor_field`` that selects it come
-    from that one object, so the order this resolve-time tail applies and the
-    order the planner planned cannot be answered from two different reads.
-
-    Nothing here is caught. The queryset arrives sealed, so the order read,
-    the reversal and ``order_by`` read Django's query state and the model's
-    declared ordering; what they raise (a ``FieldError`` for an unknown
-    term, a ``TypeError`` for a ``Meta.ordering`` Django's ``models.E014``
-    check rejects) travels as that exception for the error policy to classify,
-    as it does when the plan-time window order reads the same declaration.
+    Nothing here is caught: what reading or writing the order raises (a ``FieldError`` for an
+    unknown term, a ``TypeError`` for a ``Meta.ordering`` Django's ``models.E014`` check rejects)
+    travels as that exception for the error policy to classify, as it does when the plan-time
+    window order reads the same declaration.
     """
     return apply_connection_optimization(
         target_type,
@@ -1606,20 +1303,12 @@ def _prepare_pipeline_source(
 ) -> NormalizedSource:
     """Normalize the pipeline source and apply the connection's per-branch guards.
 
-    The color-agnostic head shared by ``_pipeline_sync`` / ``_pipeline_async``.
-    The refusal + coercion + is-queryset decision is
-    ``utils/querysets.py::prepared_resolver_source``, shared with the list
-    field's two runners - including the ORDER, because a value that slips past
-    the async refusal lands in the non-queryset branch and is passed through
-    with the ``get_queryset`` hook never run. What stays here are the
-    connection's own GraphQL-specific guards, one per branch: a non-queryset
-    iterable cannot answer ``filter:`` / ``orderBy:``, and a QuerySet must not
-    arrive pre-sliced (the connection reorders and slices it, both illegal on an
-    already-sliced query).
+    ``utils/querysets.py::prepared_resolver_source`` owns the order: the async refusal comes
+    first, because a value that slips past it is passed through as a plain iterable with the
+    ``get_queryset`` hook never run. The connection adds one guard per branch: a non-queryset
+    iterable cannot answer ``filter:`` / ``orderBy:``, and a QuerySet must not arrive pre-sliced.
 
-    Returns ``(source, is_queryset)`` rather than returning early itself so the
-    sync and async pipelines keep their colored ``apply_type_visibility_*`` steps
-    explicit, never hidden behind a maybe-await abstraction.
+    Returns ``(source, is_queryset)`` so each pipeline keeps its colored visibility step explicit.
     """
     return prepared_resolver_source(
         source,
@@ -1637,14 +1326,9 @@ def _prepare_pipeline_source(
 def _filter_step_runs(filterset_class: type[FilterSet], filter_input: object) -> bool:
     """Whether a connection's filter step runs ``filterset_class`` on ``filter_input``.
 
-    It runs on a supplied ``filter:``, and on an omitted, ``null`` or unset one
-    when the set has no unbound form (``FilterSet._requires_bound_form``: an own
-    ``required`` filter), which ``apply_sync`` / ``apply_async`` bind with no
-    data so the request answers what ``filter: {}`` answers (refused where a
-    required field refuses an absent value).
-    Any other set left without ``filter:`` runs no filter step: django-filter's
-    unbound reading of a set built with no data (``FilterSet(data=None).qs``,
-    every row).
+    It runs on a supplied ``filter:``, and on an omitted, ``null`` or unset one when the set has
+    a ``required`` own filter, so the request answers what ``filter: {}`` answers (spec-030
+    Decision 7).
     """
     return is_supplied(filter_input) or filterset_class._requires_bound_form()
 
@@ -1656,16 +1340,10 @@ def _sidecar_steps(
 ) -> tuple[_SidecarStep, ...]:
     """Return the ``(set_class, input)`` sidecar steps this call actually applies.
 
-    The gate is one rule per step - a declared set whose step runs
-    (``_filter_step_runs``: supplied, or a set with a ``required`` own filter),
-    a declared order set given ``orderBy:`` - and the ORDER is contractual
-    (filter narrows, then orderBy sorts). Both are written once here for both
-    colored pipelines and the relation resolver's window test, so they cannot
-    drift. The colored ``apply_sync`` / ``apply_async`` dispatch deliberately stays
-    in each pipeline: the ``await`` is written where it happens, never hidden behind a
-    maybe-await. Each pipeline hands every step to the one post-sidecar seal
-    (``django_strawberry_framework/utils/querysets.py::apply_sidecar_sync`` /
-    ``django_strawberry_framework/utils/querysets.py::apply_sidecar_async``).
+    The ORDER is contractual: filter narrows, then orderBy sorts (spec-030 Decision 7). Both
+    colored pipelines and the relation resolver's window test read this one gate, so they cannot
+    drift. The ``apply_*`` call stays in each pipeline, where its ``await`` is written, never
+    hidden behind a maybe-await.
     """
     steps: list[_SidecarStep] = []
     filterset_class = definition.filterset_class
@@ -1696,36 +1374,15 @@ def _pipeline_sync(
 ) -> object:
     """Run the composition pipeline on the sync path (spec-030 Decision 7 / Decision 10).
 
-    ``source`` is the base value (the consumer ``resolver=`` return or the
-    captured-model default seed). A ``Manager`` is coerced to a ``QuerySet``;
-    a ``QuerySet`` receives the rest of the pipeline (visibility -> filter -> orderBy ->
-    default-order -> optimizer); a non-queryset iterable is passed through
-    unchanged after the sidecar-input guard rejects ``filter:`` / ``orderBy:``.
+    ``source`` is the consumer ``resolver=`` return or the captured-model default seed. A
+    ``Manager`` is coerced to a ``QuerySet``; a ``QuerySet`` runs visibility -> filter ->
+    orderBy -> default-order -> optimizer; any other iterable passes through unchanged once the
+    guard has refused ``filter:`` / ``orderBy:`` over it. An awaitable is refused before
+    normalization: only a plain ``def`` consumer resolver can return one here, and nothing
+    would await it.
 
-    Awaitable sources are rejected before normalization. They can only come
-    from a plain ``def`` consumer resolver that returns an awaitable, which
-    ``_pipeline_for_executor`` never sends to the async pipeline (an awaitable
-    is not a queryset). The list field enforces the same boundary through the
-    same ``reject_awaitable_sync_source`` guard.
-
-    ``definition`` is the target's ONE construction-time definition read, handed
-    down from the factory: the sidecar arguments this pipeline applies and the
-    ones the SDL published are derived from the same object, so a stateful
-    target metaclass cannot answer a request-time read differently and silently
-    drop a supplied ``filter:`` / ``orderBy:``.
-
-    Both sidecar steps run the SAME post-sidecar seal the list field runs on
-    its ordering step
-    (``django_strawberry_framework/utils/querysets.py::apply_sidecar_sync``):
-    routing intent is frozen before the override is handed the queryset, and
-    the value it returns must still be a lazy, unsliced, unwindowed queryset of the
-    captured model's rows on the captured connection,
-    because every later step here (the next sidecar, default ordering,
-    optimizer, the Relay window) can only NARROW it. The visibility seal runs
-    under the one default policy whether or not a sidecar input is supplied, so
-    ``get_queryset`` answers to one contract on every request: a combinator it
-    returns is served as its primary-key set, which a sidecar can narrow and
-    re-sort.
+    ``definition`` is the factory's ONE construction-time read, so the sidecars applied are the
+    ones the SDL published (spec-050 Decision 1).
     """
     prepared = _prepare_pipeline_source(
         source,
@@ -1764,23 +1421,10 @@ async def _pipeline_async(
 ) -> object:
     """Async sibling of ``_pipeline_sync`` - awaits the colored visibility / filter / order steps.
 
-    Three entries reach it: the ``async def`` consumer-resolver branch, with the
-    resolver's return already awaited once, ``_pipeline_for_executor``, with
-    a sync-shaped resolver's ``QuerySet`` / ``Manager`` under the asynchronous
-    executor, and ``_relation_pipeline``, with a relation connection's rows built
-    in a worker. A ``Manager`` source is coerced to its ``QuerySet`` in one
-    ``sync_to_async`` worker first (``utils/querysets.py::manager_queryset_async``),
-    since its ``all()`` can query. A value that is STILL awaitable here can only
-    be a nested async resolver's inner awaitable, which would otherwise pass the
-    non-queryset sidecar guard and skip visibility entirely. The shared
-    ``reject_residual_async_source`` guard (the same one the list field's
-    ``list_field.py::DjangoListField._async_wrap`` applies) fails it closed
-    before ``_prepare_pipeline_source`` can treat it as a plain iterable.
-
-    ``definition`` is the factory's one construction-time read, exactly as the
-    sync sibling takes it. Both sidecar steps run the same post-sidecar seal
-    (``django_strawberry_framework/utils/querysets.py::apply_sidecar_async``), and
-    the visibility seal takes the same one default policy the sync sibling uses.
+    spec-030 Decision 10 names the resolvers that reach it. A ``Manager`` source is coerced in
+    one ``sync_to_async`` worker first, since its ``all()`` can query. A value that is STILL
+    awaitable here is a nested async resolver's inner awaitable: it would pass the non-queryset
+    guard and skip visibility entirely, so ``reject_residual_async_source`` refuses it first.
     """
     prepared = _prepare_pipeline_source(
         await manager_queryset_async(source),
@@ -1822,26 +1466,11 @@ def _pipeline_for_executor(
 ) -> AwaitableOrValue[object]:
     """Run the pipeline for a sync-shaped resolver, colored by the executor driving this call.
 
-    Every connection resolver that is not ``async def`` enters here: the default
-    field, a plain ``def`` ``resolver=`` and a declared async-generator resolver.
-    The synthesized ``<field>Connection`` sibling and its windowed fallback build
-    their source off the loop first (``_relation_pipeline``). A
-    ``QuerySet`` or ``Manager`` source under the asynchronous executor
-    (``utils/execution_mode.py::async_execution``) is handed back as
-    ``_pipeline_async``'s coroutine, which coerces a ``Manager`` in a worker and
-    which ``DjangoConnection.resolve_connection`` awaits before slicing, so the
-    sidecar sets run ``apply_async`` (their permission checks, form validation and
-    lazy ``.qs`` read in ``sync_to_async`` workers off the event loop) and an async
-    ``get_queryset`` is awaited. Under the
-    synchronous executor the same source runs ``_pipeline_sync``.
-
-    Any other source takes ``_pipeline_sync`` under either executor, and the
-    executor is not asked: a plain iterable or an async iterable is only guarded
-    and passed through, which touches no database, and an awaitable is refused
-    there by ``reject_awaitable_sync_source`` because a plain ``def`` that returns
-    one is a resolver the field cannot await. Asking only for a queryset source
-    keeps the synchronous executor under a running loop refusing exactly the
-    sources it cannot complete, as the list field's sync wrapper does.
+    A ``QuerySet`` or ``Manager`` source under the asynchronous executor is handed back as
+    ``_pipeline_async``'s coroutine, which ``DjangoConnection.resolve_connection`` awaits before
+    slicing; anything else runs ``_pipeline_sync`` (spec-030 Decision 10). The executor is asked
+    only for a queryset source, which keeps the synchronous executor under a running loop
+    refusing exactly the sources it cannot complete, as the list field's sync wrapper does.
     """
     queries = isinstance(source, models.QuerySet) or is_manager(source)
     pipeline = _pipeline_async if queries and async_execution() else _pipeline_sync
@@ -1857,16 +1486,10 @@ def _pipeline_for_executor(
 def _connection_arguments(definition: DjangoTypeDefinition) -> list[StrawberryArgument]:
     """Return the connection field's sidecar arguments for its ``StrawberryField.arguments``.
 
-    spec-030 Decision 6: ``filter`` / ``order_by`` are published only for the
-    sidecars the type declares, with the SAME ``filter_input_type(FS)`` /
-    ``list[order_input_type(OS)]`` lazy ``LazyType`` shapes a hand-written
-    filter/order resolver uses; ``ConnectionExtension.apply`` appends the
-    pagination arguments after them. Calling those helpers ALSO registers the
-    FilterSet / OrderSet against the ``_helper_referenced_filtersets`` /
-    ``_helper_referenced_ordersets`` orphan ledgers, so ``finalize_django_types``
-    orphan validation stays honest - no separate ``.add(...)`` is needed or
-    wanted. The ``search:`` argument is NOT generated (search is the planned
-    spec-063 surface).
+    ``filter`` / ``order_by``, each published only for a sidecar the type declares (spec-030
+    Decision 6). The two input-type helpers also record the set in the orphan-validation
+    ledgers, so no separate ``.add(...)`` is needed or wanted.
+    The ``search:`` argument is NOT generated (search is the planned spec-063 surface).
     """
     # Imported when a field is built, not at module scope: ``import
     # django_strawberry_framework`` pulls in ``connection`` via ``__init__``, so it would
@@ -1913,19 +1536,11 @@ def _sync_connection_resolver(
 ) -> Callable[..., object]:
     """Return ``_build_connection_resolver``'s sync branch: seed or call, then pipe.
 
-    ONE sync body serves the remaining three shapes - the default field (no
-    resolver: the type's initial queryset), a plain ``def`` resolver, and a
-    declared async-generator resolver (``is_async_callable`` is deliberately False
-    for async-generator functions). The pipeline is colored per call
-    (``_pipeline_for_executor``): under the asynchronous executor a queryset
-    source comes back as the async pipeline's coroutine, which
-    ``DjangoConnection.resolve_connection`` awaits. Strawberry's
-    ConnectionExtension accepts the generator's AsyncIterable directly; the
-    sync-shaped wrapper is intentional, letting the native async executor consume
-    it while the shared
-    ``utils/querysets.py::reject_async_iterable_in_sync_context`` guard turns
-    execute_sync misuse into a typed package error. The default branch seeds a
-    queryset and does not ask it.
+    ONE sync body serves the default field, a plain ``def`` resolver and a declared
+    async-generator resolver, for which ``is_async_callable`` is deliberately False: Strawberry's
+    async executor consumes its ``AsyncIterable`` directly, and
+    ``utils/querysets.py::reject_async_iterable_in_sync_context`` refuses it under
+    ``execute_sync``.
     """
 
     def _resolve(root: object, info: Info[object, object], **kwargs: object) -> object:
@@ -1957,35 +1572,9 @@ def _build_connection_resolver(
 ) -> Callable[..., object]:
     """Build the field resolver: the pipeline body plus its ``Iterable[target_type]`` return.
 
-    The wrapper reads sidecar values from kwargs forwarded by
-    ``ConnectionExtension`` and runs the composition pipeline (spec-030 Decision 10).
-    Non-queryset iterables pass through after the source guards.
-    Strawberry fixes a field's sync/async resolver chain at schema-build time from
-    whether the resolver is ``async def``, so the resolver's SHAPE is chosen here
-    once, while the pipeline's COLORING is chosen per call:
-
-    - **Sync-shaped branch** (everything ``is_async_callable`` rejects): the
-      default field (``resolver is None`` - the type's initial queryset), a plain
-      ``def`` consumer resolver, and a declared async-generator resolver
-      (``iscoroutinefunction`` is deliberately False for async-generator
-      functions) all share ONE sync resolver running
-      ``_pipeline_for_executor``. Under ``execute_sync`` that is
-      ``_pipeline_sync``, returning a lazy queryset for queryset sources. Under
-      ``await execute`` a queryset source is handed back as ``_pipeline_async``'s coroutine:
-      ``ConnectionExtension.resolve`` (the sync chain) passes it to
-      ``resolve_connection`` unawaited, ``DjangoConnection.resolve_connection``
-      awaits it first, and the executor completes the coroutine that method
-      returns. So the sidecar sets run their ``apply_async`` off the event loop
-      and an async ``get_queryset`` is awaited, exactly as for an ``async def``
-      resolver. An async generator's return is an ``AsyncIterable`` rather than
-      a coroutine: Strawberry already consumes that shape on its async
-      execution path, while the wrapper's runtime guard rejects it explicitly
-      when a caller incorrectly uses ``execute_sync``.
-    - **Async consumer-resolver** branch (``is_async_callable(resolver)``) is an
-      ``async def`` resolver running ``_pipeline_async`` - being ``async def``
-      makes the field async, so ``ConnectionExtension.resolve_async`` awaits
-      its return and the async ``get_queryset`` / ``apply_async`` hooks run on
-      the async path.
+    Strawberry fixes a field's sync/async resolver chain at schema-build time from whether the
+    resolver is ``async def``, so the resolver's SHAPE is chosen here once, while the pipeline's
+    COLORING is chosen per call (spec-030 Decision 10).
     """
     if is_async_callable(resolver):
         resolve = _async_connection_resolver(target_type, resolver, definition)
@@ -2005,63 +1594,22 @@ def _build_relation_connection_resolver(
 ) -> Callable[..., object]:
     """Build the resolver for a synthesized relation connection.
 
-    Use the pipeline tail from ``_build_connection_resolver``'s default branch
-    (spec-032 Decision 6), starting from the parent's relation manager
-    (``utils/querysets.py::related_manager_rows``) - keeping Django's prefetch caches
-    reachable as the cooperation seam window-pagination planning uses - instead of
-    ``model._default_manager.all()``. ``accessor_name`` is the
-    ``utils/relations.py::instance_accessor`` value the shipped many-side
-    list resolver reads through the same ``related_manager_rows``
-    (``types/resolvers.py::_make_relation_resolver``), so the list field and its
-    connection sibling can never disagree about which manager they traverse.
+    It hands ``resolve_connection`` the window the walker prefetched, or runs the per-parent
+    pipeline from the parent's relation manager (spec-032 Decision 6, spec-033 Decision 5):
 
-    The fast-path handoff (spec-033 Decision 5): when the walker's windowed
-    prefetch fired it lands the page under the package-reserved ``to_attr``
-    ``_dst_<field>_connection`` (keyed on ``relation_field_name``, NOT the
-    accessor - the two DIVERGE for a reverse relation without ``related_name``,
-    ``book`` vs ``book_set``), or under another name where the relation is selected
-    with several windows. The resolver cannot see the pagination arguments
-    (``ConnectionExtension`` consumes them), so it reads the names off the window
-    the plan published under this field's resolver key
-    (``optimizer/plans.py::PlannedWindow.to_attrs``): rows another field's window
-    loaded on the same row are never this field's page. An active sidecar value or a
-    required own filter leaves the selection on the per-parent path. Otherwise, a list
-    at the first of those attributes the row holds becomes a
-    ``_WindowedConnectionRows`` marker. Strawberry passes the marker to
-    ``resolve_connection``, which builds the Relay object. The marker
-    also carries a fallback factory re-running this pipeline as a defensive
-    recovery seam when the wrapper cannot be served (for example planned
-    bounds that differ from the page's own arguments, a backward keyset
-    wrapper, or required-annotation drift), and the window the plan published
-    under this field's resolver key, so ``resolve_connection`` serves the rows
-    only for the bounds they were fetched under, empty ``first: 0`` and
-    overshot ``after:`` pages included.
+    - ``accessor_name`` reads the rows off the instance and ``relation_field_name`` keys the
+      window. The two DIVERGE for a reverse relation without ``related_name`` (``book_set`` and
+      ``book``).
+    - ``declaring_type`` is the ``DjangoType`` whose ``Meta`` declared this relation, the
+      ``parent_type`` the walker keyed the planned connection under.
+    - ``definition`` is the TARGET's, resolved once by the finalizer; the resolver never reads
+      the target class.
 
-    A sync resolver whose per-parent pipeline is colored per call
-    (``_relation_pipeline``): under ``await execute`` it comes back as a coroutine
-    ``DjangoConnection.resolve_connection`` awaits, which builds the related manager
-    off the event loop before ``_pipeline_async`` runs. Strictness (spec-033
-    Decision 8): the per-parent read is reported through the SAME ``RelationRead`` list
-    relations use, whether or not the plan names the relation: a page planned for a row
-    Django served from elsewhere reads per parent like an unplanned one. The one
-    exception is a relation planned without a window, whose malformed pagination arguments
-    the field answers with its own error. ``declaring_type`` is the ``DjangoType`` whose
-    ``Meta`` declared this relation, the ``parent_type`` the walker keyed the planned
-    connection under (``resolver_key(type_cls, relation_field_name, runtime_path)``).
-
-    ``definition`` is the TARGET's definition, resolved once by the finalizer
-    from the registry and handed in. The connection class the generated field
-    publishes, the sidecar arguments the field publishes beside it, the ones
-    its pipeline applies, and the model its visibility seals validate against
-    all come from that one object; the resolver never reads
-    ``__django_strawberry_definition__`` off the target class at all.
-
-    Async-``get_queryset`` posture: the per-parent pipeline is colored per call,
-    so under ``await execute`` a Relay target whose ``get_queryset`` is
-    ``async def`` is awaited here and under ``execute_sync`` it raises
-    ``SyncMisuseError`` (inherited from the sync pipeline, not new here). A
-    relation the optimizer walker plans meets that hook at plan time instead,
-    where the walker refuses it on both executors (it plans synchronously).
+    Only the window published under this field's own resolver key is read: rows another field's
+    window loaded on the same row are never this field's page. An active sidecar value or a
+    required own filter takes the per-parent pipeline, whose read is reported to strictness
+    (spec-033 Decision 8). The one silent case is a relation planned without a window, whose
+    malformed pagination arguments the field answers with its own error.
     """
 
     def _resolve(root: object, info: Info[object, object], **kwargs: object) -> object:
@@ -2084,12 +1632,8 @@ def _build_relation_connection_resolver(
         # with a ``required`` own filter runs its filter step with ``filter:`` omitted too.
         steps = _sidecar_steps(definition, *sidecars)
         if is_list(window_rows) and not steps:
-            # Hand off the windowed page. The marker carries a fallback factory
-            # (NOT a prebuilt connection - that would be fed back through
-            # ``resolve_connection`` as the node iterable) so ``resolve_connection``
-            # can recover this per-parent pipeline if defensive window
-            # validation finds the wrapper unservable. Normal marker-only empty
-            # pages are served directly and do not call the factory.
+            # The marker carries a fallback factory, NOT a prebuilt connection: that would be
+            # fed back through ``resolve_connection`` as the node iterable.
             return _WindowedConnectionRows(
                 rows=window_rows,
                 fallback=_build_windowed_fallback(
@@ -2143,31 +1687,16 @@ def DjangoConnectionField(  # noqa: N802 - PascalCase for graphene-django parity
     do, so a consumer's class-body ``items: DjangoConnection[T] = DjangoConnectionField(T)``
     type-checks.
 
-    Meta-only derivation (spec-030 Decision 5): the ``filter:`` / ``orderBy:`` arguments
-    come from the type's ``Meta.filterset_class`` / ``Meta.orderset_class``, the
-    ``totalCount`` opt-in from ``Meta.connection`` - there are no ``filters=`` /
-    ``order=`` / ``total_count=`` keyword arguments. Runs the four
-    ``DjangoListField``-style guards plus a Relay-Node guard, then returns
-    ``relay.connection(_connection_type_for(target_type, definition), resolver=<synthesized>,
-    ...)`` (spec-030 Decision 6 / Decision 7).
+    Meta-only derivation (spec-030 Decision 5): the ``filter:`` / ``orderBy:`` arguments come
+    from the type's ``Meta.filterset_class`` / ``Meta.orderset_class`` and the ``totalCount``
+    opt-in from ``Meta.connection``; no keyword argument overrides them. A target that is not a
+    registered, Relay-Node-shaped ``DjangoType`` raises ``ConfigurationError`` here.
 
-    Consumer ``resolver=`` contract: the resolver is invoked as
-    ``resolver(root, info)`` and returns only the BASE queryset / manager /
-    iterable. It never receives the ``filter:`` / ``orderBy:`` arguments - the
-    synthesized resolver consumes those and the pipeline applies them to the
-    resolver's return (the same shape as ``DjangoListField``). A resolver that
-    declares its own ``filter`` / ``order_by`` parameters will not be handed
-    them; use ``Meta.filterset_class`` / ``Meta.orderset_class`` to shape the
-    sidecar arguments.
+    Consumer ``resolver=`` contract: the resolver is invoked as ``resolver(root, info)`` and
+    returns only the BASE queryset / manager / iterable, to which the pipeline applies
+    visibility and the ``filter:`` / ``orderBy:`` arguments. A resolver that declares its own
+    ``filter`` / ``order_by`` parameters will not be handed them.
     """
-    # The four shared ``DjangoType``-target guards plus the connection-specific
-    # Relay-Node-shaped guard, single-sited in
-    # ``list_field.py::_validate_relay_djangotype_target`` (shared with the node
-    # fields). Its ``_is_relay_shaped`` check accepts
-    # EITHER spelling at construction time: ``relay.Node`` in the declared
-    # ``Meta.interfaces`` tuple (populated at class creation, before Phase 2.5
-    # ``apply_interfaces`` injects it into ``__bases__`` -- a plain MRO check
-    # would wrongly reject it here) OR direct ``relay.Node`` inheritance.
     definition = _validate_relay_djangotype_target(
         target_type,
         resolver,
