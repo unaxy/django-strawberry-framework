@@ -240,6 +240,7 @@ TRACKED_FILE_PATHS: tuple[str, ...] = (
     "examples/fakeshop/test_query/test_order_apply_arguments_api.py",
     "examples/fakeshop/test_query/test_order_hook_joins_api.py",
     "examples/fakeshop/test_query/test_order_target_scope_api.py",
+    "examples/fakeshop/test_query/test_paging_sweep_api.py",
     "examples/fakeshop/test_query/test_placeholder_related_filter_api.py",
     "examples/fakeshop/test_query/test_postgres_array_filter_bindability_api.py",
     "examples/fakeshop/test_query/test_prefetch_routing_api.py",

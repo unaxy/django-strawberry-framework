@@ -615,8 +615,8 @@ Nothing open.
 - [x] 112. (robustness) Low. `rest_framework/resolvers.py`: about 53 runtime labels read `mutation_cls.__name__` /
   `type(serializer).__name__` raw, so a registered class with a raising `__name__` escaped from inside already-typed
   paths. Already fixed on main (`73a190b6`): labels read `truth.name` (no raw `__name__` read remains in
-  `rest_framework/`); `bug_hunt-0_0_15_2.md` item 19 calls the labels item 26's question, which is still open as a
-  declaration-time rejection decision. Found hunting `rest_framework/resolvers.py` (Sep-19)
+  `rest_framework/`); `bug_hunt-0_0_15_2.md` item 19 calls the labels item 26's question, since closed as out of
+  scope there. Found hunting `rest_framework/resolvers.py` (Sep-19)
 - [x] 113. Medium. `rest_framework/serializer_converter.py::resolve_serializer_field`: the relation cardinality guard
   (`many_to_many or one_to_many`) and the emitted kind (`many_to_many` only) disagreed, so a
   `PrimaryKeyRelatedField(many=True)` over a reverse-FK or `GenericRelation` column compiled to a single-id input while
