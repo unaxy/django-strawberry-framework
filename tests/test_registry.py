@@ -37,6 +37,7 @@ import strawberry
 from apps.products.models import Category, Item, Property
 from django.db import models
 from strawberry import relay
+from strawberry.exceptions import StrawberryException
 
 from django_strawberry_framework import DjangoType, finalize_django_types
 from django_strawberry_framework.connection import _connection_type_for
@@ -50,6 +51,7 @@ from django_strawberry_framework.registry import (
 )
 from django_strawberry_framework.types import finalizer as finalizer_module
 from django_strawberry_framework.types.relations import PendingRelationAnnotation
+from django_strawberry_framework.types.resolvers import _attach_generated_resolvers
 from tests._connection_field_schemas import _make_node_type
 from tests._idioms import as_django_type, definition_raises
 from tests._soft_dependency import blocked_modules
@@ -554,32 +556,55 @@ def test_finalize_skips_definitions_marked_finalized_when_registry_is_unfinalize
 ) -> None:
     """Definition-level finalized flags prevent duplicate resolver and Strawberry mutation.
 
+    The first finalize decorates ``CategoryType``, then Strawberry refuses ``ItemType``. The
+    second, run once ``ItemType`` is repaired, leaves the decorated type alone.
+
     Registry lifecycle: finalize-time class mutation, pending sentinels, and phase failure atomicity.
     A live request never sees a half-finalized registry. Live sibling for a successful compose:
     ``examples/fakeshop/test_query/test_schema_composition_api.py``.
     """
-    attach_calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
-    type_calls: list[tuple[type[object], dict[str, object]]] = []
+    attach_calls: list[object] = []
+    type_calls: list[object] = []
+    monkeypatch.setattr(
+        finalizer_module,
+        "_attach_generated_resolvers",
+        _recording_first_argument(_attach_generated_resolvers, attach_calls),
+    )
+    monkeypatch.setattr(strawberry, "type", _recording_first_argument(strawberry.type, type_calls))
 
-    def counting_attach(*args: object, **kwargs: object) -> None:
-        attach_calls.append((args, kwargs))
+    def label_text() -> str:
+        return "x"
 
-    def counting_type(type_cls: type[object], **kwargs: object) -> None:
-        type_calls.append((type_cls, kwargs))
-
-    monkeypatch.setattr(finalizer_module, "_attach_generated_resolvers", counting_attach)
-    monkeypatch.setattr(strawberry, "type", counting_type)
-
+    # Strawberry refuses a resolver with no return annotation before it converts the class.
+    del label_text.__annotations__["return"]
     CategoryType = _category_type()
+
+    class ItemType(DjangoType):
+        class Meta:
+            model = Item
+            fields = ("id", "name")
+
+        label = strawberry.field(resolver=label_text)
+
+    with pytest.raises(StrawberryException, match='field "label"'):
+        finalize_django_types()
 
     definition = registry.get_definition(CategoryType)
     assert definition is not None
-    definition.finalized = True
+    assert definition.finalized is True
+    assert registry.is_finalized() is False
+    assert attach_calls == [CategoryType, ItemType]
+    assert type_calls == [CategoryType, ItemType]
+
+    label_text.__annotations__["return"] = str
+    monkeypatch.setattr(ItemType, "label", strawberry.field(resolver=label_text))
+    attach_calls.clear()
+    type_calls.clear()
 
     finalize_django_types()
 
-    assert attach_calls == []
-    assert type_calls == []
+    assert attach_calls == [ItemType]
+    assert type_calls == [ItemType]
     assert registry.is_finalized() is True
 
 
