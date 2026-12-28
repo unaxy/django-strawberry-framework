@@ -1,11 +1,10 @@
 """The package's Django GraphQL HTTP endpoint, declared in the consumer's URLconf.
 
-``DjangoGraphQLView`` and ``AsyncDjangoGraphQLView`` are the package's thin
-subclasses of Strawberry's Django views. Mounting one of them in the project's
-``urlpatterns`` is what puts GraphQL HTTP inside Django's real request
-lifecycle - the whole ``MIDDLEWARE`` stack, the ``ALLOWED_HOSTS`` host check,
-CSRF, security headers, cache policy, and every consumer-authored middleware
-(spec-046 Decision 6)::
+``DjangoGraphQLView`` and ``AsyncDjangoGraphQLView`` are the package's thin subclasses of
+Strawberry's Django views. Mounting one of them in the project's ``urlpatterns`` is what puts
+GraphQL HTTP inside Django's real request lifecycle: the whole ``MIDDLEWARE`` stack, the
+``ALLOWED_HOSTS`` host check, CSRF, security headers, cache policy, and every
+consumer-authored middleware (spec-046 Decision 6)::
 
     # myproject/urls.py
     from django.urls import path
@@ -18,66 +17,30 @@ CSRF, security headers, cache policy, and every consumer-authored middleware
         path("graphql/", DjangoGraphQLView.as_view(schema=schema)),
     ]
 
-HTTP path matching is therefore Django's: ``path("graphql/", ...)`` matches
-``/graphql/`` and nothing else, ``/graphql`` is handled by ``CommonMiddleware``'s
-``APPEND_SLASH``, and ``/graphql-admin`` reaches the rest of the URLconf. This
-declaration is independent of ``routers.py``'s ``websocket_url_pattern``, which
-governs the WebSocket branch alone.
+HTTP path matching is Django's, and independent of ``routers.py``'s
+``websocket_url_pattern``, which governs the WebSocket branch alone.
 
-The module also owns the package's whole raw-request-body boundary on this path -
-the cumulative body cap (spec-046 Decision 7) and the strict UTF-8 wire contract
-(Decision 9). Both are properties of the bytes this endpoint is willing to
-process, so both decisions land on one mixin, ``_RequestBodyBoundaryMixin``: see
-it for the contract, including the honest statement of what an application-level
-cap can and cannot bound (Decision 8). The private-Django interaction the cap
-needs to measure a body without materializing it is centralized in
-``_request_body.py``, which this module reads one boolean out of.
+The module also owns the package's raw-request-body boundary on this path: the cumulative
+body cap (spec-046 Decision 7) and the strict UTF-8 wire contract (Decision 9).
+``_RequestBodyBoundaryMixin`` holds both, and states what an application-level cap can and
+cannot bound (Decision 8). ``_RawBodyRequestAdapter`` hands the sync view the undecoded bytes
+the strict decode needs. ``_request_body.py`` measures the body, and is where Django's private
+request attributes are read.
 
-A cap that runs after something else has already parsed the body is not a gate,
-and Django's own ``CsrfViewMiddleware.process_view`` reads
-``request.POST.get("csrfmiddlewaretoken", "")`` on **every** cookie-bearing POST -
-before the view, and on a multipart request that read is what invokes
-``MultiPartParser`` and the upload handlers. The ordering therefore belongs in the
-middleware chain, and
-``middleware/request_body.py::GraphQLRequestBodyBoundaryMiddleware`` is where a
-deployment puts it: installed before its own ``CsrfViewMiddleware`` entry, it runs
-this module's boundary from ``process_view`` and the project's *configured* CSRF
-class - base or subclass - then runs in full behind it. If a wrapper routes
-to another mount, that mount checks its own limit at dispatch, after the
-configured CSRF check (see :func:`_boundary_view`).
+The boundary has to run before Django's CSRF check, which parses a multipart form to look for
+its token (Decision 18). A deployment gets that order from the middleware chain by installing
+``middleware/request_body.py::GraphQLRequestBodyBoundaryMiddleware`` before its own
+``CsrfViewMiddleware`` entry. Without it, both views mark their callback exempt from the CSRF
+middleware (:func:`_boundary_view`) and run Django's check themselves after the boundary (see
+:func:`_run_after_csrf_check`). The exemption is an ORDERING MECHANISM, never a bypass: in
+either arrangement every request that gets past the body boundary goes through exactly one
+complete CSRF check. ``_boundary_ordering.py`` owns the marks the two sides exchange.
 
-A deployment that has not installed it keeps the view-owned arrangement:
-both package views mark the callback ``as_view`` returns exempt from the CSRF
-middleware - once, in :func:`_boundary_view` - and re-enter Django's own
-``CsrfViewMiddleware`` from inside the view, after the boundary has run, through
-the public ``csrf_protect`` decorator (see :func:`_run_after_csrf_check`). The
-exemption is an ORDERING MECHANISM, never a bypass. It is withdrawn from the moment
-the chain has run a request's boundary until a package callback takes that request
-(``_boundary_ordering.py::_CsrfOrderingExemption``; that module owns the marks the
-two sides exchange). In either arrangement every request that gets past the body
-boundary goes through exactly one complete CSRF check.
-
-The wire contract needs one thing the mixin cannot provide, which is why it has a
-second owner here: upstream's sync adapter decodes inside its own ``body``
-property, so the mixin's strict decode would never see the bytes at all.
-``_RawBodyRequestAdapter`` supplies the raw-bytes body source through upstream's
-own ``request_adapter_class`` seam, so the decode is reached - a decode the bytes
-never reach is not an enforcement. The async view needs no
-counterpart, because upstream's async adapter already hands over bytes; that
-asymmetry is deliberate and pinned by test.
-
-This module is ``channels``-free, and so is everything it imports:
-``strawberry.django.views`` reaches only for the standard library, ``asgiref``,
-``cross_web``, ``django``, ``strawberry.http``, ``strawberry.subscriptions``, and
-its own ``strawberry.django.context`` sibling; ``cross_web`` is part of that same
-existing hard dependency chain; and no first-party module it imports reaches
-for ``channels`` either. A WSGI-only project can therefore adopt the package's GraphQL
-HTTP endpoint without ever touching the soft ``channels`` dependency that
-``routers.py::require_channels`` guards - both this body and upstream's
-re-execute under a simulated ``channels`` absence to keep that true. Like every
-other integration surface
-(``routers.py``, ``middleware/debug_toolbar.py``, ``extensions/``), these are
-leaf-module imports and never package-root exports.
+This module is ``channels``-free, and so is everything it imports, so a WSGI-only project can
+adopt the endpoint without the soft dependency that ``routers.py::require_channels`` guards.
+Tests re-execute this body and upstream's under a simulated ``channels`` absence to keep that
+true. Like every other integration surface, these are leaf-module imports and never
+package-root exports.
 """
 
 from __future__ import annotations
@@ -222,36 +185,21 @@ _UTF8_CODEC_NAME = codecs.lookup("utf-8").name
 def _resolved_max_request_body_bytes(value: object) -> int | None:
     """Resolve the per-mount cap: constructor > setting > default.
 
-    ``value`` is the view instance's ``max_request_body_bytes``. ``None`` there
-    means "this mount did not override anything", so the
-    ``MAX_REQUEST_BODY_BYTES`` setting decides (and its own default supplies the
-    1 MiB package default - this module never restates that number). ``None``
-    from the *setting* is the documented way to disable the package cap
-    entirely, which is why the two rungs read the same sentinel differently
-    (spec-046 Decision 7).
+    ``value`` is the view instance's ``max_request_body_bytes``. ``None`` there means "this
+    mount did not override anything", so the ``MAX_REQUEST_BODY_BYTES`` setting, or its own
+    default, decides. ``None`` from the *setting* disables the package cap entirely (spec-046
+    Decision 7).
 
-    Validation lives here rather than in ``conf.py``, which stays a thin reader
-    - the same split ``optimizer/nested_fetch.py::resolve_strategy`` uses for
-    ``NESTED_CONNECTION_STRATEGY``. ``0`` is rejected rather than treated as
-    "unlimited": it is the near-universal unlimited spelling elsewhere, yet
-    under this module's ``>`` comparison it would mean "reject every non-empty
-    body", so failing loud is the only reading that cannot be misread.
+    ``0`` is rejected: it is the near-universal "unlimited" spelling elsewhere, yet here it
+    would mean "reject every non-empty body".
 
-    The type gate admits the built-in ``int`` EXACTLY - never a subclass, and
-    therefore never ``bool`` (``isinstance(True, int)`` is ``True``, so an
-    ``isinstance`` gate needed a second clause to say so; an exact-type gate says
-    it once). Exactness is what makes the ``value <= 0`` arm trustworthy: a
-    subclass may override ``__le__`` to raise, and an admitted subclass would
-    then evaluate consumer code INSIDE this boundary and escape it with a raw
-    exception in place of the promised ``ConfigurationError``.
+    The type gate admits the built-in ``int`` EXACTLY, so never ``bool``. A subclass may
+    override ``__le__`` to raise, and that exception would escape in place of the promised
+    ``ConfigurationError``.
 
-    The ``got`` tail is rendered by ``utils/introspection.py::describe`` rather than
-    interpolated directly, because the f-string runs at the RAISE SITE: a
-    negative integer too large to convert to a string (CPython refuses
-    beyond ``sys.get_int_max_str_digits()``) reaches the ``value <= 0`` arm and
-    would raise ``ValueError`` from inside the message instead of the promised
-    ``ConfigurationError`` - on exactly the hostile-configuration path where the
-    typed error IS the contract.
+    The message renders the value through ``utils/introspection.py::describe``, because a
+    negative integer beyond ``sys.get_int_max_str_digits()`` cannot be formatted: an f-string
+    would raise ``ValueError`` from inside the message.
     """
     if value is None:
         value = max_request_body_bytes_setting()
@@ -328,55 +276,24 @@ def _declared_charset_is_unhonourable(request: HttpRequest) -> bool:
 def _form_encoding_is_utf8(request: HttpRequest) -> bool:
     """Whether Django will decode this form's non-file fields as UTF-8.
 
-    Two INDEPENDENT conditions, joined with ``and``. They are deliberately not a
-    fallback chain: Django applies no such order, and reading them as one is a
-    bypass. What Django actually does, in ``django/http/request.py`` and
-    ``django/http/multipartparser.py``:
+    Two INDEPENDENT conditions, both required; neither is a fallback for the other (spec-046
+    Decision 17):
 
-    * the declaration is consulted exactly **once**, at
-      ``HttpRequest._set_content_type_params``, which promotes a *usable*
-      ``charset`` onto ``request.encoding`` and silently ignores an unusable one;
-    * at parse time ``content_params`` is never read again.
-      ``HttpRequest.parse_file_upload`` hands ``MultiPartParser`` only
-      ``self.encoding``, and ``MultiPartParser.__init__`` resolves
-      ``encoding or settings.DEFAULT_CHARSET``. **That pair is the only value
-      Django decodes with.**
+    1. **A declared ``charset``, when present, must canonicalize to UTF-8.** Condition 2 does
+       not imply it: Django silently ignores a codec name it cannot load, so a request whose
+       declaration nobody honoured would pass.
+    2. **The encoding Django will actually use** must canonicalize to UTF-8, whatever the
+       client declared. It is ``request.encoding or settings.DEFAULT_CHARSET``, the only value
+       Django decodes these fields with. Consumer middleware can assign ``request.encoding``
+       over a declared ``charset=utf-8``, and a Latin-1 decode never fails, so
+       :meth:`_RequestBodyBoundaryMixin._reject_lossy_multipart_control_fields` could not see
+       it either.
 
-    So the conditions are, numbered in the order the body below evaluates them:
+    A project whose ``DEFAULT_CHARSET`` is not UTF-8 is therefore refused when nothing else
+    supplies the encoding, and accepted when the client declares UTF-8, because Django
+    promotes that declaration onto ``request.encoding``.
 
-    1. **A declared ``charset``, when present, must canonicalize to UTF-8.** Not
-       implied by condition 2: for a codec name Django cannot load, the promotion
-       does not happen, so ``request.encoding`` stays ``None`` and condition 2 is
-       satisfied by ``DEFAULT_CHARSET`` - accepting a request whose declaration
-       nobody honoured. The package refuses instead. A client that asks for an
-       encoding this endpoint will not honour gets a controlled ``400`` rather
-       than a decode in some other encoding, and that stays true for a *usable*
-       non-UTF-8 name as well, so the two conditions never have to be reasoned
-       about jointly.
-    2. **The encoding Django will actually use** - ``request.encoding or
-       settings.DEFAULT_CHARSET``, verbatim the expression
-       ``parse_file_upload`` and ``MultiPartParser.__init__`` produce between
-       them - must canonicalize to UTF-8. It is checked whatever the client
-       declared, which is the whole point: ``request.encoding`` is Django's
-       documented per-request override, so one line of consumer middleware
-       assigning it overwrites the promotion, and a declared ``charset=utf-8``
-       must not be allowed to mask that. Reading the declaration *instead* would let a
-       client pick which value was validated while Django decoded with the other
-       one - and a Latin-1 decode never fails, so it produces no
-       :data:`_REPLACEMENT_CHARACTER` and
-       :meth:`_RequestBodyBoundaryMixin._reject_lossy_multipart_control_fields`
-       could not see it either.
-
-    A project that reconfigures ``DEFAULT_CHARSET`` away from UTF-8 is therefore
-    refused when nothing else supplies the encoding, and accepted when the client
-    declares UTF-8 - because that declaration is promoted onto
-    ``request.encoding`` and is genuinely what Django decodes with. The package
-    tracks Django's real behavior rather than restating a rung order of its own.
-
-    A per-*part* charset is deliberately not consulted, because Django does not
-    consult it either: ``MultiPartParser._parse`` honours it only in the FILE
-    branch, so on ``operations`` / ``map`` it has no effect and treating it as
-    meaningful would be inventing a contract Django does not implement.
+    A per-*part* charset is not consulted, because Django honours one only on a file part.
     """
     if _declared_charset_is_unhonourable(request):
         return False
@@ -408,37 +325,22 @@ def _is_multipart_form_post(request: HttpRequest) -> bool:
 class _RawBodyRequestAdapter(DjangoHTTPRequestAdapter):
     """Upstream's sync Django request adapter, minus the eager body decode.
 
-    ``strawberry.http.sync_base_view`` reads the request body at exactly one site,
-    as ``request_adapter.body``, and upstream's sync adapter answers it with
-    ``self.request.body.decode()`` - a bare UTF-8 decode performed inside a
-    *property*. A property cannot own an error contract: the
-    ``UnicodeDecodeError`` it raises escapes ``dispatch``'s
-    ``except HTTPException`` and surfaces as an unhandled ``500``, and
-    ``parse_json`` is never entered with bytes at all, so the decode below it
-    cannot run.
+    Upstream's sync adapter answers ``request_adapter.body`` with
+    ``self.request.body.decode()``, a bare UTF-8 decode inside a *property*. The
+    ``UnicodeDecodeError`` it raises escapes ``dispatch``'s ``except HTTPException`` as an
+    unhandled ``500``, and ``parse_json`` is never entered with bytes, so its strict decode
+    cannot run (spec-046 Decision 9).
 
-    The strict UTF-8 wire contract (spec-046 Decision 9) therefore needs two
-    things from the sync transport, not one: a strict decode
-    (``_RequestBodyBoundaryMixin.parse_json``) *and* the bytes arriving there
-    undecoded. ``request_adapter_class`` is upstream's own per-view seam for the
-    second half - every integration sets it (Django, Flask, Starlette, Sanic,
-    Chalice, ...) - so the package view sets its own, and this subclass overrides
-    exactly one property to match ``AsyncDjangoHTTPRequestAdapter.get_body``'s
-    contract: raw bytes, handed to the one method that can answer a bad body with
-    a response.
+    ``request_adapter_class`` is upstream's own per-view seam for the body source: every
+    Strawberry integration sets it, and ``strawberry.http.sync_base_view`` reads the body
+    through it alone. This subclass overrides that one property to hand over the raw bytes.
 
-    This class is the package view's own body source, scoped to the package
-    view: a consumer who mounts *Strawberry's own* view keeps upstream's adapter,
-    which answers ``500`` for a BOM'd UTF-16 / UTF-32 body. Nothing here is gated
-    by ``APPLY_UPSTREAM_PATCHES``.
+    It is scoped to the package view: a consumer who mounts *Strawberry's own* view keeps
+    upstream's adapter, which answers ``500`` for a BOM'd UTF-16 / UTF-32 body. Nothing here
+    is gated by ``APPLY_UPSTREAM_PATCHES``.
 
-    Subclassing rather than copying keeps every other adapter member upstream's.
-
-    The async view needs no counterpart - upstream's
-    ``AsyncDjangoHTTPRequestAdapter.get_body`` already returns
-    ``self.request.body`` untouched, which is the contract this class reproduces
-    for sync - and ``tests/test_views.py`` pins that so the asymmetry cannot
-    silently become a gap.
+    The async view needs no counterpart: upstream's ``AsyncDjangoHTTPRequestAdapter.get_body``
+    already returns ``self.request.body`` untouched, and ``tests/test_views.py`` pins that.
     """
 
     @property
@@ -459,40 +361,27 @@ def _boundary_view(
 def _boundary_view(upstream_view: Callable[..., object]) -> Callable[..., object]:
     """Return a package view's upstream callback, stamped with the ordering protocol.
 
-    The ordering half of the body boundary (spec-046 Decision 18), stamped
-    once, here, so both views get it and a URLconf author cannot forget it.
-    The marks live on the callback the URL resolver holds, because that is the
-    object the chain reads them off - the CSRF middleware reads ``csrf_exempt``
-    there, and
-    ``middleware/request_body.py::GraphQLRequestBodyBoundaryMiddleware`` reads
-    its marker off the ``view_func`` it is handed. Putting them there rather
-    than on ``dispatch`` for ``View.as_view`` to copy means a consumer subclass
-    that overrides ``dispatch`` keeps the ordering too.
+    The ordering half of the body boundary (spec-046 Decision 18), stamped once, here, so
+    both views get it. The marks live on the callback the URL resolver holds, because that is
+    where the CSRF middleware reads ``csrf_exempt`` and where
+    ``middleware/request_body.py::GraphQLRequestBodyBoundaryMiddleware`` reads its marker. A
+    consumer subclass that overrides ``dispatch`` therefore keeps the ordering too.
+    ``functools.wraps`` preserves the coroutine marking and Django's ``view_class`` /
+    ``view_initkwargs``, which the middleware builds the view from.
 
-    The small wrapper has one second job: when the chain prepared this exact
-    mount's view instance, ran ``setup``, and enforced its boundary, dispatch
-    continues on that instance instead of constructing and setting up a second
-    one. The opaque mount token and the URL arguments make the handoff exact even
-    when ordinary Django decorators copy the callback's attributes or a decorator
-    or later ``process_view`` changes what it is called with. If a wrapper
-    dispatches another mount, or calls this one with other arguments, the callback
-    builds a fresh view and applies its own limit. The chain checks the view it
-    prepared first, so both limits apply.
-    ``functools.wraps`` preserves the coroutine marking and Django's
-    ``view_class`` / ``view_initkwargs`` that prepare the instance.
+    ``csrf_exempt`` is a withdrawable exemption rather than a plain ``True``: it is false once
+    a chain entry has run the request's boundary, so the deployment's configured CSRF class
+    runs on this endpoint like on any other view, and true again once a package callback has
+    taken the request (``_boundary_ordering.py::_CsrfOrderingExemption``).
 
-    ``csrf_exempt`` is the withdrawable exemption rather than a plain ``True``:
-    it is false once a chain entry has run the request's boundary, so the
-    deployment's configured CSRF class runs on this endpoint like on any other
-    view, and true again once a package callback has taken the request. It stays
-    true for a request whose callback that entry did not recognize, which keeps
-    the arrangement below intact rather than losing the ordering. See
-    :func:`_run_after_csrf_check` for why an exemption is what buys this
-    endpoint *more* CSRF ordering rather than less, and for the two shapes that
-    can still lose the ordering (a wrapper that drops the attributes, and a
-    consumer middleware that reads the body inbound). A third is the fresh view
-    above: the chain withdraws the exemption on the prepared view's measurement,
-    so on a cookie-bearing multipart POST the fresh view's refusal follows the
+    When the chain prepared this exact mount's view and enforced its boundary, dispatch
+    continues on that instance. If a wrapper dispatches another mount, or calls this one with
+    other URL arguments, the callback builds a fresh view, which applies its own limit after
+    the prepared view's.
+
+    Three shapes can lose the order: a wrapper that drops the attributes, and a consumer
+    middleware that reads the body inbound (see :func:`_run_after_csrf_check` for both), and
+    the fresh view above, whose refusal on a cookie-bearing multipart POST follows the
     configured CSRF class's parse.
     """
     mount = object()
@@ -545,133 +434,78 @@ def _boundary_view(upstream_view: Callable[..., object]) -> Callable[..., object
 class _RequestBodyBoundaryMixin(_BoundaryMixinBase):
     """The package's raw-request-body boundary, shared by both package views.
 
-    One mixin, one subject: the bytes of an incoming GraphQL request, and the
-    two questions the package answers about them before Strawberry sees
-    anything.
+    It answers two questions about the bytes of a GraphQL request before Strawberry sees
+    anything:
 
-    1. **How many of them will be processed** - the cumulative request-body cap
-       (spec-046 Decision 7), enforced through :meth:`_enforce_request_boundary`: by
-       the boundary middleware on the view it prepares, otherwise by ``run``.
-    2. **How they become text** - the strict UTF-8 wire contract (Decision 9),
-       enforced by overriding ``parse_json`` for a ``bytes`` body and, for the
-       multipart control documents Django decodes before the package sees them,
-       by :meth:`_enforce_multipart_form_encoding` and
-       :meth:`_reject_lossy_multipart_control_fields`. Overriding ``decode_json``
-       answers an integer literal past the interpreter's digit limit, which
-       upstream's ``json.loads`` refuses without a ``json.JSONDecodeError``,
-       through upstream's own ``400``.
+    1. **How many of them will be processed** - the cumulative request-body cap (spec-046
+       Decision 7), enforced through :meth:`_enforce_request_boundary`: by the boundary
+       middleware on the view it prepares, otherwise by ``run``.
+    2. **How they become text** - the strict UTF-8 wire contract (Decision 9), enforced by
+       :meth:`parse_json` for a ``bytes`` body and, for the multipart control documents
+       Django decodes before the package sees them, by
+       :meth:`_enforce_multipart_form_encoding` and
+       :meth:`_reject_lossy_multipart_control_fields`.
 
-    The same ``parse_json`` also answers the parse failures upstream leaves as a
-    ``500``: a document nested past the parser's C stack, and a body that parses
-    but is not a GraphQL-over-HTTP envelope (see ``parse_json``); the two
-    ``parse_multipart`` overrides answer a multipart ``operations`` / ``map`` pair
-    whose file substitution raises one of :data:`_MULTIPART_TRAVERSAL_ERRORS`, or leaves
-    a file in place of a batched operation, with Strawberry's own
-    :data:`_MULTIPART_PARSE_REASON` ``400``.
+    It also answers with a ``400`` what upstream leaves as a ``500``: an integer literal past
+    the interpreter's digit limit (:meth:`decode_json`), a document nested past the parser's
+    C stack or a body that is not a GraphQL-over-HTTP envelope (:meth:`parse_json`), and a
+    multipart ``operations`` / ``map`` pair whose file substitution raises one of
+    :data:`_MULTIPART_TRAVERSAL_ERRORS` or leaves a file in place of a batched operation (the
+    two ``parse_multipart`` overrides). None of it is gated by ``APPLY_UPSTREAM_PATCHES``.
 
-    They belong together because they are the same boundary read twice: the cap
-    decides which bytes reach the parse, and the parse decides how those exact
-    bytes are decoded. Both are package policy that a consumer opts into by
-    mounting a package view, and none of it is gated by ``APPLY_UPSTREAM_PATCHES``.
+    Sits first in each view's bases, so its attribute and methods take precedence over any
+    same-named one upstream may later add. A consumer subclass can still override any part.
 
-    Sits first in each view's bases so this mixin's attribute and its methods take
-    precedence over any same-named attribute or method upstream may later add:
-    ``max_request_body_bytes`` and ``parse_json`` resolve to this policy ahead of
-    anything upstream defines, and a consumer subclass can still override any part.
-    Mixin-FIRST is not what satisfies ``View.as_view``'s keyword guard - that guard
-    is a ``hasattr`` over the whole MRO, so a mixin-last subclass would bind
-    ``max_request_body_bytes=`` identically; precedence over upstream is the
-    operative reason.
+    **Precedence.** ``as_view(max_request_body_bytes=...)`` > the ``MAX_REQUEST_BODY_BYTES``
+    setting > the setting's own 1 MiB default. A ``None`` kwarg defers to the setting;
+    ``None`` *in the setting* disables the cap project-wide. A single mount therefore cannot
+    disable the cap for itself.
 
-    **Precedence.** ``as_view(max_request_body_bytes=...)`` > the
-    ``MAX_REQUEST_BODY_BYTES`` setting > the setting's own 1 MiB default. A
-    ``None`` kwarg defers to the setting; ``None`` *in the setting* disables the
-    cap project-wide. A single mount therefore cannot disable the cap for itself
-    - only the project-wide setting can - which is the documented cost of
-    keeping one sentinel instead of adding a second one to a URLconf-facing
-    keyword.
+    **What is counted.** Bytes the application actually received, not the client's
+    ``Content-Length``. A declared over-limit length is refused first, without reading the
+    body; otherwise the real length decides. A body exactly at the limit is allowed.
+    ``_request_body.py::body_exceeds_limit`` does the measuring, never ``len(request.body)``,
+    which would allocate the whole body before comparing it. A request stream whose read fails
+    part way, as an aborted client's does, is refused by the same ``413``. Strawberry receives
+    an allowed body byte-for-byte, and Django's own ``DATA_UPLOAD_MAX_MEMORY_SIZE`` still
+    applies to it: whichever ceiling is lower wins.
 
-    **What is counted.** Bytes the application actually received, not the
-    client's ``Content-Length``: a declaration that is absent or lying cannot
-    buy a larger body. A declared over-limit length is refused first, without
-    reading the body at all; otherwise the real length decides. A body exactly
-    at the limit is allowed. A multipart form POST is the exception, below.
+    **Multipart, on a POST.** Held to its declared length alone; the bytes received are not
+    counted, because reading them would pull the payload into memory and defeat Django's
+    streaming upload handlers. A multipart content type on any other method is counted like
+    any other body (see :func:`_is_multipart_form_post`). A form declaring more than the cap
+    is refused, so a mount that takes larger uploads needs a larger cap. One that declares
+    less than it sends is not: under ASGI Django parses every byte received, under WSGI its
+    stream ends at the declared length. With a declared length of zero, or none it can read,
+    Django parses no field and no file.
 
-    **How it is counted, and why that matters.** Never by
-    ``len(request.body)``. That property performs an unbounded read of the whole
-    request into one ``bytes`` value, so counting it would detect an over-limit
-    body only *after* the attacker-sized allocation the cap exists to prevent -
-    and Django 6.0.0 through 6.0.3 have no seekable-stream size check of their own
-    to shrink that window. ``_request_body.py::body_exceeds_limit`` measures
-    instead: a seekable ASGI spool is size-probed with ``seek`` / ``tell`` and
-    refused with nothing read, a non-seekable stream is read in bounded chunks up
-    to ``limit + 1`` bytes and no further, and a body an earlier middleware
-    already cached is measured from that cache and still refused. A request stream
-    whose read fails part way, which is what an aborted client looks like, is
-    refused by the same ``413`` rather than escaping as a ``500``: that module
-    answers a ``bool`` in the fail-closed direction and records the distinction
-    server side, because the wire deliberately cannot carry it. An allowed body
-    is handed back as a rewound stream rather than as a pre-filled cache, so
-    ``HttpRequest.body`` still runs in full: Strawberry receives the original bytes
-    byte-for-byte, and Django's own ``DATA_UPLOAD_MAX_MEMORY_SIZE`` ceiling
-    fires inside that property. Whichever ceiling is lower wins.
+    File count, per-file size and total file size have other owners. On a ``DjangoSchema``
+    they are the ``max_upload_*`` fields of ``resource_policy.py::ResourcePolicy``, checked
+    once Django has parsed the form. During the parse Django applies
+    ``DATA_UPLOAD_MAX_MEMORY_SIZE`` (to the non-file fields),
+    ``DATA_UPLOAD_MAX_NUMBER_FIELDS`` and ``DATA_UPLOAD_MAX_NUMBER_FILES``, a CO-REQUIREMENT
+    of this cap on any mount that enables uploads. ``FILE_UPLOAD_MAX_MEMORY_SIZE`` limits
+    nothing: it decides when a file moves from memory to disk.
 
-    **Multipart, on a POST.** Held to its declared length alone; the bytes
-    received are not counted. The carve-out is POST-scoped - a
-    multipart content type on any other method is counted like any other body,
-    which is the stricter direction (see :func:`_is_multipart_form_post`). The
-    body is deliberately never
-    materialized for a multipart request - reading it would pull the whole
-    payload into memory and defeat Django's streaming upload handlers, breaking
-    the ``Upload``-scalar path this package ships. A form declaring more than the
-    cap is refused, so a mount that takes larger uploads needs a larger cap. One
-    that declares less than it sends is not: under ASGI Django parses every byte
-    received, under WSGI its stream ends at the declared length. With a declared
-    length of zero, or none it can read, Django parses no field and no file.
+    **GET.** A no-op: the view reads no body on GET. :meth:`parse_query_params` keeps the
+    body-envelope check off the ``variables`` / ``extensions`` parameters.
 
-    File count, per-file size and total file size have other owners. On a
-    ``DjangoSchema`` they are the ``max_upload_*`` fields of
-    ``resource_policy.py::ResourcePolicy``, checked once Django has parsed the form.
-    During the parse Django applies ``DATA_UPLOAD_MAX_MEMORY_SIZE`` (to the non-file
-    fields), ``DATA_UPLOAD_MAX_NUMBER_FIELDS`` and ``DATA_UPLOAD_MAX_NUMBER_FILES``,
-    a CO-REQUIREMENT of this cap on any mount that enables uploads.
-    ``FILE_UPLOAD_MAX_MEMORY_SIZE`` limits nothing: it decides when a file moves
-    from memory to disk.
+    **The honest boundary** (spec-046 Decisions 7 and 8). For every body it counts, this
+    guarantees that the application never parses, allocates a document from, or executes a
+    schema against one over the limit, that measuring it reads at most ``limit + 1`` bytes,
+    and that the rejection is a tested ``413``. A body an earlier middleware already
+    materialized is refused too, though its allocation is done by then.
 
-    **GET.** A no-op, on both halves: the view reads no body on GET, so the cap
-    returns early, and a stray ``multipart/form-data`` ``Content-Type`` on a GET
-    is not a form Django decodes either, so the encoding guard returns too (see
-    :func:`_is_multipart_form_post`). The ``variables`` / ``extensions``
-    query-param size is a separate concern, and :meth:`parse_query_params` keeps
-    the body-envelope check off those parses.
+    For a **multipart** form the ``413`` answers the declared length alone. It is raised
+    before Django's parser or any upload handler is entered, except in the three shapes
+    :func:`_boundary_view` names; each of those still gets the ``413``, after a parse.
 
-    **The honest boundary** (spec-046 Decisions 7 and 8). For every body it counts,
-    this guarantees that the application never parses, allocates a document from, or
-    executes a schema against one over the limit, that measuring it reads at most
-    ``limit + 1`` bytes, and that the rejection is a tested ``413``. A body an earlier
-    middleware already materialized is refused too, though its allocation is done by
-    then.
-
-    For a **multipart** form the ``413`` answers the declared length alone. It is
-    raised before ``request.POST``, ``request.FILES``, ``MultiPartParser``, or any
-    upload handler is entered - because
-    ``middleware/request_body.py::GraphQLRequestBodyBoundaryMiddleware`` runs this
-    boundary from a chain position ahead of the CSRF middleware, or, where the
-    chain did not run it for this request, because the package view's callback is
-    exempt from that middleware at its outer dispatch callback and re-enters CSRF
-    *after* this boundary (see
-    :func:`_run_after_csrf_check`; ahead of the boundary, Django's
-    ``CsrfViewMiddleware.process_view`` would parse the form to look for
-    ``csrfmiddlewaretoken``). :func:`_boundary_view` names the three shapes that can
-    lose that order; each still gets the ``413``, after a parse.
-
-    What no application-level check can guarantee is that the bytes were never
-    received: ``django.core.handlers.asgi.ASGIHandler.read_body`` has already
-    drained the entire request into a spooled temporary file - rolling to disk
-    past ``FILE_UPLOAD_MAX_MEMORY_SIZE`` - before any application cap can run. A
-    reverse-proxy / ASGI-server cap is therefore a CO-REQUIREMENT of this one,
-    not an alternative to it; this cap bounds what the application *processes*,
-    never what the server *accepts*.
+    What no application-level check can guarantee is that the bytes were never received:
+    ``django.core.handlers.asgi.ASGIHandler.read_body`` has already drained the entire request
+    into a spooled temporary file - rolling to disk past ``FILE_UPLOAD_MAX_MEMORY_SIZE`` -
+    before any application cap can run. A reverse-proxy / ASGI-server cap is therefore a
+    CO-REQUIREMENT of this one, not an alternative to it; this cap bounds what the
+    application *processes*, never what the server *accepts*.
     """
 
     #: ``None`` means "this mount did not override the setting". Declared here
@@ -773,44 +607,25 @@ class _RequestBodyBoundaryMixin(_BoundaryMixinBase):
     def _enforce_body_charset_declaration(self, request: HttpRequest) -> None:
         """Refuse a body whose content type declares a charset this endpoint will not use.
 
-        The declaration half of the strict UTF-8 wire contract (spec-046
-        Decision 9) for every body that is not a multipart form. ``parse_json``
-        decodes those bytes as UTF-8 and nothing else, so a request that arrives as
-        ``application/json; charset=iso-8859-1`` is one whose declaration the
-        endpoint does not honour. Accepting it - which a decode-only contract does,
-        for any body that happens to be valid UTF-8 - means the same byte sequence
-        has two interpretations: this endpoint reads ``C3 A9`` as one character,
-        while any hop that honours the declaration (a proxy, a WAF, an audit or
-        signing layer) reads it as two. A parser differential of exactly that shape
-        is what the decode narrowing exists to remove, so the declaration is part
-        of the boundary rather than advice the endpoint ignores.
+        The declaration half of the strict UTF-8 wire contract (spec-046 Decision 9) for every
+        body that is not a multipart form. ``parse_json`` decodes those bytes as UTF-8 and
+        nothing else, so accepting ``application/json; charset=iso-8859-1`` would let any hop
+        that honours the declaration (a proxy, a WAF, an audit or signing layer) read the same
+        bytes differently.
 
-        Refused rather than honoured, because honouring it would re-open the
-        multi-encoding success set Decision 9 closes, and because a client that
-        cannot send UTF-8 must find out at the boundary instead of having its bytes
-        reinterpreted.
+        Absent is not a declaration: it leaves the strict decode as the only encoding
+        contract. :func:`_declared_charset_is_unhonourable` judges the rest. Multipart has its
+        own owner (:meth:`_enforce_multipart_form_encoding`), because Django consults that
+        declaration itself.
 
-        Which declarations this endpoint will not honour is
-        :func:`_declared_charset_is_unhonourable`'s single answer, shared with the
-        multipart guard's first condition so the two cannot come to disagree about
-        it. Absent is not a declaration, and is the overwhelmingly common case: it
-        leaves the strict decode as the only encoding contract, which is the
-        stronger one because it inspects the bytes.
+        GET is excluded, the cap's own method scope. The endpoint reads no body on GET, yet a
+        declaration there is not inert: Django promotes a usable ``charset`` onto
+        ``request.encoding``, and a WSGI request decodes its whole query string with it. Every
+        GET query-string parameter, ``operationName`` as much as ``query``, ``variables`` and
+        ``extensions``, is outside this contract.
 
-        Multipart is excluded here because it has its own, narrower owner
-        (:meth:`_enforce_multipart_form_encoding`): Django consults that
-        declaration itself and decodes the control documents before the package
-        sees them, so the two guards must not both claim the same request shape.
-        GET is excluded, the cap's own method scope. The endpoint reads no body on
-        GET, yet a declaration there is not inert: Django promotes a usable
-        ``charset`` onto ``request.encoding``, and a WSGI request decodes its whole
-        query string with it. Every GET query-string parameter, ``operationName``
-        as much as ``query``, ``variables`` and ``extensions``, is outside this
-        contract (see :meth:`parse_json`).
-
-        The ``400`` carries :data:`_JSON_PARSE_REASON` for the same reason every
-        other refusal on this boundary does: a caller must not be able to attribute
-        a rejection by message.
+        The ``400`` carries :data:`_JSON_PARSE_REASON`, as every other encoding refusal does,
+        so a caller cannot attribute a rejection by message.
         """
         if request.method == "GET" or _is_multipart_form_post(request):
             return
@@ -820,44 +635,23 @@ class _RequestBodyBoundaryMixin(_BoundaryMixinBase):
     def _reject_lossy_multipart_control_fields(self, form: Mapping[str, str | bytes]) -> None:
         """Refuse ``operations`` / ``map`` that Django could not decode losslessly.
 
-        The other half of the multipart wire contract, and the reason it cannot be
-        ``parse_json``'s: by the time the package sees these fields they are
-        ``str``, because ``django/http/multipartparser.py::MultiPartParser._parse``
-        has already run them through ``force_str(data, encoding,
-        errors="replace")``. The original bytes are gone and so is the decode
-        failure - every byte sequence Django could not decode is now
-        :data:`_REPLACEMENT_CHARACTER`. Detecting that marker is therefore how a
-        malformed-UTF-8 control document is detected at all, and it is checked
-        before ``json.loads`` runs, because a replaced byte often *repairs* the
-        document into something that parses.
+        These fields are ``str`` by the time the package sees them: Django decoded them with
+        ``errors="replace"``, so :data:`_REPLACEMENT_CHARACTER` is the only sign left of a byte
+        it could not decode (spec-046 Decision 17). It is checked before ``json.loads`` runs,
+        because a replaced byte often *repairs* the document into something that parses.
 
-        **What this contract is, precisely.** An accepted multipart control
-        document must use an effective UTF-8 encoding (see
-        :meth:`_enforce_multipart_form_encoding`) and must survive Django's decode
-        without a replacement marker. That is slightly narrower than "every valid
-        UTF-8 document": a client that genuinely needs U+FFFD *as data* sends its
-        six-character ASCII JSON escape instead, which is preserved exactly - only
-        a **literal** U+FFFD in the serialized document is refused. Genuine
-        multibyte UTF-8, including everything a browser's ``JSON.stringify``
-        emits, is untouched, so this is not an ASCII-only contract.
+        An accepted document must use an effective UTF-8 encoding (see
+        :meth:`_enforce_multipart_form_encoding`) and carry no replacement marker. A
+        **literal** U+FFFD is refused too, because nothing above Django's decode can tell the
+        two apart; a client that needs one sends its six-character ASCII JSON escape, which is
+        preserved exactly. Genuine multibyte UTF-8 is untouched.
 
-        **Why the check lives here rather than in a private parser.** Django owns
-        multipart framing, limits, and file streaming, and it must keep owning
-        them: ``FileUploadHandler.receive_data_chunk`` is only called for file
-        payloads, never for ``operations`` / ``map``; ``handle_raw_input``'s
-        contract is to take over the *entire* multipart parse; and copying or
-        subclassing ``MultiPartParser._parse`` would fork Django's parser into
-        this package for every release it supports. Distinguishing a genuine
-        literal U+FFFD from a replacement-generated one is not possible above
-        Django's decode, and the root fix for that is an upstream Django public
-        hook for strict, non-file multipart-field decoding. Until such a hook
-        exists at the supported floor, the package must not own or copy Django's
-        multipart parser, and this loss detector is the honest boundary instead.
+        This is a loss detector and not a strict decode because Django owns multipart parsing
+        and has no public hook for strict decoding of non-file fields. A private parser would
+        fork Django's for every release the package supports.
 
-        A ``bytes`` value (which Django never produces, but the adapter protocol
-        permits) is left alone deliberately: it still carries its own encoding, so
-        ``parse_json``'s strict decode is the correct owner of it, not this
-        marker check.
+        A ``bytes`` value (which Django never produces, but the adapter protocol permits) is
+        left alone: ``parse_json``'s strict decode owns it.
         """
         for field in ("operations", "map"):
             value = form.get(field)
@@ -881,61 +675,32 @@ class _RequestBodyBoundaryMixin(_BoundaryMixinBase):
     def parse_json(self, data: str | bytes) -> object:
         """Decode a ``bytes`` request body as strict UTF-8, then delegate upstream.
 
-        The strict UTF-8 wire contract (spec-046 Decision 9): the success set for
-        a GraphQL-over-HTTP body is UTF-8, and UTF-8 only. Because the delegate
-        never sees ``bytes``, ``json.loads``'s RFC 8259 encoding auto-detection
-        cannot run, so UTF-16 / UTF-32 (BOM or BOM-less) and a leading UTF-8 BOM
-        are not accepted request bodies - with **no rejection branch written
-        for any of them**. The BOM of a multi-byte form is not valid UTF-8 and fails
-        at the decode below. A BOM-less form fails there too unless its bytes happen to
-        be valid UTF-8, as those of pure ASCII text are; it then decodes into text full
-        of NULs, which upstream's own ``json.loads`` refuses as it refuses a UTF-8 BOM
-        (deliberately not stripped and not decoded with
-        ``utf-8-sig`` - Decision 10). Both routes end in the identical ``400``;
-        only ``__cause__`` differs (``UnicodeDecodeError`` vs
-        ``json.JSONDecodeError``).
+        A GraphQL-over-HTTP body is UTF-8, and UTF-8 only (spec-046 Decision 9). The delegate
+        never sees ``bytes``, so ``json.loads``'s encoding auto-detection cannot run: UTF-16
+        and UTF-32, with or without a BOM, and a leading UTF-8 BOM (Decision 10) all end in
+        the identical ``400``, with no rejection branch written for any of them. Only
+        ``__cause__`` differs (``UnicodeDecodeError`` vs ``json.JSONDecodeError``). On the sync
+        view the bytes arrive here because of :class:`_RawBodyRequestAdapter`.
 
-        A ``str`` input is passed through **untouched** and never re-encoded:
-        upstream's GET ``variables`` / ``extensions`` parses and the multipart
-        ``operations`` / ``map`` form fields arrive already decoded by Django.
-        For the multipart pair that pass-through is not the whole contract, and
-        cannot be - the bytes were consumed by Django's own parser before this
-        method could see them - so their encoding is enforced separately, and
-        earlier, by :meth:`_enforce_multipart_form_encoding` and
-        :meth:`_reject_lossy_multipart_control_fields`. The GET ``variables`` /
-        ``extensions`` get no such treatment: they are ``str`` that Django decoded
-        from the URL, not a body, and upstream's ``json.loads`` is their only parser
-        here. The strict UTF-8 contract covers no GET query-string parameter,
-        including the ``query`` and ``operationName`` that never reach this method:
-        Django's decode turns an undecodable percent-escape into U+FFFD rather than
-        refusing it, and under WSGI a usable declared ``charset`` chooses its codec
-        (see :meth:`_enforce_body_charset_declaration`).
+        A ``str`` input is passed through **untouched**: Django has already decoded it. The
+        multipart ``operations`` / ``map`` pair has its encoding enforced earlier, by
+        :meth:`_enforce_multipart_form_encoding` and
+        :meth:`_reject_lossy_multipart_control_fields`. The strict UTF-8 contract covers no
+        GET query-string parameter (see :meth:`_enforce_body_charset_declaration`): Django
+        turns an undecodable percent-escape there into U+FFFD rather than refusing it.
 
-        A consumer who deliberately mounts Strawberry's own view keeps Strawberry's
-        own semantics. The decode needs a second owner to be true on the sync
-        transport: upstream's sync request adapter decodes inside a *property*
-        before this method is entered, so the view supplies its own body source
-        (:class:`_RawBodyRequestAdapter`) and ``bytes`` arrive here on both
-        transports - see that class for the ``500`` upstream's eager decode
-        answers without it.
+        Two parse outcomes upstream leaves as a ``500`` are answered here too. A document
+        nested past the parser's C stack raises ``RecursionError``, which upstream's
+        ``except json.JSONDecodeError`` misses; it gets the same :data:`_JSON_PARSE_REASON`
+        ``400``, ``__cause__`` the only discriminator. A body that parses to a JSON scalar, or
+        to an array holding a non-object, is refused with :data:`_ENVELOPE_REASON`. A
+        well-typed array (``[]`` included) passes, so upstream's batch validation keeps
+        enablement and size limits. The envelope check applies to the body and the multipart
+        ``operations`` / ``map`` fields, and not to the GET ``variables`` / ``extensions``
+        parses (:meth:`parse_query_params`), whose per-param handling upstream owns.
 
-        Two parse outcomes upstream leaves as a ``500`` are answered here too. A
-        document nested past the parser's C stack raises ``RecursionError``, which
-        upstream's ``except json.JSONDecodeError`` misses; it gets the same
-        :data:`_JSON_PARSE_REASON` ``400``, ``__cause__`` the only discriminator. A
-        body that parses to a JSON scalar, or to an array holding a non-object,
-        reaches ``data.get("query")`` / ``item.get("query")`` in upstream's
-        ``parse_http_body`` as an ``AttributeError``; it is refused with
-        :data:`_ENVELOPE_REASON`. A well-typed array (``[]`` included) passes, so
-        upstream's batch validation keeps enablement and size limits. The envelope
-        check applies to the body and the multipart ``operations`` / ``map``
-        fields, and not to the GET ``variables`` / ``extensions`` parses
-        (:meth:`parse_query_params`), whose per-param handling upstream owns.
-
-        Both package views inherit this one method, so sync and async cannot
-        diverge; ``super()`` keeps delegating to upstream's ``parse_json`` rather
-        than reimplementing any part of it, so upstream stays the only JSON
-        parser in the path.
+        Upstream stays the only JSON parser in the path. A consumer who mounts Strawberry's
+        own view keeps Strawberry's own semantics.
         """
         if isinstance(data, bytes):
             try:
@@ -990,88 +755,33 @@ def _run_after_csrf_check(
 ) -> _ResponseT:
     """Call ``delegate`` - and be the function ``csrf_protect`` wraps.
 
-    The sync view's ``run`` calls the wrapped function after the body boundary, and
-    ``csrf_protect`` checks the token on the way in: that is the view-owned order
-    (spec-046 Decision 18). The async view makes the check just before its own
-    continuation instead; see :func:`_async_run_after_csrf_check`.
+    The view-owned order of spec-046 Decision 18, for a request whose boundary the chain
+    did not run: :func:`_boundary_view` exempts the callback, so a global
+    ``CsrfViewMiddleware`` does not parse a multipart form looking for its token before the
+    body cap has run, and the sync view's ``run`` calls this through ``csrf_protect`` once the
+    cap has. The async view makes the check just before its own continuation instead; see
+    :func:`_async_run_after_csrf_check`.
 
-    Django's ``CsrfViewMiddleware.process_view`` reads
-    ``request.POST.get("csrfmiddlewaretoken", "")`` for every cookie-bearing POST,
-    even one that will end up authenticating with the ``X-CSRFToken`` header, and
-    on a multipart request that single read is what invokes ``MultiPartParser``
-    and the project's upload handlers. Because ``process_view`` runs *before* the
-    view, under a global ``CsrfViewMiddleware`` the package's declared-size gate is
-    reached only after Django has already parsed - and possibly spooled to disk -
-    the very body the gate exists to refuse.
+    **This is an ordering mechanism, not a CSRF bypass.** ``csrf_protect`` runs Django's
+    complete check, no setting turns it off, and a project that forgot
+    ``CsrfViewMiddleware`` is still protected. It is Django's *stock* class: a project whose
+    ``MIDDLEWARE`` names a subclass gets that subclass here only by installing
+    ``middleware/request_body.py::GraphQLRequestBodyBoundaryMiddleware``. A request already
+    checked passes through (``csrf_processing_done``).
 
-    This function is the fallback arrangement, and what it costs is the reason
-    ``middleware/request_body.py::GraphQLRequestBodyBoundaryMiddleware`` exists:
-    ``csrf_protect`` is built from Django's *stock* ``CsrfViewMiddleware``, so on a
-    project whose ``MIDDLEWARE`` names a subclass this continuation would run the
-    base implementation in that subclass's place. A deployment that installs the
-    middleware gets the ordering from the chain instead, the exemption withdraws
-    itself, its own class runs, and this continuation becomes a no-op through
-    Django's ``csrf_processing_done``. Everything below describes the arrangement
-    that applies when it is not installed.
+    Decorated once at import, so the ``CsrfViewMiddleware`` instance lives as long as a
+    ``MIDDLEWARE`` entry's; ``delegate`` is a parameter because of that.
 
-    The ordering is composition Django documents rather than machinery the package
-    invents: :func:`_boundary_view` marks the callback the URL resolver
-    holds - exactly the object ``process_view`` reads the mark off - so
-    the project's global ``CsrfViewMiddleware.process_view`` skips the callback
-    without touching ``request.POST`` (its ``process_request`` may still run, which
-    parses nothing), and the view re-enters CSRF from *inside* ``run``, after the
-    boundary, by calling this function through ``csrf_protect``.
+    **What this does NOT guarantee:**
 
-    **This is an ordering mechanism, not a CSRF bypass.** ``csrf_protect`` is
-    ``decorator_from_middleware(CsrfViewMiddleware)``: the same class, running its
-    real ``process_request`` / ``process_view`` / ``process_response``, so cookie
-    and header tokens, form tokens, ``Origin`` and ``Referer`` checks,
-    ``CSRF_FAILURE_VIEW``, cookie rotation and ``Vary: Cookie`` all behave exactly
-    as they did. Django anticipates this composition explicitly -
-    ``process_response`` clears ``CSRF_COOKIE_NEEDS_UPDATE`` so "both a decorator
-    and middleware" cannot double-set the cookie, and ``_accept`` sets
-    ``request.csrf_processing_done`` so the check cannot run twice. Each
-    view's CSRF step is package-owned and unconditional: there is no setting that
-    turns it off, which also means the package's GraphQL endpoint stays
-    CSRF-protected on a project that forgot ``CsrfViewMiddleware`` entirely.
-
-    It is a module-level function decorated once at import, not a per-request
-    decoration, so its ``CsrfViewMiddleware`` instance has the same lifetime a
-    ``MIDDLEWARE`` entry has. ``delegate`` is
-    passed *in* rather than closed over so the function stays stateless and both
-    views can share one shape; the first positional parameter has to be the
-    request because that is the view signature ``csrf_protect`` calls.
-
-    **What this does NOT guarantee, stated rather than assumed.** Three limits,
-    each of them a property of the surrounding stack rather than of this function:
-
-    - It orders the package's own CSRF check behind the body boundary, and
-      nothing else. **Any consumer middleware that touches ``request.POST`` (or
-      ``request.body``) on the way in still runs before the view and therefore
-      still beats the gate.** The cap then measures a body that is already
-      materialized and refuses it (see ``_request_body.py``'s first rung), which
-      is all that is left to do; a project that cares about the ordering for
-      multipart must not parse the request in middleware.
-    - A ``csrf_exempt`` mark reaches ``process_view`` only if it is on the
-      callback the URL resolver holds. :func:`_boundary_view` puts it there, and
-      every Django view decorator carries it onward through ``functools.wraps`` -
-      so ``ensure_csrf_cookie(View.as_view(...))`` keeps it, and so does a consumer
-      subclass that overrides ``dispatch``. A hand-written wrapper function that
-      calls the view without copying its ``__dict__`` does NOT, and loses the
-      ORDERING - but keeps the protection: CSRF then runs as middleware and again
-      from the view, where it short-circuits on ``csrf_processing_done``.
-    - An ``HTTPException`` raised *inside* the protected continuation, by Strawberry or
-      by this module's own parse overrides, unwinds through here to upstream's
-      ``dispatch`` (the boundary's refusals are raised before it) and never reaches
-      ``csrf_protect``'s ``_post_process_request``, so the inner
-      ``process_response`` does not run on that path and the response carries no
-      rotated CSRF cookie from *this* decorator. The project's global
-      ``CsrfViewMiddleware.process_response`` still runs and still honours
-      ``CSRF_COOKIE_NEEDS_UPDATE``, so a project with the middleware installed
-      loses nothing; a project without it gets an error response with no cookie
-      refresh. That is left as-is deliberately - papering over it would mean
-      re-implementing part of the middleware chain to catch and re-raise, which is
-      exactly the ownership this function refuses to take.
+    - Consumer middleware that reads ``request.POST`` or ``request.body`` on the way in still
+      runs before the cap. The body is then refused after it was parsed.
+    - A hand-written wrapper that calls the view without copying its ``__dict__`` drops the
+      ``csrf_exempt`` mark (``functools.wraps``, and so every Django view decorator, keeps
+      it). It loses the ordering, never the protection: CSRF runs as middleware first.
+    - An ``HTTPException`` raised inside ``delegate`` skips this decorator's
+      ``process_response``, so that error response carries no rotated CSRF cookie unless the
+      project's own ``CsrfViewMiddleware`` adds it.
     """
     return delegate(request, *args, **kwargs)
 
@@ -1180,44 +890,30 @@ _prepare_async_run_async = sync_to_async(_prepare_async_run)
 class DjangoGraphQLView(_RequestBodyBoundaryMixin, GraphQLView[Context, RootValue]):
     """The package's synchronous Django GraphQL view.
 
-    A subclass of ``strawberry.django.views.GraphQLView`` that overrides the
-    request's way in. The raw request body: the cumulative cap, enforced before
-    the view parses anything (spec-046 Decision 7), and the strict UTF-8 decode of the
-    bytes that survive it (``parse_json``, Decision 9). The documents the
-    request carries: the GET ``variables`` / ``extensions`` parameters
-    (``parse_query_params``), the multipart ``operations`` / ``map`` fields
-    (``parse_multipart``, which refuses lossily-decoded control fields and a
-    malformed ``map``), and the JSON decode of each of those and of the body
-    (``decode_json``), which answers an integer literal past the interpreter's
-    digit limit with upstream's own ``400`` instead of a ``500`` (Decision 9).
-    The rest is inherited: every upstream ``as_view()`` keyword still
-    applies and behaves identically - ``schema``, ``graphql_ide``,
-    ``allow_queries_via_get``, ``multipart_uploads_enabled``, and
-    ``subscription_protocols`` - as do the
-    ``get_context`` / ``get_root_value`` / ``process_result`` hooks a consumer
-    may override. The one package keyword it adds is
-    ``max_request_body_bytes=``, whose contract lives on
+    A subclass of ``strawberry.django.views.GraphQLView`` that overrides the request's way in.
+    The raw request body: the cumulative cap, enforced before the view parses anything
+    (spec-046 Decision 7), and the strict UTF-8 decode of the bytes that survive it
+    (``parse_json``, Decision 9), which ``request_adapter_class`` supplies undecoded
+    (:class:`_RawBodyRequestAdapter`). The documents the request carries: the GET
+    ``variables`` / ``extensions`` parameters (``parse_query_params``), the multipart
+    ``operations`` / ``map`` fields (``parse_multipart``, which refuses lossily-decoded control
+    fields and a malformed ``map``), and the JSON decode of each of those and of the body
+    (``decode_json``), which answers an integer literal past the interpreter's digit limit
+    with upstream's own ``400`` instead of a ``500`` (Decision 9).
+
+    The rest is inherited: every upstream ``as_view()`` keyword still applies and behaves
+    identically - ``schema``, ``graphql_ide``, ``allow_queries_via_get``,
+    ``multipart_uploads_enabled``, and ``subscription_protocols`` - as do the ``get_context``
+    / ``get_root_value`` / ``process_result`` hooks a consumer may override. The one package
+    keyword it adds is ``max_request_body_bytes=``, whose contract lives on
     ``_RequestBodyBoundaryMixin``.
 
-    Like upstream's view it is generic over Strawberry's ``Context`` and
-    ``RootValue`` type variables (each defaulting to ``None``), so a consumer
-    whose ``get_context`` returns its own context type subclasses
-    ``DjangoGraphQLView[MyContext, None]``; the async twin takes the same two
-    parameters.
+    Like upstream's view it is generic over Strawberry's ``Context`` and ``RootValue`` type
+    variables (each defaulting to ``None``), so a consumer whose ``get_context`` returns its
+    own context type subclasses ``DjangoGraphQLView[MyContext, None]``; the async twin takes
+    the same two parameters.
 
-    It exists as a package-owned symbol so the URLconf entry, the documented
-    recipe, and the transport bounds the package owns on the HTTP path all name
-    one class instead of forking between "upstream's view" and "the package's"
-    (spec-046 Decision 6).
-
-    Beyond those it overrides upstream's ``request_adapter_class``, with a subclass
-    that hands the raw body bytes to ``parse_json`` instead of decoding them inside
-    a property, so the strict decode is reached on the sync transport; see
-    :class:`_RawBodyRequestAdapter`.
-
-    The ordering half of the body boundary - the marks on the callback ``as_view``
-    returns - comes from the one :func:`_boundary_view`, so it cannot diverge
-    between the two transports; see also :func:`_run_after_csrf_check`.
+    :func:`_boundary_view` keeps the body boundary ahead of Django's CSRF check.
     """
 
     #: The package's own body source (see :class:`_RawBodyRequestAdapter`), so
@@ -1275,34 +971,24 @@ class DjangoGraphQLView(_RequestBodyBoundaryMixin, GraphQLView[Context, RootValu
 class AsyncDjangoGraphQLView(_RequestBodyBoundaryMixin, AsyncGraphQLView[Context, RootValue]):
     """The asynchronous twin, with an identical surface.
 
-    ``AsyncGraphQLView.as_view`` marks the returned view as a coroutine function,
-    so Django dispatches it on the event loop rather than an executor thread, and
-    resolvers run there. Which view to mount therefore follows the consumer's
-    resolvers, not the transport: this one for ``async def`` resolvers (a plain
-    ``def`` resolver that reads the database raises Django's "You cannot call
-    this from an async context" here), ``DjangoGraphQLView`` for plain ``def``
-    ones (it cannot run an ``async def`` resolver).
+    ``AsyncGraphQLView.as_view`` marks the returned view as a coroutine function, so Django
+    dispatches it on the event loop rather than an executor thread, and resolvers run there.
+    Which view to mount therefore follows the consumer's resolvers, not the transport: this
+    one for ``async def`` resolvers (a plain ``def`` resolver that reads the database raises
+    Django's "You cannot call this from an async context" here), ``DjangoGraphQLView`` for
+    plain ``def`` ones (it cannot run an ``async def`` resolver).
 
-    It carries the same ``max_request_body_bytes=`` keyword, the same cap
-    contract, the same strict UTF-8 wire contract and the same refusal of an
-    over-long integer literal in any JSON document it parses - all four from the
-    one shared mixin, so the two transports cannot diverge. The cap check is
-    synchronous on both: it reads ``request.META`` and at most ``limit + 1`` bytes, so
-    a body it counts is never an unbounded synchronous read on the event loop. A
-    multipart form is not counted; the CSRF check reads it, off the loop.
+    The keyword, the body boundary and the CSRF ordering are the sync view's. The cap check
+    is synchronous here too: it reads ``request.META`` and at most ``limit + 1`` bytes, so a
+    body it counts is never an unbounded synchronous read on the event loop. A multipart form
+    is not counted; the CSRF check reads it, off the loop.
 
-    It carries the same ``csrf_exempt``-then-``csrf_protect`` ordering as its sync
-    twin; see :func:`_run_after_csrf_check`.
-
-    What the sync twin has no counterpart for is one worker hop between the body
-    boundary and the operation. It evaluates ``request.user``
-    (:func:`_evaluate_request_user`), so code that reads the request actor
-    on the event loop - a plain sync resolver, an ``async def get_queryset`` - never
-    performs the session and user lookup there. Then it runs the CSRF check, so the
+    One worker hop between the body boundary and the operation evaluates ``request.user``
+    (:func:`_evaluate_request_user`), so code that reads the request actor on the event loop
+    never performs the session and user lookup there. It then runs the CSRF check, so the
     project code Django calls from it may read the database, as it may on the sync view
-    (:func:`_async_run_after_csrf_check`). A synchronous ``get_queryset`` runs
-    in a thread-sensitive worker on this view and inline on the sync view, whose
-    resolvers already run in a sync context.
+    (:func:`_async_run_after_csrf_check`). A synchronous ``get_queryset`` runs in a
+    thread-sensitive worker on this view and inline on the sync view.
     """
 
     @classonlymethod

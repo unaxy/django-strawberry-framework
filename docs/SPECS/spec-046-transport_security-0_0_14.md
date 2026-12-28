@@ -494,8 +494,7 @@ its HTTP branch.
   ([Decision 6](#decision-6--the-graphql-http-endpoint-is-a-package-owned-django-view-in-the-consumers-urlconf)).
   Both are part of the existing hard `strawberry-graphql` dependency, and their imports are
   the standard library, `asgiref`, `cross_web`, `django`, `strawberry.http`,
-  `strawberry.subscriptions`, and their own `strawberry.django.context` sibling — the same list
-  `views.py`'s own module docstring states. No optional-import guard applies: `asgiref` is Django's own hard dependency, and
+  `strawberry.subscriptions`, and their own `strawberry.django.context` sibling. No optional-import guard applies: `asgiref` is Django's own hard dependency, and
   every other name is already a hard dependency of this package.
 - **`graphene-django` ships no ASGI/Channels helper**, so the honest-parity claim is
   parity *plus a documented divergence*, which per [Cookbook parity][glossary-cookbook-parity]
