@@ -1056,7 +1056,7 @@ def _bracket_state() -> tuple[object, bool]:
 def test_a_document_refused_before_parsing_releases_the_debug_bracket(
     install_probe_schema: _InstallProbeSchema,
 ) -> None:
-    """The resource policy's pre-parse refusal comes after debug's setup and still ends its bracket."""
+    """The resource policy's pre-parse refusal ends debug's bracket and publishes no payload."""
     install_probe_schema([_acknowledged_debug])
     before = _bracket_state()
 
@@ -1064,13 +1064,14 @@ def test_a_document_refused_before_parsing_releases_the_debug_bracket(
         res = TestClient().query(_TOO_DEEP_DOCUMENT, assert_no_errors=False)
 
         assert _first_error_code(res.errors) == "RESOURCE_LIMIT_EXCEEDED"
+        assert "debug" not in (res.extensions or {})
         assert _bracket_state() == before
 
 
 async def test_an_async_document_refused_before_parsing_releases_the_debug_bracket(
     install_probe_schema: _InstallProbeSchema,
 ) -> None:
-    """The same refusal over the async view leaves no connection inside a debug bracket."""
+    """The same refusal over the async view: no connection left in a bracket, no payload."""
     install_probe_schema([_acknowledged_debug])
     before = _coordinator_state()
 
@@ -1082,6 +1083,7 @@ async def test_an_async_document_refused_before_parsing_releases_the_debug_brack
         )
 
         assert _first_error_code(res.errors) == "RESOURCE_LIMIT_EXCEEDED"
+        assert "debug" not in (res.extensions or {})
         assert _coordinator_state() == before
 
 

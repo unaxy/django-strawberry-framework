@@ -17,8 +17,7 @@ counts and a bounded total of row string characters, with deterministic marked
 truncation - so the diagnostic cannot amplify a large operation into an enormous response.
 
 The opt-in is passing the **class** in ``DjangoSchema``'s
-``extensions=`` list (one fresh instance per operation - requires the
-package's ``strawberry-graphql>=0.328.0`` floor)::
+``extensions=`` list (one fresh instance per operation)::
 
     _optimizer = DjangoOptimizerExtension()
     schema = DjangoSchema(
@@ -96,7 +95,7 @@ Capture mechanism and its documented boundaries:
   payload whatever the order (see the class docstring).
 """
 
-import math
+import sys
 import threading
 import traceback
 from contextlib import ExitStack
@@ -130,33 +129,11 @@ __all__ = ["DjangoDebugExtension"]
 # same ``isSlow`` semantics.
 _SLOW_QUERY_SECONDS = 10
 
-# Ceiling for the nested ``GraphQLError.original_error`` walk -
-# ``utils/typing.py``'s ``MAX_TYPE_WRAPPER_DEPTH`` ceiling re-spelled locally
-# (deliberately NOT imported: the walk's failure policy differs - stop and
-# keep the best-effort terminal instead of raising - so it stays a local
-# helper until a fourth independent chain-peel motivates a shared extraction (the narrow
-# ``NonNull``/container specializations of the ``of_type`` peel do not count)).
-_MAX_ORIGINAL_ERROR_HOPS = 64
-
-# Payload caps (spec-048 Decision 6). Module constants, not settings keys: a
-# diagnostic's ceiling is a package invariant, and a deployment that wants a
-# different one is a deployment running this extension in production, which is
-# the thing the fail-closed gate exists to stop.
-#
-# Row counts bound how many rows a single operation can publish; the per-row
-# character limits bound one row's variable-length text; and the payload budget
-# bounds all of them together, so a thousand short rows cannot evade the per-row
-# limits. Every limit counts CHARACTERS of the pre-encoding text, so the budget does not move
-# with encoder choice (separators, escaping, UTF-8 vs UTF-16); it is not a byte
-# ceiling - multi-byte characters and JSON escaping expand past the character count.
-#
-# ``_MAX_PAYLOAD_TEXT_CHARS`` is named for exactly what it measures: the summed
-# length of the rows' variable-length STRING values (``_row_cost``). It is not a
-# ceiling on the encoded payload's own size - the fixed cost of a row's keys,
-# quoting, separators, and numeric values is excluded, because that cost is a
-# property of the wire encoder rather than of the diagnostic, and counting it
-# would make the budget move whenever the encoder did. The variable text is what
-# an operation can inflate without bound, and it is what this bounds.
+# Payload caps (spec-048 Decision 6). The row counts bound how many rows one operation
+# publishes, and the per-row limits bound a row's statement, message and traceback.
+# ``_MAX_PAYLOAD_TEXT_CHARS`` bounds the string values (``_row_cost``) of all the rows
+# together: a full set of rows, each inside its own limits, can hold more.
+# Each text limit counts characters before encoding, so none is a byte ceiling.
 _MAX_SQL_ROWS = 100
 _MAX_EXCEPTION_ROWS = 25
 _MAX_SQL_TEXT_CHARS = 4096
@@ -273,12 +250,6 @@ def _serialize_sql_row(
     """
     sql = str(entry["sql"])
     duration = float(entry["time"])
-    if not math.isfinite(duration):
-        raise ValueError(
-            f"query-log entry carries a non-finite duration {entry['time']!r}; the row is "
-            "not JSON-encodable, so it is refused and the payload degrades by dropping "
-            "only this row",
-        )
     return {
         "vendor": database_connection.vendor,
         "alias": database_connection.alias,
@@ -295,11 +266,17 @@ def _serialize_exception(exception: BaseException) -> _DebugExceptionRow:
     ``format_exception(exception)`` reads the exception's own ``__traceback__``:
     serialization happens after graphql-core's ``except`` block finished, so
     ambient state (``traceback.format_exc()`` / ``sys.exc_info()``) is gone.
+
+    An exception raised again keeps its earlier frames behind the newest, so the traceback
+    of one stored and raised by many rows grows without end. The limit keeps the newest
+    frames, enough for a raise that crosses a worker thread's full stack and the waiting
+    one. A project's own ``sys.tracebacklimit`` replaces it.
     """
+    limit = None if hasattr(sys, "tracebacklimit") else 2 * sys.getrecursionlimit()
     return {
         "excType": str(type(exception)),
         "message": str(exception),
-        "stack": "".join(traceback.format_exception(exception)),
+        "stack": "".join(traceback.format_exception(exception, limit=limit)),
     }
 
 
@@ -307,26 +284,12 @@ def _terminal_original_error(original: Exception) -> BaseException:
     """Walk nested ``GraphQLError.original_error`` links from ``original`` to the terminal exception.
 
     ``original`` is a result error's ``original_error``: the walk starts on it.
-
-    The walk is doubly bounded: an identity set terminates malformed cycles
-    and ``_MAX_ORIGINAL_ERROR_HOPS`` bounds a long acyclic chain (an identity
-    set alone cannot). The stop behavior is deterministic - return the last
-    unique candidate seen before a repeated identity or the hop ceiling - so
-    a malformed consumer exception chain degrades to best-effort capture
-    instead of failing the response. A terminal ``GraphQLError`` is retained:
-    graphql-core uses that exact shape when a resolver explicitly raises
-    ``GraphQLError``.
+    A terminal ``GraphQLError`` is retained: graphql-core uses that exact shape
+    when a resolver explicitly raises ``GraphQLError``.
     """
     candidate = original
-    seen_identities = {id(candidate)}
-    for _ in range(_MAX_ORIGINAL_ERROR_HOPS):
-        if not isinstance(candidate, GraphQLError):
-            return candidate
-        nested = candidate.original_error
-        if nested is None or id(nested) in seen_identities:
-            return candidate
-        seen_identities.add(id(nested))
-        candidate = nested
+    while isinstance(candidate, GraphQLError) and candidate.original_error is not None:
+        candidate = candidate.original_error
     return candidate
 
 
@@ -338,7 +301,8 @@ def _collect_exceptions(execution_result: object) -> "list[_DebugExceptionRow]":
     is not ``None`` (graphql-core's marker distinguishing an execution exception
     from a pure parse/validation error; a result's errors are always
     ``GraphQLError`` instances). Result-error order is preserved and distinct outer errors are
-    never speculatively deduplicated.
+    never speculatively deduplicated: an exception several of them share fills a row for each
+    and is serialized once.
     """
     errors = read_attr(execution_result, "errors", None)
     if errors is None:
@@ -350,7 +314,10 @@ def _collect_exceptions(execution_result: object) -> "list[_DebugExceptionRow]":
         originals.append(error.original_error)
         if len(originals) >= _MAX_EXCEPTION_ROWS:
             break
-    return [_serialize_exception(_terminal_original_error(original)) for original in originals]
+    terminals = [_terminal_original_error(original) for original in originals]
+    unique = {id(terminal): terminal for terminal in terminals}
+    rows = {key: _serialize_exception(terminal) for key, terminal in unique.items()}
+    return [rows[id(terminal)] for terminal in terminals]
 
 
 def _query_log_entries_since(
@@ -404,7 +371,7 @@ def _apply_payload_caps(
     sql_rows: "list[_DebugSQLRow]",
     exception_rows: "list[_DebugExceptionRow]",
 ) -> _DebugPayload:
-    """Bound the assembled rows to the payload caps, deterministically (Decision 6).
+    """Bound the assembled rows to the payload caps, deterministically (spec-048 Decision 6).
 
     For the same assembled rows this yields the same payload.
 
@@ -437,54 +404,19 @@ def _apply_payload_caps(
     return {"sql": sql, "exceptions": exceptions}
 
 
-def _serialized_sql_row_or_dropped(
-    database_connection: "BaseDatabaseWrapper",
-    entry: dict[str, str],
-) -> "_DebugSQLRow | None":
-    """Serialize one query-log ``entry``, or return ``None`` after logging the drop.
-
-    The per-ROW half of the SQL degrade, and a named function rather than a
-    ``try`` inside ``_build_payload``'s entry loop for two reasons. The
-    containment MUST be per row - a guard wrapping the whole loop (or sitting
-    outside a generator expression feeding ``list.extend``) would abandon the generator
-    on the first refusal and so drop every remaining entry along with the offending one,
-    turning "this row is not
-    JSON-encodable" into "the diagnostic stops here". And a refusal is one
-    hostile row in an otherwise healthy log, so the surviving rows must keep
-    their log order, which appending only the successes preserves.
-    """
-    try:
-        return _serialize_sql_row(database_connection, entry)
-    except Exception:
-        logger.exception(
-            "DjangoDebugExtension: one SQL diagnostic row could not be serialized; the "
-            "payload degrades by dropping that row alone and keeps every other row, in "
-            "log order. The operation result is unaffected.",
-        )
-        return None
-
-
 def _build_payload(
     snapshots: "list[_ConnectionSnapshot]",
     execution_result: object,
 ) -> _DebugPayload:
-    """Assemble the completed ``debug`` payload - the one place spelling its shape.
+    """Assemble the completed ``debug`` payload from the captured logs and the result.
 
     Every call returns fresh list containers. The two collection phases each
     degrade independently - a failure is caught as ``Exception``, logged
     server-side, and costs only its own list - so the wire contract is unchanged
     (both lists are always present) and the operation's real ``data`` / ``errors``
-    are never put at risk by a diagnostic. The two degrades are deliberately not
-    symmetric, because what survives a failure differs:
-
-    - **SQL collection recovers per candidate** through
-      ``_serialized_sql_row_or_dropped``. A serialization failure drops only
-      that candidate. Successful candidates keep their log order and remain subject to the
-      payload caps. If draining a connection's query log fails, collection
-      keeps the rows serialized so far.
-    - **Exception collection degrades to an EMPTY list.** ``_collect_exceptions``
-      builds and returns its own list, so a failure inside it leaves nothing to
-      salvage; there is no partial list to adopt.
+    are never put at risk by a diagnostic. SQL collection keeps the rows serialized
+    so far. ``_collect_exceptions`` returns its own list, so a failure inside it
+    leaves an empty one.
 
     A degraded exception list also hands the whole text budget to the SQL rows,
     since ``_apply_payload_caps`` spends it on exceptions first. The assembled
@@ -495,10 +427,10 @@ def _build_payload(
     try:
         for snapshot in snapshots:
             remaining = _MAX_SQL_ROWS - len(sql_rows)
-            for entry in _query_log_entries_since(snapshot, remaining):
-                row = _serialized_sql_row_or_dropped(snapshot.database_connection, entry)
-                if row is not None:
-                    sql_rows.append(row)
+            sql_rows.extend(
+                _serialize_sql_row(snapshot.database_connection, entry)
+                for entry in _query_log_entries_since(snapshot, remaining)
+            )
     except Exception:
         logger.exception(
             "DjangoDebugExtension: SQL diagnostic collection failed; the debug payload "
@@ -519,17 +451,9 @@ def _build_payload(
 class _DebugOperationState(OperationState):
     """One operation's capture, for the extension answering it.
 
-    ``snapshots`` is the bracket this operation took, and ``None`` is what says
-    it never bracketed at all - the inert fail-closed path, and every direct
-    caller that entered a hook outside an operation. ``payload`` is what the
-    teardowns build and ``get_results`` publishes.
-
-    Both belong to ONE operation and to nothing else, which is why they are
-    here rather than on the extension. A shared instance holding the last
-    payload publishes it again on the next operation - a parse failure that ran
-    no SQL and raised no exception answers with the previous request's SQL and
-    the previous request's exception messages, to whoever sent the malformed
-    document.
+    ``snapshots`` is the bracket this operation took: ``None`` until every
+    connection is bracketed, and for good when the fail-closed gate withheld it.
+    ``payload`` is what the teardowns build and ``get_results`` publishes.
     """
 
     __slots__: tuple[str, ...] = ("payload", "snapshots")
@@ -543,9 +467,8 @@ class _DebugOperationState(OperationState):
 def _required_acknowledgement(value: object) -> bool:
     """Return ``allow_unsafe_production`` as the real ``bool`` it must be, else raise.
 
-    The ``bool`` annotation is the contract; this is the boundary for a caller with no
-    type checker (an env-var string read straight through), per GOAL.md "Trust
-    boundary" (configuration is validated at construction).
+    An environment variable read straight through is a string, and ``"false"`` is truthy: a
+    truthiness test would arm the disclosure the deployment meant to refuse.
     """
     if type(value) is not bool:
         raise ConfigurationError(
@@ -644,16 +567,9 @@ class DjangoDebugExtension(_OperationBoundExtension[_DebugOperationState]):
         the factory form ``lambda: DjangoDebugExtension(allow_unsafe_production=True)``
         - which keeps the fresh-per-operation instance a bare class entry gives.
 
-        **A security acknowledgement must be a real ``bool``, so a non-bool is a
-        ``ConfigurationError`` rather than a truthiness test.** Every string a
-        deployment would plausibly reach for here - an environment variable read
-        straight through, ``"false"``, ``"0"``, ``"no"`` - is TRUTHY, so accepting
-        one would ARM the disclosure precisely in the case the author meant to
-        refuse it. The gate that decides whether a production response carries
-        unmasked tracebacks and interpolated SQL cannot be the gate that guesses.
-        Raised at construction, the same rule and the same failure shape
-        ``error_policy.py::ErrorPolicy.__post_init__`` applies to its own
-        ``enabled`` flag.
+        A non-bool raises ``ConfigurationError`` here (``_required_acknowledgement``).
+        The engine calls a factory entry per operation, so its error comes with each
+        operation and not when the schema is built.
         """
         super().__init__()
         self.allow_unsafe_production: bool = _required_acknowledgement(allow_unsafe_production)
@@ -685,17 +601,11 @@ class DjangoDebugExtension(_OperationBoundExtension[_DebugOperationState]):
         # ``settings.DEBUG`` is read per operation (a test may flip it between two); only the
         # exact boolean ``True`` opens the disclosure path (spec-048 Decision 5).
         if state is None or not (self.allow_unsafe_production or django_setting("DEBUG") is True):
-            # Fail closed: no bracket is acquired, no query log is snapshotted,
-            # no payload is built, and ``get_results`` keeps returning ``{}``.
-            # The operation itself is untouched - a diagnostic that refuses to
-            # disclose must not also refuse the request. A hook entered with no
-            # operation state bound is the same answer for the same reason:
-            # there is no operation to capture for, and capturing onto the
-            # extension instead would share one stash across operations.
+            # With no state bound there is no operation to capture for, or to warn about.
             if state is not None:
                 logger.warning(
-                    "DjangoDebugExtension is installed on a schema running with "
-                    "settings.DEBUG false and no allow_unsafe_production acknowledgement; "
+                    "DjangoDebugExtension is installed on a schema running without "
+                    "settings.DEBUG = True or an allow_unsafe_production acknowledgement; "
                     "the debug payload is withheld. Remove the extension from this schema's "
                     "extensions list, or pass "
                     "lambda: DjangoDebugExtension(allow_unsafe_production=True) if the "
@@ -718,19 +628,8 @@ class DjangoDebugExtension(_OperationBoundExtension[_DebugOperationState]):
             try:
                 yield
             finally:
-                # The rebuild pass: the engine reads the extension results
-                # AFTER this unwind on the non-streaming paths, so this stash
-                # is what execute/execute_sync publish - including the
-                # masking-order behavior the class docstring pins. It must
-                # still refuse every non-graphql result shape: parse and
-                # validation early-returns leave ``result`` as strawberry's own
-                # ``ExecutionResult`` (sync) or a strawberry
-                # ``PreExecutionError`` (async ``_handle_execution_result``), and stashing
-                # for those would
-                # let the engine's early-return + teardown-failure recovery
-                # path's second ``get_results`` call publish ``debug`` for an
-                # operation that never executed (the no-``debug``-key
-                # contract).
+                # What ``execute`` and ``execute_sync`` publish. A streamed operation has
+                # read its payload already, from the ``on_execute`` stash.
                 self._stash_payload_if_executed(state)
 
     @override
@@ -740,15 +639,13 @@ class DjangoDebugExtension(_OperationBoundExtension[_DebugOperationState]):
         The engine's streaming path reads the extension results inside the
         still-open operation context (``Schema._handle_execution_result``
         runs there), so a stash built only at ``on_operation`` teardown never
-        reaches a streaming transport. The executing hook's teardown runs
-        immediately after graphql-core returned - execution data is complete,
-        and ``execution_context.result`` is the graphql-core
-        ``ExecutionResult`` the engine just assigned - so the payload built
-        here is the one the streaming seam publishes. The non-streaming paths
-        read the results after ``on_operation``'s rebuild overwrites this
-        stash, so their published payload is unchanged. Inert (fail-closed)
-        instances never bracketed: ``state.snapshots`` is ``None`` and the hook
-        contributes nothing.
+        reaches a streaming transport. This teardown runs once the engine has
+        assigned graphql-core's result, so the payload built here is the one a
+        streamed query or mutation publishes. A subscription has no result yet, so
+        nothing is stashed for it. The non-streaming paths read the results after
+        ``on_operation``'s rebuild overwrites this stash, so their published payload
+        is unchanged. Inert (fail-closed) instances never bracketed:
+        ``state.snapshots`` is ``None`` and the hook contributes nothing.
         """
         state = self._operation_state()
         if state is None or state.snapshots is None:

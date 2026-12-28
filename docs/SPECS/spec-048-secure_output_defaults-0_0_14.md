@@ -1281,9 +1281,9 @@ keyword-only default, its refusal of every non-bool acknowledgement (`"false"` a
 truthy literal that would otherwise arm the disclosure), the gate's
 operation-time read and its inert path (no bracket, no snapshot), and the caps over
 synthetic rows: each string cut at its own limit and marked, the row-count caps keeping
-exactly the earliest rows, the shared budget admitting exceptions first and stopping at the
-first over-budget row, and both lists present when empty — the pure-function rows a live
-query cannot pin precisely. The consequence that a schema carrying a refused
+exactly the earliest rows, the shared budget counting every string value of a row, admitting
+exceptions first and stopping at the first over-budget row, and both lists present when
+empty — the pure-function rows a live query cannot pin precisely. The consequence that a schema carrying a refused
 acknowledgement raises rather than disclosing is live:
 `examples/fakeshop/test_query/test_debug_extension_api.py::test_a_refused_acknowledgement_on_a_plain_schema_raises_to_the_caller`.
 

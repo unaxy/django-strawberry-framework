@@ -339,7 +339,7 @@ Each top-level item maps to one commit / PR.
         The payload serializes the SQL rows
         ([Decision 8](#decision-8--the-sql-row-shape-graphenes-wire-names-narrowed-to-what-djangos-log-supports))
         and the terminal exceptions from each result error's nested
-        `original_error` chain, cycle-safe and `None`-guarded (an
+        `original_error` chain, `None`-guarded (an
         operation with no errors carries `errors=None`)
         ([Decision 9](#decision-9--exception-capture-the-results-original_error-chain-serialized-like-graphenes-wrap_exception--no-resolver-wrapping)).
         Module shape per [DRY D4–D6](#helper-reuse-obligations-dry).
@@ -604,8 +604,8 @@ The engine and Django facts the decisions build on:
   material once a real consumer asks ([Risks](#risks-and-open-questions)).
 - **Subscriptions.** The extension's contract is pinned for query / mutation
   operations, over `execute` / `execute_sync` and over the streaming seam.
-  What a subscription's per-event results carry is untested and undocumented
-  here.
+  A subscription's frames carry no `debug` key; there is no contract for a
+  per-event payload.
 - **Experimental incremental execution (`@defer` / `@stream`).** With
   Strawberry's `enable_experimental_incremental_execution` config,
   `Schema._handle_execution_result` returns incremental result objects
@@ -913,12 +913,8 @@ Consumer-visible behavior:
     wrapper — nothing executed yet, so no result is at risk.
   - **Teardown (post-execution) never replaces the result**: the two
     collection phases each catch `Exception` (never `BaseException`), log
-    server-side, and degrade independently. SQL degrades **per row**
-    (`_serialized_sql_row_or_dropped`): a row that cannot be serialized —
-    including the non-finite duration the serializer refuses because it is
-    not JSON-encodable — is dropped and every other row keeps its log order;
-    a failure draining a connection's query log degrades to the rows
-    serialized so far. Exception collection degrades to an empty list. The
+    server-side, and degrade independently. SQL collection degrades to the rows
+    serialized so far, and exception collection to an empty list. The
     wire contract is unchanged (a completed payload still owns both `sql` and
     `exceptions` lists; no third error shape), and the original `data` /
     `errors` survive (Test plan scenarios 17 and 23).
@@ -1243,8 +1239,7 @@ instance) and sets it as the instance's `allow_unsafe_production` attribute;
 
 - **`on_operation`** — a **sync** generator. Pre-yield it reads the
   fail-closed gate first (an inert operation acquires nothing, snapshots
-  nothing, and builds nothing), then uses the operation state's
-  `contextlib.ExitStack` (`brackets`) to acquire a
+  nothing, and builds nothing), then uses a `contextlib.ExitStack` to acquire a
   reference-counted bracket token and a query-log snapshot for every
   alias ([Decision 4](#decision-4--fidelity-djangos-own-debug-cursor-via-a-force_debug_cursor-bracket-not-a-cursor-wrap-port),
   [Decision 10](#decision-10--multi-database-capture-every-alias-in-connectionsall-one-bracket-each))
@@ -1253,9 +1248,7 @@ instance) and sets it as the instance's `allow_unsafe_production` attribute;
   it **rebuilds** the payload from the completed logs and the result, stashes
   it on the operation state, and
   the stack releases every token. The last overlapping token for a
-  connection restores its saved `force_debug_cursor`. Under a `DjangoSchema`
-  the runner calls the state's `close` when the operation scope ends or fails
-  to open, which releases any token the hook's teardown has not.
+  connection restores its saved `force_debug_cursor`.
 - **`on_execute`** — a sync generator whose teardown stashes the payload the
   moment graphql-core returned. It contributes nothing for an operation that
   never bracketed (the inert path, or no operation state).
@@ -1333,7 +1326,7 @@ keys, in graphene's wire casing:
 | `vendor` | `connection.vendor` (`"sqlite"`, `"postgresql"`, ...) | `DjangoDebugSQL.vendor` |
 | `alias` | the connection's Django alias (`"default"`, `"shard_b"`, ...) | `DjangoDebugSQL.alias` |
 | `sql` | the logged statement — interpolated via `ops.last_executed_query` for `execute()`; `"<N> times: <sql>"` raw form for `executemany()` (Django's own log format, verbatim) | `DjangoDebugSQL.sql` |
-| `duration` | `float(entry["time"])` — seconds at Django's 3-decimal log precision; a non-finite value is refused (not JSON-encodable) and that row alone is dropped | `DjangoDebugSQL.duration` |
+| `duration` | `float(entry["time"])` — seconds at Django's 3-decimal log precision | `DjangoDebugSQL.duration` |
 | `isSlow` | `duration > 10` — graphene's constant, kept verbatim | `DjangoDebugSQL.is_slow` |
 | `isSelect` | `sql.lower().strip().startswith("select")` — graphene's sniff, kept verbatim | `DjangoDebugSQL.is_select` |
 
@@ -1354,10 +1347,14 @@ GLOSSARY entry body:
 
 The exception row carries graphene's triple, byte-compatible in form:
 `excType` (`str(type(exc))`, the `"<class 'ValueError'>"` shape), `message`
-(`str(exc)`), `stack` (`"".join(traceback.format_exception(exc))`). The
-exception's own `__traceback__`, which that one-argument form reads, is load-bearing:
+(`str(exc)`), `stack` (the joined lines of `traceback.format_exception(exc, limit=...)`).
+The exception's own `__traceback__`, which that call reads, is load-bearing:
 serialization happens after graphql-core's `except` block has finished, so
-`traceback.format_exc()` would produce `NoneType: None`.
+`traceback.format_exc()` would produce `NoneType: None`. The limit is twice
+`sys.getrecursionlimit()`, or the project's own `sys.tracebacklimit` where it is set. An
+exception raised again keeps its earlier frames behind the newest, so without a limit the
+traceback of one that a project stores and raises for many rows grows with every raise in
+the process. The limit keeps the newest frames.
 
 The `sql`, `message`, and `stack` strings are then subject to spec-048
 Decision 6's per-row truncation, row-count caps, and shared text budget; the
@@ -1385,21 +1382,8 @@ Strawberry/graphql-core's marker distinguishing an execution exception from a
 pure GraphQL validation error. Starting from that first original, a private
 helper (`django_strawberry_framework/extensions/debug.py::_terminal_original_error`)
 walks nested `GraphQLError.original_error` links to the terminal exception.
-The walk is **doubly bounded**: an identity set terminates malformed cycles,
-and a local maximum-hop constant (`_MAX_ORIGINAL_ERROR_HOPS = 64` —
-`utils/typing.py`'s `MAX_TYPE_WRAPPER_DEPTH` ceiling, re-spelled locally)
-bounds a long acyclic chain, which an identity set alone cannot. The stop
-behavior is deterministic: return the **last unique candidate seen** before
-a repeated identity or the hop ceiling. The bound covers only the
-`original_error` traversal; string sizes are bounded afterward by spec-048
-Decision 6's caps. The walk follows the bounded-walk posture `utils/typing.py`
-pins for attribute-chain peels (never a bare unbounded `while` loop) with a
-deliberately different failure policy — stop and keep the best-effort
-terminal, so a malformed consumer exception chain degrades to best-effort
-capture instead of failing the response — the policy difference that keeps
-it a local helper rather than a shared extraction
-([DRY D6](#helper-reuse-obligations-dry)); Test plan scenario 21 pins a
-self-cycle, a multi-node cycle, and a long acyclic chain. A terminal
+The walk is a plain loop: a `GraphQLError` takes its `original_error` when it is
+built, over an exception that already exists, so the chain ends. A terminal
 `GraphQLError` is retained: graphql-core uses that exact two-link shape when
 a resolver explicitly raises `GraphQLError`, and graphene's resolver
 middleware records it. Each match serializes via the
@@ -1407,7 +1391,8 @@ middleware records it. Each match serializes via the
 ([Decision 8](#decision-8--the-sql-row-shape-graphenes-wire-names-narrowed-to-what-djangos-log-supports)),
 using the original exception's own `__traceback__` for `stack`. Result-error
 order is preserved and distinct outer errors are never speculatively
-deduplicated.
+deduplicated: an exception several of them share fills a row for each and is
+serialized once per payload build.
 
 Grounds:
 
@@ -1608,12 +1593,11 @@ down (D-N2–D-N8).
   closures or methods: one exception serializer
   (`django_strawberry_framework/extensions/debug.py::_serialize_exception`)
   owns the triple — including the load-bearing
-  `traceback.format_exception(exc)` over the exception's own `__traceback__`
+  `traceback.format_exception` call over the exception's own `__traceback__`
   ([Decision 8](#decision-8--the-sql-row-shape-graphenes-wire-names-narrowed-to-what-djangos-log-supports)) —
   and one SQL-row serializer
   (`django_strawberry_framework/extensions/debug.py::_serialize_sql_row`)
-  owns the `float(entry["time"])` cast and its finiteness refusal, the slow
-  predicate against a single module constant (`_SLOW_QUERY_SECONDS = 10`,
+  owns the `float(entry["time"])` cast, the slow predicate against a single module constant (`_SLOW_QUERY_SECONDS = 10`,
   graphene's threshold, never an inline `> 10` at two sites), the
   `select`-prefix sniff, and the six wire keys spelled as **literals**;
   `isSlow` / `isSelect` derive *inside* the serializer, never at a call
@@ -1625,8 +1609,9 @@ down (D-N2–D-N8).
   (`django_strawberry_framework/extensions/debug.py::_collect_exceptions`)
   owns the `errors is None` guard (a `None` result reads as no errors), the
   `original_error is not None` filter, and the chain-walk + serialize
-  compose — preserving result-error order and emitting one row per
-  qualifying outer error with **no speculative deduplication**; the hooks and
+  compose — preserving result-error order, emitting one row per
+  qualifying outer error with **no speculative deduplication**, and serializing
+  an exception those errors share once; the hooks and
   `get_results` never re-spell the guards
   ([Decision 9](#decision-9--exception-capture-the-results-original_error-chain-serialized-like-graphenes-wrap_exception--no-resolver-wrapping)).
   One module-private, lock-protected bracket coordinator exposes exactly
@@ -1649,15 +1634,13 @@ down (D-N2–D-N8).
   log-slice helper (`_query_log_entries_since`) owns the
   indexed, row-budgeted read and the `min(snapshot, len(log))` clamp, so the best-effort rollover caveat is
   documented on that one function ([Edge cases](#edge-cases-and-constraints));
-  one per-row SQL guard (`_serialized_sql_row_or_dropped`) owns the drop-one-row
-  degrade; one stash writer (`_stash_payload_if_executed`) owns the
+  one stash writer (`_stash_payload_if_executed`) owns the
   graphql-core-`ExecutionResult` test both teardowns share; and one payload
-  builder (`_build_payload`) owns the `{"sql": [...], "exceptions": [...]}`
-  spelling and routes every payload through spec-048's `_apply_payload_caps` —
-  `get_results` reads the stash and never constructs shape, and each
+  builder (`_build_payload`) assembles every payload and routes it through
+  spec-048's `_apply_payload_caps`, the one place that spells
+  `{"sql": [...], "exceptions": [...]}` — `get_results` reads the stash and never constructs shape, and each
   operation gets fresh containers (never class-level or module-level empty
-  lists). The mechanics tests target those seams, not the hook body
-  ([Test plan](#test-plan)).
+  lists).
 - [ ] **D6** — pattern conformance with the package's established idioms
   (conformance, not code sharing): the **one `__init__`** initializes only
   configuration — the keyword-only `allow_unsafe_production` bool, validated
@@ -1665,17 +1648,8 @@ down (D-N2–D-N8).
   `_OperationBoundExtension.__init__`; never a `**kwargs` sink, and never a
   claim that a constructor binds `execution_context`, which stays
   engine-assigned. The generator hooks read as the package's established
-  generator-hook idiom (acquire pre-yield, `finally`-guarded release). The
-  `original_error` walk follows the bounded-walk posture `utils/typing.py`
-  pins with `MAX_TYPE_WRAPPER_DEPTH` — never a bare unbounded
-  `while error.original_error:` peel; the identity set terminates cycles
-  and a local 64-hop ceiling bounds acyclic chains
-  ([Decision 9](#decision-9--exception-capture-the-results-original_error-chain-serialized-like-graphenes-wrap_exception--no-resolver-wrapping)) — while
-  its *failure policy* deliberately differs (stop-on-cycle and retain the
-  terminal, versus the type unwrappers' loud terminal raise), which is why
-  it stays a local helper: extraction of a shared chain-peel into
-  `utils/typing.py` waits until a **fourth** chain-peel appears (rule of
-  three). `extensions/__init__.py` mirrors the eager-subpackage export
+  generator-hook idiom (acquire pre-yield, `finally`-guarded release).
+  `extensions/__init__.py` mirrors the eager-subpackage export
   shape — docstring + explicit re-export + `__all__`, as
   `testing/__init__.py` does
   ([Decision 5](#decision-5--symbol-and-home-djangodebugextension-in-extensionsdebugpy-exported-from-the-extensions-subpackage--never-the-package-root)).
@@ -1718,7 +1692,7 @@ down (D-N2–D-N8).
   coordinator stays module-private in `extensions/debug.py` — one consumer.
   Promote it only when another production feature needs the same overlap
   semantics, not merely another `try`/`finally`.
-- [ ] **D-N6** (non-reuse) — `debug.py`'s imports are stdlib (`math`,
+- [ ] **D-N6** (non-reuse) — `debug.py`'s imports are stdlib (`sys`,
   `threading`, `traceback`, `collections.abc`, `contextlib`, `dataclasses`,
   `itertools`, `typing`), `django.db`, `graphql` (the `ExecutionResult`
   the stash writer tests for and the `GraphQLError` the chain walk types
@@ -1744,9 +1718,8 @@ down (D-N2–D-N8).
   calls no consumer-overridable hook).
 - [ ] **D-N7** (non-reuse) — **no addition to `exceptions.py` and no
   module-local exception class**: the constructor raises the existing
-  `ConfigurationError` for a non-`bool` acknowledgement; the SQL serializer's
-  `ValueError` for a non-finite duration is internal and is caught by the
-  per-row degrade; capture is otherwise best-effort, and the coordinator's
+  `ConfigurationError` for a non-`bool` acknowledgement; capture is otherwise
+  best-effort, and the coordinator's
   acquire/release seams are private and bracketed. A later raise uses a
   class from `exceptions.py`, never a debug-local class. A control-flow
   sentinel such as `UnwindowableConnection` in `utils/connections.py` stays
@@ -1925,8 +1898,7 @@ down (D-N2–D-N8).
   has no equivalent overlay. The completed map replaces rather than merges
   any pre-existing `ExecutionResult.extensions`
   ([Error shapes](#error-shapes)). The payload is JSON-serializable by
-  construction (str / float / bool / list / dict only, and a non-finite
-  duration is refused), so no transport encoder can choke on it.
+  construction (str / float / bool / list / dict only).
 - **Zero debug cost when disabled; bounded payload when enabled.** Disabled,
   no debug code runs (the class is not in the list). Enabled and admitted,
   the per-operation cost is: `connections.all()` materializes a Django
@@ -1951,7 +1923,7 @@ down (D-N2–D-N8).
 
 Scenarios 1–7, 12, 19, and 20 live in
 `examples/fakeshop/test_query/test_debug_extension_api.py`; scenarios 9, 10,
-13–15, 17, 18, and 21–23 live in `tests/extensions/test_debug.py`; scenarios 8
+13–15, 17, 18, 22, and 23 live in `tests/extensions/test_debug.py`; scenarios 8
 and 11 and the operation-owned-payload rows span both modules; the sharded-tier
 scenario 16 lives in [`test_multi_db.py`][test-multi-db] behind
 `FAKESHOP_SHARDED=1`
@@ -1977,13 +1949,11 @@ drives **real objects** wherever practical — real `GraphQLError` wrappers for
 the chain cases, real Strawberry execution for lifecycle and
 idempotence, real connection wrappers and a real bounded `deque` for the
 restore/rollover cases — and parametrizes genuinely identical bodies.
-Two of its rules are deliberate ([DRY D4–D5](#helper-reuse-obligations-dry)):
+One of its rules is deliberate ([DRY D4](#helper-reuse-obligations-dry)):
 assertions re-spell the wire keys and the 10-second threshold as
 **independent literals** — never importing `_SLOW_QUERY_SECONDS` or building
 expected rows through the production serializer, because a self-referential
-assertion would let a key rename pass green — and the concurrency/lifecycle
-scenarios exercise the coordinator's two seams and the log-slice clamp rather
-than `on_operation`'s body.
+assertion would let a key rename pass green.
 Per the repo rule the suite is not run unless the maintainer asks — the
 [`AGENTS.md`][agents] #"No pytest after edits" workflow rule. The **targeted**
 development commands must replace `pytest.ini`'s `addopts` (which always adds
@@ -2074,11 +2044,12 @@ sole owners of the 100% gate.
    `schema.execute_sync`), `test_query_log_slicing_suffix_clamp_and_rollover`
    (a shortened log returns `[]`; full-deque rollover is pinned as best
    effort), and `test_partial_acquisition_failure_unwinds_earlier_connections`
-   (the one fake, at the private acquisition boundary — never a mock of
+   (a fake at the private acquisition boundary — never a mock of
    Strawberry's runner). The release of a refused operation's bracket is live, in
    `examples/fakeshop/test_query/test_debug_extension_api.py`:
    `test_a_document_refused_before_parsing_releases_the_debug_bracket` and its async
-   twin `test_an_async_document_refused_before_parsing_releases_the_debug_bracket`,
+   twin `test_an_async_document_refused_before_parsing_releases_the_debug_bracket`
+   (both also pin the absent `debug` key),
    `test_a_later_extension_refusing_at_operation_start_releases_the_debug_bracket`,
    and `test_a_refused_inner_operation_leaves_the_outer_bracket_to_the_outer_operation`.
 - **9. Async color and overlap-safe restore** —
@@ -2096,8 +2067,13 @@ sole owners of the 100% gate.
     strictly-greater-than-10 cut and the verbatim `"3 times: ..."` form),
     `test_exception_collector_guards_filter_order_and_no_dedup` (both `None`
     guards, validation errors skipped, a terminal explicitly raised
-    `GraphQLError` kept, order preserved, no dedup), and
-    `test_nested_original_error_chain_reaches_the_terminal_python_exception`.
+    `GraphQLError` kept, order preserved, no dedup),
+    `test_nested_original_error_chain_reaches_the_terminal_python_exception`, and the
+    stack's frame limit and single serialization:
+    `test_one_stored_exception_is_formatted_once_for_every_row_it_fills`,
+    `test_a_stored_exceptions_stack_is_read_no_deeper_than_two_recursion_limits`,
+    `test_a_raise_out_of_a_worker_threads_full_stack_keeps_its_raise_site`, and
+    `test_a_projects_own_traceback_limit_decides_the_frames`.
 - **11. `get_results` no-stash shape and idempotence** —
     `test_get_results_no_stash_shape_and_idempotent_read` (`{}` outside an
     operation and before a payload, never `{"debug": None}`; the stash under
@@ -2119,8 +2095,8 @@ sole owners of the 100% gate.
     `test_concurrent_sync_operations_use_isolated_instances`. Two blocking
     resolvers run concurrently in a `ThreadPoolExecutor` behind a barrier,
     with **no ORM work in the executor threads**; isolation is proved by each
-    response carrying only its own exception marker, distinct per-thread
-    wrapper identities, and each thread-local wrapper's restored flag. Run in
+    response carrying only its own exception marker. Each thread-local wrapper's
+    flag is restored. Run in
     the isolated `strawberry-graphql==0.328.0` floor environment as well as
     the normal suite — selected by **node id**, never a copied script, with
     the coverage-free `-o addopts=...` override. This is the regression that
@@ -2138,7 +2114,7 @@ sole owners of the 100% gate.
     SQL, and the flag restores.
 - **17. Diagnostic non-interference** —
     `test_sql_diagnostic_failure_degrades_payload_and_preserves_the_result`
-    (a malformed log entry costs its own row; `data` intact; flag restored),
+    (a malformed log entry costs the rows from it on; `data` intact; flag restored),
     `test_a_failing_query_log_drain_degrades_to_the_rows_serialized_so_far`,
     and `test_exception_diagnostic_failure_degrades_to_an_empty_list`
     ([Error shapes](#error-shapes)).
@@ -2150,21 +2126,14 @@ sole owners of the 100% gate.
 - **20. Sibling-hook SQL ordering** (live) —
     `examples/fakeshop/test_query/test_debug_extension_api.py::test_sibling_hook_sql_capture_is_list_order_dependent`: a sibling whose
     `on_operation` runs marker SQL around its `yield`, in both list orders.
-- **21. `original_error` hop policy** —
-    `test_hop_policy_self_cycle_terminates_deterministically`,
-    `test_hop_policy_multi_node_cycle_returns_last_unique_candidate`, and
-    `test_hop_policy_long_acyclic_chain_stops_at_the_ceiling`
-    ([Decision 9](#decision-9--exception-capture-the-results-original_error-chain-serialized-like-graphenes-wrap_exception--no-resolver-wrapping)).
 - **22. The streaming seam** —
     `test_streaming_seam_publishes_the_payload_the_engine_reads` (a streamed
     operation carries `extensions["debug"]` like `execute` does),
-    `test_streaming_clean_operation_carries_both_lists`, and
-    `test_streaming_parse_failure_publishes_no_debug_key`
+    `test_streaming_clean_operation_carries_both_lists`,
+    `test_streaming_parse_failure_publishes_no_debug_key`, and
+    `test_a_subscriptions_frames_carry_no_debug_key`
     ([Decision 7](#decision-7--hook-shape-one-sync-on_operation-generator-assembly-at-teardown-get_results-returns-the-stash)).
 - **23. Hostile shapes degrade, never raise** —
-    `test_a_non_finite_duration_is_refused_at_the_serializer`,
-    `test_a_nan_duration_costs_only_its_own_row_and_the_rest_keep_their_order`
-    (only the NaN row is lost; the rows after it keep log order),
     `test_hostile_exception_str_degrades_to_an_empty_list`,
     `test_non_iterable_errors_scalar_degrades_to_an_empty_list`, and
     `test_abandoned_hook_generator_close_restores_the_flag`

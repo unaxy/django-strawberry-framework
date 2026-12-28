@@ -41,10 +41,8 @@ Deliberate test rules:
 * Wire keys and the 10-second slow threshold are re-spelled as INDEPENDENT
   literals - never imported from the production module and never built
   through the production serializers - so a key rename cannot pass green.
-* The concurrency/lifecycle tests exercise the coordinator's two seams and
-  the log-slice clamp, not ``on_operation``'s body; the one fake sits at the
-  private acquisition boundary (partial-setup unwind), never at Strawberry's
-  runner.
+* Fakes stand in for what the module reads and calls (connections, results, its
+  own helpers), never for Strawberry's runner.
 * Real objects everywhere practical: real ``GraphQLError`` wrappers, real
   Strawberry execution, real connection wrappers, and a real bounded ``deque``.
 
@@ -53,13 +51,14 @@ Live GraphQL HTTP behavior over fakeshop models belongs in
 """
 
 import asyncio
-import itertools
+import contextlib
 import json
 import logging
+import sys
 import threading
 import warnings
 from collections import deque
-from collections.abc import AsyncIterator, Generator, Iterable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Generator, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import NoReturn, SupportsIndex
@@ -384,36 +383,92 @@ def test_nested_original_error_chain_reaches_the_terminal_python_exception() -> 
     assert _terminal_original_error(outer) is terminal
 
 
-# ---------------------------------------------------------------------------
-# Scenario 21 - the original_error hop policy (cycles + the 64-hop ceiling).
-# ---------------------------------------------------------------------------
+class _CountedStrError(ValueError):
+    """An exception that counts how often its text is read."""
+
+    reads = 0
+
+    @override
+    def __str__(self) -> str:
+        self.reads += 1
+        return "stored"
 
 
-def test_hop_policy_self_cycle_terminates_deterministically() -> None:
-    cyclic = GraphQLError("self cycle")
-    cyclic.original_error = cyclic
+def test_one_stored_exception_is_formatted_once_for_every_row_it_fills() -> None:
+    """An exception 25 errors share is read as often as one a single error holds."""
 
-    assert _terminal_original_error(cyclic) is cyclic
+    def _reads_and_rows(count: int) -> tuple[int, list[_DebugExceptionRow]]:
+        stored = _CountedStrError()
+        errors = [GraphQLError("outer", original_error=stored) for _ in range(count)]
+        stored.reads = 0  # graphql-core's own reads are not the collector's
+        rows = _collect_exceptions(SimpleNamespace(errors=errors))
+        return stored.reads, rows
+
+    reads_for_one, one_row = _reads_and_rows(1)
+    reads_for_many, many_rows = _reads_and_rows(_EXCEPTION_ROW_CAP)
+
+    assert many_rows == one_row * _EXCEPTION_ROW_CAP
+    assert reads_for_many == reads_for_one > 0
 
 
-def test_hop_policy_multi_node_cycle_returns_last_unique_candidate() -> None:
-    node_a = GraphQLError("a")
-    node_b = GraphQLError("b")
-    node_a.original_error = node_b
-    node_b.original_error = node_a
-
-    assert _terminal_original_error(node_a) is node_b
+def _raise_earlier(exception: Exception) -> NoReturn:
+    raise exception
 
 
-def test_hop_policy_long_acyclic_chain_stops_at_the_ceiling() -> None:
-    chain = [GraphQLError(f"hop {index}") for index in range(100)]
-    for parent, child in itertools.pairwise(chain):
-        parent.original_error = child
+def _raise_newest(exception: Exception) -> NoReturn:
+    raise exception
 
-    result = _terminal_original_error(chain[0])
 
-    # 64 hops from chain[0] - the independent literal, never the production constant.
-    assert result is chain[64]
+def test_a_stored_exceptions_stack_is_read_no_deeper_than_two_recursion_limits() -> None:
+    """Every raise adds frames to a stored exception; the stack keeps the newest of them."""
+    stored = ValueError("stored")
+    depth_limit = 2 * sys.getrecursionlimit()
+    for _ in range(depth_limit):
+        with contextlib.suppress(ValueError):
+            _raise_earlier(stored)
+    with contextlib.suppress(ValueError):
+        _raise_newest(stored)
+
+    stack = _serialize_exception(stored)["stack"]
+
+    assert stack.count('  File "') == depth_limit
+    assert stack.index("in _raise_newest") < stack.index("in _raise_earlier")
+    assert stack.endswith("ValueError: stored\n")
+
+
+def test_a_raise_out_of_a_worker_threads_full_stack_keeps_its_raise_site() -> None:
+    """The raise site is the last frame of a stack that spans a deep worker and its waiter."""
+
+    def _raise_site() -> NoReturn:
+        raise ValueError("from the bottom")
+
+    def _descend(depth: int) -> None:
+        if depth:
+            _descend(depth - 1)
+        _raise_site()
+
+    def _wait(depth: int) -> None:
+        if depth:
+            _wait(depth - 1)
+        future.result()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(_descend, sys.getrecursionlimit() - 50)
+        with pytest.raises(ValueError, match="from the bottom") as raised:
+            _wait(100)
+
+    assert "in _raise_site" in _serialize_exception(raised.value)["stack"]
+
+
+def test_a_projects_own_traceback_limit_decides_the_frames(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``sys.tracebacklimit`` cuts the published stack as it cuts ``format_exception``'s."""
+    with pytest.raises(ValueError, match="stored") as raised:
+        _raise_newest(ValueError("stored"))
+    monkeypatch.setattr(sys, "tracebacklimit", 0, raising=False)
+
+    assert '  File "' not in _serialize_exception(raised.value)["stack"]
 
 
 # ---------------------------------------------------------------------------
@@ -486,8 +541,7 @@ def test_partial_acquisition_failure_unwinds_earlier_connections(
 ) -> None:
     """A later-alias acquire failure restores every earlier alias before propagating.
 
-    The one sanctioned fake, sitting at the private acquisition boundary
-    (never a mock of Strawberry's runner): a stub connections handler exposes
+    The fake sits at the private acquisition boundary: a stub connections handler exposes
     a second 'alias' whose acquisition raises after the real ``default``
     wrapper was already bracketed. ``DEBUG=True`` because the acquisition loop
     this pins runs only past the fail-closed gate, and the engine's context
@@ -989,10 +1043,8 @@ def test_concurrent_sync_operations_use_isolated_instances() -> None:
 
     The resolvers perform NO ORM work in the executor threads (concurrent
     SQLite ORM would add unrelated locking/lifetime problems); isolation is
-    proved by distinct resolver exception markers, the per-thread wrapper
-    identities, and each thread-local wrapper's restored flag. Distinct
-    executor-thread wrappers prove FRESH extension instances - not
-    same-wrapper coordinator refcounting, which the async overlap test owns.
+    proved by each response carrying its own exception marker alone. The wrappers
+    are per thread, so same-wrapper refcounting is the async overlap test's.
     """
     barrier = threading.Barrier(2)
 
@@ -1045,7 +1097,7 @@ def test_sql_diagnostic_failure_degrades_payload_and_preserves_the_result(
     default_wrapper: BaseDatabaseWrapper,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A malformed backend log entry costs its own row and never the result."""
+    """A malformed log entry costs the rows from it on and never the result."""
 
     @strawberry.type
     class _InjectingQuery:
@@ -1070,10 +1122,10 @@ def test_sql_diagnostic_failure_degrades_payload_and_preserves_the_result(
         assert result.data == {"ok": "ok"}
         assert result.extensions is not None
         payload = json_object(result.extensions, "debug")
-        # the bad row alone is lost
+        # the row serialized before the bad one is kept
         assert [json_at(row, "sql") for row in json_list(payload, "sql")] == ["SELECT 90"]
         assert payload["exceptions"] == []
-        assert any("could not be serialized" in record.message for record in caplog.records)
+        assert any("SQL diagnostic collection failed" in r.message for r in caplog.records)
         # Restoration is separately protected from the diagnostic failure.
         assert default_wrapper.force_debug_cursor is False
         assert debug_module._coordinator._active == {}
@@ -1088,15 +1140,7 @@ def test_sql_diagnostic_failure_degrades_payload_and_preserves_the_result(
 def test_a_failing_query_log_drain_degrades_to_the_rows_serialized_so_far(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The other SQL degrade: a log that cannot be DRAINED is not a per-row failure.
-
-    The per-row guard covers a bad entry, but reading a connection's query log
-    is one indivisible step - a wrapper whose log raises hands back no entries
-    at all, so there is nothing to resume from and no way to skip "the bad
-    row". That snapshot contributes nothing and the rows already collected from
-    earlier snapshots survive, which is why the outer degrade is still here
-    beside the per-row one.
-    """
+    """A log that cannot be read ends the SQL collection; an earlier connection's rows stay."""
 
     class _ExplodingQueryLog:
         def __len__(self) -> NoReturn:
@@ -1251,8 +1295,8 @@ def test_inert_operation_acquires_no_bracket_and_takes_no_snapshot(
     """Refusal is inertness, not payload suppression: no acquire, no snapshot, no flag write.
 
     The connections handler is replaced by one whose ``all()`` raises: the
-    acquisition loop and the query-log snapshot are the only two readers of it,
-    so reaching either fails the test outright. The real handler is read
+    acquisition loop, which also takes the snapshots, is its only reader, so
+    reaching it fails the test outright. The real handler is read
     outside the patch to prove every configured flag survives untouched.
     """
     prior_flags = {
@@ -1412,6 +1456,32 @@ async def test_streaming_parse_failure_publishes_no_debug_key() -> None:
     ] == []
 
 
+async def test_a_subscriptions_frames_carry_no_debug_key() -> None:
+    """No event of a subscription carries the payload, a failing one included."""
+
+    @strawberry.type
+    class _Subscription:
+        @strawberry.subscription
+        async def ticks(self) -> AsyncGenerator[int, None]:
+            yield 1
+            yield 2
+            raise ValueError("tick failed")
+
+    schema = strawberry.Schema(
+        query=_OkQuery,
+        subscription=_Subscription,
+        extensions=[lambda: DjangoDebugExtension(allow_unsafe_production=True)],
+    )
+
+    source = await _open_stream(schema, "subscription { ticks }")
+    frames = [require_instance(frame, ExecutionResult) async for frame in source]
+
+    assert [frame.data for frame in frames] == [{"ticks": 1}, {"ticks": 2}, None]
+    assert frames[-1].errors
+    assert ["debug" in (frame.extensions or {}) for frame in frames] == [False] * 3
+    assert debug_module._coordinator._active == {}
+
+
 @override_settings(DEBUG=False)
 async def test_streaming_fail_closed_gate_withholds_and_warns(
     caplog: pytest.LogCaptureFixture,
@@ -1532,6 +1602,15 @@ def test_shared_budget_admits_exceptions_first_and_stops_at_the_first_over_row()
     assert all(row["sql"] != "SELECT tiny" for row in payload["sql"])
 
 
+def test_the_shared_budget_counts_every_string_value_of_a_row() -> None:
+    """A row's ``alias`` alone can spend the budget, so every string of a row is counted."""
+    spending_row: _DebugSQLRow = {**_sql_row(""), "alias": "a" * _PAYLOAD_CAP}
+
+    payload = _apply_payload_caps([spending_row, _sql_row("SELECT 1")], [])
+
+    assert payload["sql"] == [spending_row]
+
+
 def test_build_payload_routes_its_assembled_rows_through_the_caps() -> None:
     """The caps are applied BEFORE the stash, not by the caller - the ordering contract."""
     long_message = "m" * (_EXCEPTION_MESSAGE_CAP + 1)
@@ -1546,117 +1625,17 @@ def test_build_payload_routes_its_assembled_rows_through_the_caps() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Scenario 23 - hostile shapes degrade, never raise: a non-finite duration in
-# the query log (refused at the serializer - NaN/Infinity would ride through a
-# default ``json.dumps`` and break strict decoders downstream), a non-iterable
-# ``errors`` scalar (the two-phase failure policy contains it), and a hook
-# generator closed mid-operation.
+# Scenario 23 - hostile shapes degrade, never raise: an exception that refuses
+# ``str``, a non-iterable ``errors`` scalar (the two-phase failure policy contains
+# both), and a hook generator closed mid-operation.
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "time",
-    [
-        "nan",
-        "inf",
-        "-inf",
-        float("nan"),
-        float("inf"),
-    ],
-    ids=[
-        "string-nan",
-        "string-inf",
-        "string-negative-inf",
-        "float-nan",
-        "float-inf",
-    ],
-)
-def test_a_non_finite_duration_is_refused_at_the_serializer(time: str | float) -> None:
-    """A non-finite duration cannot reach a row: it is refused, not rounded.
-
-    ``json.dumps`` encodes NaN and Infinity by default, but strict encoders
-    (and every JSON consumer that validates) reject the whole payload for one
-    such row - a diagnostic must never hand a client unparsable bytes. The
-    refusal is a ``ValueError`` at the serializer, which ``_build_payload``'s
-    SQL degrade catches; Django's own query log never writes one, so the row
-    is lost only when the backend itself is already misbehaving.
-    """
-    wrapper = SimpleNamespace(vendor="sqlite", alias="default")
-
-    with pytest.raises(ValueError, match="non-finite duration"):
-        # basedpyright: the non-str duration is the hostile input under test; _serialize_sql_row
-        # types the entry as dict[str, str]
-        _serialize_sql_row(_as_connection(wrapper), {"sql": "SELECT 1", "time": time})  # pyright: ignore[reportArgumentType]
-
-
-@override_settings(DEBUG=True)
-def test_a_nan_duration_costs_only_its_own_row_and_the_rest_keep_their_order(
-    default_wrapper: BaseDatabaseWrapper,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """The end-to-end shape of the non-finite refusal: only the NaN row is lost.
-
-    Three queries, the NaN in the MIDDLE, because that is the position the
-    degrade's promise is actually about. A refusal raised out of a generator
-    expression is caught outside the generator, so the rows logged AFTER the bad
-    one would be abandoned with it and a single hostile duration would silently
-    truncate the diagnostic from that point on. The row after it surviving, in
-    log order, is what says the guard is per-row.
-    """
-
-    @strawberry.type
-    class _InjectingQuery:
-        @strawberry.field
-        def ok(self) -> str:
-            # Injected at the log boundary while the bracket is active: a good
-            # entry, one whose duration is non-finite, then another good one.
-            connections["default"].queries_log.append({"sql": "SELECT 92", "time": "0.001"})
-            connections["default"].queries_log.append(
-                # basedpyright: the float NaN duration is the hostile input under test;
-                # django-stubs types queries_log entries as dict[str, str]
-                {"sql": "SELECT 93", "time": float("nan")},  # pyright: ignore[reportArgumentType]
-            )
-            connections["default"].queries_log.append({"sql": "SELECT 94", "time": "0.002"})
-            return "ok"
-
-    schema = strawberry.Schema(query=_InjectingQuery, extensions=[DjangoDebugExtension])
-    log = connections["default"].queries_log
-    entries_before = len(log)
-
-    try:
-        with caplog.at_level(logging.ERROR, logger="django_strawberry_framework"):
-            result = schema.execute_sync("{ ok }")
-
-        assert result.errors is None
-        assert result.data == {"ok": "ok"}
-        assert result.extensions is not None
-        payload = json_object(result.extensions, "debug")
-        # Both good rows survived, in the order they were logged: the refusal
-        # cost its own row and nothing else.
-        assert [json_at(row, "sql") for row in json_list(payload, "sql")] == [
-            "SELECT 92",
-            "SELECT 94",
-        ]
-        # No NaN row exists anywhere - a NaN is the one value unequal to itself.
-        assert not any(
-            json_at(row, "duration") != json_at(row, "duration")
-            for row in json_list(payload, "sql")
-        )
-        assert any("could not be serialized" in record.message for record in caplog.records)
-        assert default_wrapper.force_debug_cursor is False
-        assert debug_module._coordinator._active == {}
-    finally:
-        while len(log) > entries_before:
-            log.pop()
 
 
 def test_hostile_exception_str_degrades_to_an_empty_list(caplog: pytest.LogCaptureFixture) -> None:
     """An exception whose ``__str__`` itself raises degrades ``exceptions`` to [].
 
-    ``_serialize_exception`` reads ``str(exception)`` after graphql-core's
-    ``except`` block finished, so a hostile ``__str__`` cannot be surfaced by
-    graphql-core's own error formatting first - the two-phase failure policy's
-    exception half is what keeps the row from ever reaching the payload.
+    graphql-core reads an exception's ``message`` attribute before its ``str``, so an
+    exception that carries a ``message`` reaches the collector with its ``str`` unread.
     """
 
     class _HostileStrError(Exception):

@@ -10,7 +10,7 @@ Reference-counted cursor coordinator,reference-counted-cursor-coordinator,lock-p
 Bounded query-log rollover,bounded-query-log-rollover,best-effort length-snapshot behavior for reset or full queries_log deque rollover
 Async SQL-capture boundary,async-sql-capture-boundary,exception fidelity across execution colors but normally-empty async SQL due thread-local connections
 Debug SQL row,debug-sql-row,the six extensions.debug.sql wire fields; omitted fields; executemany and transaction-row behavior
-Debug exception row,debug-exception-row,the excType/message/stack contract and cycle-safe terminal original_error walk
+Debug exception row,debug-exception-row,the excType/message/stack contract and terminal original_error walk
 Masking-extension ordering,masking-extension-ordering,MaskErrors LIFO teardown order required to retain unmasked debug exception rows
 Developer-only debug posture,developer-only-debug-posture,off-by-default security boundary for raw SQL and traceback exposure
 Graphene debug migration,graphene-debug-migration,remove _debug + DjangoDebugMiddleware; add DjangoDebugExtension; read response.extensions.debug

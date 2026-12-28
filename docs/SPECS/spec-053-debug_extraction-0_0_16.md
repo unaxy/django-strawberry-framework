@@ -188,7 +188,7 @@ evidence — is exactly right for this module, on the same evidence standard.
   `__init__.py` (an eager re-export of the three extensions whose docstring
   pins the "not part of the default recipe" posture for `debug` and the
   root-exported posture for the other two).
-- `debug.py`'s imports: `math`, `threading`, `traceback`, `contextlib`,
+- `debug.py`'s imports: `sys`, `threading`, `traceback`, `contextlib`,
   `dataclasses`, `itertools`, `typing`,
   `django.db.connections`, `graphql`, `typing_extensions.override`,
   `from django_strawberry_framework import logger`,
@@ -356,9 +356,9 @@ its own. The moved suite's `pytest.raises(ConfigurationError, ...)`
 assertion retargets to the vendored class, and its logger-identity
 assertions (`record.name == "django_strawberry_framework"`, in both the
 package tier and the live tier) retarget to the new namespace. The remaining
-coupling, `OperationState` / `_OperationBoundExtension` (whose module imports
-`exceptions.py`, `utils/introspection.py`, `utils/execution_mode.py` and
-`utils/typing.py`), is the per-operation isolation every framework extension
+coupling, `OperationState` / `_OperationBoundExtension` (whose module imports the
+root `logger`, `exceptions.py`, `utils/introspection.py`, `utils/execution_mode.py`
+and `utils/typing.py`), is the per-operation isolation every framework extension
 shares; how the new package carries it is open
 ([Risks](#risks-and-open-questions)).
 
@@ -553,9 +553,9 @@ Sequencing inside the card is strict: Slice 2 must not land until Slice 1's
   self-contained harness across the CI matrix; the suite IS the proof the
   move preserved behavior ([Decision 3](#decision-3--the-package-import-seams-are-the-only-code-changes)).
 - **This repo, before Slice 1 publishes**: over `DjangoSchema`, an extension that
-  offers the three methods and does not derive from the framework's base, one entry
+  offers the two methods and does not derive from the framework's base, one entry
   shared by a nested operation, a refused document and a stream: each operation
-  answers its own state, and every state is closed.
+  answers its own state, and every hook that was entered is torn down.
 - **This repo (Slice 2)**:
   - absence: sentinel-shape test — attribute access raises the
     install-hint error; module import stays innocent.
@@ -589,20 +589,20 @@ Sequencing inside the card is strict: Slice 2 must not land until Slice 1's
   `schema.py::DjangoSchema.create_extensions_runner` is the runner it binds
   through. The new package cannot import it, and neither a vendored base nor
   isolation re-derived against plain `strawberry.Schema` is enough alone: the
-  runner recognises its own base class only, so on a `DjangoSchema` a refused
-  document would leave the debug cursor on, and one shared entry would publish
-  another operation's exception or lose its `debug` key. So the runner accepts
-  any extension that offers three methods: one that builds an operation's state,
-  one that binds a state where the extension's hooks read it and returns the undo,
-  and one that closes it. The binding is a method of its own because the runner
-  repeats it: at result collection, which on the synchronous path comes after the
-  close, and at every resume of a stream. An extension that offers only the other
-  two answers one operation with a nested operation's payload, or with no `debug`
-  key. The methods are found by name on a consumer's object, so the names are
-  distinctive and written in the glossary. The framework's own base is one user of
-  that contract. The contract ships here before `0.1.0` of the new package is
-  published. How the new package carries its half (a vendored base, or its own)
-  stays Slice 1's choice.
+  runner recognises its own base class only, so on a `DjangoSchema` one shared
+  entry would publish another operation's exception or lose its `debug` key. So
+  the runner accepts any extension that offers two methods: one that builds an
+  operation's state, and one that binds a state where the extension's hooks read
+  it and returns the undo. The runner tears down every hook it entered, whatever
+  the extension's class, so what a state holds needs no method to release it. The
+  binding is a method of its own because the runner repeats it: at result
+  collection, which can come after the hooks' teardown, and at every resume of a
+  stream. An extension that offers only the first answers one operation with a
+  nested operation's payload, or with no `debug` key. The methods are found by
+  name on a consumer's object, so the names are distinctive and written in the
+  glossary. The framework's own base is one user of that contract. The contract
+  ships here before `0.1.0` of the new package is published. How the new package
+  carries its half (a vendored base, or its own) stays Slice 1's choice.
 - **Two-repo release choreography**: the framework's `[debug]` pin and the
   new package's version now move independently. Preferred answer: the pin
   stays a floor (`>=0.1.0`) and only rises when the framework's seam test
@@ -631,7 +631,7 @@ Sequencing inside the card is strict: Slice 2 must not land until Slice 1's
 
 - [ ] This repo, first: `DjangoSchema`'s runner takes the operation-state contract
       from an extension that does not derive from the framework's base, and the
-      three method names are in the glossary.
+      two method names are in the glossary.
 - [ ] `django-strawberry-debug 0.1.0` on PyPI: verbatim-moved `debug.py`
       (package-import seams changed only), moved suite green on its
       own harness, CI matrix
