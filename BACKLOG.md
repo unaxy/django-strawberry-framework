@@ -328,7 +328,7 @@ DJANGO_STRAWBERRY_FRAMEWORK = {"OPTIMIZER_DEFAULT": "off"}
 
 **Source**: item 14, hints half.
 
-**What we'd do**: `Meta.computed_field_hints` declares what a computed field reads, so the plan covers it.
+**What we'd do**: `Meta.computed_field_hints` declares what a computed field reads, so the plan covers it. The same relation kinds become available to a `FieldSet`'s `Meta.depends_on`, which names concrete columns only.
 
 **Spec**:
 
@@ -345,7 +345,9 @@ class ItemType(DjangoType):
 
 - Hints extend **both** halves of the plan: relation traversals extend `select_related` / `prefetch_related`, **and column reads extend the `only()` projection**. A property reading `self.description` under a plan that projected `description` away triggers a deferred-field load — an N+1 that relation hints alone cannot catch. Both dependency kinds are first-class.
 - Relation hints reuse the shipped `OptimizerHint` vocabulary (`select_related` / `prefetch_related` / `SKIP`); the `only` projection key is **new** to this card — the shipped hint type has no projection concept.
+- The other dependency kinds a computed field over related rows needs come with it: annotations, contextual prefetches and batch assemblers.
 - Under strictness mode, an unhinted lazy load inside a computed field reports the property name and the hint that would fix it.
+- Acceptance: a computed field over related rows (a book's `borrowers`) runs the same number of statements for 1 and 100 parents, and leaving the field out leaves its statements out (reproduction R6 of the [graph substrate][card-graph-substrate] card's spec).
 
 **Composes with**: `computed_fields_binding` (prerequisite), shipped strictness mode, `anti_n1_ci_audit`.
 

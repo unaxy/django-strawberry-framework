@@ -578,9 +578,9 @@ unchanged.
   reuse — the bind stage revalidates referenced slots against the template.
 - **`FieldDependencyPlan` vocabulary breadth.** The template's dependency
   graph consumes whatever vocabulary has shipped by then (`060` ships the
-  narrow form; `061` expands it). Binding treats unknown dependency kinds
-  as bind-time walks, so the template layer does not gate on `061`'s
-  expansion.
+  column form; `BACKLOG.md`'s `computed_field_optimizer_hints` holds the rest). Binding treats unknown dependency kinds
+  as bind-time walks, so the template layer does not gate on that
+  entry.
 - **Legacy-key window.** Between this card and the explain card, the plan
   map and `DST_OPTIMIZER_PLAN` coexist; the legacy key stays last-wins and
   documented as such. The window is one card wide by seating (Decision 1).

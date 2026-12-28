@@ -306,9 +306,9 @@ query-count matrix are recorded in
   visible", nothing answers "which children may this viewer see through this
   edge"; `permissions.py::apply_cascade_permissions` is forward-FK/one-to-one
   by design);
-- computed-field dependency plans beyond concrete columns (card 061's
-  `Meta.depends_on` is column-only, so a participants/invitees-shaped
-  computed field degenerates to per-parent lazy reads);
+- computed-field dependency plans beyond concrete columns (`BACKLOG.md`'s
+  `computed_field_optimizer_hints`; until it lands, a computed field that
+  reads related rows degenerates to per-parent lazy reads);
 - row-identity awareness (the window gate
   `optimizer/nested_fetch.py::unwindowable_child_queryset_reason` cannot see
   a multiplying consumer join — measured live: gate passes a queryset
@@ -1191,10 +1191,10 @@ vocabulary — `select_related` paths, plain prefetch paths, annotations,
 contextual prefetch factories, batch assemblers (which must consume
 prefetched relations through `.all()`, never `.filter()` / `.exists()` /
 `.count()` on a prefetched manager) — ships **with its first consumer**:
-card 061's computed-relation slice or the sibling optimizer card, whichever
-lands first. Shipping consumer-less vocabulary here would leave uncoverable
+`BACKLOG.md`'s `computed_field_optimizer_hints` for computed fields over
+related rows, or an earlier card that needs one of the kinds. Shipping consumer-less vocabulary here would leave uncoverable
 lines under the 100% gate and violate the no-reserved-surface rule.
-`BACKLOG.md`'s `computed_field_optimizer_hints` / `computed_fields_binding`
+The `computed_field_optimizer_hints` / `computed_fields_binding`
 hint dict normalizes into the same plan rather than freezing a second
 dependency vocabulary. **Rejected:** static inference of resolver
 dependencies (false confidence; explicit plans have an honest failure mode);
@@ -1430,7 +1430,7 @@ ownership partition applies.
 The twelve reproductions this spec is organized around are indexed here so
 every `R<n>` reference in this document resolves against this document. R2–R6
 and R9 are this card's acceptance surface, except the arms the bullets below
-leave to cards 061, 063, and 065; R1, R7, R8, and R10 belong to the
+leave to cards 063 and 065 and to `BACKLOG.md` (R6); R1, R7, R8, and R10 belong to the
 sibling card (R8's *characterization baseline* lands here with Slice 2); R11
 is optional and non-gating; R12 is consumer-repository work.
 
@@ -1441,7 +1441,7 @@ is optional and non-gating; R12 is consumer-repository work.
 | R3 | Root visibility versus edge visibility | A visible root leaves a hidden child unselectable, unable to qualify search, and unable to contribute to a count; staff policy sees both; parent count does not change query count | this card (edge selection); search and count arms: cards 063 / 065 |
 | R4 | Same-related-row authorization | Sequential filters false-positive across two different rows; one same-row predicate does not qualify the root; the relation alias is shared inside one correlated body; negation keeps its quantifier | this card |
 | R5 | Custom predicate cardinality | A raw `Q` over a to-many path fans out, and `.distinct()` masks it while retaining outer joins; the predicate plan returns one row, puts no child table in the root alias map, and adds no `DISTINCT` | this card |
-| R6 | Computed dependency batching | A computed field over related rows runs no per-parent, per-child, or deferred-column query; count is constant across parent counts; omitting the field omits its queries | this card (dependency normalization); live computed field: card 061 |
+| R6 | Computed dependency batching | A computed field over related rows runs no per-parent, per-child, or deferred-column query; count is constant across parent counts; omitting the field omits its queries | this card (column normalization); the related-rows arm: `BACKLOG.md`'s `computed_field_optimizer_hints` |
 | R7 | Ordered nested connection batching | Parent count does not change child query count; per-parent windows and `totalCount`; cursors replay; argument-divergent aliases batch separately; strictness reports no planned edge | sibling |
 | R8 | Row-identity window gate | The classifier misses a multiplying join (the baseline); strict targets raise a targeted unproven-row-identity error and non-strict fall back; no automatic `DISTINCT`; correlated `EXISTS` restores a proven window plan | sibling (baseline here, Slice 2) |
 | R9 | Exact-owner root-model re-entry | An `EdgeScope` plan on a parent edge targeting a secondary type, compiled outside any target hook, applies *that* type's visibility to the hop re-entering its model; re-entry is by table (`_meta.concrete_model`), so an owner typed over a proxy answers for a hop reaching the concrete model; registry primary lookup is not substituted; structural identities differ by exact owner type; the same re-entering plan inside the secondary type's own hook is refused; the filter side's bound-type re-entry is the parity row | this card |
@@ -1511,8 +1511,8 @@ raise paths, and interleavings a real query cannot produce.
 - **R6 (package half) — dependency normalization
   (`tests/graph/test_dependencies.py`, Slice 4):** column-tuple shorthand
   normalizes to `FieldDependencyPlan(columns=...)`; live activation of a
-  computed `borrowers`-shaped field is card 061's, after it consumes the
-  plan.
+  computed `borrowers`-shaped field belongs to `BACKLOG.md`'s
+  `computed_field_optimizer_hints`.
 - **R9 — exact owner (package identity, Slice 3; live, Slice 4):** primary
   and secondary Loan types with different visibility; plan identities
   differ by owner definition. Package: a plan re-entering `Loan` applied

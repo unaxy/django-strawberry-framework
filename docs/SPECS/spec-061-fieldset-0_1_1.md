@@ -879,12 +879,6 @@ cannot reach.
   `resolve_<field>` method name for card/upstream compatibility, while the
   binder normalizes them to selected field names for planning. Gates remain
   I/O-free and therefore declare no column dependencies.
-- **Dependencies beyond concrete columns.** Open: the card's
-  consume-the-substrate item and spec-060 Decision 8 place relation
-  traversals, annotations, contextual prefetches and batch assemblers with
-  their first consumer, and the card names itself. No slice here plans them:
-  the five slices ship the column form only, so a computed field over related
-  rows is not optimized by this card as written.
 - **Per-row wrapper overhead.** Method-call-only per managed field per row;
   upstream flags the same. Slice 4's query-count tests double as a smoke
   benchmark; no optimization work planned for `0.1.1`.
@@ -899,6 +893,9 @@ cannot reach.
 
 ## Out of scope (explicitly tracked elsewhere)
 
+- Computed fields over related rows — `BACKLOG.md`'s
+  `computed_field_optimizer_hints`. `depends_on` names concrete columns only,
+  so a computed field that reads a relation runs its own query per row.
 - `Meta.search_fields` — `TODO-BETA-063-0.1.2` ([`spec-063`][spec-063]).
 - `AggregateSet` / `Meta.aggregate_class` — the `0.1.3` aggregate card.
 - Layer-3 Meta key promotion machinery (dispatched binding form) — the
