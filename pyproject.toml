@@ -308,7 +308,8 @@ logger-objects = ["django_strawberry_framework.logger"]
 extend-allowed-calls = ["django_strawberry_framework.utils._narrowing.read_attr"]
 
 [tool.ruff.lint.mccabe]
-# Ratchet at the current maximum: no new function may exceed the most complex one today.
+# Ratchet at the whole tree's maximum, a script's or a test's; the package's own, lower limits
+# are `PACKAGE_LIMITS` in scripts/check_package_line_count.py.
 max-complexity = 35
 
 [tool.ruff.lint.flake8-import-conventions.aliases]
@@ -463,8 +464,8 @@ ignore-names = []
 max-line-length = 110
 
 [tool.ruff.lint.pylint]
-# Ratchets at the current maxima (PLR0904, PLR0911-PLR0917, PLR1702): lower one to list the
-# functions above it.
+# Ratchets at the whole tree's maxima (PLR0904, PLR0911-PLR0917, PLR1702, PLW0717): lower one
+# to list the functions above it. The package's own, as for `max-complexity`.
 max-args = 16
 max-bool-expr = 13
 max-branches = 38

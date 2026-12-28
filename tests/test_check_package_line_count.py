@@ -1,8 +1,9 @@
 """Script tests for the package line limit in ``scripts/check_package_line_count.py``.
 
 Pins what counts (every line of every package ``.py`` file, nested folders included,
-nothing outside the package), the three verdicts (under, over, nothing counted) and
-that the tree this test runs in is itself under the limit.
+nothing outside the package), the three verdicts (under, over, nothing counted), that a
+function over a ``PACKAGE_LIMITS`` entry fails, suppressed or not, and that the
+tree this test runs in is itself under every limit.
 """
 
 from __future__ import annotations
@@ -65,6 +66,47 @@ def test_a_tree_with_no_package_file_fails(
     assert "no file was counted" in capsys.readouterr().err
 
 
-def test_this_package_is_under_its_limit() -> None:
-    """The tree under test is within the hard limit."""
+@pytest.mark.parametrize(
+    "comment",
+    ["", "  # noqa: PLR0911", "  # ruff: ignore[PLR0911]"],
+)
+def test_a_package_function_over_a_size_limit_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    comment: str,
+) -> None:
+    """The limit is inclusive, reads the package alone, and no suppression lifts it."""
+    source = f"def f(x):{comment}\n    if x:\n        return 1\n    return 2\n"
+    root = _package(tmp_path, {f"{cplc.PACKAGE}/a.py": source, "tests/b.py": source * 2})
+    monkeypatch.setattr(cplc, "PACKAGE_LIMITS", (("PLR0911", "lint.pylint.max-returns", 2),))
+
+    assert cplc.main(root) == 0
+
+    monkeypatch.setattr(cplc, "PACKAGE_LIMITS", (("PLR0911", "lint.pylint.max-returns", 1),))
+
+    assert cplc.main(root) == 1
+    err = capsys.readouterr().err
+    assert "Too many return statements (2 > 1)" in err
+    assert "split the function or class at each line above" in err
+    assert "b.py" not in err
+
+
+def test_a_ruff_that_cannot_run_is_not_a_pass(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A setting ruff does not know fails the check with ruff's own message."""
+    root = _package(tmp_path, {f"{cplc.PACKAGE}/a.py": "x = 1\n"})
+    monkeypatch.setattr(cplc, "PACKAGE_LIMITS", (("PLR0911", "lint.pylint.max-nothing", 1),))
+
+    assert cplc.main(root) == 1
+    err = capsys.readouterr().err
+    assert "max-nothing" in err
+    assert "ruff could not check the package" in err
+
+
+def test_this_package_is_under_its_limits() -> None:
+    """The tree under test is within the line limit and every size limit."""
     assert cplc.main() == 0

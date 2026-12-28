@@ -31,7 +31,7 @@ Rules of the road:
   and in CI a commit that adds one, even by moving a per-file ignore to a wider glob, needs the
   `Suppression-Growth-Approved:` trailer.
 - No gate holds a preview rule or a rule's options (`max-*`, `builtins`, `task-tags`, ...): a change to one is judged
-  in review of `pyproject.toml`.
+  in review of `pyproject.toml`. The package's own size limits are not there but in a script (next section).
 
 ## Status
 
@@ -39,8 +39,14 @@ Rules of the road:
 - A preview rule is on only where `select` names its code (`preview` with `explicit-preview-rules`).
 - Every suppression gives its reason. Each `# ruff: disable[...]` fence is an `ERA001` one around a TODO-anchored
   pseudo block or a quoted recipe.
-- Each complexity ceiling is a ratchet at the worst function of today: none may exceed it, and lowering a ceiling
-  lists the functions above it.
+- Each complexity ceiling in `pyproject.toml` is a ratchet at the worst function of the whole tree, mostly one in a
+  script, a test or an example: none may exceed it, and lowering a ceiling lists the functions above it.
+- The package has lower limits of its own: `PACKAGE_LIMITS` in `scripts/check_package_line_count.py`, run by
+  pre-commit and the CI lint job. Each is the package's worst value. A limit only falls: a function over one is
+  split, and a change that shrinks the worst function lowers the limit. A rule not listed there has its package
+  maximum in `pyproject.toml` already.
+- The limits sit in a script because ruff has no per-folder options and a nested ruff config is refused: it would
+  move ruff's project root, so `rest_framework` would sort as first-party.
 
 `uv run python scripts/check_noqa_suppressions.py` prints the totals, and `scripts/ruff_config_suppressions.toml`
 lists each rule off and each per-file entry.
@@ -321,6 +327,8 @@ uv run ruff check --show-settings pyproject.toml   # linter.rules.enabled, linte
 uv run ruff check --exit-zero --statistics --config 'lint.per-file-ignores={}' --select <codes> tests   # sites a per-file ignore hides
 uv run ruff check --exit-zero --statistics --select SLF001,TRY003,EM101,EM102,CPY001,FIX002,TD003 .   # off by design
 uv run ruff check --exit-zero --statistics --select PLR6201,DOC201,DOC501,DOC402,DOC502 .   # a preview rule not on
+uv run ruff check --select C901 --config lint.mccabe.max-complexity=0 --output-format concise \
+    django_strawberry_framework | sort -t'(' -k2 -n | tail -3   # the package's worst at one size rule
 uv run python scripts/check_noqa_suppressions.py   # suppressed codes, bare, config off / per-file entries
 uv run python - <<'PY'                          # suppressed codes by rule, then by file
 from collections import Counter

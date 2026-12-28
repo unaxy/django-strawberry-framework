@@ -5937,7 +5937,7 @@ GATE_HINTS = (
     ("check_annotation_subscripts.py", "move the subscript into an `if TYPE_CHECKING:` alias"),
     (
         "check_package_line_count.py",
-        "remove package lines: call the dependency, share one helper, delete dead code",
+        "remove lines (call the dependency, share one helper), or split the functions it names",
     ),
     ("check_citations.py", "fix the citations it names"),
     ("check_source_rules.py", "fix each finding as its rule's closing line says"),

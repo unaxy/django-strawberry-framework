@@ -89,7 +89,7 @@ The hooks in `.pre-commit-config.yaml` run in this order, and CI's lint job runs
 - **check-public-types** builds the package into its own environment and requires `basedpyright --verifytypes` at 100% on the public API.
 - **truthful-reads** refuses a handler, `contextlib.suppress` or `finally` exit that swallows `BaseException`, `SystemExit`, `KeyboardInterrupt` or `GeneratorExit`.
 - **annotation-subscripts** refuses a package annotation that subscripts a class without a runtime `__class_getitem__` (Django's `Options`, `Field`, `ModelForm`, ...) wherever anything can evaluate it, so the package imports without `django-stubs-ext`.
-- **package-line-count** holds `django_strawberry_framework/` to the hard line limit in `scripts/check_package_line_count.py`. Over it, remove package lines; the limit is not raised.
+- **package-line-count** holds `django_strawberry_framework/` to the hard line limit in `scripts/check_package_line_count.py`. Over it, remove package lines; the limit is not raised. It also holds each package function and class to the size limits listed there (ruff's complexity, branches, statements, ...). Over one, split the function or class; those limits are not raised either.
 - **check-kanban-anchors** refuses colliding card and glossary anchors.
 - **import-spec-terms-check** requires every done card's glossary rows to equal its spec terms CSV.
 - **check-spec-glossaries** runs `scripts/check_spec_glossary.py` over every spec: each terms CSV row must name a `docs/GLOSSARY.md` heading the spec links, and every terms CSV must belong to a spec.

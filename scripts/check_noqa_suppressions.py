@@ -37,7 +37,7 @@ basedpyright:
    ``format.exclude`` beyond ``*.md``.
 
 A rule's own options (``max-*``, ``builtins``, ``task-tags``, ...) are not held: only review
-of ``pyproject.toml`` sees them.
+of ``pyproject.toml`` sees them (``check_package_line_count.py`` holds the package's size limits).
 
 Both ledgers are generated, never edited by hand: ``--write`` only lowers or drops an entry
 and records a new or larger one only under ``--allow-new``. ``--since REV`` walks the
