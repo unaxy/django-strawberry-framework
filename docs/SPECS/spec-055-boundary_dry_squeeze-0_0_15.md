@@ -354,8 +354,9 @@ duplication that makes every cross-cutting change cost more than it should.
 - **DRF / django-filter idioms**: the audits checked whether upstream
   machinery could replace hand-rolled code. Verdicts to carry into
   implementation: `sets_mixins.py::collect_related_declarations` is
-  deliberately **stronger** than Django's `DeclarativeFieldsMetaclass`
-  (diamond-tombstone reconciliation) — replacing it would regress; the
+  deliberately **stronger** than the `DeclarativeFieldsMetaclass` MRO walk it
+  follows (any non-declaration attribute removes a name, where Django reads
+  only `None`), so calling Django's in its place would regress; the
   permission-classes machinery already matches DRF's
   `APIView.check_permissions` shape; the one genuinely DRF-shaped remaining
   move is the dispatch-table style (`@convert.register`, already in-house as
@@ -623,8 +624,8 @@ sweeps (and future maintainer-agents) do not re-flag them:
 - The own-namespace `vars(meta)` typo guard vs the MRO-walking `read_attr`
   reads in `types/base.py::_validate_meta` (its comment calls the pair
   intentional).
-- `sets_mixins.py::collect_related_declarations`'s bespoke diamond-tombstone
-  logic (stronger than upstream; replacement would regress).
+- `sets_mixins.py::collect_related_declarations`'s own tombstone rule
+  (stronger than upstream; replacement would regress).
 - The three `__`-path walkers of `utils/relations.py`
   (`utils/relations.py::classify_path`'s docstring names the other two): on one
   path the first raises where the second answers the related model and the

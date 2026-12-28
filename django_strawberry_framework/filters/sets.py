@@ -79,6 +79,7 @@ from django_filters.exceptions import FieldLookupError
 from django_filters.filterset import FilterSetOptions
 from django_filters.utils import get_model_field, resolve_field, try_dbfield
 from graphql import GraphQLError
+from strawberry.django.context import StrawberryDjangoContext
 from typing_extensions import override
 
 from django_strawberry_framework.conf import max_flat_filters_setting
@@ -211,7 +212,7 @@ from django_strawberry_framework.utils.relations import (
     row_key_names,
     stored_value_link,
 )
-from django_strawberry_framework.utils.typing import object_result
+from django_strawberry_framework.utils.typing import call_forwarded, object_result
 from django_strawberry_framework.utils.widgets import widget_keys
 
 from .base import (
@@ -360,6 +361,7 @@ else:
     _ManyToManyFieldAny = models.ManyToManyField
 
 _M = TypeVar("_M", bound=models.Model)
+_FS = TypeVar("_FS", bound="FilterSet")
 _EntryT = TypeVar("_EntryT")
 _RowT = TypeVar("_RowT")
 
@@ -603,21 +605,9 @@ def _strip_model_choice_extras(extra: Mapping[str, object]) -> dict[str, object]
 # key the identity filters for ``exact`` / ``in`` and a ``ForeignKey``'s Boolean null test
 # for ``isnull``. The ownership oracle (``FilterSet._generation_origin_for_field``)
 # compares the EFFECTIVE selection (``FILTER_DEFAULTS`` merged with
-# ``Meta.filter_overrides``) to upstream's table entry by normalized VALUE: a pristine
-# selection re-derives upstream's (filter_class, provider) pair, so it is
-# ``framework_default``; a ``filter_class`` OR ``extra``-provider override (whole entry)
-# diverges, so it is ``override_generated``.
-def _normalize_policy_entry(entry: Mapping[str, object] | None) -> tuple[object, object] | None:
-    """Return the ``(filter_class, extra provider)`` pair of a raw ``FILTER_DEFAULTS`` entry.
-
-    ``None`` for a missing entry (no policy for the class), so a missing selection on
-    one side compares unequal to a present entry on the other. The two ownership
-    members are read by key exactly as django-filter reads them, so two entries are
-    ownership-equal iff both members are equal.
-    """
-    if entry is None:
-        return None
-    return entry.get("filter_class"), entry.get("extra")
+# ``Meta.filter_overrides``) to upstream's table entry by VALUE: a pristine selection
+# equals upstream's entry, so it is ``framework_default``; one whose ``filter_class``,
+# ``extra`` provider or key set differs is ``override_generated``.
 
 
 def _entry_by_mro(
@@ -1114,24 +1104,6 @@ class FilterSetMetaclass(_FilterSetMetaclassBase):
     ``utils/inputs.py::promote_set_meta_fields`` handles the ``Meta.filter_fields`` alias.
     """
 
-    if not TYPE_CHECKING:
-
-        @override
-        def __call__(self, *args: object, **kwargs: object) -> object:
-            # Transparent dispatch preserves inherited constructor inference, including
-            # consumer __new__ factories whose result is another class. Each call runs in its
-            # own construction frame, nested calls included.
-            pending = _pipeline_build_var.get()
-            current = None
-            if pending is not None and pending.owner is self:
-                _ = _pipeline_build_var.set(None)
-                current = pending
-            token = _active_construction_var.set(current)
-            try:
-                return super().__call__(*args, **kwargs)
-            finally:
-                _active_construction_var.reset(token)
-
     def __new__(  # noqa: PYI034 - a metaclass; ruff cannot resolve the django-filter base
         cls,
         name: str,
@@ -1175,12 +1147,10 @@ class FilterSetMetaclass(_FilterSetMetaclassBase):
         # Upstream's ``__new__`` is typed to return its own metaclass; ``cls`` built it.
         new_class = cast("FilterSetMetaclass", super().__new__(cls, name, bases, attrs))
 
-        # Collect the ``RelatedFilter`` declarations and bind each to the new
-        # class via the shared set-family collector.
-        # ``declared_filters`` supplies the django-filter-ordered candidate
-        # stream; the shared collector reconciles it against the unmodified class
-        # body and direct-base precedence so a tombstone cannot be lost in a
-        # diamond hierarchy.
+        # Collect the ``RelatedFilter`` declarations and bind each to the new class.
+        # ``declared_filters`` supplies the names in django-filter's order; the collector
+        # drops one a plain class attribute removes, which django-filter's own merge of
+        # the direct bases' declarations does not see.
         related_candidates = {
             name
             for name, declaration in new_class.declared_filters.items()
@@ -1188,13 +1158,11 @@ class FilterSetMetaclass(_FilterSetMetaclassBase):
         }
         related_filters = collect_related_declarations(
             new_class,
-            bases,
-            own_items=new_class.declared_filters.items(),
+            new_class.declared_filters,
+            class_items,
             declaration_type=RelatedFilter,
             collection_attr="related_filters",
-            inherit_from_bases=False,
-            class_items=class_items,
-            base_declarations_attr="declared_filters",
+            declarations_attr="declared_filters",
         )
         removed_candidates = related_candidates - related_filters.keys()
         if removed_candidates:
@@ -2170,34 +2138,6 @@ def _hop_source_model(hops: tuple[RelationHop, ...], index: int) -> type[models.
     return _hop_model(hops[index - 1])
 
 
-@dataclass
-class _DirectRequestContext:
-    """The ``info.context`` of a set built outside the request pipeline: the set's request.
-
-    Holds the request the way Strawberry's ``StrawberryDjangoContext`` holds the
-    GraphQL request, read as ``.request``, ``["request"]`` or ``.get("request")``,
-    and like it is a plain dataclass, so a hook may store a value on the context
-    (a per-request memo) and read it back on either path. That class itself does
-    not fit: its ``response`` is the GraphQL view's sub-response, merged into the
-    reply after execution, and a set built directly has none; a response nothing
-    merges would drop a hook's writes silently, so ``response`` is ``None`` here.
-    """
-
-    request: object
-    response: None = None
-
-    # Adapted from strawberry.django.context.StrawberryDjangoContext (MIT;
-    # LICENSE.strawberry): item and ``get`` access read the attribute of that name, so a
-    # missing key raises ``AttributeError`` as there.
-    def __getitem__(self, key: str) -> object:
-        """Return the attribute ``key`` (``info.context["request"]``)."""
-        return object_result(getattr, self, key)
-
-    def get(self, key: str) -> object:
-        """Return the attribute ``key`` (``info.context.get("request")``)."""
-        return object_result(getattr, self, key)
-
-
 @dataclass(frozen=True, slots=True)
 class _DirectRequestInfo:
     """The resolver ``info`` a set built outside the request pipeline hands its type hooks.
@@ -2208,12 +2148,14 @@ class _DirectRequestInfo:
     django-filter view, DRF's ``DjangoFilterBackend`` or a consumer builds with
     ``request=`` therefore hands every ``DjangoType.get_queryset`` it reaches this
     value, whose ``context.request`` is that request, so a hook reads the actor as
-    ``info.context.request.user`` on either path (GOAL.md "Trust boundary"). It
+    ``info.context.request.user`` on either path (GOAL.md "Trust boundary"). The
+    context is Strawberry's own ``StrawberryDjangoContext``, its ``response`` ``None``:
+    a set built directly has no sub-response to merge a hook's writes into. It
     carries nothing else an ``Info`` does: no schema, field or selection exists
     without an operation. A set built with no request hands ``None``.
     """
 
-    context: _DirectRequestContext
+    context: object
 
 
 class _UndeclaredHopSet:
@@ -2396,42 +2338,29 @@ class _ExpansionScope:
     reentered: dict[int, OrderedDict[str, Filter]]
 
 
-@dataclass(frozen=True)
-class _PipelineConstruction:
-    """One intended constructor call and its normalized form binding metadata."""
-
-    owner: type[object]
-    bindings: FilterFormBindings | None
-    hop_visibility: dict[_HopKey, models.QuerySet[models.Model]] | None = None
-    info: object = None
-
-
-_pipeline_build_var: ContextVar[_PipelineConstruction | None] = ContextVar(
-    "_pipeline_build_var",
-    default=None,
-)
-_active_construction_var: ContextVar[_PipelineConstruction | None] = ContextVar(
-    "_active_construction_var",
-    default=None,
-)
-
-
-@contextmanager
 def _pipeline_built(
-    owner: type[object],
+    owner: type[_FS],
     bindings: FilterFormBindings | None = None,
     *,
     hop_visibility: dict[_HopKey, models.QuerySet[models.Model]] | None = None,
     info: object = None,
-) -> Generator[None, None, None]:
-    """Mark the next intended metaclass constructor as built by the request pipeline."""
-    token = _pipeline_build_var.set(
-        _PipelineConstruction(owner, bindings, hop_visibility, info),
-    )
-    try:
-        yield
-    finally:
-        _pipeline_build_var.reset(token)
+    **kwargs: object,
+) -> _FS:
+    """Return ``owner(**kwargs)`` built as ``type.__call__`` does, marked pipeline-built.
+
+    The marks land on the instance between ``__new__`` and ``__init__``, so a set its
+    constructor builds carries none, and an instance of another class a consumer
+    ``__new__`` returns is neither marked nor initialized.
+    """
+    instance = call_forwarded(owner.__new__, (owner,), kwargs)
+    if isinstance(instance, owner):
+        instance._pipeline_constructed = True
+        instance._form_bindings = bindings
+        instance._flat_form_names = frozenset() if bindings is None else bindings.initial_names
+        instance._flat_hop_visibility = hop_visibility
+        instance._apply_info = info
+        call_forwarded(instance.__init__, (), kwargs)
+    return instance
 
 
 _expansion_scope_var: ContextVar[_ExpansionScope | None] = ContextVar(
@@ -3427,27 +3356,17 @@ class FilterSet(
         the copies the request runs.
         """
         cls = type(self)
-        construction = _active_construction_var.get()
-        _ = _active_construction_var.set(None)
         table = cls._filter_table()
         snapshot = cls._expansion_snapshot()
-        self._form_bindings = None if construction is None else construction.bindings
-        self._pipeline_constructed = construction is not None
         self._bind_unavailable_names = set()
         self._suppress_new_bind_hooks = False
-        if construction is not None:
-            self._flat_form_names = (
-                frozenset()
-                if construction.bindings is None
-                else construction.bindings.initial_names
-            )
-            self._flat_hop_visibility = construction.hop_visibility
-            self._apply_info = construction.info
-        elif request is not None:
+        if request is not None and not self._pipeline_constructed:
             # Built directly: the type hooks this set's walks, hops and logical arms reach
             # read the actor off ``info.context.request`` as they do under GraphQL. The
             # pipeline stashes the resolver's own ``info`` (``_build_stashed_instance``).
-            self._apply_info = _DirectRequestInfo(_DirectRequestContext(request))
+            self._apply_info = _DirectRequestInfo(
+                object_result(StrawberryDjangoContext, request=request, response=None),
+            )
         # The table ``base_filters`` reads for ``BaseFilterSet.__init__``'s one deep copy into
         # ``self.filters``: an unpublished set's table, or a deferring instance's own filters
         # and named flat copies; ``None`` keeps the class's. A set that cannot publish yet
@@ -4993,20 +4912,15 @@ class FilterSet(
            ``super().filter_for_lookup`` does -- one ``try_dbfield`` MRO walk over
            ``dict(cls.FILTER_DEFAULTS)`` updated with ``cls._meta.filter_overrides``
            (merge order preserved, so a more-derived ``FILTER_DEFAULTS`` entry shadows
-           a less-derived override) -- then NORMALIZE that selected entry
-           (``_normalize_policy_entry``) and compare it BY VALUE against the normalized
-           selection off django-filter's ``BaseFilterSet.FILTER_DEFAULTS``: the
-           ownership anchor is a normalized VALUE comparison of the ownership-bearing
-           members (``filter_class`` + the ``extra`` provider identity), never the
-           identity of a selected raw entry. A pristine selection
-           re-derives the SAME (filter_class, provider) pair upstream's table holds, so it is
-           ``framework_default``; a consumer seam that genuinely governs the selection --
-           a ``Meta.filter_overrides`` entry that wins the merged walk OR a class-level
-           ``FILTER_DEFAULTS`` shadow that replaced the entry -- carries a different
-           ``filter_class`` and/or a different (consumer) ``extra`` provider, so its
-           normalized value diverges and it is ``override_generated``. Whole-entry
-           normalization catches an ``extra``-only override (restricted queryset,
-           ``to_field_name``, requiredness), not just a ``filter_class`` change.
+           a less-derived override) -- then compare that entry BY VALUE against the
+           selection off django-filter's ``BaseFilterSet.FILTER_DEFAULTS``, never by the
+           identity of the raw entry. A pristine selection holds upstream's own
+           ``filter_class`` and ``extra`` provider, so it is ``framework_default``; a
+           ``Meta.filter_overrides`` entry that wins the merged walk OR a class-level
+           ``FILTER_DEFAULTS`` shadow that replaced the entry differs in either, so it is
+           ``override_generated``. The whole entry is compared, which catches an
+           ``extra``-only override (restricted queryset, ``to_field_name``,
+           requiredness), not just a ``filter_class`` change.
 
         This is the SINGLE defaults-table ownership oracle both ``filter_for_lookup`` (which
         decides whether to convert a framework-owned relation key to a package
@@ -5053,18 +4967,13 @@ class FilterSet(
         Step 3 of ``_generation_origin_for_field``, for a caller that already holds the
         resolved field (``filter_for_lookup`` receives the output field django-filter
         resolved): ``framework_default`` when the merged ``FILTER_DEFAULTS`` plus
-        ``Meta.filter_overrides`` selection equals django-filter's own table's by normalized
-        value, ``override_generated`` otherwise.
+        ``Meta.filter_overrides`` selection equals django-filter's own table's by value,
+        ``override_generated`` otherwise.
         """
         # ``_entry_by_mro`` is ``try_dbfield``'s walk: each read is one of its mapping's values.
-        selected_entry = _entry_by_mro(cls._merged_filter_defaults(), selection_cls)
-        selected_norm = _normalize_policy_entry(selected_entry)
-        base_norm = _normalize_policy_entry(
-            _entry_by_mro({**filterset.BaseFilterSet.FILTER_DEFAULTS}, selection_cls),
-        )
-        if selected_norm != base_norm:
-            return "override_generated"
-        return "framework_default"
+        selected = _entry_by_mro(cls._merged_filter_defaults(), selection_cls)
+        upstream = _entry_by_mro({**filterset.BaseFilterSet.FILTER_DEFAULTS}, selection_cls)
+        return "framework_default" if selected == upstream else "override_generated"
 
     @classmethod
     def _merged_filter_defaults(cls) -> dict[type[ModelField], dict[str, object]]:
@@ -5193,12 +5102,13 @@ class FilterSet(
                 if cached_rows is None
                 else cached_rows
             )
-            with _pipeline_built(
+            child = _pipeline_built(
                 filterset_cls,
                 hop_visibility=self._flat_hop_visibility,
                 info=self._apply_info,
-            ):
-                child = filterset_cls(queryset=child_queryset, request=self.request)
+                queryset=child_queryset,
+                request=self.request,
+            )
             child._projection_owner = self
             child._projection_context_rows = cached_rows
             children[key] = child
@@ -9011,20 +8921,16 @@ class FilterSet(
         refuses the request: dropping it would answer rows it was sent to leave out.
         """
         data, form_bindings = bound_input
-        with _pipeline_built(
+        instance = _pipeline_built(
             cls,
             form_bindings,
             hop_visibility=flat_hop_visibility,
             info=info,
-        ):
-            instance = cls(
-                data=data,
-                queryset=constrained,
-                # basedpyright: typeshed narrows ``request`` to ``HttpRequest``; upstream only
-                # stores it, and the context request need not be a Django one. It rejects
-                # ``object`` for ``HttpRequest | None``
-                request=request,  # pyright: ignore[reportArgumentType]
-            )
+            data=data,
+            queryset=constrained,
+            request=request,
+        )
+        # A consumer ``__new__`` may return another set, which the build leaves unmarked.
         instance._apply_info = info
         instance._nested_qs_by_branch_id = nested_qs_by_branch_id
         instance._flat_hop_visibility = flat_hop_visibility

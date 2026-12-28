@@ -21,7 +21,8 @@ empty-input no-ops live in ``examples/fakeshop/test_query/test_library_api.py``,
 import ast
 import copy
 import types
-from collections.abc import Callable
+from collections import OrderedDict
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
@@ -51,12 +52,11 @@ from django_strawberry_framework.sets_mixins import (
     LazyRelatedClassMixin,
     RelatedSetTargetMixin,
     SetLifecycleAttrs,
-    collect_related_declarations,
     expanded_once,
     require_field_names,
     should_cache_expansion,
 )
-from django_strawberry_framework.utils._narrowing import read_attr
+from django_strawberry_framework.utils._narrowing import is_mapping, read_attr, require
 from django_strawberry_framework.utils.input_values import SetInputTraversal, iter_active_fields
 from django_strawberry_framework.utils.inputs import GeneratedInputFieldSpec
 from tests._idioms import definition_raises
@@ -66,6 +66,10 @@ _SHARED_PERMISSION_METHODS = (
     "_active_permission_targets",
     "_run_permission_checks",
 )
+
+
+def _declarations(set_cls: type[object], attr: str) -> Mapping[object, object]:
+    return require(read_attr(set_cls, attr), is_mapping)
 
 
 def _unbound(owner: type, name: str) -> object:
@@ -525,40 +529,45 @@ def test_both_families_supply_their_own_family_class() -> None:
     assert _unbound(RelatedOrder, "_family_class") is not mixin_hook
 
 
-def test_collect_related_declarations() -> None:
-    """The collector keeps inherited entries, applies overrides and removes a tombstoned entry.
+#: One row per set family: its set base, its declaration class, and the attribute its map is under.
+_FAMILIES = pytest.mark.parametrize(
+    ("set_base", "declaration", "collection_attr"),
+    [(FilterSet, RelatedFilter, "related_filters"), (OrderSet, RelatedOrder, "related_orders")],
+    ids=["filter", "order"],
+)
 
-    The resulting declaration map is stored on the set class.
+
+@_FAMILIES
+def test_collect_related_declarations(
+    set_base: type[object],
+    declaration: Callable[..., RelatedSetTargetMixin[object]],
+    collection_attr: str,
+) -> None:
+    """A set keeps inherited entries, applies overrides and removes a tombstoned entry.
+
+    An override keeps the inherited name's place, and an inherited declaration its first owner.
     """
-
-    class _Decl(RelatedSetTargetMixin[object]):
-        _target_attr = "_t"
-        _owner_attr = "_o"
-
-    class _BaseA:
-        related_items = {"alpha": _Decl(), "beta": _Decl()}
-
-    class _BaseB(_BaseA):
-        pass
-
-    class _NewCls(OrderSet):
-        # The slot ``collection_attr`` names; a bare annotation adds nothing to ``__dict__``.
-        related_items: dict[str, _Decl]
-
-    # inherit_from_bases=True merges base declarations and own items
-    own_override = _Decl()
-    collected = collect_related_declarations(
-        _NewCls,
-        (_BaseB,),
-        own_items=[("beta", own_override), ("gamma", _Decl()), ("alpha", None)],
-        declaration_type=_Decl,
-        collection_attr="related_items",
-        inherit_from_bases=True,
+    alpha, beta, gamma, delta, own_beta = (
+        declaration("unresolved.Target", field_name=name)
+        for name in (
+            "alpha",
+            "beta",
+            "gamma",
+            "delta",
+            "beta",
+        )
     )
-    assert "alpha" not in collected
-    assert collected["beta"] is own_override
-    assert "gamma" in collected
-    assert _NewCls.related_items is collected
+    base = type("_Base", (set_base,), {"alpha": alpha, "beta": beta, "gamma": gamma})
+    middle = type("_Middle", (base,), {})
+    child = type("_Child", (middle,), {"delta": delta, "beta": own_beta, "alpha": None})
+
+    collected = _declarations(child, collection_attr)
+
+    expected = [("beta", own_beta), ("gamma", gamma), ("delta", delta)]
+    assert (type(collected), list(collected.items())) == (OrderedDict, expected)
+    owner_attr = gamma._owner_attr
+    assert read_attr(gamma, owner_attr) is base
+    assert read_attr(own_beta, owner_attr) is child
 
 
 def test_expanded_once() -> None:
@@ -706,111 +715,68 @@ def test_expanded_once_resets_guard_on_exception() -> None:
     assert _ErrorSet._guard is False
 
 
-def test_collect_related_declarations_diamond_tombstone() -> None:
+@_FAMILIES
+def test_collect_related_declarations_diamond_tombstone(
+    set_base: type[object],
+    declaration: Callable[..., RelatedSetTargetMixin[object]],
+    collection_attr: str,
+) -> None:
     """An earlier base's class-level tombstone removes a later base's related declaration.
 
     Diamond MRO at metaclass collect time. No GraphQL spelling.
     """
+    root = type("_Root", (set_base,), {})
+    left = type("_Left", (root,), {"shared_rel": "tombstone_attribute"})
+    right = type("_Right", (root,), {"shared_rel": declaration("unresolved.Target")})
 
-    class _Decl(RelatedSetTargetMixin[object]):
-        _target_attr = "_t"
-        _owner_attr = "_o"
-
-    class _Root:
-        pass
-
-    class _BaseLeft(_Root):
-        # Left base has no declaration in its collection map and a class-level tombstone
-        related_items = {}
-        shared_rel = "tombstone_attribute"
-
-    class _BaseRight(_Root):
-        related_items = {"shared_rel": _Decl()}
-
-    class _DiamondSubclass(OrderSet):
-        pass
-
-    # Left base comes first in bases list, has a tombstone attribute shadowing the declaration
-    collected = collect_related_declarations(
-        _DiamondSubclass,
-        (_BaseLeft, _BaseRight),
-        own_items=[],
-        declaration_type=_Decl,
-        collection_attr="related_items",
-        inherit_from_bases=True,
-    )
-    # The tombstone on _BaseLeft shadows and removes shared_rel
-    assert "shared_rel" not in collected
+    assert "shared_rel" in _declarations(right, collection_attr)
+    assert not _declarations(type("_Diamond", (left, right), {}), collection_attr)
 
 
-def test_collect_related_declarations_tombstone_on_a_bases_ancestor() -> None:
-    """A tombstone an earlier base inherits from its own ancestor still removes the declaration.
+@_FAMILIES
+def test_collect_related_declarations_tombstone_on_a_bases_ancestor(
+    set_base: type[object],
+    declaration: Callable[..., RelatedSetTargetMixin[object]],
+    collection_attr: str,
+) -> None:
+    """A tombstone an earlier base inherits from its own ancestor still removes the declaration."""
+    ancestor = type("_TombstoneAncestor", (), {"shared_rel": "tombstone_attribute"})
+    left = type("_Left", (ancestor, set_base), {})
+    right = type("_Right", (set_base,), {"shared_rel": declaration("unresolved.Target")})
 
-    The tombstone read walks the base's real MRO, not only its own namespace.
-    """
-
-    class _Decl(RelatedSetTargetMixin[object]):
-        _target_attr = "_t"
-        _owner_attr = "_o"
-
-    class _TombstoneAncestor:
-        shared_rel = "tombstone_attribute"
-
-    class _BaseLeft(_TombstoneAncestor):
-        related_items = {}
-
-    class _BaseRight:
-        related_items = {"shared_rel": _Decl()}
-
-    class _DiamondSubclass(OrderSet):
-        pass
-
-    collected = collect_related_declarations(
-        _DiamondSubclass,
-        (_BaseLeft, _BaseRight),
-        own_items=[],
-        declaration_type=_Decl,
-        collection_attr="related_items",
-        inherit_from_bases=True,
-    )
-    assert "shared_rel" not in collected
+    assert not _declarations(type("_Diamond", (left, right), {}), collection_attr)
 
 
-def test_collect_related_declarations_base_declarations_precedence() -> None:
-    """A non-related entry in ``base_declarations_attr`` shadows a related declaration."""
+@_FAMILIES
+def test_collect_related_declarations_keeps_a_redeclaration_nearer_than_a_shared_tombstone(
+    set_base: type[object],
+    declaration: Callable[..., RelatedSetTargetMixin[object]],
+    collection_attr: str,
+) -> None:
+    """A tombstone both bases inherit is farther in the MRO than the base redeclaring the name."""
+    shared = type("_SharedAncestor", (), {"shared_rel": None})
+    rel = declaration("unresolved.Target")
+    left = type("_Left", (shared, set_base), {})
+    right = type("_Right", (shared, set_base), {"shared_rel": rel})
+    diamond = type("_Diamond", (left, right), {})
 
-    class _Decl(RelatedSetTargetMixin[object]):
-        _target_attr = "_t"
-        _owner_attr = "_o"
+    assert _declarations(diamond, collection_attr) == {"shared_rel": rel}
 
-    class _NonDecl:
-        pass
 
-    rel_decl = _Decl()
-    non_decl = _NonDecl()
+def test_a_plain_filter_on_an_earlier_base_shadows_a_later_related_filter() -> None:
+    """The nearest declaration of a name decides, a non-related one included."""
 
-    class _BaseWithAllDecls:
-        related_items = {"rel_key": rel_decl, "scalar_key": _Decl()}
-        all_declarations = {
-            "rel_key": rel_decl,
-            "scalar_key": non_decl,  # scalar declaration shadows related decl
-        }
+    class _Plain(FilterSet):
+        shared_rel = CharFilter()
 
-    class _Subclass(OrderSet):
-        pass
+    class _Related(FilterSet):
+        shared_rel = RelatedFilter("unresolved.Target")
 
-    collected = collect_related_declarations(
-        _Subclass,
-        (_BaseWithAllDecls,),
-        own_items=[],
-        declaration_type=_Decl,
-        collection_attr="related_items",
-        base_declarations_attr="all_declarations",
-        inherit_from_bases=True,
-    )
-    assert "rel_key" in collected
-    assert collected["rel_key"] is rel_decl
-    assert "scalar_key" not in collected
+    combined = type("_Combined", (_Plain, _Related), {})
+
+    assert not _declarations(combined, "related_filters")
+    declared = _declarations(combined, "declared_filters")
+    assert declared == {"shared_rel": _Plain.declared_filters["shared_rel"]}
 
 
 def test_active_input_permission_mixin_field_paths_and_branches() -> None:

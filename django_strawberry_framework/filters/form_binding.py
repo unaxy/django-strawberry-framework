@@ -10,7 +10,8 @@ them. Every refusal enters the actual form errors.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Mapping
+import copy
+from collections import ChainMap
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar
 
@@ -26,10 +27,11 @@ from django_strawberry_framework.utils._narrowing import (
     is_list_or_tuple,
     list_of,
     read_attr,
+    require,
     require_class,
     require_instance,
 )
-from django_strawberry_framework.utils.typing import object_result
+from django_strawberry_framework.utils.typing import call_forwarded, object_result
 from django_strawberry_framework.utils.widgets import (
     _json_value_signature,
     bound_value,
@@ -41,7 +43,7 @@ from django_strawberry_framework.utils.widgets import (
 from .inputs import _range_widget_keys
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Mapping
 
     from django_filters import Filter
 
@@ -169,107 +171,35 @@ class FilterFormBindings:
         return binding is not None and binding.supplied(current)
 
 
-class _WidgetData(Mapping[str, object]):
-    """A read-through overlay for widget entries derived from normalized input.
+class _WidgetData(ChainMap[str, object]):
+    """Widget entries derived from normalized input, read ahead of the consumer's own mapping.
 
-    The get reader returns a derived entry as stored and delegates untouched keys
-    to the consumer mapping without reading their values in advance. For an opaque
-    grouping, the consumer form supplies explicit physical keys. Those keys take
-    precedence over derived entries. The actual field can replace its canonical
-    entry with the prepared JSON value.
+    The first map holds the entries and takes any write; the second is the consumer's,
+    read through on each access and never written.
     """
-
-    _current: Mapping[str, object]
-    _entries: dict[str, object]
-
-    def __init__(
-        self,
-        current: Mapping[str, object],
-        entries: Mapping[str, object],
-        replace_key: str | None = None,
-    ) -> None:
-        self._current = current
-        self._entries = {
-            key: value
-            for key, value in entries.items()
-            if key == replace_key or key not in current
-        }
-
-    @override
-    def __getitem__(self, key: str) -> object:
-        if key in self._entries:
-            return self._entries[key]
-        return self._current[key]
-
-    @override
-    def __iter__(self) -> Iterator[str]:
-        return iter(dict.fromkeys((*self._current, *self._entries)))
-
-    @override
-    def __len__(self) -> int:
-        return len(dict.fromkeys((*self._current, *self._entries)))
 
     @override
     def get(self, key: str, default: object = None) -> object:
-        if key in self._entries:
-            return self._entries[key]
-        return self._current.get(key, default)
+        """Return an entry, else the consumer mapping's own ``get``.
+
+        ``ChainMap.get`` answers a ``QueryDict``'s empty list where ``QueryDict.get`` answers ``default``.
+        """
+        entries, current = self.maps
+        return entries[key] if key in entries else current.get(key, default)
 
 
 class _ListedWidgetData(_WidgetData):
     """Expose getlist only when the consumer's current mapping exposes that reader."""
 
-    _getter: Callable[..., object]
-
-    def __init__(
-        self,
-        current: Mapping[str, object],
-        entries: Mapping[str, object],
-        getter: Callable[..., object],
-        replace_key: str | None = None,
-    ) -> None:
-        super().__init__(current, entries, replace_key)
-        self._getter = getter
-
     def getlist(self, key: str, *args: object, **kwargs: object) -> object:
-        if key in self._entries:
-            value = self._entries[key]
-            if value is None:
-                return []
-            return list(value) if is_list_or_tuple(value) else [value]
-        return self._getter(key, *args, **kwargs)
-
-
-@dataclass(eq=False, repr=False)
-class _AliasedWidgetData(Mapping[str, object]):
-    """Re-key one raw input, reading only requested keys and never copying or regrouping values."""
-
-    _current: Mapping[str, object]
-    _alias: str
-    _source: str
-    _getter: Callable[..., object]
-
-    def _key(self, key: str) -> str:
-        return self._source if key == self._alias else key
-
-    @override
-    def __getitem__(self, key: str) -> object:
-        return self._current[self._key(key)]
-
-    @override
-    def __iter__(self) -> Iterator[str]:
-        return iter(dict.fromkeys((*self._current, self._alias)))
-
-    @override
-    def __len__(self) -> int:
-        return len(dict.fromkeys((*self._current, self._alias)))
-
-    @override
-    def get(self, key: str, default: object = None) -> object:
-        return self._current.get(self._key(key), default)
-
-    def getlist(self, key: str, *args: object, **kwargs: object) -> object:
-        return self._getter(self._key(key), *args, **kwargs)
+        entries, current = self.maps
+        if key not in entries:
+            getter = require(read_attr(current, "getlist"), callable)
+            return object_result(getter, key, *args, **kwargs)
+        value = entries[key]
+        if value is None:
+            return []
+        return list(value) if is_list_or_tuple(value) else [value]
 
 
 class _BoundFilterForm(forms.Form):
@@ -314,24 +244,26 @@ class _BoundFilterForm(forms.Form):
                     and html_name != binding.name
                     and isinstance(current, MultiValueDict)
                 ):
-                    # Preserve get versus getlist from the original container for
-                    # a one-key alias; no final value is extracted first.
-                    reads = _AliasedWidgetData(
-                        current,
-                        html_name,
-                        binding.name,
-                        current.getlist,
-                    )
+                    # A copy holding the members under the key the widget reads keeps the
+                    # container's own ``get`` versus ``getlist``.
+                    reads = copy.copy(current)
+                    reads.setlist(html_name, current.getlist(binding.name))
                 else:
                     entries = binding.render(current, widget, html_name, actual_keys, presenting)
                     if entries is not None:
-                        getter = read_attr(current, "getlist", None)
-                        replace_key = binding.name if presenting is not None else None
-                        reads = (
-                            _ListedWidgetData(current, entries, getter, replace_key)
-                            if callable(getter)
-                            else _WidgetData(current, entries, replace_key)
-                        )
+                        # The consumer's explicit physical keys win over derived entries; the
+                        # field's own key takes its prepared JSON value.
+                        kept = {
+                            key: value
+                            for key, value in entries.items()
+                            if key not in current
+                            or (presenting is not None and key == binding.name)
+                        }
+                        listed = callable(read_attr(current, "getlist", None))
+                        # Forwarded: typeshed asks ``ChainMap`` for mutable maps, and only the
+                        # first is ever written.
+                        overlay = _ListedWidgetData if listed else _WidgetData
+                        reads = call_forwarded(overlay, (kept, current), {})
         # Django BaseForm._widget_data_value delegates to the widget's own reader.
         # Ask that public seam directly; form.data itself is never temporarily
         # replaced, so consumer callbacks always see their own current data.

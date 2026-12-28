@@ -28,12 +28,13 @@ import strawberry
 from apps.library import models
 from django import forms
 from django.core.exceptions import ValidationError
-from django.db.models import Case, DateTimeField, QuerySet, Value, When
+from django.db.models import Case, DateTimeField, Model, QuerySet, Value, When
 from django.forms.utils import ErrorDict
 from django.http import HttpRequest, QueryDict
 from django.test import override_settings
 from django_filters.fields import DateTimeRangeField
 from django_filters.filterset import BaseFilterSet
+from django_filters.widgets import QueryArrayWidget
 from graphql_client import (
     JSONObject,
     RecordCompiledSql,
@@ -333,6 +334,31 @@ def test_constructor_changes_reach_the_actual_bound_widgets(
     assert payload == _expected(expected), payload
 
 
+@pytest.mark.django_db
+def test_a_set_whose_new_returns_another_set_filters_through_that_set() -> None:
+    """A consumer ``__new__`` returning another class's instance serves the request with it."""
+    _branches()
+
+    class ServingFilter(FilterSet):
+        class Meta:
+            model = models.Branch
+            fields = {"name": ["exact"]}
+
+    class FactoryFilter(ServingFilter):
+        def __new__(
+            cls,
+            data: Mapping[str, object] | None = None,
+            queryset: QuerySet[Model] | None = None,
+            *,
+            request: HttpRequest | None = None,
+            prefix: str | None = None,
+        ) -> ServingFilter:
+            return ServingFilter(data, queryset, request=request, prefix=prefix)
+
+    payload = _post(_schema(FactoryFilter), {"name": {"exact": "Beta"}})
+    assert payload == _expected(("Beta",)), payload
+
+
 class _ParentPairFilter(_PairFilter):
     parent: FilterSet
 
@@ -467,6 +493,28 @@ def test_a_prefixed_choice_widget_keeps_its_querydict_members_and_empty_list(
 
     payload = _post(_schema(ChoiceFilter), {"pick": ["Alpha", "Beta"]})
     assert payload == _expected(expected), payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("style", ["prefix", "querydict-prefix"])
+def test_a_prefixed_query_array_widget_copies_the_data_it_reads(style: str) -> None:
+    """django-filter's ``QueryArrayWidget`` copies and edits its data; every member still filters."""
+    _branches()
+
+    class ArrayFilter(FilterSet):
+        pick = django_filters.MultipleChoiceFilter(
+            field_name="name",
+            choices=_CHOICES,
+            widget=QueryArrayWidget,
+        )
+
+        class Meta:
+            model = models.Branch
+            fields = []
+            form = _data_form(style)
+
+    payload = _post(_schema(ArrayFilter), {"pick": ["Alpha", "Beta"]})
+    assert payload == _expected(("Alpha", "Beta")), payload
 
 
 @pytest.mark.django_db

@@ -171,12 +171,10 @@ from django_strawberry_framework.filters.sets import (
     _is_audited_family,
     _leaf_eligibility,
     _lookups_for_field,
-    _normalize_policy_entry,
     _release_is_audited,
 )
 from django_strawberry_framework.optimizer.predicates import correlated_inner_root
 from django_strawberry_framework.registry import registry
-from django_strawberry_framework.sets_mixins import collect_related_declarations
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.types.relay import apply_interfaces
 from django_strawberry_framework.utils import introspection, widgets
@@ -2639,8 +2637,13 @@ def _pipeline_instance(
     prefix: str | None = None,
 ) -> _FS:
     """Construct ``filterset_class`` as the package's request pipeline does, deferring flat copies."""
-    with sets_module._pipeline_built(filterset_class):
-        return filterset_class(data=data, queryset=queryset, request=request, prefix=prefix)
+    return sets_module._pipeline_built(
+        filterset_class,
+        data=data,
+        queryset=queryset,
+        request=request,
+        prefix=prefix,
+    )
 
 
 def _seed_desk_ring_rows() -> dict[str, int]:
@@ -10725,36 +10728,6 @@ def test_rows_for_branch_composes_arms_outside_the_pipeline() -> None:
     assert list(filter_set.qs.values_list("name", flat=True)) == ["alpha", "beta"]
 
 
-def test_collect_related_declarations_honors_base_tombstone() -> None:
-    """A direct base's non-related declaration removes a later inherited candidate."""
-
-    class Declaration(RelatedFilter):
-        @override
-        def _bind_owner(self, owner: object) -> NoReturn:
-            raise AssertionError(f"removed declaration was bound to {owner!r}")
-
-    declaration = Declaration("ShelfFilter")
-
-    class Base(FilterSet):
-        related_declarations: OrderedDict[str, Declaration] = OrderedDict(probe=declaration)
-        all_declarations = {"probe": object()}
-
-    class Child(Base):
-        pass
-
-    collected = collect_related_declarations(
-        Child,
-        (Base,),
-        own_items=(),
-        declaration_type=Declaration,
-        collection_attr="related_declarations",
-        inherit_from_bases=True,
-        base_declarations_attr="all_declarations",
-    )
-
-    assert collected == OrderedDict()
-
-
 @pytest.mark.django_db
 def test_declared_hop_rows_threads_parent_db_alias() -> None:
     """A declared hop's visibility base is pinned to the parent request's DB alias.
@@ -12681,19 +12654,6 @@ def test_public_filter_defaults_is_deepcopyable() -> None:
 
     assert PlainFilter.FILTER_DEFAULTS is UPSTREAM
     assert isinstance(PlainFilter.get_filters()["title"], CharFilter)
-
-
-def test_normalize_policy_entry_none_returns_none() -> None:
-    """``_normalize_policy_entry(None)`` returns ``None`` (the symmetric-absence case).
-
-    The ownership oracle normalizes the merged selection with ``_normalize_policy_entry``
-    and compares it against upstream's normalized entry from ``try_dbfield``, which returns
-    ``None`` when a selection class has no matching entry along its MRO. Both sides must
-    therefore represent absence as ``None`` so a present-vs-absent comparison is unequal;
-    a present entry normalizes to its ``(filter_class, extra)`` pair.
-    """
-    assert _normalize_policy_entry(None) is None
-    assert _normalize_policy_entry({"filter_class": CharFilter}) == (CharFilter, None)
 
 
 def test_a_consumer_ordering_override_keeps_override_provenance_and_no_eligibility() -> None:

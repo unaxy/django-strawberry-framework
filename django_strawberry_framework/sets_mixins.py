@@ -297,89 +297,53 @@ def declaration_map(stored: object, declaration_type: type[_D], /) -> dict[str, 
 
 def collect_related_declarations(
     new_class: FilterSetMetaclass | OrderSetMetaclass,
-    bases: tuple[type[object], ...],
-    *,
+    candidates: Iterable[str],
     own_items: Iterable[tuple[str, object]],
+    *,
     declaration_type: type[_D],
     collection_attr: str,
-    inherit_from_bases: bool,
-    class_items: Iterable[tuple[str, object]] | None = None,
-    base_declarations_attr: str | None = None,
+    declarations_attr: str,
 ) -> OrderedDict[str, _D]:
     """Collect a metaclass's related-set declarations onto ``new_class`` and bind each.
 
-    The shared ``FilterSetMetaclass`` / ``OrderSetMetaclass`` collect-and-bind
-    step: build an ``OrderedDict`` of the
-    ``declaration_type`` instances, store it on ``new_class`` under
-    ``collection_attr``, and call each declaration's ``_bind_owner(new_class)``
-    (the ``RelatedSetTargetMixin`` idempotent owner bind).
+    The shared ``FilterSetMetaclass`` / ``OrderSetMetaclass`` step: the
+    ``declaration_type`` instances among ``candidates``, in that order, are stored on
+    ``new_class`` under ``collection_attr`` and bound to it (``_bind_owner``, which keeps
+    the first owner).
 
-    ``inherit_from_bases`` selects the MRO-merge policy:
-
-    - ``False`` (filter side): ``own_items`` is ``declared_filters.items()``,
-      whose upstream MRO merge establishes the candidate order before the final
-      precedence reconciliation below.
-    - ``True`` (order side): the plain ``type`` metaclass does no merge, so each
-      base's existing ``collection_attr`` is copied first (reverse iteration lets
-      earlier bases override later ones, matching Python's MRO) and then
-      ``own_items`` (the class body's ``attrs``) override inherited same-named
-      declarations.
-
-    A non-declaration class attribute shadows and removes an inherited declaration.
-    The final base-precedence reconciliation also preserves that removal through
-    diamond inheritance: an earlier base's tombstone must not let a declaration
-    from a later base reappear. ``class_items`` preserves the raw class body when
-    an upstream metaclass mutates it, while ``base_declarations_attr`` identifies
-    that family's complete declaration map (including non-related declarations).
+    ``own_items`` is the raw class body. A name it does not hold is read off the nearest
+    class in the MRO that declares it in ``declarations_attr`` (that family's complete
+    declaration map, so a non-related declaration shadows a related one) or holds it as
+    any other class attribute, which removes the declaration.
 
     A set declares each relation once (``reject_shared_relations``); a longer
     relation overlapping a shorter branch is checked once targets resolve
     (``reject_captured_branches``).
     """
-    own_items = tuple(own_items)
-    class_values = dict(own_items if class_items is None else class_items)
-    base_declarations_attr = base_declarations_attr or collection_attr
+    own = dict(own_items)
 
-    collected: OrderedDict[str, _D] = OrderedDict()
-    if inherit_from_bases:
-        for base in reversed(bases):
-            # Every family class's ``collection_attr`` is the map this function stores below.
-            inherited = declaration_map(
-                introspection.mro_attr(base, collection_attr, {}),
-                declaration_type,
-            )
-            for name, inherited_declaration in inherited.items():
-                collected[name] = inherited_declaration
-    for name, declaration in own_items:
-        if is_real_instance(declaration, declaration_type):
-            collected[name] = declaration
-        elif name in collected:
-            del collected[name]
+    # Adapted from django/forms/forms.py::DeclarativeFieldsMetaclass (BSD; LICENSE.django):
+    # its MRO walk, read from the nearest class.
+    inherited = [
+        (
+            require(introspection.mro_attr(base, declarations_attr, {}), is_mapping),
+            class_namespace(base),
+        )
+        for base in new_class.__mro__[1:]
+    ]
 
-    # Resolve every inherited candidate against direct-base precedence. A base
-    # with the name in its complete declaration map owns that slot; otherwise a
-    # normal class attribute anywhere in that base's MRO is a tombstone. This
-    # catches the diamond case that a flattened declaration map cannot represent.
-    missing = object()
-    for name in tuple(collected):
-        if name in class_values:
-            continue
-        for base in bases:
-            # Each family class keeps its complete declaration map under this name.
-            declarations = require(
-                introspection.mro_attr(base, base_declarations_attr, {}),
-                is_mapping,
-            )
-            if name in declarations:
-                selected = declarations[name]
-                if is_real_instance(selected, declaration_type):
-                    collected[name] = selected
-                else:
-                    del collected[name]
-                break
-            if introspection.class_mro_attr(base, name, missing) is not missing:
-                del collected[name]
-                break
+    def nearest(name: str) -> object:
+        if name in own:
+            return own[name]
+        return next(
+            declared.get(name) for declared, body in inherited if name in declared or name in body
+        )
+
+    collected = OrderedDict(
+        (name, declaration)
+        for name in dict.fromkeys(candidates)
+        if is_real_instance(declaration := nearest(name), declaration_type)
+    )
     reject_shared_relations(
         new_class.__qualname__,
         (

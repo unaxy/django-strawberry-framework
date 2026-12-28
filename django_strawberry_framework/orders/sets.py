@@ -52,6 +52,7 @@ from django_strawberry_framework.sets_mixins import (
     ClassBasedTypeNameMixin,
     SetLifecycleAttrs,
     collect_related_declarations,
+    declaration_map,
     expanded_once,
     reject_captured_branches,
     reject_unknown_exclude_names,
@@ -222,14 +223,22 @@ class OrderSetMetaclass(type):
             )
         new_class = super().__new__(cls, name, bases, attrs)
 
-        # Collect bases in reverse so earlier bases take precedence, then apply class-local overrides.
+        # Later bases' names come first, then earlier ones', then the class body's.
+        inherited = (
+            order_name
+            for base in reversed(bases)
+            for order_name in declaration_map(
+                introspection.mro_attr(base, "related_orders", {}),
+                RelatedOrder,
+            )
+        )
         _ = collect_related_declarations(
             new_class,
-            bases,
-            own_items=attrs.items(),
+            (*inherited, *attrs),
+            attrs.items(),
             declaration_type=RelatedOrder,
             collection_attr="related_orders",
-            inherit_from_bases=True,
+            declarations_attr="related_orders",
         )
         return new_class
 

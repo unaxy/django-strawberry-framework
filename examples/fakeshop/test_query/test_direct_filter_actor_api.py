@@ -59,13 +59,14 @@ from rest_framework import generics
 from rest_framework.authentication import BaseAuthentication, SessionAuthentication
 from rest_framework.renderers import JSONRenderer
 from rest_framework.request import Request
+from strawberry.django.context import StrawberryDjangoContext
 from typing_extensions import override
 
 from django_strawberry_framework import DjangoType
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet
-from django_strawberry_framework.filters.sets import _DirectRequestContext
-from django_strawberry_framework.utils._narrowing import require_instance
+from django_strawberry_framework.utils._narrowing import get_item, require_instance
+from django_strawberry_framework.utils.typing import object_result
 from tests._idioms import ModelSerializerBase
 
 if TYPE_CHECKING:
@@ -519,10 +520,10 @@ _HOOK_SHAPES: dict[str, dict[str, object]] = {
 }
 
 # How a hook reads the request off ``info.context``: Strawberry's context answers all three.
-_CONTEXT_READS: dict[str, Callable[[_DirectRequestContext], object]] = {
+_CONTEXT_READS: dict[str, Callable[[StrawberryDjangoContext], object]] = {
     "attribute": lambda context: context.request,
-    "item": lambda context: context["request"],
-    "get": lambda context: context.get("request"),
+    "item": lambda context: get_item(context, "request"),
+    "get": lambda context: object_result(context.get, "request"),
 }
 
 
@@ -547,7 +548,7 @@ def test_a_consumer_built_sets_hooks_read_the_request_off_the_context(
         queryset: QuerySet[models.Shelf],
         info: object,
     ) -> QuerySet[models.Shelf]:
-        context = require_instance(read_attr(info, "context"), _DirectRequestContext)
+        context = require_instance(read_attr(info, "context"), StrawberryDjangoContext)
         request = require_instance(_CONTEXT_READS[read](context), HttpRequest)
         seen.append((request.user.get_username(), context.response))
         return queryset
