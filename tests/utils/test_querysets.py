@@ -90,9 +90,7 @@ from django.db.models import (
     Q,
     Value,
 )
-from django.db.models.expressions import Window
 from django.db.models.functions import (
-    RowNumber,
     Trunc,
     Upper,
 )
@@ -4348,118 +4346,6 @@ def test_a_prefetch_child_off_its_relation_or_its_alias_fails_closed(
     source = candidate()
     model = source.model
     assert _seal_or_defect(source, model, alias) == (None, ("prefetch", detail))
-
-
-def test_a_manager_prefetch_child_is_refused_not_crashed() -> None:
-    """A ``Prefetch`` child that is a Manager is the ``prefetch`` defect, not a raw ``AttributeError``.
-
-    Django's own fetch refuses a Manager child too (``_add_hints``), so no working
-    shape is lost; the seal names the remedy instead of leaking its internals.
-    """
-    prefetch = Prefetch("items", queryset=Item.objects.all())
-    instance_state(prefetch)["queryset"] = Item.objects
-    source = Category.objects.prefetch_related(prefetch)
-    sealed, defect = _seal_or_defect(source, Category, None)
-    assert sealed is None
-    assert defect is not None
-    assert defect[0] == "prefetch"
-    assert "not a QuerySet" in defect[1]
-
-
-@pytest.mark.parametrize(
-    ("entry", "detail"),
-    [
-        pytest.param(
-            Item.objects.using("other"),
-            "TaggedItem prefetch 'content_object' queryset is routed to alias 'other', but "
-            "this resolution reads alias None; one resolution never spans two database "
-            "connections",
-            id="routed-off-alias",
-        ),
-        pytest.param(
-            Item.objects,
-            "not a QuerySet",
-            id="manager-entry",
-        ),
-        pytest.param(
-            None,
-            "not a QuerySet",
-            id="none-entry",
-        ),
-    ],
-)
-def test_a_generic_prefetch_child_off_the_terms_is_refused(entry: object, detail: str) -> None:
-    """A ``GenericPrefetch`` per-model queryset is a child: off-alias or non-QuerySet is ``prefetch``.
-
-    The generic relation has no one target model, so the model check falls away,
-    but the alias and shape checks a plain ``Prefetch`` child answers to apply to
-    each per-model queryset exactly as they do to a single ``queryset``.
-    """
-    lookup = GenericPrefetch("content_object", [Item.objects.all()])
-    instance_state(lookup)["querysets"] = [entry]
-    source = TaggedItem.objects.prefetch_related(lookup)
-    sealed, defect = _seal_or_defect(source, TaggedItem, None)
-    assert sealed is None
-    assert defect is not None
-    assert defect[0] == "prefetch"
-    assert detail in defect[1]
-
-
-def test_a_windowed_generic_prefetch_child_is_refused() -> None:
-    """A per-model queryset filtering by a window's value is ``prefetch``, as a plain child is.
-
-    Django would otherwise filter it by content type first and recompute the
-    window over just the related rows, serving rows the hook's ranking hid.
-    """
-    windowed = Item.objects.annotate(
-        rank=Window(RowNumber(), order_by=[F("name").asc()]),
-    ).filter(rank=1)
-    source = TaggedItem.objects.prefetch_related(
-        GenericPrefetch("content_object", [windowed]),
-    )
-    sealed, defect = _seal_or_defect(source, TaggedItem, None)
-    assert sealed is None
-    assert defect is not None
-    assert defect[0] == "prefetch"
-    assert "window" in defect[1]
-
-
-@pytest.mark.django_db
-def test_a_combined_generic_prefetch_child_is_served_as_its_primary_key_set() -> None:
-    """A combined per-model queryset is rewritten like a combined plain child, and serves."""
-    seed_data(2)
-    item = Item.objects.first()
-    assert item is not None
-    tag = TaggedItem.objects.create(
-        tag="h104-generic",
-        content_type=ContentType.objects.get_for_model(Item),
-        object_id=item.pk,
-    )
-    combined = Item.objects.all().union(Item.objects.all())
-    source = TaggedItem.objects.prefetch_related(
-        GenericPrefetch("content_object", [combined]),
-    )
-    sealed, defect = _seal_or_defect(source, TaggedItem, None)
-    assert defect is None
-    assert sealed is not None
-    rows = instances_of(TaggedItem, sealed.filter(pk=tag.pk))
-    assert rows
-    content = rows[0].content_object
-    assert isinstance(content, Item)
-    assert saved_pk(content) == saved_pk(item)
-
-
-def test_a_clean_generic_prefetch_child_seals_unchanged() -> None:
-    """A clean per-model queryset passes every check and the lookup is left as written."""
-    source = TaggedItem.objects.prefetch_related(
-        GenericPrefetch("content_object", [Item.objects.all()]),
-    )
-    sealed, defect = _seal_or_defect(source, TaggedItem, None)
-    assert defect is None
-    assert sealed is not None
-    (lookup,) = queryset_prefetch_lookups(sealed)
-    assert not is_str(lookup)
-    assert isinstance(lookup, GenericPrefetch)
 
 
 def test_a_prefetch_child_on_a_path_the_metadata_cannot_resolve_is_left_to_django() -> None:

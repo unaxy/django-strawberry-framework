@@ -10,6 +10,9 @@ The rows are the same with the optimizer and without it, for a key no hint plans
 name or with a ``GenericPrefetch``, and one the root resolver prefetches itself, on both executors
 at two sizes. A planned key is read in one statement for each content type; a type with a hook adds
 one statement for each row, which strictness leaves unreported.
+
+Each queryset of a ``GenericPrefetch`` a resolver makes is checked as a ``Prefetch``'s is: a
+combined one serves its rows, and one ranked by a window or on another database is refused.
 """
 
 from collections.abc import Callable
@@ -22,7 +25,8 @@ from apps.library import models
 from asgiref.sync import async_to_sync
 from django.contrib.contenttypes.models import ContentType
 from django.contrib.contenttypes.prefetch import GenericPrefetch
-from django.db.models import Model, Prefetch, QuerySet
+from django.db.models import Model, Prefetch, QuerySet, Window
+from django.db.models.functions import RowNumber
 from graphql_client import (
     JSONObject,
     RecordCompiledSql,
@@ -349,6 +353,79 @@ def test_a_planned_generic_key_without_a_hook_is_one_statement_a_content_type(
     ]
     assert [str(name).split()[1] for name in names] == [str(index) for index in range(rows)]
     assert _reads(sql, shape) == len(shape.rows)
+
+
+def _the_first_by_name() -> QuerySet[models.Branch]:
+    return models.Branch.objects.annotate(rank=Window(RowNumber(), order_by="name")).filter(rank=1)
+
+
+def _the_first_two_combined() -> QuerySet[models.Branch]:
+    return models.Branch.objects.filter(name="a").union(models.Branch.objects.filter(name="b"))
+
+
+def _read_through(
+    supplied: QuerySet[models.Branch],
+    *,
+    optimizer: bool,
+    executor: str,
+) -> JSONObject:
+    """Tag branches ``b`` and ``c``, not ``a``, and read the keys through ``supplied``."""
+    _ = models.Branch.objects.create(name="a")
+    for name in ("b", "c"):
+        _ = _tag(models.Branch.objects.create(name=name), name)
+    schema = _schema(
+        optional_annotation(_named("BranchType", models.Branch, hides=None)),
+        optimizer=optimizer,
+        prefetch=GenericPrefetch("content_object", [supplied]),
+    )
+    return _post(executor, schema, "{ tags { contentObject { name } } }")
+
+
+@_OPTIMIZER
+@_EXECUTOR
+def test_a_combined_queryset_of_an_own_prefetch_serves_its_rows(
+    *,
+    optimizer: bool,
+    executor: str,
+) -> None:
+    """Django narrows the queryset to the keys, which it refuses after a ``union()``."""
+    payload = _read_through(_the_first_two_combined(), optimizer=optimizer, executor=executor)
+
+    assert payload == {
+        "data": {"tags": [{"contentObject": {"name": "b"}}, {"contentObject": None}]},
+    }
+
+
+@pytest.mark.parametrize(
+    ("supplied", "refusal"),
+    [
+        pytest.param(_the_first_by_name, "filters by a window function's value", id="windowed"),
+        pytest.param(
+            lambda: models.Branch.objects.using("other"),
+            "is routed to alias 'other', but this resolution reads alias None",
+            id="another-database",
+        ),
+    ],
+)
+@_OPTIMIZER
+@_EXECUTOR
+def test_a_queryset_of_an_own_prefetch_the_key_cannot_narrow_is_refused(
+    *,
+    supplied: Callable[[], QuerySet[models.Branch]],
+    refusal: str,
+    optimizer: bool,
+    executor: str,
+) -> None:
+    """Narrowed to the tagged branches, the ranking would serve ``b``, which it leaves out.
+
+    A queryset on another database would read one resolution over two connections.
+    """
+    payload = _read_through(supplied(), optimizer=optimizer, executor=executor)
+
+    assert payload["data"] is None
+    [error] = json_list(payload, "errors")
+    message = json_object(error)["message"]
+    assert f"TaggedItem prefetch 'content_object' queryset {refusal}" in str(message)
 
 
 @_EXECUTOR

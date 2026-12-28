@@ -225,7 +225,9 @@ the child by its relation and refuses that after a combinator. Every such child,
 any depth, is also refused (the `prefetch` code) when its concrete model is neither its
 relation target's concrete model nor a subclass of it, since Django hands a child's rows to the
 relation without checking them, or when it is routed off the candidate's
-effective alias; an unrouted child follows its parent at fetch.
+effective alias; an unrouted child follows its parent at fetch. Each queryset of a
+`GenericPrefetch` is such a child, without the model check, since a generic key names no
+target model; Django reads an unrouted one where the router says, as it reads the key by name.
 
 **Enforcing symbols.**
 [`utils/querysets.py::_seal_or_defect`][querysets];
@@ -235,7 +237,10 @@ effective alias; an unrouted child follows its parent at fetch.
 `test_seal_policy_presets_answer_slice_and_combinator_independently`,
 `test_a_combined_prefetch_child_is_served_as_its_primary_key_set`;
 [`examples/fakeshop/test_query/test_combined_visibility_api.py`][combined-visibility-tests]
-`test_consumer_prefetch_of_a_combined_queryset_serves_its_rows`.
+`test_consumer_prefetch_of_a_combined_queryset_serves_its_rows`;
+[`examples/fakeshop/test_query/test_generic_key_api.py`][generic-key-tests]
+`test_a_combined_queryset_of_an_own_prefetch_serves_its_rows`,
+`test_a_queryset_of_an_own_prefetch_the_key_cannot_narrow_is_refused`.
 
 **Deliberation.** The rejected proof walk with canonical reconstruction is
 recorded in the [rationale companion][rationale].
@@ -635,6 +640,7 @@ These are deliberate constraints of the contract above, not defects:
 <!-- examples/ -->
 
 [combined-visibility-tests]: ../../examples/fakeshop/test_query/test_combined_visibility_api.py
+[generic-key-tests]: ../../examples/fakeshop/test_query/test_generic_key_api.py
 [hook-link-joins-tests]: ../../examples/fakeshop/test_query/test_hook_link_joins_api.py
 [window-visibility-tests]: ../../examples/fakeshop/test_query/test_window_visibility_api.py
 

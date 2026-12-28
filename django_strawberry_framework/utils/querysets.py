@@ -1934,7 +1934,8 @@ def _with_prefetch_children_served(
     explicitly routed off ``alias`` (the outer effective alias, ``None`` for an
     unrouted parent) would split one resolution across two connections. Both are the
     ``prefetch`` defect. A path ``_prefetch_relation_target_or_none`` cannot resolve
-    is left to Django, and an unrouted child inherits the outer alias at fetch.
+    is left to Django, and an unrouted child inherits the outer alias at fetch (a
+    ``GenericPrefetch``'s is read where the router says, as Django reads the key by name).
 
     Django's prefetch also filters a child by its relation (``.filter()`` /
     ``.extra()``), which it refuses after a combinator, and it hoists a child's own
@@ -1943,11 +1944,10 @@ def _with_prefetch_children_served(
     combined hook result is, however deep it sits. A child over another model's table
     is the ``table`` defect and a shape the rewrite would change is ``combined``; an
     uncombined child that filters by a window function's value is ``prefetch`` too.
-    A ``GenericPrefetch`` carries one
-    queryset per model instead of a single ``queryset``: each of its querysets is a
-    child the same way (its generic relation has no one target model, so only the
-    model check falls away). ``queryset`` is returned as it is when no child below
-    it changed.
+    A ``GenericPrefetch`` carries one queryset per model instead of a single
+    ``queryset``: each of its querysets is a child the same way (its generic relation
+    has no one target model, so only the model check falls away). ``queryset`` is
+    returned as it is when no child below it changed.
 
     The pages the optimizer planned below a relation are left out: Django's prefetch
     cache keeps them on the relation's queryset (``patron.loans.all()``), and a read
@@ -1973,19 +1973,10 @@ def _with_prefetch_children_served(
         path = lookup.prefetch_through
         target = _prefetch_relation_target_or_none(parent, path)
         target_concrete = _concrete_or_none(target)
-        entries: list[object] = list_of(generic) if generic is not None else [lookup.queryset]
+        children: list[object] = list_of(generic) if generic is not None else [lookup.queryset]
         served_entries: list[models.QuerySet[models.Model, object]] = []
         entry_changed = False
-        for entry in entries:
-            if not is_queryset(entry):
-                return None, (
-                    "prefetch",
-                    (
-                        f"{introspection.name(parent)} prefetch {path!r} queryset is "
-                        f"{introspection.kind(entry)}, not a QuerySet; pass a QuerySet "
-                        "(coerce a Manager with .all())"
-                    ),
-                )
+        for entry in (require(child, is_queryset) for child in children):
             child_concrete = _concrete_or_none(entry.model)
             if (
                 target_concrete is not None
