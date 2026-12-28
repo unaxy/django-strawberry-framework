@@ -1,245 +1,73 @@
 """The WebSocket Host boundary, the GraphQL consumer, and its two revalidation checkpoints.
 
-The module owns two independent things: the handshake-time **Host** boundary
-(``DjangoWebSocketHostValidator``, spec-046 Decision 19), described last, and the package's
-**consumer** with its two actor-revalidation checkpoints (Decisions 11 and 16).
+**The consumer.** ``build_revalidating_consumer_class(GraphQLWSConsumer)`` returns
+``GraphQLWebSocketConsumer``, which revalidates the session actor at two checkpoints
+(spec-046 Decisions 11 and 16) and writes the refreshed actor back onto ``scope["user"]``:
 
-``build_revalidating_consumer_class(GraphQLWSConsumer)`` returns
-``GraphQLWebSocketConsumer`` - a thin ``strawberry.channels.GraphQLWSConsumer``
-subclass that revalidates the session actor at **two** security checkpoints and
-writes the refreshed actor back onto ``scope["user"]`` (spec-046 Decision 11):
+1. **operation admission** - ``handle_subscribe`` (``graphql-transport-ws``) and
+   ``handle_start`` (legacy ``graphql-ws``): may a NEW operation start;
+2. **the outbound information-bearing frame** - the adapter's ``send_json``, which every
+   frame of both protocols goes through: may an ALREADY-ADMITTED operation still send
+   ``next`` / ``data`` / an operation-scoped ``error``. A running subscription never
+   returns through admission, so without this one it would outlive a revocation.
 
-1. **operation admission** - the two protocol handlers' per-operation entry
-   points (``handle_subscribe`` for ``graphql-transport-ws``, ``handle_start``
-   for legacy ``graphql-ws``), which decide whether a NEW operation may start;
-2. **the outbound information-bearing frame** - the protocol-neutral
-   ``websocket_adapter_class`` seam, which decides whether an ALREADY-ADMITTED
-   operation may still put ``next`` / ``data`` / an operation-scoped ``error``
-   on the wire.
+``complete``, ``connection_ack``, ``ping`` / ``pong``, ``ka`` and every other control frame
+take no actor validation, but wait on the same lease and stop at a decided revocation.
 
-The second checkpoint is what makes the contract true for a **running** subscription. Both
-protocols park an admitted operation in their own result loop and keep sending from there
-without returning through the admission method, so an operation admitted one second before a
-revocation would keep emitting results for as long as it lived.
+**Revocation is connection-scoped.** The first failed validation suppresses the pending
+frame, closes the socket with ``4403`` / ``"Forbidden"`` and sends no operation error: the
+close IS the rejection. From the DECISION on, no JSON frame reaches the socket. The actor is
+never downgraded to anonymous. A same-connection ``logout`` is a revocation too (legacy
+``graphql-ws`` runs no mutation): its own reply is suppressed like any other frame, and a
+client that wants to keep working opens a new socket. ``_ConnectionRevocation`` holds the
+close's states.
 
-**The seam, and why it is the right one.** ``AsyncBaseHTTPView.run`` instantiates
-``self.websocket_adapter_class(self, request, websocket_response)`` **by name** off the
-class attribute, and every frame both protocols emit, operation-scoped errors included,
-funnels through that instance's ``send_json``. It is a designed class-level extension
-seam, so the factory derives ONE private adapter from the base consumer's own attribute
-and installs it on the generated consumer as it installs the two handler classes - never a
-per-instance patch, and never an import of upstream's adapter module.
-
-**What is gated, and what is deliberately not.** ``next``, ``data``, and
-operation-scoped ``error`` frames. Runtime resolver errors normally ride inside
-``next`` / ``data``, but pre-execution and other operation errors travel as
-``error`` frames and can still disclose schema, validation, extension, or
-consumer-authored information, so gating them avoids an unnecessary disclosure
-distinction. ``complete``, ``connection_ack``, ``ping`` / ``pong``, the legacy
-keep-alive ``ka``, and every other connection-control frame use upstream's own
-payload and protocol semantics: they carry no operation information, and one of
-them (``complete``) is what upstream emits once an operation's results run out. Their
-writes still pass through the adapter's revocation latch and shared actor lease,
-so a control frame cannot overtake a concurrent revocation decision.
-
-Delegation is not unconditional, though: **once the revocation is DECIDED the adapter's
-``send_json`` writes no further frame**, delegated frames included, or upstream's own
-``complete`` for the ended operation would land after this module's ``4403``. Closes are
-not gated. ``send_json`` carries the whole ruling, including why the cut-off is the
-decision rather than the committed close.
-
-**Revocation is connection-scoped.** The first failed validation - at either
-checkpoint - atomically marks the connection revoked, suppresses the pending
-frame, closes the whole socket with upstream's own ``4403`` / ``"Forbidden"``,
-ends the revoked operation's own result loop through the stop-aware result source
-described below, and lets upstream's existing disconnect / shutdown path cancel
-and await every remaining registered operation.
-No protocol-specific operation error is sent first, at EITHER checkpoint: the close IS the
-rejection, and an error frame is itself a gated type, which the outbound checkpoint would
-suppress (``revalidate_operation_actor``).
-``scope["user"]`` is never downgraded to anonymous - a revoked session must not
-quietly become an anonymous one. Which events revoke depends on the session engine;
-``revalidate_operation_actor`` states the signed-cookie limit.
-
-**How a revoked operation stops: the stop-aware result source.**
-``_StopAwareSchema`` wraps the ONE object both protocol handlers reach an
-operation's results through - their own ``self.schema`` - and is installed
-per connection by the two handler subclasses the factory below already generates,
-so a single mechanism serves both protocols. Its ``subscribe`` and ``stream`` both
-return ``_stop_aware_results`` over the real schema's results, a generator that simply
-RETURNS once the connection is revoked. Upstream's result loop therefore ends NORMALLY, at
-its own next iteration, and the subscription generator's ``finally`` runs at the revocation
-rather than whenever the interpreter's asyncgen finalizer gets to it.
-
-Termination is the mechanism, and cancellation is deliberately not: a revoked
-operation must be stopped even when every subsequent value is already available.
-``asyncio.Task.cancel()`` only requests cancellation, and the request is consumed
-when the task is next rescheduled - which needs an await that actually yields to
-the loop. Once the close is done the suppressed-frame path has none: an uncontended
-``asyncio.Lock.acquire()`` does not suspend, the revoked short-circuit takes no session
-read, a completed close returns immediately, and an immediate-yield generator supplies
-the next value without suspending either. A cancel request issued from there is never
-delivered, so the operation keeps producing values the gate keeps suppressing. Nothing
-is disclosed - the frames stay suppressed - but nothing else on the loop runs, so on
-either protocol the socket's teardown cannot begin until the values run out. Repeating
-the request adds no suspension point. An ``await asyncio.sleep(0)`` after it does, and
-stops the values, but the cancellation then lands in the ``async for`` BODY:
-transport-ws closes its source on the way out (``aclosing``), while legacy leaves it
-suspended until the interpreter's asyncgen finalizer gets to it.
-
-**Two names, because the seam is one attribute read and the two protocols read
-different ones.** The legacy ``graphql-ws`` handler reads ``schema.subscribe``,
-while the ``graphql-transport-ws`` handler reads ``schema.stream`` for EVERY
-operation, queries and mutations included, so the wrapper covers those too. Both
-names are wrapped, so both protocols get the same seam; the name a given handler
-does not read is simply never called by it.
-
-**The substitution is transparent by the only measure that matters.** ONLY the
-handler's own ``self.schema`` is replaced, and only ever with the connection's
-wrapper - ``AsyncBaseHTTPView.run`` reads the CONSUMER's ``self.schema``, passes
-it to the handler as an ordinary keyword, and never sees the wrapper at all. Across
-the supported range the two handler modules read exactly two attributes off the
-schema they were handed - ``subscribe`` and ``stream``, the two the wrapper
-defines - and perform no ``isinstance`` or ``type`` test on it. The wrapper is
-invisible to execution itself: the real schema builds the execution context, so
-``info.schema`` and every extension see the real object.
-
-The wrapper defines nothing else and forwards nothing, so a THIRD name would be a
-new seam it does not cover, and reading it off the wrapper raises
-``AttributeError`` rather than reaching the real schema: a protocol whose results
-moved to an uncovered name fails instead of running unstoppable. The
-read set is re-derived from the INSTALLED handler modules by
+**A revoked operation is ended, not cancelled.** ``_StopAwareSchema`` replaces the protocol
+handler's own ``self.schema``, and its ``subscribe`` and ``stream`` return
+``_stop_aware_results``, a generator that returns once the connection is revoked, so
+upstream's result loop ends normally. ``asyncio.Task.cancel()`` cannot do this: it is
+delivered at an await that yields to the loop, and an operation whose next value is always
+ready has none. The two names are every schema read the supported handlers make; any other
+raises ``AttributeError`` instead of running unstoppable.
 ``tests/test_routers.py::test_the_stop_aware_schema_covers_every_upstream_schema_read``
-rather than trusted, so the next upstream rename is a failing test before it is a
-failing connection.
+re-derives that set from the installed Strawberry.
 
-**The close is a state machine, not a flag** (``_ConnectionRevocation``, which carries the
-states and their transitions). That revocation was DECIDED, that a close is IN FLIGHT and
-that a close COMPLETED stay separable: one boolean for all three records a close that
-raised, or was abandoned, as committed, and then no later checkpoint tries again and the
-promised ``4403`` never reaches the client. The attempt is a task the CONNECTION owns, so
-cancelling the operation that first observed the revocation, which both protocols let a
-client do with ``complete`` / ``stop``, cannot abandon the close, and the connection's
-``disconnect`` settles it from a ``finally``.
+**One lease per connection, held through the send** (``utils/sessions.py::actor_lease``): it
+spans the validation or cache decision, the revoked transition and the send, and the auth
+layer's ``logout`` takes the same lease. Released any earlier, a sibling task could see the
+revocation while an authorized frame was still unsent. The cost is that one connection's
+frames, control frames included, wait for each other and for a session read.
 
-**A same-connection ``logout`` is a revocation event, and the socket ends.** The
-package's own ``auth/mutations.py::logout_mutation`` mutation runs on the connection it is
-sent over, and it both flushes the durable session and replaces ``scope["user"]``
-with ``AnonymousUser``. That is an actor transition, not a downgrade to an
-anonymous socket, so the connection's next protected checkpoint - which is
-normally the ``logout`` payload's own ``next`` frame, since legacy ``graphql-ws`` runs
-no mutation - refuses and the socket closes with the same ``4403`` / ``"Forbidden"``.
-The pinned consequences, stated because a client observes them: the ``logout``
-mutation's own reply is suppressed like every other post-revocation frame (the teardown
-has already completed durably, so the close is the answer, and exempting that one frame
-would be exactly the disclosure distinction the gated set exists to avoid), and every
-operation admitted before the logout is cancelled and awaited by upstream's own
-disconnect path rather than left emitting against an anonymous scope. A client that
-wants to keep working after logging out opens a new socket, which is also the only way
-it can present a different session.
+**Sizing a deployment.** ``channels.auth.get_user`` is thread-sensitive, so every
+connection's actor read in a process shares ONE executor thread: the ceiling on revalidated
+frames is per PROCESS, and one stalled read stalls every connection. Two settings move it. A
+positive ``websocket_revalidation_window`` removes reads: it is the maximum age of a
+successful validation that may authorize an admission or an information-bearing frame, and
+``0.0`` (the default) reads at every checkpoint. A positive ``CONN_MAX_AGE`` keeps the
+database connection, which makes each read cheaper and removes none; it needs
+``CONN_HEALTH_CHECKS``, or the first read after a dropped connection closes a valid socket.
+A faster session backend does not help. The session database's own timeouts bound a stalled
+read; this module sets none. An idle socket reads nothing, and a revoked one stays open until
+its next checkpoint. Decision 16 has the measurements.
 
-Two properties make that true; ``utils/sessions.py``'s connection-actor-lease section has
-both. **Provenance**: the anonymous carve-out is keyed on whether the connection has EVER
-carried an authenticated actor, so a logout cannot buy the read-free path a genuinely
-anonymous socket gets. **The shared actor lease**: a transition and a checkpoint's whole
-critical section are mutually exclusive.
+**A frame the protocol cannot dispatch** closes the connection rather than leaving it open
+with nothing reading it (``_contain_message_loop_failure``).
 
-**One lease, held through the send, shared with the auth layer.** The connection's
-actor lease (``utils/sessions.py::actor_lease``) spans the validation / cache
-decision, the revoked-state transition, AND the actual information-bearing send.
-Releasing it after validation would let one sibling task pass validation, another
-detect revocation and begin closing, and the first then emit its already
-authorized payload - and, because an ASGI send is asynchronous, it would equally
-let a same-connection ``logout`` run to completion inside the window between
-"authorized" and "written". The lease is deliberately NOT private to this module
-for exactly that second reason: a lock the auth layer cannot acquire gives no
-ordering against the one revocation the package itself performs.
+**The Host boundary** (spec-046 Decision 19). ``DjangoWebSocketHostValidator`` is the
+outermost wrapper ``routers.py`` composes. Channels' ``AllowedHostsOriginValidator`` reads the
+``Origin`` header alone and Django never sees the handshake, so nothing else checks its
+``Host``. The validator calls Django's own ``HttpRequest.get_host()``; only
+``DisallowedHost`` becomes a denial, and any other exception propagates, since a bug that
+denied every handshake would look like correct enforcement. Host and Origin stay two checks,
+neither standing in for the other. Later supported Strawberry releases check the Origin again
+in the consumer: the package consumer answers that hook ``True``
+(``is_websocket_origin_allowed``), and an injected one keeps upstream's answer, so it may
+refuse a handshake the router admitted and never admit one the router refused.
 
-The cost is stated rather than hidden: this is a per-connection serialization
-point on the outbound hot path, so when a validation needs a session-store read
-every concurrent operation waiting to emit on that socket waits for that read,
-and a same-connection ``logout`` waits behind an in-flight protected frame (as
-that frame's successor waits behind the ``logout``). That head-of-line behavior is
-accepted because it is the mechanism that makes "no payload escapes after
-revocation is observed" true. The lease serializes one connection only; that
-connection's control sends (which read no session) wait on it too.
-
-**The lock's scope is not the whole blocking story**, which matters when sizing a
-deployment. ``channels.auth.get_user`` is thread-sensitive, so every connection's
-actor read in a process runs on ONE shared executor thread: the revalidated-frame
-ceiling is per PROCESS rather than per connection, and a session store that stalls
-one connection's read stalls every other connection's protected frames behind it.
-A positive ``websocket_revalidation_window`` is the lever that removes reads: a
-connection then makes at most one per window instead of one per checkpoint, and only
-that one meets the shared thread. A faster session backend is not, because the actor
-read is the shared cost. Opening the database connection is part of that cost:
-``get_user`` closes an expired connection on both sides of its body, so under Django's
-default ``CONN_MAX_AGE`` of ``0`` every read opens one. A positive ``CONN_MAX_AGE``
-keeps the connection, which makes each read cheaper and leaves every revalidation in
-place. It needs ``CONN_HEALTH_CHECKS``: without it, the first read after the database
-drops the connection fails, and the checkpoint closes a valid socket. The bound on a
-stalled read is the session database's own connect / statement timeouts, and this module
-deliberately imposes none of its own: abandoning a half-read executor thread would queue
-the next frame behind that same thread, making a stalled store worse rather than
-bounded. Spec-046 Decision 16 carries the measured budget.
-
-**The window's meaning, expanded consistently.** ``websocket_revalidation_window``
-is the maximum age of a successful actor validation that may authorize a new
-operation **or** an information-bearing outbound operation frame. ``0.0`` (the
-default) therefore revalidates at every operation admission and every ``next`` /
-``data`` / operation-scoped ``error`` frame; a positive value permits reuse only
-while the last successful validation is younger than it. There is no artificial
-minimum interval, no second setting, and no background task: an idle authenticated socket
-performs ZERO database reads, and a revoked one stays open until its next protected
-checkpoint closes it. Idle timeout, socket lifetime and connection limits belong to the ASGI
-server, the reverse proxy, or an injected consumer (``GraphQLWebSocketConsumer``).
-
-The class lives as long as the router class that ``routers.py::_build_router_class_uncached``
-builds with it; this module caches nothing. It is deliberately **not** exported: the class
-statement is FUNCTION-LOCAL, so there is no module attribute to import. The supported choices
-are the package default or an injected ``websocket_consumer_class``.
-
-**A frame the protocol cannot dispatch ends the connection, not just its message loop.**
-Both generated handlers run upstream's loop through ``_contain_message_loop_failure``, which
-closes the socket such a frame would leave open with nothing reading it.
-
-Importing this module is ``channels``-free, which is what lets ``routers.py`` import it
-above its own guard: Channels' actor reader and denier are imported by the coroutines that
-use them, and the factory reads its bases off the consumer class it is given. ``views.py``
-does not import this module, so the package's Django GraphQL view stays adoptable without
-the soft dependency. Nothing on the revalidation path imports the opt-in
-``django_strawberry_framework.auth`` either (``utils/sessions.py`` says why the
-session-store resolver lives there), and a test asserts exactly that.
-
-**The Host boundary** (spec-046 Decision 19). ``DjangoWebSocketHostValidator`` is
-the outermost WebSocket wrapper ``routers.py`` composes, and it exists because
-``channels.security.websocket.OriginValidator.__call__`` reads the ``Origin``
-header and NOTHING else - ``AllowedHostsOriginValidator`` is only a factory for
-``OriginValidator(settings.ALLOWED_HOSTS)``, so its name was never evidence that a
-``Host`` was checked. Django never sees the handshake at all, so unlike HTTP there
-was no other owner for the question: a handshake carrying an allowed ``Origin`` and
-a hostile ``Host`` connected.
-
-It is a boundary that **calls Django** rather than a second implementation of one:
-``_host_validation_request`` builds Django's own ``ASGIRequest`` over the handshake and the
-validator calls the public ``HttpRequest.get_host()``. The package parses and matches no
-hostnames, adds no setting, and leaves Channels' validator untouched.
-
-Host and Origin stay **two separate checks**, in that order: Host answers which
-server authority the client addressed, Origin answers which browser origin
-initiated the socket, and passing one never substitutes for passing the other.
-Only Django's ``DisallowedHost`` becomes a denial, byte-identical on the wire to a refused
-``Origin`` and logged where Django logs it on HTTP. Every other exception propagates: a
-projection bug that silently denied every handshake would be indistinguishable from correct
-``ALLOWED_HOSTS`` enforcement, the worst failure mode for a check whose value is that it
-rejects.
-
-Later supported Strawberry releases run an Origin check of their own in the consumer,
-after both wrappers, which compares the ``Origin`` with the raw ``Host`` header and puts
-the rest to the ``is_websocket_origin_allowed`` hook. The package consumer answers that
-hook ``True`` (its docstring says why). An injected consumer keeps upstream's hook, so it
-may refuse a cross-origin handshake the router admitted and can never admit one the router
-refused.
+Importing this module is ``channels``-free, which lets ``routers.py`` import it above its own
+guard, and nothing here imports the opt-in ``django_strawberry_framework.auth``; a test
+asserts both. The consumer class is function-local, so there is nothing to import: a project
+takes the default or injects its own ``websocket_consumer_class``.
 """
 
 from __future__ import annotations
@@ -500,45 +328,15 @@ def _unusable_window_error(value: object) -> ConfigurationError:
 def resolved_revalidation_window(value: object) -> float:
     """Validate ``websocket_revalidation_window`` and return it as a ``float``.
 
-    Shaped after ``views.py::_resolved_max_request_body_bytes``: the same typed
-    ``ConfigurationError``, the same EXACT-type admission, and the same
-    ``got {type} {value!r}`` tail. Only the built-in ``int`` and ``float``
-    themselves are admitted - never a subclass, and therefore never ``bool``
-    (``isinstance(True, int)`` is ``True``, so an ``isinstance`` gate needed a
-    second clause to say so; an exact-type gate says it once). The exactness is
-    what makes the arithmetic below trustworthy: a subclass may override
-    ``__float__`` to raise or to return an unrelated number, so an admitted
-    subclass would evaluate consumer code INSIDE this boundary and escape it with
-    a raw exception in place of the promised ``ConfigurationError``.
+    Accepts a finite built-in ``int`` or ``float`` at or above ``0.0`` and raises
+    ``ConfigurationError`` for anything else, when the router is constructed (spec-046
+    Decision 11 has the domain and why it has no upper bound).
 
-    A non-finite value (``nan`` / ``inf``) is rejected too, and the reason
-    is unusability rather than a ceiling: ``nan`` loses every comparison, so a
-    window spelled that way would silently never expire and never say why, and
-    ``inf`` is the saturation sentinel a failed computation produces rather than
-    a number of seconds any deployment chose. Both are far better as a loud
-    construction-time failure. The router calls this, so an unusable window is a
-    construction error and never a per-operation one.
-
-    What is deliberately NOT rejected, so that rationale is not read as more than
-    it is: a finite but astronomical window. ``10**300`` and ``1e308`` are
-    accepted, and a window that large is operationally "never revalidate again". The package
-    imposes no upper bound, for the same reason ``GraphQLWebSocketConsumer`` imposes no
-    maximum connection lifetime (Decision 12): there is no correct default, any constant would
-    be invented here rather than derived from anything, and a positive window is a deliberate
-    consumer trade-off - one session read per authenticated checkpoint against a named
-    revocation delay - that the deployment can compute and this function has no standing to
-    second-guess. The guard is about values the package cannot
-    *use*, not about values it disapproves of.
-
-    The ``float`` conversion is a GUARDED step of its own, and it happens BEFORE
-    any numeric predicate runs. A sufficiently large ``int`` (``10**10000``) is a
-    perfectly ordinary Python object that no ``isinstance`` check rejects, yet it
-    has no ``float`` image: ``math.isfinite`` and ``float()`` both raise
-    ``OverflowError`` on it. Reading the domain first would therefore have let a
-    hostile or fat-fingered configuration escape the typed boundary with a raw
-    ``OverflowError`` instead of the promised ``ConfigurationError``. Converting first also means the sign and
-    finiteness checks below run on a real ``float``, which is the value the
-    consumer will actually compare against.
+    The type test is exact because a subclass can override ``__float__``, and its exception
+    would escape in place of the ``ConfigurationError``; ``bool`` is refused by the same
+    test. The conversion runs before the sign and finiteness tests because an ``int`` such
+    as ``10**10000`` has no ``float`` image, and ``math.isfinite`` would raise
+    ``OverflowError`` on it.
     """
     if type(value) is not int and type(value) is not float:
         raise _unusable_window_error(value)
@@ -595,51 +393,31 @@ def _is_attempt_task(value: object, /) -> TypeIs[asyncio.Task[object]]:
 class _ConnectionRevocation:
     """One connection's revocation decision and the state of its ``4403`` close.
 
-    Five states, and every transition between them:
+    Five states, and every transition between them (spec-046 Decision 16):
 
     * ``PERMITTED`` - nothing has failed validation. The ONLY state in which a
       checkpoint may authorize an operation or a frame. ``decide()`` moves it to
       ``DECIDED``.
-    * ``DECIDED`` - revocation is published and no close attempt is in flight, and
-      one is still permitted. Reached from ``PERMITTED`` by ``decide()``, and from
-      ``CLOSING`` when an attempt RAISED with the attempt bound not yet spent.
-      ``close()`` moves it to ``CLOSING``.
-    * ``CLOSING`` - a connection-owned attempt is in flight. Every checkpoint that
-      arrives here awaits THAT attempt rather than starting its own. The attempt
-      itself moves it to ``CLOSED``, ``DECIDED`` or ``ABANDONED``; one cancelled before
-      its body starts cannot, so ``settle()`` or the next ``close()`` moves it to
-      ``ABANDONED``.
+    * ``DECIDED`` - revocation is published, no close attempt is in flight, and one is
+      still permitted. Reached from ``PERMITTED`` by ``decide()``, and from ``CLOSING``
+      when an attempt RAISED with the attempt bound not yet spent. ``close()`` moves it
+      to ``CLOSING``.
+    * ``CLOSING`` - a connection-owned attempt is in flight, and every checkpoint that
+      arrives here awaits THAT attempt. The attempt itself moves it to ``CLOSED``,
+      ``DECIDED`` or ``ABANDONED``; one cancelled before its body starts cannot, so
+      ``settle()`` or the next ``close()`` moves it to ``ABANDONED``.
     * ``CLOSED`` - terminal. An attempt's own ``await`` on the adapter's ``close``
       returned, so a ``4403`` was committed to the transport.
-    * ``ABANDONED`` - terminal. No close ever completed and none ever will: either
-      the attempt bound (``_MAX_REVOCATION_CLOSE_ATTEMPTS``) is spent, or the
-      connection's final teardown cancelled the attempt in flight.
+    * ``ABANDONED`` - terminal. No close ever completed and none ever will: either the
+      attempt bound (``_MAX_REVOCATION_CLOSE_ATTEMPTS``) is spent, or the connection's
+      final teardown cancelled the attempt in flight.
 
-    ``decide()`` is synchronous and runs before any await, which is what lets every
-    checkpoint refuse on ``revoked`` **read-free** - the refusal costs no session
-    read at all, at either checkpoint, however many frames a client pipelines
-    behind the close.
+    ``decide()`` is synchronous and runs before any await, so every checkpoint refuses on
+    ``revoked`` without a session read.
 
-    The connection-owned attempt records its outcome. It records success after the
-    adapter's close returns. An ordinary failure returns the state to ``DECIDED``
-    only while another attempt remains available. Otherwise the state becomes
-    ``ABANDONED``.
-
-    A cancelled checkpoint can leave the wait while the shielded attempt continues.
-    A later checkpoint can wait for that attempt. The connection permits one
-    in-flight attempt at a time and retries only after an ordinary failure.
-
-    ``settle()`` runs once from the connection's ``disconnect`` and owns the
-    attempt through final teardown,
-    so a cancellation delivered there (an ASGI server shutting the application
-    down, or an application-close timeout) cannot be answered by leaving the task
-    running: an attempt that outlived its connection would hold the adapter, the
-    consumer, the scope and a stale actor, possibly suspended on a ``send`` after
-    the ASGI application had already returned. So the terminal owner cancels the
-    attempt, awaits it to completion, and re-raises the cancellation it was given.
-    The socket is being disconnected at that point, so no later attempt could reach a
-    client: a cancelled attempt ends ``ABANDONED`` rather than resting in ``CLOSING``,
-    and ``ABANDONED`` permits no further attempt.
+    ``settle()`` runs once, from the connection's ``disconnect``. A cancellation delivered
+    there cancels the attempt, awaits it to completion and is then re-raised, so no attempt
+    outlives its connection.
     """
 
     __slots__: tuple[str, ...] = ("attempt", "attempts", "state")
@@ -734,28 +512,16 @@ class _ConnectionRevocation:
     async def _attempt_close(self, websocket: _ClosableSocket) -> None:
         """Commit one ``4403`` close, and record what actually happened.
 
-        Runs as the connection's own task, and records the outcome AFTER its own
-        await returns. The close goes through the adapter (upstream's own
-        ``ChannelsWebSocketAdapter.close`` -> ``consumer.close``) rather than
-        around it, the path every close in upstream's protocol handlers takes.
+        Runs as the connection's own task and records the outcome AFTER its own await
+        returns. The close goes through the adapter, the path every close in upstream's
+        protocol handlers takes.
 
-        A cancellation is a separate arm from ``Exception``, and it is terminal: only
-        the connection's final teardown cancels this task, so the socket is already
-        going away and no later attempt can reach a client. The state moves to
-        ``ABANDONED`` before the ``CancelledError`` is re-raised, which is what keeps
-        a cancelled attempt from resting in ``CLOSING`` - a state that claims an
-        attempt is in flight. Recorded by the task itself rather than by its awaiter
-        because the task is the only party that knows whether the cancellation
-        arrived before or after its own ``await`` returned. A task cancelled before this
-        body starts records nothing; ``settle`` or the next ``close`` does.
-
-        ``Exception`` and not ``BaseException`` for the other arm: the realistic raise
-        set is a disconnected transport, a server state assertion and an ``OSError``,
-        all of which are failures this connection can still answer for. The failure
-        itself is recorded and NOT re-raised out of the task: an awaiting
-        checkpoint's job is to know the attempt finished, not to inherit its
-        exception, and an attempt whose awaiter was cancelled must not leave an
-        unretrieved one behind either.
+        A cancellation is terminal, because only the connection's final teardown cancels
+        this task: the state moves to ``ABANDONED`` and the ``CancelledError`` is re-raised.
+        A task cancelled before this body starts records nothing; ``settle`` or the next
+        ``close`` does. Any other ``Exception`` is recorded and NOT re-raised, so an attempt
+        whose awaiter was cancelled leaves no unretrieved exception behind (spec-046
+        Decision 16).
         """
         try:
             await websocket.close(code=_REVOCATION_CLOSE_CODE, reason=_REVOCATION_CLOSE_REASON)
@@ -783,51 +549,27 @@ class _ConnectionRevocation:
 async def revalidate_operation_actor(handler: _HandlerShape) -> bool:
     """Admission checkpoint: return whether a NEW operation may start on this connection.
 
-    Returns ``True`` to let upstream run the operation. Returns ``False`` after
-    revoking the connection - which closes the socket - so the caller's only job
-    is to skip its ``super()`` delegation. Nothing is sent on the way out: the
-    close IS the rejection, and it is byte-identical to the outbound checkpoint's.
-    That symmetry is forced rather than chosen - an admission-time operation
-    ``error`` frame would be gated by the outbound checkpoint, validated against
-    the same already-revoked actor, and suppressed - which is why this function has
-    no operation id, no per-protocol payload shape, and no error message left to
-    format (see the module docstring).
+    ``True`` lets upstream run the operation. ``False`` means the connection was revoked
+    and its socket closed, so the caller only skips its ``super()`` delegation. Nothing is
+    sent on the way out: the close IS the rejection (spec-046 Decision 16).
 
-    Why here and not elsewhere (spec-046 Decision 11's rejected alternatives):
-    ``get_context`` runs once per connection, before either protocol's message
-    loop, so it is not a per-operation seam; the consumer's ``receive()`` sees
-    every frame including keep-alives and can only close the socket rather than
-    decide about one operation.
+    ``handler`` is duck-typed. It needs upstream's ``connection_acknowledged`` flag (both
+    handlers set it in ``__init__`` and flip it in ``handle_connection_init``), ``view``
+    (which IS the consumer, so the ASGI scope is ``handler.view.scope``), and ``websocket``
+    (the adapter instance, which is where the close lives).
 
-    ``handler`` is duck-typed on purpose - all this needs is upstream's
-    ``connection_acknowledged`` flag (both handlers set it in ``__init__`` and
-    flip it in ``handle_connection_init``), ``view`` (which IS the consumer, so
-    the ASGI scope is ``handler.view.scope``), and ``websocket`` (the adapter
-    instance, which is where the close lives).
+    The session load and the user load each resolve their alias through Django's own
+    ``router.db_for_read``, the authority ``utils/permissions.py::resolve_auth_aliases``
+    reads. The load is not always a pure read: once the password hash no longer matches,
+    ``get_user`` deletes the stored session record. It holds the connection's actor lease
+    and takes no *session* lock: ``auth/sessions.py::scope_session_lock`` serializes
+    ``login`` / ``logout`` on the connection's own session object, and this loads a private
+    store.
 
-    The read is alias-explicit **by delegation** (spec-046 Edge cases): the
-    session load and the user load both resolve their alias through Django's own
-    ``router.db_for_read`` - the deployment's explicit routing decision, never a
-    hardcoded ``"default"`` - which is the same authority
-    ``utils/permissions.py::resolve_auth_aliases`` reads. It takes no *session* lock:
-    ``auth/sessions.py::scope_session_lock`` serializes ``login`` / ``logout`` on the
-    connection's own session object, and this loads a private store. The load is not
-    always a pure read: once the password hash no longer matches, ``get_user`` deletes
-    the stored session record. What it does take is the connection's shared actor lease,
-    which serves both purposes at once - it makes the validate-transition-send sequence
-    atomic against sibling operations on the same socket, AND, because
-    ``utils/sessions.py::actor_transition`` holds the same lease, against the one
-    revocation the package performs itself. A read that suspends inside the lease cannot
-    be overtaken by a same-connection ``logout``, because that ``logout`` is waiting for
-    it.
-
-    With ``SESSION_ENGINE`` set to Django's signed-cookie engine there is no
-    server-side record, so a logout made elsewhere is not observable here and the
-    socket stays open - which is also why ``auth/sessions.py::logout_supported``
-    refuses a same-socket logout on that combination. A disabled or deleted user
-    and a rotated password remain observable there, because they are read off the
-    user row, and so does a cookie older than ``SESSION_COOKIE_AGE``, which the
-    engine itself refuses.
+    With ``SESSION_ENGINE`` set to Django's signed-cookie engine there is no server-side
+    record, so a logout made elsewhere is not observable here and the socket stays open. A
+    disabled or deleted user, a rotated password and a cookie older than
+    ``SESSION_COOKIE_AGE`` remain observable there.
     """
     # The handshake is not complete, so upstream's own ``4401 Unauthorized``
     # close must be what the client sees. No session read.
@@ -845,33 +587,17 @@ async def send_revalidated_operation_frame(
 ) -> None:
     """Outbound checkpoint: send one information-bearing frame, or revoke.
 
-    The ENTIRE critical section lives here rather than in the adapter, which is
-    what lets the derived adapter stay a thin delegation (the shape the two handler
-    subclasses already have) and what puts the lock discipline in one place: the
-    connection's actor lease spans the validation / cache decision, the
-    revoked-state transition, and ``send`` itself. See the module docstring for why
-    holding it through the send - and the per-connection head-of-line blocking that
-    buys - is the point rather than an oversight. ``send`` is the LAST thing inside
-    the lease deliberately: it is asynchronous, so any window left open after the
-    authorization and before the bytes are committed is a window a
-    same-connection ``logout`` can complete inside, and a generation compared
-    after ``send`` returns would be checked against a frame that has already gone
-    out.
-
-    ``send`` is the adapter's own ``super().send_json`` bound method, so the
+    The connection's actor lease spans the validation or cache decision, the revoked-state
+    transition, and ``send`` itself. ``send`` is the LAST thing inside the lease because it
+    is asynchronous: a same-connection ``logout`` could otherwise complete between the
+    authorization and the write. ``send`` is the adapter's own ``super().send_json``, so the
     delegation is upstream's serialize-and-write path, unchanged.
 
-    This function suppresses and revokes; it does NOT unwind the operation, and beyond
-    the wait for the close adds no suspension point of its own. The revoked operation
-    ends itself, deterministically, at its result loop's next iteration - see the module
-    docstring's stop-aware-result-source section for why termination rather than
-    cancellation is the mechanism, and why an operation whose next value is already
-    available could never be stopped by a cancellation request issued from here. The one
-    path that arrives with no operation of the package's to end at all is the protocols'
-    subscription-limit ``error`` frame, which both handlers emit from the connection's
-    own message-loop task; the close alone is the whole rejection there, and it needs no
-    carve-out because nothing is cancelled. Upstream's own ``shutdown()`` /
-    ``cleanup()`` still cancels and awaits every sibling operation on disconnect.
+    This function suppresses and revokes; it does NOT end the operation.
+    ``_stop_aware_results`` ends it, at its result loop's next iteration. The protocols'
+    subscription-limit ``error`` frame has no operation to end: both handlers emit it from
+    the connection's own message-loop task, and the close alone is the rejection there
+    (spec-046 Decision 16).
     """
     async with actor_lease(websocket.ws_consumer.scope):
         if await _authorized_or_revoked(websocket):
@@ -1002,29 +728,16 @@ async def _stop_aware_results(
 ) -> AsyncGenerator[object, None]:
     """Yield ``source``'s results until the connection is revoked, then end.
 
-    This is the package-owned half of the operation-stop protocol. Upstream's
-    two result loops (``run_operation`` / ``handle_async_results``) iterate whatever
-    ``schema.subscribe`` / ``schema.stream`` handed back, so ending THIS generator
-    ends that loop - normally, at its own next iteration, with no cancellation involved
-    and no further value produced. The revocation state is read before each pull rather
-    than after it, which is what makes the number of values a revoked subscription still
-    produces bounded and deterministic: the suppressed frame's own value is the last one
-    the resolver is ever asked for.
+    Upstream's result loops iterate whatever ``schema.subscribe`` / ``schema.stream``
+    handed back, so ending this generator ends them normally (spec-046 Decision 16). The
+    revocation state is read before each pull, so the suppressed frame's own value is the
+    last one the resolver is ever asked for. The read needs no lease: a stale ``False``
+    costs one more value, which the outbound checkpoint then refuses.
 
-    The state read needs no lease. It is a latch, and reading a stale ``False``
-    costs exactly one more value - which the outbound checkpoint then refuses
-    under the lease, like any other frame. Taking the lease here would instead
-    serialize the connection's result production behind its own sends.
-
-    ``finally`` closes the inner source, so the subscription's own ``finally`` runs at
-    the revocation and before teardown rather than whenever the interpreter's asyncgen
-    finalizer reaches it. Both upstream handlers close only the source they were
-    handed, which is this generator: legacy's ``cleanup_operation`` closes whatever is
-    registered, and transport-ws wraps its loop in ``aclosing``. Closing this generator
-    is what closes the real one underneath, an already-finished generator's
-    ``aclose`` being a no-op. ``source`` is an async generator on every seam that
-    reaches here, because ``BaseSchema.subscribe`` and ``BaseSchema.stream`` are
-    declared to return one.
+    ``finally`` closes the inner source, which neither upstream handler does: each closes
+    only the source it was handed, which is this generator. The subscription's own
+    ``finally`` therefore runs at the revocation and not whenever the interpreter's
+    asyncgen finalizer reaches it.
     """
     try:
         while not consumer._revocation.revoked:
@@ -1043,8 +756,8 @@ class _StopAwareSchema:
     Installed on the two handler subclasses' own ``self.schema`` by
     ``_install_stop_aware_schema``, never on the consumer's, so the substitution
     reaches exactly the two upstream call sites that build an operation's result
-    source and nothing else. See the module docstring for the transparency
-    argument, and for why the wrapper is invisible to execution itself.
+    source and nothing else. spec-046 Decision 16 has why the substitution is
+    transparent to upstream and invisible to execution itself.
 
     BOTH result-source names are defined, because which one a handler reads depends
     on its protocol. Nothing else is defined or forwarded (see the module docstring):
@@ -1103,58 +816,32 @@ async def _contain_message_loop_failure(
 ) -> None:
     """Run a handler's message ``loop``; refuse the connection if it escapes, saying whose fault.
 
-    The wire boundary for what a frame can BE: a client-supplied frame is
-    untrusted input, and this is where its shape failures end. Upstream's
-    ``handle_message`` dispatches client-supplied values straight into indexing
-    and mapping lookups; transport-ws's catches a ``KeyError`` alone and legacy's
-    nothing, so a frame that is not the object the protocol's dispatcher assumes
-    (a JSON scalar or array instead of an object, an unhashable operation id, a
-    non-mapping payload, a missing legacy field) raises a raw ``TypeError`` /
-    ``KeyError`` out of the loop and ends the message-loop task. The handler cancels its
-    operations on the way out, but the socket then stays OPEN with nothing reading it
-    until the client leaves or a server timeout ends it.
+    Upstream's ``handle_message`` dispatches client-supplied values straight into indexing
+    and mapping lookups; transport-ws's catches a ``KeyError`` alone and legacy's nothing.
+    A frame that is not the object the dispatcher assumes (a JSON scalar or array, an
+    unhashable operation id, a non-mapping payload, a missing legacy field) therefore
+    raises out of the loop. The handler cancels its operations on the way out, but the
+    socket would stay OPEN with nothing reading it until the client leaves or a server
+    timeout ends it.
 
-    An exception in ``_CLIENT_FRAME_SHAPE_ESCAPES`` receives ``4400`` /
-    ``"Failed to parse message"`` on either protocol. Other ordinary exceptions
-    receive ``1011`` / ``"Internal error"``. The close reason is fixed and the
-    traceback is logged with the protocol name. A server failure reported as a
-    parse failure would blame the client's frame.
+    On either protocol an exception in ``_CLIENT_FRAME_SHAPE_ESCAPES`` closes ``4400`` /
+    ``"Failed to parse message"``. Any other ``Exception`` closes ``1011`` /
+    ``"Internal error"``, because a server failure reported as a parse failure would blame the
+    client's frame. The traceback is logged with the protocol name.
 
-    Two upstream exceptions do NOT reach here because neither handler lets
-    them escape: transport-ws closes ``4400`` on a ``NonTextMessageReceived`` /
-    ``NonJsonMessageReceived``, while legacy closes ``1002`` on the former and
-    never raises the latter (``ignore_parsing_errors=True`` drops a
+    A pathologically nested frame lands here as a ``RecursionError``: the WebSocket never
+    enters ``views.py::_RequestBodyBoundaryMixin.parse_json``, which answers it on HTTP. It
+    is safe to respond to, because it has already unwound the deep parse frames.
+
+    Two upstream exceptions do NOT reach here: transport-ws closes ``4400`` on a
+    ``NonTextMessageReceived`` / ``NonJsonMessageReceived``, while legacy closes ``1002`` on
+    the former and never raises the latter (``ignore_parsing_errors=True`` drops a
     malformed-JSON frame outright).
 
-    These close codes report message-loop failures. Actor revocation has its own
-    close path. Cancellation and the other process-level exceptions
-    never arrive at all - the arm is ``except Exception``, so
-    ``CancelledError``, ``KeyboardInterrupt``, ``SystemExit``, and
-    ``GeneratorExit`` all bypass BY INHERITANCE rather than by a hard-coded name
-    list that a future ``BaseException`` subclass would fall through, and a
-    shutdown delivered mid-guard still unwinds (containing a ``CancelledError`` would
-    spend a ``1011`` close on it and hide it from the task awaiting the loop).
-
-    The close goes through the handler's ``websocket`` adapter, the same object
-    upstream's ``handle_invalid_message`` closes with, so the refusal is on the
-    same wire path as every other protocol refusal. A close that raises an
-    ordinary ``Exception`` is logged and swallowed: the connection is already
-    ending (the loop is gone), and a refusal that cannot be written has no
-    second refusal to retry with - unlike a revocation, no security state
-    depends on this close being observed. A close that raises a process-level
-    exception propagates, for the same reason the guard itself catches only
-    ``Exception``: a teardown unwinding through this frame must still unwind.
-
-    Why this is not the HTTP views' job: ``views.py::_RequestBodyBoundaryMixin.parse_json``
-    translates the ``RecursionError`` that upstream's ``except
-    json.JSONDecodeError`` misses on the HTTP tier.
-    The WebSocket never enters ``parse_json`` - upstream's Channels adapter
-    iterates ``view.decode_json`` directly - so a pathologically nested frame
-    overflows the interpreter's stack INSIDE the ``async for`` over
-    ``iter_json``, unwinds the whole loop, and lands here. A stack overflow
-    unwound to THIS frame is safe to respond to: the exception has already
-    unwound the deep parse frames, and the refusal below runs from this
-    shallow frame.
+    A close that raises an ordinary ``Exception`` is logged and swallowed: the connection is
+    already ending, and unlike a revocation no security state depends on this close.
+    Cancellation and the other process-level exceptions propagate, from the loop and from
+    the close, so a shutdown still unwinds.
     """
     try:
         await loop()
@@ -1387,54 +1074,19 @@ def build_revalidating_consumer_class(
         async def send_json(self, message: Mapping[str, object]) -> None:
             """Revalidate an information-bearing frame; send no frame once revoked.
 
-            Two arms, and only the first is an authorization decision. An
-            information-bearing frame goes to the outbound checkpoint, which
-            validates the connection's actor under its lease. Every other frame is
-            upstream's own to write - until this connection's revocation has been
-            DECIDED, after which this method writes nothing at all.
+            An information-bearing frame goes to the outbound checkpoint, which validates the
+            connection's actor under its lease. Every other frame is upstream's own to write
+            until this connection's revocation has been DECIDED. After that this method
+            writes nothing, the ``complete`` upstream sends when a revoked operation's result
+            loop ends included: it would otherwise follow the ``4403``.
 
-            **The invariant the second arm enforces: once the revocation is
-            decided, no JSON frame reaches this socket.** A revoked
-            operation's result loop ends NORMALLY (the stop-aware result source
-            returns rather than cancelling), so upstream proceeds to its own
-            end-of-operation frame - ``run_operation``'s ``complete`` on
-            graphql-transport-ws, ``handle_async_results``' ``complete`` on legacy
-            graphql-ws. That frame is not information-bearing, so without this arm
-            it would be delegated straight through and committed AFTER the
-            ``4403``: a control frame arriving on a socket this module says it
-            terminated, which is the connection contract the revocation close
-            exists to provide. It is also not merely untidy on a real server - an
-            ASGI send past the protocol's open state raises, and the raise
-            surfaces inside upstream's own operation task, which on
-            graphql-transport-ws logs it and re-raises and on legacy graphql-ws
-            lets it escape uncaught - so every revoked subscription would end in a
-            failed task.
+            The cut-off is the decision and not the committed close, because a close may
+            never commit. Closes do not pass through this method and are not gated.
 
-            **DECIDED, not "close committed"**, deliberately. Between the decision
-            and the commit the socket is still physically open, so a frame written
-            in that window is a frame written to a connection the package has
-            already refused; and the close is not guaranteed to commit at all - an
-            attempt may raise, and a connection whose attempt bound is spent stays
-            ``ABANDONED`` - so a cut-off keyed on the commit would leave exactly
-            the connections that could not be closed still emitting. ``revoked``
-            is the latch that covers all four post-decision states.
-
-            The close itself is unaffected: ``_ConnectionRevocation`` reaches the
-            transport through the adapter's ``close``, never through ``send_json``.
-            Closes are not gated by revocation: a close the connection's message
-            handling issues afterwards still passes ``close``, which this method
-            never sees.
-
-            **Delegated control frames use the same lease as protected sends.** The
-            revoked read and the actual ``send_json`` must be one critical section:
-            without the lease, a control frame can pass the read, suspend in
-            upstream's asynchronous send, and then commit after another task has
-            published the revocation decision. That violates the connection-wide
-            cut-off even though control frames carry no operation payload. The
-            lease makes the decision and the send mutually exclusive; a ping or
-            keep-alive can therefore wait behind one session read or protected
-            send, which is the deliberate head-of-line cost of the stronger
-            "no JSON frame after revocation" invariant.
+            **Delegated control frames use the same lease as protected sends**, so the revoked
+            read and the send are one critical section and no other task can publish a
+            revocation between them. A ping or keep-alive can therefore wait behind one
+            session read or protected send (spec-046 Decision 16).
             """
             if message.get("type") not in _INFORMATION_BEARING_FRAME_TYPES:
                 async with actor_lease(self.ws_consumer.scope):
@@ -1447,48 +1099,34 @@ def build_revalidating_consumer_class(
     class GraphQLWebSocketConsumer(consumer_base):
         """The package's WebSocket GraphQL consumer: upstream plus revalidation.
 
-        Three ``super()``-delegating hooks - one per protocol for operation
-        admission, one on the shared adapter seam for outbound
-        information-bearing frames - all resolving through the module's shared
-        decision function. Strawberry owns negotiation, dispatch and operation execution;
-        the package adds message-loop containment, the stop-aware result sources, the
-        close settle on disconnect, the over-long-integer refusal in ``decode_json`` and
-        the answer to upstream's Origin hook. This is deliberately not a second GraphQL
-        protocol engine (spec-046 Decision 11).
+        Three ``super()``-delegating hooks revalidate the actor: one per protocol for
+        operation admission, and one on the shared adapter seam for outbound
+        information-bearing frames. Strawberry owns negotiation, dispatch and operation
+        execution; the package adds message-loop containment, the stop-aware result sources,
+        the close settle on disconnect, the over-long-integer refusal in ``decode_json`` and
+        the answer to upstream's Origin hook.
 
-        ``revalidation_window`` rides as an ``as_asgi()`` initkwarg rather than a
-        class attribute, so one cached consumer class serves every router
-        instance and two routers may carry two different windows. The revocation
-        state machine is per-INSTANCE for the same structural reason: revocation
-        is connection-scoped, and one consumer instance is exactly one connection
-        - which is also what makes the close attempt it owns a connection-lifetime
-        task rather than an operation-lifetime one. The lock that guards it is NOT
-        an instance attribute, and the asymmetry is the point: exclusion has to
-        reach a second state machine this class cannot see, so it lives on the ASGI
-        scope (``utils/sessions.py::actor_lease``) - which is the same
-        one-object-per-connection lifetime, reachable from the auth layer's own
-        ``logout`` without either layer importing the other.
+        ``revalidation_window`` is an ``as_asgi()`` initkwarg, so one cached consumer class
+        serves routers with different windows. The revocation state is per INSTANCE, because
+        one consumer instance is exactly one connection. The lock that guards it is on the
+        ASGI scope (``utils/sessions.py::actor_lease``), where the auth layer's ``logout``
+        can take it too.
 
-        **Maximum connection lifetime** (spec-046 Decision 12). The package
-        imposes none, and that is a decision rather than an omission: there is no
-        correct default - the right lifetime for a dashboard subscription and for
-        a short-lived request-response socket differ by orders of magnitude - and
-        a framework-imposed disconnect would be a visible behavior change for
-        every subscription consumer. The enforcement seam is
-        ``DjangoGraphQLProtocolRouter(..., websocket_consumer_class=...)``: an
-        injected class can set upstream's ``connection_init_wait_timeout`` and
-        ``keep_alive`` constructor knobs and can close the socket on its own
-        schedule. A hard lifetime bound belongs to the ASGI server or the
-        reverse proxy, which own the connection.
+        **Maximum connection lifetime** (spec-046 Decision 12). The package imposes none:
+        there is no correct default, and a framework-imposed disconnect would be a visible
+        behavior change for every subscription consumer. The enforcement seam is
+        ``DjangoGraphQLProtocolRouter(..., websocket_consumer_class=...)``: an injected class
+        can set upstream's ``connection_init_wait_timeout`` and ``keep_alive`` constructor
+        knobs and can close the socket on its own schedule. A hard lifetime bound belongs to
+        the ASGI server or the reverse proxy, which own the connection.
 
         What revalidation does and does not buy: **a revoked actor cannot admit another
         operation or emit another information-bearing operation frame**.
-        Detection is event-boundary-driven, not an asynchronous promise to
-        interrupt an idle resolver at the instant of the revocation - so
-        the security-relevant bound is the revalidation window plus the wait for
-        the connection's next protected checkpoint, while socket lifetime, idle
-        timeout, and connection count stay transport-resource policy the layers
-        above own.
+        Detection is event-boundary-driven, not an asynchronous promise to interrupt an idle
+        resolver at the instant of the revocation - so the security-relevant bound is the
+        revalidation window plus the wait for the connection's next protected checkpoint.
+        Socket lifetime, idle timeout, and connection count stay transport-resource policy
+        the layers above own.
         """
 
         graphql_transport_ws_handler_class: type[_TransportWSHandlerShape] = (
@@ -1594,26 +1232,18 @@ _DISALLOWED_HOST_LOGGER = logging.getLogger("django.security.DisallowedHost")
 def _host_validation_request(scope: WebSocketScope) -> ASGIRequest:
     """Django's own ASGI request over the handshake's Host inputs, and nothing else.
 
-    ``ASGIRequest`` is the request Django's ASGI handler builds for every HTTP
-    request, so the header-to-``META`` mapping ``get_host()`` reads is HTTP's own:
-    name casing, the comma-join that makes two ``Host`` headers an invalid host, the
-    Latin-1 codec, and the ``"unknown"`` / ``"0"`` pair a scope without ``server``
-    reconstructs to.
+    ``ASGIRequest`` is the request Django's ASGI handler builds for every HTTP request, so
+    ``get_host()`` reads the same header mapping as on HTTP (spec-046 Decision 19).
 
     The adapter gets a fresh scope, never the handshake's. Its constructor parses
-    client-controlled fields eagerly - ``Content-Type`` (``BadRequest`` or
-    ``ValueError``, by Django release) and a non-UTF-8 ``query_string``
-    (``UnicodeDecodeError``) - and only ``DisallowedHost`` may become a denial. The
-    fresh scope carries every ``Host`` / ``X-Forwarded-Host`` header in order and
-    ``scope["server"]``; ``method`` and ``path`` are there because the constructor
-    reads them, and ``get_host()`` reads neither. No ``scheme``: the adapter then
-    answers ``"http"``, and ``is_secure()`` is ``False`` for a ``ws`` or ``wss``
-    scope as well, so a hostless handshake's reconstructed port is unchanged.
+    client-controlled fields eagerly (``Content-Type``, a non-UTF-8 ``query_string``), and
+    only ``DisallowedHost`` may become a denial. ``method`` and ``path`` are there because
+    the constructor reads them.
 
-    ``X-Forwarded-Port`` and the ``SECURE_PROXY_SSL_HEADER`` header stay out. They
-    move only a hostless handshake's reconstructed port, and carrying them would let a
-    client-supplied port admit a handshake the server's own address fails (a
-    ``scope["server"]`` port of ``None``).
+    ``X-Forwarded-Port`` and the ``SECURE_PROXY_SSL_HEADER`` header stay out. They move only
+    a hostless handshake's reconstructed port, and carrying them would let a client-supplied
+    port admit a handshake the server's own address fails (a ``scope["server"]`` port of
+    ``None``).
     """
     return ASGIRequest(
         {
@@ -1633,34 +1263,17 @@ def _host_validation_request(scope: WebSocketScope) -> ASGIRequest:
 class DjangoWebSocketHostValidator:
     """An ASGI middleware denying the handshakes Django's own boundary refuses.
 
-    A package-owned, UNSUPPORTED-to-import ASGI middleware (spec-046 Decision 19),
-    composed by
-    ``routers.py`` as the OUTERMOST WebSocket wrapper:
-    ``DjangoWebSocketHostValidator(AllowedHostsOriginValidator(AuthMiddlewareStack(
-    URLRouter(...))))``. Outermost is what makes the denial land before the session
-    middleware runs, before ``scope["user"]`` is resolved, and before any consumer
-    is constructed - a handshake addressed to a host this deployment never allowed
-    must not reach the machinery that authenticates it.
+    ``routers.py`` composes it as the OUTERMOST WebSocket wrapper (spec-046 Decision 19), so
+    a denial lands before the session middleware runs, before ``scope["user"]`` is resolved,
+    and before any consumer, an injected one included, is constructed. The Host policy is
+    Django's ``ALLOWED_HOSTS``; there is no package setting.
 
-    Its contract is "adapt the ASGI handshake and invoke Django's Host boundary",
-    never "reimplement Django Host validation": the projection is
-    ``_host_validation_request`` and the decision is ``HttpRequest.get_host()``. A
-    consumer who wants a different Host policy configures ``ALLOWED_HOSTS``,
-    exactly as they would for HTTP; there is no package setting to learn.
-
-    Not exported (not documented as public here, and named by neither
-    ``routers.py::__all__`` nor the package root). The name is deliberately NOT
-    underscore-prefixed the way this module's other importable classes are: it is named
-    in the router's own construction-time hint text
-    (``routers.py::_UNUSABLE_WEBSOCKET_CONSUMER_HINT`` / ``_FACTORY_CONTRACT_HINT``) and
-    in ``routers.py``'s composition docstrings, so a consumer reads this exact spelling
-    in an error message and must be able to grep for it. "Private" here therefore means
-    **unsupported to import or subclass** - a documentation contract, not an import-time
-    one - and an absent underscore is not a promise of stability.
-
-    It is applied by the router, so an injected ``websocket_consumer_class`` sits
-    inside it by construction and cannot escape Host validation (spec-046
-    Decision 11).
+    It is private, which here means **unsupported to import or subclass**: neither
+    ``routers.py::__all__`` nor the package root names it. The name still has no leading
+    underscore, because the router's error text names it
+    (``routers.py::_UNUSABLE_WEBSOCKET_CONSUMER_HINT`` / ``_FACTORY_CONTRACT_HINT``) and a
+    consumer must be able to grep for the spelling they read there. The missing underscore is
+    not a promise of stability.
     """
 
     def __init__(self, application: ASGI3Application) -> None:
