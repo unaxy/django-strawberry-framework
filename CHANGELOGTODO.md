@@ -11,7 +11,7 @@ those from the 2026-12-25 spec sweep from 1201, and those from [`docs/bug_hunt/b
 from 1236. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 336 to do.
+Progress: 0 done, 337 to do.
 
 ## From dry-0_0_15_3
 
@@ -1687,6 +1687,12 @@ Progress: 0 done, 336 to do.
   placeholder with no `queryset=` when a filter form is built
 - [ ] 1254. CHANGELOG entry: the documents say that the debug toolbar middleware skips an introspection operation only
   when the JSON body names it; a `GET` naming it in the URL still gets the panel
+- [ ] 1255. CHANGELOG entry: a form update keeps the members of a many-to-many whose field only the form's `__init__`
+  adds, where it emptied them; a generic key published as an interface with an `async def resolve_type` is served under
+  async, where every row was an error; and a filter request naming a filter the set's `__init__` removed answers
+  `FILTER_INVALID` naming it, where it raised a bare `KeyError`. Breaking: a field `Meta.fields` selects and the type
+  marks `strawberry.Private` or `ClassVar` raises `ConfigurationError` at `finalize_django_types()` when a type it
+  extends publishes that field, which was published in spite of the mark
 
 <!-- LINK DEFINITIONS -->
 

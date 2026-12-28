@@ -53,6 +53,7 @@ from django.db.models.sql.constants import INNER
 from django.db.models.sql.datastructures import Join
 from django.db.models.sql.query import Query
 from django.db.models.sql.where import WhereNode
+from django.forms.utils import ErrorDict, ErrorList
 from django.utils.functional import Promise
 from django.utils.version import get_version_tuple
 from django_filters import (
@@ -341,7 +342,6 @@ if TYPE_CHECKING:
     from typing import TypeAlias
 
     from django.db.models.fields.mixins import FieldCacheMixin
-    from django.forms.utils import ErrorDict
     from django.http import HttpRequest
     from typing_extensions import Self
 
@@ -3515,6 +3515,15 @@ class FilterSet(
             copied[name] = self._copy_filter(self._copy_source[name])
         return copied[name]
 
+    def _runs(self, name: str) -> bool:
+        """Whether no subclass ``__init__`` took ``name`` off this instance, or off its child's."""
+        copied = self._copied_filters.get(name)
+        if copied is None:
+            return not self._filters_settled and name in self._copy_source
+        if not isinstance(copied, ProjectedChildFilter):
+            return True
+        return copied._child()._runs(copied._projection.name)
+
     @override
     def get_form_class(self) -> type[forms.Form]:
         """django-filter's form class; a bound one holds no flat copy the data does not name.
@@ -6506,13 +6515,17 @@ class FilterSet(
         form = filterset_instance._native_form()
         if form.is_valid():
             return
-        errors: dict[str, object] = form.errors.get_json_data()
-        branch = filterset_instance._branch_path
-        raise GraphQLError(
+        raise filterset_instance._refused_input(form.errors)
+
+    def _refused_input(self, errors: ErrorDict) -> GraphQLError:
+        """Return the ``FILTER_INVALID`` error holding ``errors``, keyed under this set's branch."""
+        payload: dict[str, object] = errors.get_json_data()
+        branch = self._branch_path
+        return GraphQLError(
             "Invalid filter input",
             extensions=coded_error_extensions(
                 FILTER_INVALID_ERROR_CODE,
-                errors={_branch_key(branch, key): value for key, value in errors.items()},
+                errors={_branch_key(branch, key): value for key, value in payload.items()},
             ),
         )
 
@@ -8994,6 +9007,8 @@ class FilterSet(
         ``filter_queryset`` (upstream's one-argument signature) reaches them, and
         ``branch_path`` as ``_branch_path`` so ``_validate_form_or_raise`` keys the
         form's errors under it. The root and logical siblings use the same construction.
+        A filter the request names that the subclass ``__init__`` took off ``self.filters``
+        refuses the request: dropping it would answer rows it was sent to leave out.
         """
         data, form_bindings = bound_input
         with _pipeline_built(
@@ -9014,6 +9029,12 @@ class FilterSet(
         instance._nested_qs_by_branch_id = nested_qs_by_branch_id
         instance._flat_hop_visibility = flat_hop_visibility
         instance._branch_path = branch_path
+        removed = [name for name in form_bindings.initial_names if not instance._runs(name)]
+        if removed:
+            unavailable = ValidationError("This filter is not available.", code="invalid")
+            raise instance._refused_input(
+                ErrorDict({name: ErrorList([unavailable]) for name in sorted(removed)}),
+            )
         return instance
 
     @classmethod

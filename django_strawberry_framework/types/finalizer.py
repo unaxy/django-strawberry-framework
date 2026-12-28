@@ -79,6 +79,7 @@ from django_strawberry_framework.utils.typing import object_result
 from .base import (
     DEFAULT_RELATION_SHAPE,
     _own_annotations,
+    annotates_node_id,
     has_guards,
     inherited_field,
     resolves_itself,
@@ -335,19 +336,36 @@ def _audit_inherited_fields(own: DjangoTypeDefinition, published: list[Strawberr
     away. ``StrawberryField.origin`` is the class whose declaration is published. A field the
     parent's class body, an interface or a ``Meta``-less base declares is there to be inherited;
     the base's is the very object the parent's column publishes.
+
+    A name ``Meta.fields`` selects that the type itself marks ``strawberry.Private`` or
+    ``ClassVar`` is refused too: Strawberry drops the type's declaration, never the parent's
+    field. ``relay.NodeID`` is no such mark, though Strawberry drops it alike.
     """
     inherited: list[str] = []
+    marked: list[str] = []
     for field in published:
         parent = read_attr(read_attr(field, "origin"), "__django_strawberry_definition__", None)
         if not isinstance(parent, DjangoTypeDefinition) or parent is own:
             continue
         generated = {*parent.field_map, *(parent.relation_connections or ())}
-        generated -= parent.consumer_authored_fields | own.consumer_authored_fields
+        generated -= parent.consumer_authored_fields
         base = inherited_field(parent.origin, field.python_name)
-        if field.python_name in generated and (base is None or base[1] is not field):
-            inherited.append(f"{parent.origin.__name__}.{field.python_name}")
+        if field.python_name not in generated or (base is not None and base[1] is field):
+            continue
+        published_as = f"{parent.origin.__name__}.{field.python_name}"
+        if field.python_name not in own.consumer_authored_fields:
+            inherited.append(published_as)
+        elif not annotates_node_id(own.origin, field.python_name):
+            marked.append(published_as)
+    name = own.origin.__name__
+    if marked:
+        raise ConfigurationError(
+            f"{name} marks strawberry.Private or ClassVar fields that a type it extends "
+            f"publishes: {', '.join(sorted(marked))}. Strawberry would publish them on {name} "
+            "all the same. Remove the annotation, or move what the types share to a Meta-less "
+            "DjangoType base and extend that.",
+        )
     if inherited:
-        name = own.origin.__name__
         raise ConfigurationError(
             f"{name} would publish fields that only the Meta of a type it extends generates: "
             f"{', '.join(sorted(inherited))}. Name each in Meta.fields on {name}, with that type's "

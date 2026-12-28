@@ -1402,6 +1402,30 @@ def test_a_field_only_a_concrete_parents_meta_generates_is_refused(
     )
 
 
+@pytest.mark.parametrize(
+    "mark",
+    [strawberry.Private[str], ClassVar[str]],
+    ids=["private", "classvar"],
+)
+def test_a_selected_field_the_child_marks_private_is_refused_over_the_parents(
+    mark: object,
+) -> None:
+    """Strawberry drops the child's mark and publishes the parent's field, column and all."""
+    _ = _extending(
+        (_parent(("id", "title")),),
+        ("id", "title"),
+        __annotations__={"title": mark},
+    )
+
+    with pytest.raises(ConfigurationError) as exc:
+        finalize_django_types()
+    assert str(exc.value) == (
+        "ChildType marks strawberry.Private or ClassVar fields that a type it extends publishes: "
+        "ParentType.title. Strawberry would publish them on ChildType all the same. Remove the "
+        "annotation, or move what the types share to a Meta-less DjangoType base and extend that."
+    )
+
+
 def test_a_second_finalize_refuses_the_type_with_the_parents_field() -> None:
     """The refusal comes after decoration, so a rerun refuses the type whose class it converted."""
     _ = _extending((_parent(("id", "title")),), ("id",))

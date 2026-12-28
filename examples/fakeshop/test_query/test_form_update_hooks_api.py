@@ -1589,6 +1589,48 @@ def test_update_writes_a_many_to_many_value_consumer_code_gives_an_omitted_field
     assert _names(book) == expected
 
 
+def _form_adding_archive_genres(
+    initial: Callable[[], object] | None,
+) -> dict[str, object]:
+    """Form attributes whose ``__init__`` alone adds a field over ``Book.archive_genres``.
+
+    The relation is ``editable=False`` and the form's ``Meta`` names no ``fields``, so Django
+    generates no field for it and writes one the form holds.
+    """
+
+    def build(form: _RowForm, *args: object, **kwargs: object) -> None:
+        construct = require(read_attr(forms.ModelForm, "__init__"), callable)
+        _ = call_forwarded(construct, (form, *args), kwargs)
+        field = forms.ModelMultipleChoiceField(
+            library_models.Genre.objects.all(),
+            required=False,
+            initial=None if initial is None else initial(),
+        )
+        form.fields["archive_genres"] = field
+
+    meta = type("Meta", (), {"model": library_models.Book, "exclude": ("genres",)})
+    return {"Meta": meta, "__init__": build}
+
+
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("initial", "expected"),
+    [(None, ["Stored 0"]), (lambda: _genres("Chosen"), ["Chosen"])],
+    ids=["no-value", "its-own-initial"],
+)
+def test_update_keeps_a_many_to_many_whose_field_only_the_forms_init_adds(
+    initial: Callable[[], object] | None,
+    expected: list[str],
+    transport: str,
+) -> None:
+    """The input has no such field, so the request gave it no value: only the form's own is written."""
+    book = _stored_book()
+    book.archive_genres.set(_genres("Stored 0"))
+    payload = _update_book(book, _form_adding_archive_genres(initial), {}, transport=transport)
+    assert payload == WRITTEN
+    assert sorted(book.archive_genres.values_list("name", flat=True)) == expected
+
+
 def test_update_sending_a_many_to_many_writes_exactly_the_list_sent() -> None:
     """The client's list is the complete membership, whatever the save's own code linked."""
     book = _stored_book()

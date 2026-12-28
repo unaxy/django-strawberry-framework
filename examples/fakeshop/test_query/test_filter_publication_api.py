@@ -711,6 +711,103 @@ def test_a_named_child_constructor_required_field_refuses_an_empty_string() -> N
     }, payload
 
 
+def _shelf_filter_without_code(how: str) -> type[FilterSet]:
+    """A filter set over ``Shelf`` whose constructor takes the ``code`` filter off the request."""
+
+    class RestrictedShelfFilter(FilterSet):
+        class Meta:
+            model = models.Shelf
+            fields = {"code": ["exact"], "topic": ["exact"]}
+
+        def __init__(
+            self,
+            data: Mapping[str, object] | None = None,
+            queryset: QuerySet[Model] | None = None,
+            *,
+            request: HttpRequest | None = None,
+            prefix: str | None = None,
+        ) -> None:
+            super().__init__(data=data, queryset=queryset, request=request, prefix=prefix)
+            if how == "deleted":
+                del self.filters["code"]
+            else:
+                self.filters = OrderedDict(
+                    (name, kept) for name, kept in self.filters.items() if name != "code"
+                )
+
+    class RestrictedBranchFilter(FilterSet):
+        shelves = RelatedFilter(RestrictedShelfFilter, field_name="shelves")
+
+        class Meta:
+            model = models.Branch
+            fields = {"name": ["exact"]}
+
+    return RestrictedBranchFilter
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize("how", ["deleted", "reassigned"])
+@pytest.mark.parametrize(
+    ("where", "key"),
+    [
+        ('{ shelves: { some: { code: { exact: "S-1" } } } }', "shelves__some__code"),
+        ('{ not: { shelves: { some: { code: { exact: "S-1" } } } } }', "not__shelves__some__code"),
+        ('{ shelvesCode: { exact: "S-1" } }', "shelves__code"),
+    ],
+    ids=["nested", "negated", "flat"],
+)
+def test_a_request_naming_a_filter_the_constructor_removed_is_refused(
+    where: str,
+    key: str,
+    how: str,
+    transport: str,
+) -> None:
+    """Dropped instead, it would answer the rows it was sent to leave out."""
+    payload = _post(_restricted_schema(how), _branches_where(where), transport=transport)
+
+    assert payload["data"] is None
+    extensions = json_object(json_at(payload, "errors", 0, "extensions"))
+    assert extensions["code"] == "FILTER_INVALID"
+    assert extensions["errors"] == {
+        key: [{"message": "This filter is not available.", "code": "invalid"}],
+    }
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "where",
+    ['{ shelves: { some: { topic: { exact: "Maps" } } } }', '{ shelvesTopic: { exact: "Maps" } }'],
+    ids=["nested", "flat"],
+)
+def test_a_request_naming_another_filter_of_that_set_is_served(where: str) -> None:
+    """The constructor's removal costs only the requests that name the removed filter."""
+    for name, topic in (("North", "Maps"), ("South", "Fiction")):
+        branch = models.Branch.objects.create(name=name)
+        models.Shelf.objects.create(branch=branch, code=f"{name}-1", topic=topic)
+
+    payload = _post(_restricted_schema("deleted"), _branches_where(where))
+
+    assert payload == {"data": {"branches": {"edges": [{"node": {"name": "North"}}]}}}
+
+
+def _branches_where(where: str) -> str:
+    return f"{{ branches(filter: {where}) {{ edges {{ node {{ name }} }} }} }}"
+
+
+def _restricted_schema(how: str) -> DjangoSchema:
+    _ = make_django_type("RestrictedShelf", models.Shelf, ("id", "code"))
+    branch_type = make_django_type(
+        "RestrictedBranch",
+        models.Branch,
+        ("id", "name"),
+        meta_extra={"filterset_class": _shelf_filter_without_code(how)},
+    )
+    query = _root(_connection("branches", branch_type))
+    finalize_django_types()
+    return DjangoSchema(query=query, config=strawberry_config(), error_policy={"enabled": False})
+
+
 def _all_values_parent() -> type[FilterSet]:
     class TitlesIssueFilter(FilterSet):
         any_title = AllValuesFilter(field_name="title")

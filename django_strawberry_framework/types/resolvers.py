@@ -60,6 +60,7 @@ from django_strawberry_framework.resource_policy import (
     check_deadline,
 )
 from django_strawberry_framework.utils._narrowing import (
+    is_awaitable,
     is_list,
     optional_instance,
     read_attr,
@@ -78,6 +79,7 @@ from django_strawberry_framework.utils.querysets import (
     apply_type_visibility_sync,
     model_for,
     queryset_as,
+    reject_async_in_sync_context,
     related_manager_rows,
     related_queryset,
     row_as,
@@ -305,14 +307,38 @@ def _visible_related_object(
     return run(visible.first)
 
 
+def _row_type_name(row: object, info: Info[object, object]) -> AwaitableOrValue[object]:
+    """Return the name of the type a generic key's union or interface resolves ``row`` to.
+
+    ``None`` where the annotation names one type, or none. An interface's own ``async def
+    resolve_type`` answers an awaitable under async, and is refused under sync.
+    """
+    raw_info = read_attr(info, "_raw_info")
+    published = get_named_type(require(read_attr(raw_info, "return_type"), is_type))
+    if not is_abstract_type(published):
+        return None
+    name = require(published.resolve_type, callable)(row, raw_info, published)
+    if async_execution():
+        return name
+    return reject_async_in_sync_context(
+        name,
+        owner=published.name,
+        method="resolve_type",
+        context="GenericForeignKey",
+        recourse="Await schema.execute(...), or make it a plain method.",
+    )
+
+
 def _row_published_as(
     row: object,
     info: Info[object, object],
+    type_name: object,
 ) -> "tuple[type[DjangoType] | None, type[models.Model] | None]":
     """Return the hooked type a generic key's ``row`` is published as, and the proxy it is over.
 
     A ``GenericForeignKey`` names no target model, so the field's annotation decides: its one
-    type, or the member of its union or interface the schema itself resolves ``row`` to. An
+    type, or the member of its union or interface the schema itself resolves ``row`` to,
+    ``type_name`` (``_row_type_name``). An
     annotation naming no ``DjangoType`` (``str``) leaves the type registered for ``row``'s model,
     as it does on any relation. Neither for a type over another model, which refuses ``row``.
     """
@@ -320,8 +346,7 @@ def _row_published_as(
     published = get_named_type(require(read_attr(raw_info, "return_type"), is_type))
     definition = definition_backref(published)
     if is_abstract_type(published):
-        name = require(published.resolve_type, callable)(row, raw_info, published)
-        definition = info.schema.get_type_by_name(optional_instance(name, str) or "")
+        definition = info.schema.get_type_by_name(optional_instance(type_name, str) or "")
     origin = read_attr(definition, "origin", None)
     row_type = registry.get(type(require_instance(row, models.Model)))
     target = registry.get_definition(origin) or registry.get_definition(row_type)
@@ -596,8 +621,27 @@ def _make_relation_resolver(
         # ``Prefetch``; else it is re-checked through the hook.
         if related is None:
             return None
-        generic = related_model is None
-        hook_type, row_model = _row_published_as(related, info) if generic else published_as()
+        if related_model is not None:
+            return served(related, info, key, relation, published_as())
+        type_name = _row_type_name(related, info)
+        if is_awaitable(type_name):
+
+            async def _resolve_async() -> object:
+                published = _row_published_as(related, info, await type_name)
+                return await await_maybe(served(related, info, key, relation, published))
+
+            return _resolve_async()
+        published = _row_published_as(related, info, type_name)
+        return served(related, info, key, relation, published)
+
+    def served(
+        related: object,
+        info: Info[object, object],
+        key: str | None,
+        relation: RelationRead,
+        published: "tuple[type[DjangoType] | None, type[models.Model] | None]",
+    ) -> object:
+        hook_type, row_model = published
         if hook_type is not None and not arrived_scoped(info, related, hook_type, key):
             return _visible_related_object(related, hook_type, info, relation)
         if (

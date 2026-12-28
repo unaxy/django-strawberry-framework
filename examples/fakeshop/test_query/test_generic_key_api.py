@@ -519,6 +519,53 @@ def test_the_type_that_answers_is_the_one_the_row_is_published_as(
     }
 
 
+def _interface_awaiting_its_type(hides: str | None) -> type[object]:
+    """An interface whose own ``async def resolve_type`` names a branch's secondary type."""
+
+    async def resolve_type(_cls: type[object], *_asked: object) -> str:
+        return "SecondType"
+
+    namespace = {"__annotations__": {"name": str}, "resolve_type": classmethod(resolve_type)}
+    named = strawberry.interface(type("Named", (), namespace))
+    _ = _named("FirstType", models.Branch, interfaces=(named,))
+    _ = _named("SecondType", models.Branch, hides=hides, primary=False, interfaces=(named,))
+    return named
+
+
+@pytest.mark.parametrize("hides", ["open", None], ids=["hook", "no-hook"])
+@_OPTIMIZER
+def test_an_interfaces_async_resolve_type_names_the_type_that_answers(
+    *,
+    hides: str | None,
+    optimizer: bool,
+) -> None:
+    """It is awaited, and the hook asked is that of the type it names."""
+    schema = _schema(optional_annotation(_interface_awaiting_its_type(hides)), optimizer=optimizer)
+    for name in ("open", "hidden"):
+        _ = _tag(models.Branch.objects.create(name=name), name)
+
+    payload = _post("async", schema, "{ tags { contentObject { __typename name } } }")
+
+    served = [{"__typename": "SecondType", "name": name} for name in ("open", "hidden")]
+    expected = [None if row["name"] == hides else row for row in served]
+    assert payload == {"data": {"tags": [{"contentObject": row} for row in expected]}}
+
+
+def test_an_interfaces_async_resolve_type_is_refused_on_the_sync_executor() -> None:
+    """The error names the interface and what to change; no coroutine is left unawaited."""
+    schema = _schema(optional_annotation(_interface_awaiting_its_type(None)), optimizer=True)
+    _ = _tag(models.Branch.objects.create(name="open"), "tag")
+
+    payload = _post("sync", schema, "{ tags { contentObject { name } } }")
+
+    assert payload["data"] == {"tags": [{"contentObject": None}]}
+    [error] = json_list(payload, "errors")
+    assert json_object(error)["message"] == (
+        "Named.resolve_type returned a coroutine in a sync GenericForeignKey context. Await "
+        "schema.execute(...), or make it a plain method."
+    )
+
+
 @pytest.mark.parametrize("shape", ["one-type", "union", "interface"])
 @_OPTIMIZER
 @_EXECUTOR

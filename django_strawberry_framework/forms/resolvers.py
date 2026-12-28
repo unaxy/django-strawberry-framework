@@ -1137,9 +1137,19 @@ def _bound_form_or_field_errors(
             "ValidationError.",
         )
     # ``_primary_type is None`` is the plain flavor, whose form has no row to write.
-    model_form = mutation_cls._primary_type is not None
-    if model_form:
+    row_form: _ModelFormAny | None = None
+    if mutation_cls._primary_type is not None:
         _ = _require_backing_row(mutation_cls, form, saved=False)
+        row_form = require_instance(form, _ModelFormAny)
+        if instance is not None:
+            # A field only the form's ``__init__`` or ``get_form`` adds is no input: over a
+            # relation or column the save writes, it is one the request omitted.
+            omitted |= {
+                name
+                for name in form.fields.keys() - dict(mutation_cls.get_form_fields()).keys()
+                if (column := backing_column(type(row_form.instance), name)) is not None
+                and _form_writes(row_form, column)
+            }
     unbindable = _bind_under_form_keys(form)
     # A field other than a ``FileField`` still bound ``False`` is bound ``""`` (``_file_clears``).
     _bind_form_values(
@@ -1190,8 +1200,7 @@ def _bound_form_or_field_errors(
     # Django's ``changed_data`` is a ``cached_property``: a list read before the bind and
     # disabling above is dropped, so ``clean()`` reads one computed from the form it validates.
     _ = instance_state(form).pop("changed_data", None)
-    if model_form:
-        row_form = require_instance(form, _ModelFormAny)
+    if row_form is not None:
         checks = _unstorable_values_kept_from_checks(row_form, kept, stored, observed)
         with checks, _observe_field_cleaning(form, observed, unsent):
             valid = form.is_valid()

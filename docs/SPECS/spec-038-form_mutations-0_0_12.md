@@ -1760,6 +1760,11 @@ whose own docstring pins it and which every write flavor rides.
        cached `BoundField.initial` that Django's disabled-field cleaning reads. The resolver
        refreshes an injected column's initial and updates a projected relation's
        already-resolved bound value.
+     - **A field only the bound form has.** A field the form's `__init__` or a `get_form`
+       hook adds is no input field, so the request can give it no value. Over a column or a
+       many-to-many the save writes (one over a non-editable many-to-many, on a form whose
+       `Meta` names no `fields`) an update treats it as an omitted field: it is disabled, and
+       the stored value or members stay unless the consumer's code gives it a value.
      - **A file field is never disabled.** A file field is Decision 7's upload kind
        (`django_strawberry_framework/forms/converter.py::form_field_kind`: a `FileField` /
        `ImageField`, or any field whose widget is a `forms.FileInput`). Django cleans a

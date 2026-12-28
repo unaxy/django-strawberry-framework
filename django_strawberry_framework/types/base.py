@@ -436,10 +436,10 @@ def _validate_globalid_callable(subject: str, value: Callable[..., object]) -> N
 
 
 # Token-shaped NodeID matcher used by the string-form arm of
-# ``_id_annotation_is_relay_node_id``. The ``(?:^|\.)`` anchor accepts both the
+# ``annotates_node_id``. The ``(?:^|\.)`` anchor accepts both the
 # qualified (``relay.NodeID[int]``) and unqualified (``NodeID[int]``) spellings
 # while rejecting prefixed-substring lookalikes (``NotNodeID[int]``,
-# ``MyNodeID[int]``). See ``_id_annotation_is_relay_node_id`` for the full
+# ``MyNodeID[int]``). See ``annotates_node_id`` for the full
 # string-vs-resolved rationale; the regex lives at module scope so the compile
 # happens once at import time.
 _NODEID_STRING_RE = re.compile(r"(?:^|\.)NodeID\[")
@@ -479,13 +479,13 @@ def _annotation_string(annotation: object) -> str | None:
     return None
 
 
-def _id_annotation_is_relay_node_id(cls: "type[DjangoType]") -> bool:
-    r"""Return True when the class's own ``id`` annotation is ``relay.NodeID[...]``.
+def annotates_node_id(cls: "type[DjangoType]", name: str) -> bool:
+    r"""Return True when the class's own annotation of ``name`` is ``relay.NodeID[...]``.
 
     Reads the own-annotations snapshot (``_own_annotations``) - no
     ``typing.get_type_hints`` call. The result does not depend on whether
     other annotations on the class resolve (an unrelated forward reference
-    on a sibling attribute cannot mask the ``id`` annotation: the snapshot
+    on a sibling attribute cannot mask this one: the snapshot
     read evaluates what it can and leaves the rest as forward references;
     pinned by
     ``tests/types/test_definition_order.py::test_consumer_id_resolved_relay_nodeid_with_unresolved_sibling_annotation_is_accepted``),
@@ -496,7 +496,7 @@ def _id_annotation_is_relay_node_id(cls: "type[DjangoType]") -> bool:
 
     Two annotation forms are accepted:
 
-    1. **String form** (``id: "relay.NodeID[int]"`` or
+    1. **String form** (for ``id``, ``id: "relay.NodeID[int]"`` or
        ``id: "NodeID[int]"``, typical under
        ``from __future__ import annotations`` or any explicit string
        annotation). Matched against ``(?:^|\.)NodeID\[`` - qualified and
@@ -506,21 +506,19 @@ def _id_annotation_is_relay_node_id(cls: "type[DjangoType]") -> bool:
        Strawberry schema construction is responsible for resolving the
        string to a real ``NodeID[T]`` annotation; this function only
        confirms the shape so the id-field collision guard can accept the
-       escape hatch at class-creation time.
+       escape hatch at class-creation time, and so the inherited-field audit
+       (``finalizer.py::_audit_inherited_fields``) can tell it from
+       ``strawberry.Private``, whose marker it extends.
     2. **Resolved-object form** (``id: relay.NodeID[int]``, evaluated at
        class-creation time). In the installed Strawberry, ``relay.NodeID[T]``
        IS ``typing.Annotated[T, NodeIDPrivate()]``, so the explicit
        ``Annotated`` form and the sugar collapse to the same shape: matched
        when ``typing.get_args`` holds a ``NodeIDPrivate`` instance.
 
-    Precondition: ``"id"`` is among the class's own annotations. The only call site
-    (the Relay-id collision guard in ``DjangoType.__init_subclass__``)
-    already gates on ``has_id_annotation`` before invoking this function,
-    so the subscript below cannot ``KeyError`` from real flow. A future
-    caller that violates the precondition gets a loud ``KeyError`` rather
-    than a misleading ``False`` return.
+    Precondition: ``name`` is among the class's own annotations. A caller that
+    violates it gets a loud ``KeyError`` rather than a misleading ``False`` return.
     """
-    raw = _own_annotations(cls)["id"]
+    raw = _own_annotations(cls)[name]
     text = _annotation_string(raw)
     if text is not None:
         return bool(_NODEID_STRING_RE.search(text))
@@ -556,7 +554,7 @@ def _is_auto_annotation(annotation: object) -> bool:
     ``cls.__annotations__``. Under ``from __future__ import annotations``
     (PEP 563) raw annotation values are never evaluated, so the marker
     reaches ``__init_subclass__`` as a STRING - the same string-annotation
-    reality ``_id_annotation_is_relay_node_id`` already accounts for on the
+    reality ``annotates_node_id`` already accounts for on the
     Relay-id path. Both source spellings survive into that string verbatim:
     ``field: auto`` (from ``from strawberry import auto``) becomes "auto",
     and ``field: strawberry.auto`` becomes "strawberry.auto". An explicit
@@ -768,7 +766,7 @@ class DjangoType:
                     "fails at query time); "
                     "or remove relay.Node from Meta.interfaces.",
                 )
-            if has_id_annotation and not _id_annotation_is_relay_node_id(cls):
+            if has_id_annotation and not annotates_node_id(cls, "id"):
                 raise ConfigurationError(
                     f"{type_name}: cannot override the id field on a "
                     "relay.Node-shaped type without using strawberry.relay.NodeID[...]. "
