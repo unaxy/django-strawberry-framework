@@ -14,7 +14,8 @@ cleanup and EXPLAIN checks; routed strategy selection over HTTP is also in
 """
 
 import dataclasses
-from collections.abc import Callable
+import json
+from collections.abc import Callable, Iterator, Sequence
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -44,31 +45,28 @@ from django_strawberry_framework.optimizer.lateral_fetch import (
     LateralPrefetchStrategy,
     LateralQuerySet,
     LateralWindowSpec,
-    _apply_lateral_converters,
     _build_lateral_spec,
     _fetch_lateral_rows,
     _order_columns,
     _plain_single_table_where,
+    _reads_own_columns,
     _recognize_lateral_fetch,
-    _select_columns,
     build_lateral_sql,
 )
 from django_strawberry_framework.optimizer.nested_fetch import (
     NestedConnectionRequest,
     _deduplicate_parent_ids,
     _is_window_qual,
-    _normalize_window_node,
     _parent_in_values,
-    window_predicate_signature,
+    _window_state,
 )
 from django_strawberry_framework.optimizer.plans import (
     WINDOW_ROW_NUMBER,
     WINDOW_TOTAL_COUNT,
     OptimizationPlan,
-    _query_compiler,
     apply_window_pagination,
 )
-from django_strawberry_framework.utils._narrowing import read_attr
+from django_strawberry_framework.utils._narrowing import is_str, read_attr, require
 from django_strawberry_framework.utils._queryset_private import (
     is_scoped_for,
     mark_scoped,
@@ -98,13 +96,6 @@ def _shelf_books_request(**overrides: object) -> NestedConnectionRequest:
     return _request(Shelf, "books", **overrides)
 
 
-def _built_spec(request: NestedConnectionRequest) -> LateralWindowSpec:
-    """The spec ``request`` plans, failing when the lateral strategy declines it."""
-    spec = _build_lateral_spec(request)
-    assert spec is not None
-    return spec
-
-
 def _lateral_spec(queryset: LateralQuerySet) -> LateralWindowSpec:
     """The spec a planned lateral queryset carries."""
     spec = queryset._dst_lateral_spec
@@ -132,8 +123,6 @@ def test_spec_direct_fk_reverse_foreign_key() -> None:
     spec = _build_lateral_spec(_shelf_books_request())
     assert spec is not None
     assert spec.model is Book
-    assert spec.db_table == "library_book"
-    assert spec.select_columns == (("id", "id"), ("title", "title"), ("shelf_id", "shelf_id"))
     assert spec.parent_link_table == "library_book"
     assert spec.parent_link_field.column == "shelf_id"
     assert spec.prefetch_value_aliases == ()
@@ -141,13 +130,7 @@ def test_spec_direct_fk_reverse_foreign_key() -> None:
         spec.range_plan.offset,
         spec.range_plan.limit,
         spec.range_plan.reverse,
-        spec.with_total_count,
-    ) == (
-        0,
-        2,
-        False,
-        True,
-    )
+    ) == (0, 2, False)
 
 
 def test_spec_forward_m2m_through_table() -> None:
@@ -155,9 +138,6 @@ def test_spec_forward_m2m_through_table() -> None:
     spec = _build_lateral_spec(_request(Book, "genres"))
     assert spec is not None
     assert spec.model is Genre
-    assert spec.db_table == "library_genre"
-    # No ``.only()`` on the child -> the full concrete projection.
-    assert spec.select_columns == tuple((f.attname, f.column) for f in Genre._meta.concrete_fields)
     assert spec.parent_link_table == "library_book_genres"
     assert spec.parent_link_field.column == "book_id"
     assert spec.prefetch_value_aliases == ("_prefetch_related_val_book_id",)
@@ -341,28 +321,28 @@ def test_spec_downgrades_to_windowed(overrides: dict[str, object], reason: str) 
 
 
 @pytest.mark.parametrize(
-    ("overrides", "select_columns", "order_columns"),
+    ("overrides", "columns", "order_columns"),
     [
         pytest.param(
             {"child_queryset": Book.objects.defer("subtitle")},
             (
-                ("id", "id"),
-                ("title", "title"),
-                ("circulation_status", "circulation_status"),
-                ("shelf_id", "shelf_id"),
+                "id",
+                "title",
+                "circulation_status",
+                "shelf_id",
             ),
             (("title", False), ("id", False)),
             id="defer-projection",
         ),
         pytest.param(
             {"order_by": (F("title").asc(), F("id").desc())},
-            (("id", "id"), ("title", "title"), ("shelf_id", "shelf_id")),
+            ("id", "title", "shelf_id"),
             (("title", False), ("id", True)),
             id="expression-order",
         ),
         pytest.param(
             {"order_by": ("shelf__pk", "id")},
-            (("id", "id"), ("title", "title"), ("shelf_id", "shelf_id")),
+            ("id", "title", "shelf_id"),
             (("shelf_id", False), ("id", False)),
             id="trimmed-relation-key-order",
         ),
@@ -370,19 +350,20 @@ def test_spec_downgrades_to_windowed(overrides: dict[str, object], reason: str) 
 )
 def test_spec_plans_lateral_for_shapes_django_compiles_onto_the_child_table(
     overrides: dict[str, object],
-    select_columns: tuple[tuple[str, str], ...],
+    columns: tuple[str, ...],
     order_columns: tuple[tuple[str, bool], ...],
 ) -> None:
     """A projection or order Django compiles to child-table columns plans lateral.
 
-    The projection is the one ``get_default_columns`` selects for the mask (a
-    ``defer()`` shape loads every other column), and each order term is the
+    The branch selects the projection Django compiles (a ``defer()`` shape loads
+    every other column) beside the window, and each order term is the
     ``Col`` ``get_order_by`` resolves (an ``asc()`` / ``desc()`` expression, a
     relation key trimmed to the local ``shelf_id``).
     """
     request = _shelf_books_request(**overrides)
-    spec = _lateral_spec(_planned_lateral_queryset(request))
-    assert spec.select_columns == select_columns
+    sql, _params = _lateral_sql(request, [1])
+    projection = ", ".join(f'"library_book"."{column}"' for column in columns)
+    assert f"CROSS JOIN LATERAL (SELECT {projection}, ROW_NUMBER() OVER" in sql
     assert _order_columns(request.order_by, request.child_queryset) == order_columns
 
 
@@ -473,7 +454,7 @@ def test_spec_downgrades_for_selected_multi_table_parent_column() -> None:
     inherited ``name``, which lives on the ``Venue`` parent table.
     """
     child_queryset = LendingDesk.objects.only("name", "window_count")
-    assert _select_columns(child_queryset) is None
+    assert not _reads_own_columns(child_queryset)
     request = _shelf_books_request(
         child_queryset=child_queryset,
         order_by=("window_count", "pk"),
@@ -481,23 +462,32 @@ def test_spec_downgrades_for_selected_multi_table_parent_column() -> None:
     assert _build_lateral_spec(request) is None
 
 
-def test_select_columns_reads_djangos_projection_of_an_inherited_child() -> None:
-    """A child-local ``.only()`` on a multi-table child selects the parent link, not ``id``.
+def test_reads_own_columns_accepts_a_child_local_projection_of_an_inherited_child() -> None:
+    """A child-local ``.only()`` on a multi-table child selects no parent-table column.
 
     ``LendingDesk.only("window_count")`` loads the child table's own
     ``venue_ptr_id`` (its pk) beside ``window_count``; the inherited
     ``Venue.id`` stays on the parent table Django does not join.
     """
-    assert _select_columns(LendingDesk.objects.only("window_count")) == (
-        ("venue_ptr_id", "venue_ptr_id"),
-        ("window_count", "window_count"),
-    )
+    assert _reads_own_columns(LendingDesk.objects.only("window_count"))
 
 
-def test_select_columns_raises_djangos_refusal() -> None:
+def test_reads_own_columns_rejects_a_column_name_two_inheritance_levels_share(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A child column named as its multi-table parent's cannot be read back by name.
+
+    Django allows it, since the two columns live on two tables, and selects either by
+    its table. The raw rows know only the name, which would fill both fields.
+    """
+    monkeypatch.setattr(LendingDesk._meta.get_field("window_count"), "column", "name")
+    assert not _reads_own_columns(LendingDesk.objects.only("window_count"))
+
+
+def test_reads_own_columns_raises_djangos_refusal() -> None:
     """An unknown ``.only()`` name raises Django's own error."""
     with pytest.raises(FieldDoesNotExist, match="no_such_field"):
-        _ = _select_columns(Book.objects.only("no_such_field"))
+        _ = _reads_own_columns(Book.objects.only("no_such_field"))
 
 
 # ---------------------------------------------------------------------------
@@ -529,10 +519,7 @@ def test_sql_forward_page_shape() -> None:
     """
     sql, params = _lateral_sql(_shelf_books_request(), [1, 2, 3], parent_cast="bigint")
     assert sql.startswith(
-        'SELECT "__dst_parents"."shelf_id", "__dst_window"."id",'
-        ' "__dst_window"."title", "__dst_window"."shelf_id",'
-        ' "__dst_window"."_dst_row_number", "__dst_window"."_dst_total_count"'
-        ' FROM unnest(%s::bigint[]) AS "__dst_parents"("shelf_id")'
+        'SELECT "__dst_window".* FROM unnest(%s::bigint[]) AS "__dst_parents"("shelf_id")'
         " CROSS JOIN LATERAL (SELECT",
     )
     assert (
@@ -549,7 +536,7 @@ def test_sql_forward_page_shape() -> None:
 
 
 def test_sql_count_free_page_omits_the_count_window() -> None:
-    """``with_total_count=False`` drops the count from both select lists."""
+    """``with_total_count=False`` drops the count from the branch."""
     sql, params = _lateral_sql(_shelf_books_request(with_total_count=False), [1])
     assert "_dst_total_count" not in sql
     assert "FROM (VALUES (%s))" in sql  # no cast when the caller has none.
@@ -676,8 +663,13 @@ def test_sql_reverse_shape_applies_the_offset_filter_when_present() -> None:
 def test_sql_non_scalar_parent_keys_keep_typed_values_rows() -> None:
     """Structured parent keys avoid the value-changing array-of-values adapter.
 
-    Each key still binds as the link's field adapts it, here a JSON key's text.
+    Each key still binds as the link's field adapts it, here to a JSON key's text.
     """
+
+    def as_text(value: object, _connection: object, *, prepared: bool) -> str:
+        assert not prepared
+        return json.dumps(value)
+
     queryset = _prefetch_filtered(_shelf_books_request(), "shelf", [Shelf(pk=1)])
     spec = _lateral_spec(queryset)
     _ids, branch = _recognized(queryset, spec)
@@ -688,7 +680,7 @@ def test_sql_non_scalar_parent_keys_keep_typed_values_rows() -> None:
         parent_link_field=SimpleNamespace(
             column=spec.parent_link_field.column,
             target_field=key,
-            get_db_prep_value=key.get_db_prep_value,
+            get_db_prep_value=as_text,
         ),
     )
     sql, params = build_lateral_sql(
@@ -715,9 +707,9 @@ def test_lateral_queryset_clones_carry_the_spec() -> None:
     filtered = queryset.using("default").filter(pk__gt=0)
     assert isinstance(filtered, LateralQuerySet)
     assert filtered._dst_lateral_spec is spec
-    # The captured window-range signature rides every clone too.
-    assert filtered._dst_window_signature == queryset._dst_window_signature
-    assert queryset._dst_window_signature is not None
+    # The planned window state rides every clone too.
+    assert filtered._dst_window_state is queryset._dst_window_state
+    assert queryset._dst_window_state == _window_state(queryset.query)
     # The windowed body rode along verbatim (the in-object fallback).
     assert WINDOW_ROW_NUMBER in queryset.query.annotations
     assert WINDOW_TOTAL_COUNT in queryset.query.annotations
@@ -735,9 +727,9 @@ def test_fetch_returns_none_off_postgres(monkeypatch: pytest.MonkeyPatch) -> Non
     BOTH tiers - on the pg tier the real vendor IS postgresql.
     """
     queryset = _prefetch_filtered(_shelf_books_request(), "shelf", [Shelf(pk=1)])
-    facade = _PostgresFacade(rows=[])
+    facade = _PostgresFacade()
     facade.vendor = "sqlite"
-    monkeypatch.setattr(lateral_fetch, "connections", {"default": facade})
+    facade.install(monkeypatch)
     assert _fetch_lateral_rows(queryset) is None
     assert facade.scripted_cursor.executed is None
 
@@ -860,8 +852,8 @@ def test_fetch_returns_none_when_the_scope_compiles_to_an_empty_result_set(
         "shelf",
         [Shelf(pk=1)],
     )
-    facade = _PostgresFacade(rows=[])
-    monkeypatch.setattr(lateral_fetch, "connections", {"default": facade})
+    facade = _PostgresFacade()
+    facade.install(monkeypatch)
     assert _fetch_lateral_rows(queryset) is None
     assert facade.scripted_cursor.executed is None
 
@@ -886,7 +878,7 @@ def test_extract_empty_parent_list_short_circuits_to_no_rows() -> None:
 
 
 # ---------------------------------------------------------------------------
-# The shared window-predicate signature (the recognizer-safety boundary)
+# The shared window state (the recognizer-safety boundary)
 # ---------------------------------------------------------------------------
 
 
@@ -897,7 +889,7 @@ def _window_body(
     reverse: bool = False,
     next_page_probe: bool = False,
 ) -> models.QuerySet[Book]:
-    """A bare count-free windowed ``Book`` queryset for window-signature shape unit tests."""
+    """A bare count-free windowed ``Book`` queryset for window-state shape unit tests."""
     return apply_window_pagination(
         Book.objects.only("id", "title", "shelf_id"),
         partition_by="shelf_id",
@@ -910,62 +902,55 @@ def _window_body(
     )
 
 
-def test_window_signature_is_deterministic_for_one_shape() -> None:
-    """Two independent builds of the same window shape sign identically (the match path)."""
-    assert window_predicate_signature(_window_body(limit=2).query) == window_predicate_signature(
-        _window_body(limit=2).query,
+def test_window_state_is_equal_for_one_shape() -> None:
+    """Two independent builds of the same window shape compare equal (the match path)."""
+    assert _window_state(_window_body(limit=2).query) == _window_state(_window_body(limit=2).query)
+    assert _window_state(_window_body(offset=3, limit=2).query) == _window_state(
+        _window_body(offset=3, limit=2).query,
     )
 
 
-def test_window_signature_distinguishes_a_changed_bound() -> None:
-    """``first: 2`` and ``first: 3`` differ only in the bound value - and so do their signatures."""
-    assert window_predicate_signature(_window_body(limit=2).query) != window_predicate_signature(
-        _window_body(limit=3).query,
-    )
+@pytest.mark.parametrize(
+    "other",
+    [
+        pytest.param(_window_body(limit=3), id="changed-bound"),
+        pytest.param(_window_body(limit=None), id="dropped-bound"),
+        pytest.param(_window_body(limit=2, reverse=True), id="reversed-row-number"),
+        pytest.param(_window_body(offset=3, limit=2, next_page_probe=True), id="marker-or"),
+        pytest.param(
+            _window_body(limit=2).filter(**{f"{WINDOW_ROW_NUMBER}__lte": 2}),
+            id="duplicated-bound",
+        ),
+        pytest.param(
+            _window_body(limit=2).filter(**{f"{WINDOW_ROW_NUMBER}__lte": F("id")}),
+            id="expression-bound",
+        ),
+        pytest.param(
+            _window_body(limit=2).annotate(**{WINDOW_ROW_NUMBER: Value(1)}),
+            id="replaced-annotation",
+        ),
+    ],
+)
+def test_window_state_distinguishes_every_other_shape(other: models.QuerySet[Book]) -> None:
+    """A changed, dropped, added or duplicated bound and a replaced window each compare unequal."""
+    assert _window_state(_window_body(limit=2).query) != _window_state(other.query)
 
 
-def test_window_signature_of_an_unbounded_window_is_empty() -> None:
-    """An unbounded forward window plans no row-number filter -> the empty signature.
-
-    ``()`` is a real signature (no window quals), distinct from a bounded window
-    that DOES plan a bound - so a dropped bound is caught as a mismatch.
-    """
-    assert window_predicate_signature(_window_body(limit=None).query) == ()
-    assert window_predicate_signature(_window_body(limit=2).query) != ()
-
-
-def test_window_signature_distinguishes_the_reversed_annotation() -> None:
-    """A ``last``-only window filters the REVERSED row number - a different ``_dst_*`` name."""
-    assert window_predicate_signature(
-        _window_body(limit=2).query,
-    ) != window_predicate_signature(_window_body(limit=2, reverse=True).query)
+def test_window_state_outlives_a_change_to_the_query_it_was_read_from() -> None:
+    """The captured annotations are a copy, so mutating the query's own dict shows as drift."""
+    queryset = _planned_lateral_queryset(_shelf_books_request())
+    queryset.query.annotations["marker"] = Value(1)
+    assert queryset._dst_window_state is not None
+    assert "marker" not in queryset._dst_window_state[0]
+    assert _window_state(queryset.query) != queryset._dst_window_state
 
 
-def test_window_signature_distinguishes_the_marker_or_shape() -> None:
-    """The offset page's nested marker ``OR`` node is a distinct shape from the plain page."""
-    assert window_predicate_signature(
-        _window_body(offset=3, limit=2, next_page_probe=True).query,
-    ) != window_predicate_signature(_window_body(limit=2).query)
-
-
-def test_window_signature_is_none_when_a_bound_is_an_expression() -> None:
-    """A window qual whose rhs is an expression cannot be normalized -> ``None`` (fail closed)."""
-    mutated = _window_body(limit=2).filter(**{f"{WINDOW_ROW_NUMBER}__lte": F("id")})
-    assert window_predicate_signature(mutated.query) is None
-
-
-def test_normalize_window_node_fails_closed_on_a_nested_unmapped_leaf() -> None:
-    """A nested marker OR whose leaves are not in the annotation map returns ``None``.
-
-    Drives the internal fail-closed propagation of ``_normalize_window_node``: an
-    empty ``names_by_id`` makes every leaf under the marker OR unresolvable, so the
-    recursive walk short-circuits to ``None`` rather than signing an unreadable
-    nested shape.
-    """
-    body = _window_body(offset=3, limit=2, next_page_probe=True)
-    (marker_or,) = [child for child in body.query.where.children if _is_window_qual(child)]
-    assert getattr(marker_or, "children", None)  # the marker arrives as a nested node.
-    assert _normalize_window_node(marker_or, {}) is None
+def _without_window_quals(queryset: LateralQuerySet) -> LateralQuerySet:
+    """``queryset`` with the planned row-number bound dropped from its WHERE."""
+    clone = queryset.all()
+    where = clone.query.where
+    where.children = [child for child in where.children if not _is_window_qual(child)]
+    return clone
 
 
 _UNRECOGNIZED_LATERAL_SHAPES: list[
@@ -981,7 +966,6 @@ _UNRECOGNIZED_LATERAL_SHAPES: list[
     (lambda qs: qs.extra(select={"marker": "1"}), "an unpredicted extra select"),
     (lambda qs: qs.order_by("-title", "id"), "fetch-time ordering drift"),
     (lambda qs: qs.reverse(), "fetch-time ordering reversal"),
-    (lambda qs: qs.only("id", "shelf_id"), "fetch-time projection drift"),
     (lambda qs: qs.extra(tables=["shadow_table"]), "an unexpected extra table"),
     (lambda qs: qs.select_for_update(), "fetch-time row locking"),
     (lambda qs: qs[:5], "a sliced queryset"),
@@ -999,6 +983,7 @@ _UNRECOGNIZED_LATERAL_SHAPES: list[
         lambda qs: qs.filter(**{f"{WINDOW_ROW_NUMBER}__gt": 1}),
         "an added window lower bound the plan never carried",
     ),
+    (_without_window_quals, "a dropped window bound"),
 ]
 
 
@@ -1009,7 +994,7 @@ def test_extract_returns_none_for_unrecognized_shapes(
 ) -> None:
     """Every unrecognized fetch-time mutation falls back to the windowed body.
 
-    Includes the shared window-predicate-signature guard: a leaf whose ``lhs``
+    Includes the shared window-state guard: a leaf whose ``lhs``
     is the planned ``Window`` annotation but whose bound / multiplicity differs
     from the captured plan is caught here even though ``_is_window_qual`` would
     structurally accept it - the recognizer must execute the range it PLANNED, not
@@ -1019,6 +1004,17 @@ def test_extract_returns_none_for_unrecognized_shapes(
     mutated = mutate(queryset)
     assert isinstance(mutated, LateralQuerySet)
     assert _recognize_lateral_fetch(mutated, _lateral_spec(queryset)) is None, reason
+
+
+def test_extract_carries_a_fetch_time_projection_into_the_branch() -> None:
+    """A projection narrowed after planning is the branch's own: Django compiles it there."""
+    queryset = _prefetch_filtered(_shelf_books_request(), "shelf", [Shelf(pk=1)])
+    narrowed = queryset.only("id", "shelf_id")
+    assert isinstance(narrowed, LateralQuerySet)
+    spec = _lateral_spec(queryset)
+    ids, branch = _recognized(narrowed, spec)
+    sql, _params = build_lateral_sql(spec, ids, branch, using="default")
+    assert '(SELECT "library_book"."id", "library_book"."shelf_id", ROW_NUMBER() OVER' in sql
 
 
 def test_extract_returns_none_without_a_parent_filter() -> None:
@@ -1100,26 +1096,25 @@ def test_parent_in_values_guards_target_and_rhs_shapes() -> None:
 
 
 class _ScriptedCursor:
-    def __init__(self, rows: list[tuple[object, ...]]) -> None:
+    def __init__(self, columns: tuple[str, ...], rows: list[tuple[object, ...]]) -> None:
         self.rows = rows
+        self.description = [(column,) for column in columns]
         self.executed: tuple[str, object] | None = None
+        self.closed = False
 
     def execute(self, sql: str, params: object) -> None:
         self.executed = (sql, params)
 
-    def fetchall(self) -> list[tuple[object, ...]]:
-        return self.rows
+    def __iter__(self) -> Iterator[tuple[object, ...]]:
+        return iter(self.rows)
+
+    def close(self) -> None:
+        self.closed = True
 
     def executed_call(self) -> tuple[str, object]:
         """The one ``(sql, params)`` the code under test executed."""
         assert self.executed is not None
         return self.executed
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, *exc_info: object) -> bool:
-        return False
 
 
 class _PostgresFacade:
@@ -1127,29 +1122,46 @@ class _PostgresFacade:
 
     Delegation keeps ``ops.quote_name`` and ``Field.db_type`` real, so the
     executed SQL in these tests is byte-for-byte what a Postgres connection
-    would receive (modulo the backend's identical double-quote quoting).
+    would receive (modulo the backend's identical double-quote quoting). Django's
+    raw query opens its cursor on the real connection, so ``install`` scripts that too.
     """
 
     vendor = "postgresql"
 
-    def __init__(self, rows: list[tuple[object, ...]]) -> None:
+    def __init__(
+        self,
+        columns: tuple[str, ...] = ("id",),
+        rows: Sequence[tuple[object, ...]] = (),
+    ) -> None:
         self._real = connections["default"]
-        self.scripted_cursor = _ScriptedCursor(rows)
+        self.scripted_cursor = _ScriptedCursor(columns, list(rows))
 
-    def cursor(self) -> _ScriptedCursor:
-        return self.scripted_cursor
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Serve ``default`` from this facade for the rest of the test."""
+        monkeypatch.setattr(lateral_fetch, "connections", {"default": self})
+        monkeypatch.setattr(self._real, "cursor", lambda: self.scripted_cursor)
 
     def __getattr__(self, name: str) -> object:
         return read_attr(self._real, name)
+
+
+#: The columns the ``Shelf.books`` lateral query returns for the walker's projection.
+_BOOK_PAGE_COLUMNS = (
+    "id",
+    "title",
+    "shelf_id",
+    WINDOW_ROW_NUMBER,
+    WINDOW_TOTAL_COUNT,
+)
 
 
 def test_lateral_execution_instantiates_window_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     """The full lateral fetch: extraction, SQL, params, and row instantiation."""
     queryset = _prefetch_filtered(_shelf_books_request(), "shelf", [Shelf(pk=1), Shelf(pk=2)])
     facade = _PostgresFacade(
-        rows=[
+        _BOOK_PAGE_COLUMNS,
+        [
             (
-                1,
                 101,
                 "Alpha",
                 1,
@@ -1157,7 +1169,6 @@ def test_lateral_execution_instantiates_window_rows(monkeypatch: pytest.MonkeyPa
                 3,
             ),
             (
-                1,
                 102,
                 "Beta",
                 1,
@@ -1165,7 +1176,6 @@ def test_lateral_execution_instantiates_window_rows(monkeypatch: pytest.MonkeyPa
                 3,
             ),
             (
-                2,
                 201,
                 "Gamma",
                 2,
@@ -1174,14 +1184,15 @@ def test_lateral_execution_instantiates_window_rows(monkeypatch: pytest.MonkeyPa
             ),
         ],
     )
-    monkeypatch.setattr(lateral_fetch, "connections", {"default": facade})
+    facade.install(monkeypatch)
     # Iterate the queryset itself (not the extraction helper): the pin covers
     # ``_fetch_all`` landing the lateral rows in the result cache.
     rows = list(queryset)
     sql, params = facade.scripted_cursor.executed_call()
     assert "CROSS JOIN LATERAL" in sql
     assert "unnest(%s::bigint[])" in sql  # the FK db_type drives the parent array cast.
-    assert params == [[1, 2], 1]
+    assert params == ([1, 2], 1)
+    assert facade.scripted_cursor.closed
     assert [type(row) for row in rows] == [Book, Book, Book]
     assert [(saved_pk(row), row.title, row.shelf_id) for row in instances_of(Book, rows)] == [
         (101, "Alpha", 1),
@@ -1198,7 +1209,7 @@ def test_lateral_execution_instantiates_window_rows(monkeypatch: pytest.MonkeyPa
 def test_lateral_rows_carry_the_mark_of_the_queryset_that_loaded_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Rows built outside Django's row iterable are marked for the hooked type as its rows are.
+    """Rows built outside the queryset's own row iterable are marked for the hooked type as its rows are.
 
     What the mark saves a response needs a PostgreSQL server:
     ``test_lateral_strategy_api.py::test_a_lateral_shelf_answers_the_way_back_to_it_without_its_hook_running_again``.
@@ -1206,15 +1217,14 @@ def test_lateral_rows_carry_the_mark_of_the_queryset_that_loaded_them(
     queryset = _prefetch_filtered(_shelf_books_request(), "shelf", [Shelf(pk=1)])
     mark_scoped(queryset, Book)
     row = (
-        1,
         101,
         "Alpha",
         1,
         1,
         1,
     )
-    facade = _PostgresFacade(rows=[row])
-    monkeypatch.setattr(lateral_fetch, "connections", {"default": facade})
+    facade = _PostgresFacade(_BOOK_PAGE_COLUMNS, [row])
+    facade.install(monkeypatch)
 
     assert [is_scoped_for(book, Book) for book in queryset] == [True]
     assert facade.scripted_cursor.executed is not None
@@ -1234,8 +1244,8 @@ def test_lateral_execution_compiles_the_visibility_scope_into_the_branch(
         "shelf",
         [Shelf(pk=1)],
     )
-    facade = _PostgresFacade(rows=[])
-    monkeypatch.setattr(lateral_fetch, "connections", {"default": facade})
+    facade = _PostgresFacade()
+    facade.install(monkeypatch)
     assert _fetch_lateral_rows(queryset) == []
     sql, params = facade.scripted_cursor.executed_call()
     assert "CROSS JOIN LATERAL" in sql
@@ -1243,7 +1253,7 @@ def test_lateral_execution_compiles_the_visibility_scope_into_the_branch(
         'WHERE (NOT ("library_book"."circulation_status" = %s)'
         ' AND "library_book"."shelf_id" = ("__dst_parents"."shelf_id"))' in sql
     )
-    assert params == [[1], "repair"]  # parent array, scope bind.
+    assert params == ([1], "repair")  # parent array, scope bind.
 
 
 def test_lateral_execution_sets_m2m_prefetch_values(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1261,10 +1271,12 @@ def test_lateral_execution_sets_m2m_prefetch_values(monkeypatch: pytest.MonkeyPa
         select={"_prefetch_related_val_genre_id": '"library_book_genres"."genre_id"'},
     )
     assert isinstance(queryset, LateralQuerySet)
-    book_fields = len(Book._meta.concrete_fields)
-    row = (5, *range(100, 100 + book_fields), 1)  # pid, full projection, rn.
-    facade = _PostgresFacade(rows=[row])
-    monkeypatch.setattr(lateral_fetch, "connections", {"default": facade})
+    fields = [require(field.column, is_str) for field in Book._meta.concrete_fields]
+    facade = _PostgresFacade(
+        (_GENRE_PREFETCH_COLUMN, *fields, WINDOW_ROW_NUMBER),
+        [(5, *range(100, 100 + len(fields)), 1)],
+    )
+    facade.install(monkeypatch)
     fetched = _fetch_lateral_rows(queryset)
     assert fetched is not None
     (instance,) = fetched
@@ -1280,7 +1292,38 @@ def test_lateral_execution_sets_m2m_prefetch_values(monkeypatch: pytest.MonkeyPa
         ' ON ("library_book"."id" = "library_book_genres"."book_id")'
         ' WHERE "library_book_genres"."genre_id" = ("__dst_parents"."genre_id")' in sql
     )
-    assert params == [[5]]
+    assert params == ([5],)
+
+
+def test_lateral_execution_reads_a_column_name_postgresql_cuts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A name over the backend's identifier limit comes back cut and still lands under its own.
+
+    PostgreSQL cuts ``_prefetch_related_val_<attname>`` at 63 bytes for a long through
+    field, and Django's M2M attachment reads the whole name off each row.
+    """
+    queryset = _prefetch_filtered(
+        _request(Genre, "books", with_total_count=False),
+        "genres",
+        [Genre(pk=5)],
+    )
+    queryset = queryset.extra(
+        select={"_prefetch_related_val_genre_id": '"library_book_genres"."genre_id"'},
+    )
+    assert isinstance(queryset, LateralQuerySet)
+    limit = len(_GENRE_PREFETCH_COLUMN) - 3
+    facade = _PostgresFacade(
+        (_GENRE_PREFETCH_COLUMN[:limit], "id", WINDOW_ROW_NUMBER),
+        [(5, 101, 1)],
+    )
+    facade.install(monkeypatch)
+    monkeypatch.setattr(connections["default"].ops, "max_name_length", lambda: limit)
+    fetched = _fetch_lateral_rows(queryset)
+    assert fetched is not None
+    (instance,) = fetched
+    assert getattr(instance, _GENRE_PREFETCH_COLUMN) == 5
+    assert instance == Book(pk=101)
 
 
 def test_lateral_execution_deduplicates_parent_ids(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1290,11 +1333,11 @@ def test_lateral_execution_deduplicates_parent_ids(monkeypatch: pytest.MonkeyPat
         "shelf",
         [Shelf(pk=1), Shelf(pk=1), Shelf(pk=2)],
     )
-    facade = _PostgresFacade(rows=[])
-    monkeypatch.setattr(lateral_fetch, "connections", {"default": facade})
+    facade = _PostgresFacade()
+    facade.install(monkeypatch)
     assert _fetch_lateral_rows(queryset) == []
     _sql, params = facade.scripted_cursor.executed_call()
-    assert params == [[1, 2], 1]
+    assert params == ([1, 2], 1)
 
 
 def test_lateral_execution_binds_a_relation_typed_parent_key_as_one_array(
@@ -1316,13 +1359,13 @@ def test_lateral_execution_binds_a_relation_typed_parent_key_as_one_array(
         "kiosk",
         [SelfServeDesk(pk=4), SelfServeDesk(pk=7), SelfServeDesk(pk=9)],
     )
-    facade = _PostgresFacade(rows=[])
-    monkeypatch.setattr(lateral_fetch, "connections", {"default": facade})
+    facade = _PostgresFacade()
+    facade.install(monkeypatch)
     assert _fetch_lateral_rows(queryset) == []
     sql, params = facade.scripted_cursor.executed_call()
     assert 'FROM unnest(%s::bigint[]) AS "__dst_parents"("kiosk_id")' in sql
     assert "VALUES" not in sql
-    assert params == [[4, 7, 9], 1]
+    assert params == ([4, 7, 9], 1)
 
 
 def test_parent_id_deduplication_handles_hashable_and_unhashable_values() -> None:
@@ -1345,37 +1388,36 @@ def test_parent_id_deduplication_handles_hashable_and_unhashable_values() -> Non
     ) == [[1], [1], [2]]
 
 
-def test_lateral_raw_rows_run_through_django_field_converters() -> None:
+def test_lateral_rows_run_through_django_field_converters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Raw JSON text is converted exactly as ORM-compiled model rows are."""
-    spec = _built_spec(_shelf_books_request())
-    payload_field = ScalarSpecimen._meta.get_field("payload")
-    spec = dataclasses.replace(
-        spec,
-        model=ScalarSpecimen,
-        db_table=ScalarSpecimen._meta.db_table,
-        select_columns=(("payload", "payload"),),
-        select_fields=(payload_field,),
+    request = _request(
+        ScalarSpecimen,
+        "children",
+        child_queryset=ScalarSpecimen.objects.only("id", "payload", "parent_id"),
+        with_total_count=False,
     )
-    converted = _apply_lateral_converters(
-        spec,
+    queryset = _prefetch_filtered(request, "parent", [ScalarSpecimen(pk=1)])
+    facade = _PostgresFacade(
+        (
+            "id",
+            "payload",
+            "parent_id",
+            WINDOW_ROW_NUMBER,
+        ),
         [
             (
-                1,
+                2,
                 '{"rank": 2}',
                 1,
                 1,
             ),
         ],
-        _query_compiler(ScalarSpecimen.objects.all().query, "default"),
     )
-    assert converted == [
-        (
-            1,
-            {"rank": 2},
-            1,
-            1,
-        ),
-    ]
+    facade.install(monkeypatch)
+    (specimen,) = instances_of(ScalarSpecimen, queryset)
+    assert specimen.payload == {"rank": 2}
 
 
 def test_lateral_execution_serves_zero_parents_without_sql(
@@ -1383,8 +1425,8 @@ def test_lateral_execution_serves_zero_parents_without_sql(
 ) -> None:
     """An empty parent list returns an empty page without executing anything."""
     queryset = _prefetch_filtered(_shelf_books_request(), "shelf", [])
-    facade = _PostgresFacade(rows=[])
-    monkeypatch.setattr(lateral_fetch, "connections", {"default": facade})
+    facade = _PostgresFacade()
+    facade.install(monkeypatch)
     assert _fetch_lateral_rows(queryset) == []
     assert facade.scripted_cursor.executed is None
 
@@ -1395,8 +1437,8 @@ def test_fetch_returns_none_when_extraction_fails_on_postgres(
     """Unextractable state on a real-vendor connection still falls back."""
     # The bare planned queryset carries no parent filter -> extraction None.
     queryset = _planned_lateral_queryset(_shelf_books_request())
-    facade = _PostgresFacade(rows=[])
-    monkeypatch.setattr(lateral_fetch, "connections", {"default": facade})
+    facade = _PostgresFacade()
+    facade.install(monkeypatch)
     assert _fetch_lateral_rows(queryset) is None
     assert facade.scripted_cursor.executed is None
 
@@ -1404,8 +1446,8 @@ def test_fetch_returns_none_when_extraction_fails_on_postgres(
 def test_fetch_returns_none_for_values_iteration(monkeypatch: pytest.MonkeyPatch) -> None:
     """``values_list()`` changes row shape - never intercepted."""
     queryset = _prefetch_filtered(_shelf_books_request(), "shelf", [Shelf(pk=1)])
-    facade = _PostgresFacade(rows=[])
-    monkeypatch.setattr(lateral_fetch, "connections", {"default": facade})
+    facade = _PostgresFacade()
+    facade.install(monkeypatch)
     values_queryset = queryset.values_list("id")
     assert isinstance(values_queryset, LateralQuerySet)
     assert _fetch_lateral_rows(values_queryset) is None
@@ -1420,7 +1462,7 @@ def test_fetch_vendor_follows_the_queryset_alias_not_default(
         "shelf",
         [Shelf(pk=1)],
     ).using("archive")
-    default = _PostgresFacade(rows=[])
+    default = _PostgresFacade()
     archive = SimpleNamespace(vendor="sqlite")
     monkeypatch.setattr(
         lateral_fetch,

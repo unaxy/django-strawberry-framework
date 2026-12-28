@@ -340,7 +340,7 @@ class _BookPrefetchRouter:
 
 @pytest.mark.parametrize("parents", [3, 18])
 def test_lateral_routes_once_per_stage_across_page_widths(parents: int) -> None:
-    """Lateral connection pages make two instance-hinted router reads at either page width.
+    """Lateral connection pages make one instance-hinted router read at either page width.
 
     Every shelf's ``first: 2`` page is its first two titles, read through the lateral
     branch's own ``LIMIT``.
@@ -375,7 +375,7 @@ def test_lateral_routes_once_per_stage_across_page_widths(parents: int) -> None:
     assert _statement_tables(captured) == list(_SHELF_BOOKS), captured_sql(captured)
     statements = _application_selects(captured)
     assert "CROSS JOIN LATERAL" in statements[1]["sql"]
-    assert router.reads == 2
+    assert router.reads == 1
 
 
 @pytest.mark.parametrize(
@@ -1302,8 +1302,7 @@ def _deferring_schemas(*, peer_mode: bool = False) -> tuple[strawberry.Schema, s
 def test_deferring_child_hook_takes_the_lateral_path_with_parity() -> None:
     """A ``defer()``-shaped child runs ``CROSS JOIN LATERAL`` with the windowed body's data.
 
-    The lateral branch selects the columns Django selects for the deferral
-    (``lateral_fetch.py::_select_columns``), so the deferred ``subtitle``
+    Django compiles the lateral branch and selects the deferral's columns there, so the deferred ``subtitle``
     column never reaches the lateral SQL.
     """
     _seed_library()

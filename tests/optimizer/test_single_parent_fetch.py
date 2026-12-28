@@ -175,7 +175,7 @@ def test_fetch_returns_none_for_unrecognized_shapes(
 ) -> None:
     """Every unrecognized fetch-time mutation falls back to the windowed body.
 
-    Includes the shared window-predicate-signature guard: the plain page
+    Includes the shared window-state guard: the plain page
     applies ``spec.fetch_limit``, so an altered row-number bound that
     ``_split_parent_in`` would skip as a window qual must be caught by the
     window comparison, or the fast path would silently ignore it and serve the
@@ -357,8 +357,8 @@ def test_clone_carries_the_spec() -> None:
     filtered = queryset.using("default").filter(pk__gt=0)
     assert isinstance(filtered, SingleParentWindowQuerySet)
     assert filtered._dst_single_parent_spec is spec
-    # The captured window-range signature rides every clone too.
-    assert filtered._dst_window_signature == queryset._dst_window_signature
-    assert queryset._dst_window_signature is not None
+    # The planned window state rides every clone too.
+    assert filtered._dst_window_state is queryset._dst_window_state
+    assert queryset._dst_window_state is not None
     # The windowed body rode along verbatim (the in-object fallback).
     assert WINDOW_ROW_NUMBER in queryset.query.annotations

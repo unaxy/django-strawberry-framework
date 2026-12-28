@@ -82,7 +82,7 @@ from typing import TYPE_CHECKING, ClassVar, Literal, Protocol, cast
 
 from django.db import models
 from django.db.models import Prefetch, QuerySet
-from django.db.models.expressions import Col, Window
+from django.db.models.expressions import Window
 from django.db.models.query import ModelIterable
 from django.utils.tree import Node
 from typing_extensions import override
@@ -105,14 +105,12 @@ from django_strawberry_framework.utils.lazy import unwrap_lazy_object
 from ._context import active_nested_strategy
 from .plans import (
     OptimizationPlan,
-    _query_compiler,
     append_prefetch_unique,
     apply_window_pagination,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
-    from typing import TypeAlias
 
     from django.db.models.sql.query import Query
     from django.db.models.sql.where import WhereNode
@@ -123,11 +121,6 @@ if TYPE_CHECKING:
 
     from .join_taxonomy import RelationJoinDescriptor
     from .plans import OrderEntry
-
-    #: A canonical window-qual signature (``window_predicate_signature``): an
-    #: order-independent tuple of the normalized ``("leaf", ...)`` /
-    #: ``("node", ...)`` tuples ``_normalize_window_node`` builds.
-    WindowSignature: TypeAlias = tuple[object, ...]
 
 
 def unwindowable_child_queryset_reason(
@@ -231,90 +224,22 @@ def _is_window_qual(node: object) -> bool:
     """Return whether the predicate is a window lookup or a non-negated subtree of them.
 
     For example, every leaf of the nested ``(range) OR rn = 1`` marker
-    filter carries a ``Window`` expression as its ``lhs``. The shared
-    ``window_predicate_signature`` resolves planned names, operators and bounds.
+    filter carries a ``Window`` expression as its ``lhs``. ``_window_state``
+    gathers them for the comparison with the planned ones.
     """
     if isinstance(node, Node):
         return not node.negated and all(_is_window_qual(sub) for sub in node.children)
     return isinstance(getattr(node, "lhs", None), Window)
 
 
-def _normalize_window_node(node: object, names_by_id: dict[int, str]) -> WindowSignature | None:
-    """Normalize one window-qual node to a canonical comparable signature, or ``None``.
+def _window_state(query: Query) -> tuple[dict[str, object], list[object]]:
+    """Return the annotations and the window-range quals of ``query``, as Django compares them.
 
-    A leaf becomes ``("leaf", annotation-name, lookup, rhs)`` - the annotation
-    resolved by IDENTITY against the query's ``Window`` annotations (a filter on
-    an annotation carries the annotation object itself as the lookup ``lhs``), the
-    lookup operator, and the plain bound value. A nested ``WhereNode`` becomes
-    ``("node", connector, negated, sorted child signatures)`` - order-independent
-    but MULTIPLICITY-preserving (a duplicated bound is not silently collapsed).
-    Returns ``None`` when a leaf's ``lhs`` is not a mapped window annotation or
-    its ``rhs`` is an expression rather than a plain value, so an unreadable
-    window qual fails closed. A leaf's ``lookup_name`` (always present on a
-    Django lookup) rides the signature verbatim, so a ``gt`` bound never compares
-    equal to an ``lte`` one.
+    A window lookup and its annotation compare by the arguments they were built from, so a
+    changed, dropped, added or duplicated bound, a replaced window and an extra annotation
+    each read unequal. The dict is a copy, so annotating ``query`` later leaves it alone.
     """
-    if isinstance(node, Node):
-        subs: list[WindowSignature] = []
-        for child in node.children:
-            normalized = _normalize_window_node(child, names_by_id)
-            if normalized is None:
-                return None
-            subs.append(normalized)
-        return (
-            "node",
-            node.connector,
-            bool(node.negated),
-            tuple(sorted(subs, key=repr)),
-        )
-    name = names_by_id.get(id(getattr(node, "lhs", None)))
-    if name is None:
-        return None
-    rhs = getattr(node, "rhs", None)
-    if hasattr(rhs, "resolve_expression"):
-        return None
-    return (
-        "leaf",
-        name,
-        getattr(node, "lookup_name", None),
-        rhs,
-    )
-
-
-def window_predicate_signature(query: Query) -> WindowSignature | None:
-    """Return a canonical signature of the window-range quals in ``query.where``.
-
-    The shared wrapper captures this signature from the planned windowed
-    queryset and compares it with the fetch-time query when a recognizer
-    requests a match.
-    A strategy executes from its stored plan, so comparison must detect a
-    changed, removed, added, or duplicated window lookup and any wrong
-    ``_dst_*`` annotation. The structural ``_is_window_qual`` check identifies
-    window lookups for this comparison.
-
-    Every window qual (a leaf whose ``lhs`` is a ``Window`` annotation, plus the
-    nested marker ``OR`` node) is normalized and gathered into an
-    order-independent, multiplicity-preserving tuple; NON-window children (the
-    prefetch ``__in``, a visibility scope, a keyset seek) are ignored here - the
-    recognizers prove those separately. An EMPTY tuple is the valid signature of
-    an unbounded window that plans no row-number filter, and is deliberately
-    distinct from ``None``, which means a window qual could not be normalized and
-    the shape must fail closed at the comparison.
-    """
-    names_by_id = {
-        id(expression): name
-        for name, expression in query.annotations.items()
-        if isinstance(expression, Window)
-    }
-    signatures: list[WindowSignature] = []
-    for child in query.where.children:
-        if not _is_window_qual(child):
-            continue
-        normalized = _normalize_window_node(child, names_by_id)
-        if normalized is None:
-            return None
-        signatures.append(normalized)
-    return tuple(sorted(signatures, key=repr))
+    return dict(query.annotations), [c for c in query.where.children if _is_window_qual(c)]
 
 
 def _parent_in_values(node: object, *, column: str, table: str) -> list[object] | None:
@@ -342,22 +267,6 @@ def _parent_in_values(node: object, *, column: str, table: str) -> list[object] 
     return list(rhs)
 
 
-def selected_cols(queryset: QuerySet[models.Model]) -> tuple[Query, list[Col]]:
-    """Return Django's selected ``Col``s for ``queryset``'s model and the query that compiled them.
-
-    Django computes them: ``Query.get_select_mask`` reads the ``.only()`` /
-    ``.defer()`` state and ``SQLCompiler.get_default_columns`` turns the mask
-    into the model's selected ``Col``s in concrete-field order (the pk included
-    whatever the mask names), joining each multi-table inheritance parent the
-    mask reaches into the returned query's ``alias_map``. Django's own error
-    propagates for a projection it refuses (an unknown ``.only()`` / ``.defer()``
-    name).
-    """
-    query = queryset.query.clone()
-    selected = _query_compiler(query, queryset.db).get_default_columns(query.get_select_mask())
-    return query, [require_instance(column, Col) for column in selected]
-
-
 class RecognizedFetchQuerySet(QuerySet[models.Model, models.Model]):
     """Shared skeleton for a windowed-prefetch queryset with a recognized fast path.
 
@@ -372,22 +281,20 @@ class RecognizedFetchQuerySet(QuerySet[models.Model, models.Model]):
     other shape executes the windowed body via the superclass - Django-internals
     drift degrades performance, never correctness.
 
-    ``_dst_window_signature`` is the signature of the window-range quals the
-    PLANNED windowed body carried when it was wrapped
-    (``window_predicate_signature``), captured once so the
-    fetch-time recognizer can prove the row-number range was not mutated before
-    trusting the strategy's own query. ``None`` means the planned window could
-    not be normalized, so the fast path never engages (fail closed).
+    ``_dst_window_state`` is the ``_window_state`` of the PLANNED windowed body,
+    captured when it was wrapped, so the fetch-time recognizer can prove neither the
+    row-number range nor the annotations were mutated before trusting the strategy's
+    own query. ``None`` (a queryset no strategy planned) matches no query.
     """
 
-    # Named by each subclass; ``_clone`` copies it alongside the signature.
+    # Named by each subclass; ``_clone`` copies it alongside the window state.
     _dst_spec_attr: ClassVar[str]
-    _dst_window_signature: WindowSignature | None = None
+    _dst_window_state: tuple[dict[str, object], list[object]] | None = None
 
     def _clone(self) -> RecognizedFetchQuerySet:
         clone = super_clone_queryset(RecognizedFetchQuerySet, self)
         setattr(clone, self._dst_spec_attr, getattr(self, self._dst_spec_attr))
-        clone._dst_window_signature = self._dst_window_signature
+        clone._dst_window_state = self._dst_window_state
         return clone
 
     @classmethod
@@ -397,16 +304,14 @@ class RecognizedFetchQuerySet(QuerySet[models.Model, models.Model]):
         A chain-then-reclass: a subclass adds no construction-time state beyond
         the spec attribute ``_dst_spec_attr`` names, so the class swap on a
         fresh clone is safe and keeps the windowed body verbatim. The planned
-        window-range signature is captured here - read off the windowed body
-        BEFORE Django's prefetch machinery appends the parent ``__in`` - so the
-        wrapper can later compare the normalized fetch-time and planned ranges.
-        Predicate sibling order is immaterial.
+        window state is captured here, off the windowed body whose WHERE nodes the
+        clone copies, so a later change to the clone's query cannot reach it.
         """
         clone = queryset.all()
         clone.__class__ = cls  # a write that rebinds a framework-built clone, not a read
         rebound = require_instance(clone, cls)
         setattr(rebound, cls._dst_spec_attr, spec)
-        rebound._dst_window_signature = window_predicate_signature(queryset.query)
+        rebound._dst_window_state = _window_state(queryset.query)
         return rebound
 
     def _planned_parent_in(
@@ -418,19 +323,17 @@ class RecognizedFetchQuerySet(QuerySet[models.Model, models.Model]):
     ) -> tuple[list[object], _NodeChildren] | None:
         """Return the de-duplicated parent ids and WHERE residue, or ``None`` off the plan.
 
-        ``None`` unless the fetch-time order and window-range quals are the planned
-        ones and Django's prefetch ``__in`` on the parent link ``column`` / ``table``
+        ``None`` unless the fetch-time order, annotations and window-range quals are the
+        planned ones and Django's prefetch ``__in`` on the parent link ``column`` / ``table``
         is found. The planner materialized a target hook's ``.reverse()`` as explicit
         terms under the forward flag (``plans.py::normalize_order_direction``), so a
         reversed flag means the queryset was reordered after planning.
         """
         query = self.query
-        planned_signature = self._dst_window_signature
         if (
             tuple(query.order_by) != order_by
             or not query.standard_ordering
-            or planned_signature is None
-            or window_predicate_signature(query) != planned_signature
+            or _window_state(query) != self._dst_window_state
         ):
             return None
         parent_ids, residue = _split_parent_in(query.where, column=column, table=table)

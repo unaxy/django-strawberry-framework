@@ -5,7 +5,7 @@ owns the seam contract). The windowed default computes ``ROW_NUMBER()`` over
 EVERY child of every selected parent before filtering to the page; a lateral
 join instead runs the page query once per parent id::
 
-    SELECT "__dst_parents".<link>, w.<cols>, w."_dst_row_number", ...
+    SELECT "__dst_window".*
     FROM unnest(%s::bigint[]) AS "__dst_parents"(<link>)
     CROSS JOIN LATERAL (<the windowed child query>) "__dst_window"
     WHERE <the exact row-number range ``apply_window_pagination`` plans>
@@ -33,18 +33,20 @@ strategy would and carries the lateral spec alongside it on a
 ``LateralQuerySet``. At fetch time the queryset swaps in the lateral SQL only
 when everything it expects holds - Postgres vendor, plain model iteration
 under Django's default fetch mode, and a query matching the planned window:
-the projection, the window predicates, Django's prefetch ``__in`` lookup (it
+the annotations, the window predicates, Django's prefetch ``__in`` lookup (it
 contains values of the relation's parent-side target field, commonly the
 primary key) and a WHERE residue equal to the planned body's. Anything
 unrecognized - a Django-internals drift, a consumer mutation, a non-Postgres
 ``.using()`` route - falls through to the superclass ``_fetch_all``, which
 executes the windowed body: a performance downgrade, never a correctness
-cliff.
+cliff. Django's ``RawQuerySet`` runs the SQL and builds the rows, reading each
+column by its name.
 
 Plan-time shapes the lateral strategy does not take (``select_related``, child
 annotations, an order term Django does not compile to a bare child-table column,
 a composite primary key, selected/ordered columns from a multi-table
-inheritance parent, or a through model holding its two keys on different
+inheritance parent, two fields of the child sharing a column name across its
+inheritance levels, or a through model holding its two keys on different
 multi-table-inheritance levels) downgrade INSIDE the strategy to the windowed
 plan - the selection is still planned, so spec-033 Decision 6 strictness
 visibility is unaffected. A child ``get_queryset`` visibility scope goes
@@ -63,11 +65,11 @@ every identifier the outer query adds passes through
 ``connection.ops.quote_name`` and every VALUE (parent ids, row-number bounds)
 is a query parameter; nothing user-controlled is interpolated.
 
-A parent key whose stored field has one of the scalar internal types the
-module lists (a relation-typed key read through to the field it stores) binds
-as one typed Postgres array parameter, keeping SQL text and parameter count
-constant as the parent page grows. Every other key type (JSON, array, range,
-any internal type the list does not name) uses individually prepared typed
+A parent key binds as one typed Postgres array parameter when Django has a
+column type for its stored field (``connection.data_types``; a relation-typed
+key is read through to the field it stores), keeping SQL text and parameter count
+constant as the parent page grows. A JSON key, and any key Django has no column
+type for (array, range, a custom type), uses individually prepared typed
 ``VALUES`` rows instead: wrapping those values in a second array changes
 psycopg's adaptation semantics.
 """
@@ -82,17 +84,16 @@ from django.db import connections
 from django.db.models import QuerySet
 from django.db.models.expressions import Col, OrderBy
 from django.db.models.lookups import Exact
+from django.db.models.query import RawQuerySet
 from django.db.models.sql.where import AND, WhereNode
 from django.utils.tree import Node
 from typing_extensions import override
 
 from django_strawberry_framework.utils._narrowing import (
-    call_method,
-    is_iterable,
     is_str,
-    list_of,
     read_attr,
     require,
+    require_instance,
 )
 from django_strawberry_framework.utils._queryset_private import (
     queryset_uses_default_fetch_mode,
@@ -108,28 +109,24 @@ from .nested_fetch import (
     _is_window_qual,
     _parent_in_values,
     attach_windowed_prefetch,
-    selected_cols,
     unwindowable_child_queryset_reason,
 )
 from .plans import (
     WINDOW_ROW_NUMBER,
     WINDOW_ROW_NUMBER_REVERSED,
-    WINDOW_TOTAL_COUNT,
     OptimizationPlan,
     _query_compiler,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Sequence
     from typing import TypeAlias
 
     from django.db import models
-    from django.db.models.expressions import Expression
     from django.db.models.sql import Query
-    from django.db.models.sql.compiler import SQLCompiler
 
     from django_strawberry_framework.utils.connections import WindowRangePlan
-    from django_strawberry_framework.utils.typing import ConcreteField, ForeignKeyField
+    from django_strawberry_framework.utils.typing import ForeignKeyField
 
     from .plans import OrderEntry
 
@@ -146,78 +143,29 @@ LATERAL_SQL_STEM = "__dst"
 LATERAL_PARENT_ALIAS = f"{LATERAL_SQL_STEM}_parents"
 LATERAL_WINDOW_ALIAS = f"{LATERAL_SQL_STEM}_window"
 
-# Internal types of the Django scalar fields psycopg can safely adapt as one
-# Postgres array parameter after per-element ``get_db_prep_value``, read off the
-# field a key column stores (``ForeignKey.get_col`` resolves a relation-typed
-# target to it). Every other internal type takes the typed ``VALUES`` fallback.
-_ARRAY_BINDABLE_PARENT_FIELD_TYPES = frozenset(
-    {
-        "AutoField",
-        "BigAutoField",
-        "BigIntegerField",
-        "BinaryField",
-        "BooleanField",
-        "CharField",
-        "DateField",
-        "DateTimeField",
-        "DecimalField",
-        "DurationField",
-        "EmailField",
-        "FilePathField",
-        "FloatField",
-        "GenericIPAddressField",
-        "IntegerField",
-        "PositiveBigIntegerField",
-        "PositiveIntegerField",
-        "PositiveSmallIntegerField",
-        "SlugField",
-        "SmallAutoField",
-        "SmallIntegerField",
-        "TextField",
-        "TimeField",
-        "URLField",
-        "UUIDField",
-    },
-)
-
-#: Annotations the planned windowed body owns; any OTHER annotation on the
-#: queryset at fetch time means someone mutated it - fall back.
-_WINDOW_ANNOTATIONS = frozenset(
-    {WINDOW_ROW_NUMBER, WINDOW_TOTAL_COUNT, WINDOW_ROW_NUMBER_REVERSED},
-)
-
 
 @dataclass(frozen=True)
 class LateralWindowSpec:
     """Everything the lateral fetch needs beyond the windowed body, resolved at plan time.
 
-    ``select_columns`` is the ``(attname, db column)`` projection in
-    ``concrete_fields`` order (the ``Model.from_db`` deferred-instance
-    contract); ``parent_link_field`` is the FK whose column matches the
+    ``parent_link_field`` is the FK whose column matches the
     declared parent-side target field's value. The FK lives on the child
     table for ``DIRECT_FK`` and on the through table for ``THROUGH_TABLE``.
-    Its ``db_type`` provides the cast, and its target field provides the
-    converter for each parent-link value. The
-    ``_prefetch_related_val_<attname>`` attributes in ``prefetch_value_aliases``
-    carry the same value for Django's M2M attachment. ``query_order_by`` freezes
+    Its ``db_type`` provides the cast. ``prefetch_value_aliases`` names the
+    ``_prefetch_related_val_<attname>`` columns Django's M2M prefetch selects to
+    attach each row by. ``query_order_by`` freezes
     the planned ordering, ``range_plan`` the bounds and probe of the page.
-    ``select_fields`` holds the field of each ``select_columns`` entry; its
-    ``get_col`` builds the column expression Django's converter chain reads.
     ``planned_where`` is the windowed body's WHERE beyond its window-range quals
     (a count-free keyset seek or a single-table visibility scope), which the
     fetch-time residue must equal.
     """
 
     model: type[models.Model]
-    db_table: str
-    select_columns: tuple[tuple[str, str], ...]
-    select_fields: tuple[ConcreteField, ...]
     query_order_by: tuple[OrderEntry, ...]
     parent_link_field: ForeignKeyField
     parent_link_table: str
     prefetch_value_aliases: tuple[str, ...]
     range_plan: WindowRangePlan
-    with_total_count: bool
     planned_where: tuple[object, ...] = ()
 
 
@@ -238,8 +186,8 @@ def build_lateral_sql(
     matches no row. Every value the outer query adds - the parent ids and every
     row-number bound - is a parameter. ``parent_cast`` (the parent link
     column's ``db_type``, e.g. ``"bigint"``) types the parent relation.
-    A key whose stored field has a listed scalar internal type (a relation-typed
-    target read through to the field it stores) binds all ids as one typed array
+    A key whose stored field (a relation-typed target read through to it) has a
+    Django column type other than JSON binds all ids as one typed array
     parameter through ``unnest``; any other key uses one typed ``VALUES``
     parameter per id so field-specific adapters retain their value semantics.
     ``None`` leaves parent values to the driver's parameter typing and thus
@@ -257,7 +205,7 @@ def build_lateral_sql(
     of an outer row-number filter: the same rows and row numbers, but a
     ``LIMIT`` the Postgres planner can cost, so it picks an order-satisfying
     index and stops each branch at the bound, where an ``rn <= N`` filter relies
-    on the uncosted window run condition. With ``with_total_count`` the branch
+    on the uncosted window run condition. With a count annotation the branch
     still evaluates the full partition. Every other shape drops the branch's
     ``ORDER BY``: the outer query orders the rows.
     """
@@ -273,9 +221,11 @@ def build_lateral_sql(
     # Django resolves a relation-typed target (a multi-table child's parent link,
     # a one-to-one primary key) to the field its column stores.
     stored_field = spec.parent_link_field.target_field.get_col(spec.parent_link_table).output_field
+    stored_type = stored_field.get_internal_type()
     use_parent_array = (
         parent_cast is not None
-        and stored_field.get_internal_type() in _ARRAY_BINDABLE_PARENT_FIELD_TYPES
+        and stored_type != "JSONField"
+        and stored_type in connection.data_types
     )
     params: list[object] = [prepared_parent_ids] if use_parent_array else list(prepared_parent_ids)
     range_plan = spec.range_plan
@@ -314,18 +264,13 @@ def build_lateral_sql(
         # parent's row 1 so an empty page and a childless parent stay
         # distinguishable.
         where_sql = f"({where_sql}) OR {rn} = 1"
-    outer_select = [pid]
-    outer_select.extend(f"{window}.{qn(column)}" for _, column in spec.select_columns)
-    outer_select.append(rn)
-    if spec.with_total_count:
-        outer_select.append(f"{window}.{qn(WINDOW_TOTAL_COUNT)}")
     if use_parent_array:
         parent_relation = f"unnest(%s::{parent_cast}[])"
     else:
         parent_param = "%s" if parent_cast is None else f"%s::{parent_cast}"
         parent_relation = f"(VALUES {', '.join(f'({parent_param})' for _ in prepared_parent_ids)})"
     sql = (
-        f"SELECT {', '.join(outer_select)}"  # noqa: S608 - quote_name identifiers, bound values
+        f"SELECT {window}.*"  # noqa: S608 - quote_name identifiers, bound values
         f" FROM {parent_relation} AS {qn(LATERAL_PARENT_ALIAS)}({qn(spec.parent_link_field.column)})"
         f" CROSS JOIN LATERAL ({branch_sql}) {window}"
     )
@@ -383,36 +328,18 @@ def _fetch_lateral_rows(queryset: LateralQuerySet) -> list[models.Model] | None:
         )
     except EmptyResultSet:
         return None
-    with connection.cursor() as cursor:
-        # basedpyright: django-stubs admits a closed set of Python scalars as ``execute`` params;
-        # ``Field.get_db_prep_value`` returns whatever value the backend adapts, which the driver
-        # binds, so the params stay ``object``. It rejects ``list[object]`` as
-        # ``_ExecuteParameters``
-        cursor.execute(sql, params)  # pyright: ignore[reportArgumentType]
-        # DB-API ``fetchall`` returns the result rows as sequences of column values.
-        raw_rows = call_method(cursor, "fetchall")
-        fetched = _apply_lateral_converters(
-            spec,
-            require(raw_rows, is_iterable),
-            _query_compiler(queryset.query, db),
-        )
-    return list(scoped_rows(queryset, (_instantiate_row(spec, row, db) for row in fetched)))
-
-
-def _apply_lateral_converters(
-    spec: LateralWindowSpec,
-    rows: Iterable[object],
-    compiler: SQLCompiler,
-) -> list[tuple[object, ...]]:
-    """Apply Django's backend + field converter chain to raw cursor rows."""
-    expressions: list[Expression] = [
-        spec.parent_link_field.target_field.get_col(spec.parent_link_table),
-        *(field.get_col(spec.db_table) for field in spec.select_fields),
-    ]
-    converters = compiler.get_converters(expressions)
-    return [
-        tuple(row) for row in compiler.apply_converters((list_of(row) for row in rows), converters)
-    ]
+    # PostgreSQL returns a longer column name cut to its limit, in bytes.
+    size = connection.ops.max_name_length()
+    names = [require(field.column, is_str) for field in spec.model._meta.concrete_fields]
+    names.extend(spec.prefetch_value_aliases)
+    rows = RawQuerySet(
+        sql,
+        model=spec.model,
+        params=tuple(params),
+        translations={name.encode()[:size].decode(errors="ignore"): name for name in names},
+        using=db,
+    )
+    return list(scoped_rows(queryset, rows))
 
 
 def _recognize_lateral_fetch(
@@ -422,17 +349,16 @@ def _recognize_lateral_fetch(
     """Prove the fetch-time query IS the planned window; return its parent ids and branch.
 
     The fetch-time query must be EXACTLY the planned windowed body plus
-    ``_filter_prefetch_queryset``'s additions: annotations limited to the
-    window names, ``extra(select=...)`` limited to the M2M
+    ``_filter_prefetch_queryset``'s additions: the planned annotations,
+    ``extra(select=...)`` limited to the M2M
     ``_prefetch_related_val_*`` aliases the spec predicted, and a WHERE tree
     whose children are window-range quals (their ``lhs`` is the cloned
     ``Window`` expression - including the nested marker-row OR node), ONE
     ``__in`` lookup on the spec's parent link column with an
     already-normalized value list (``RelatedIn`` reads the relation's
     declared parent-side target field, commonly its primary key), and a
-    residue equal to the spec's ``planned_where``. The window quals must
-    match the planned range through the shared queryset wrapper's normalized
-    comparison. Anything else - an unexpected filter, a second IN, an
+    residue equal to the spec's ``planned_where``. The shared queryset wrapper
+    compares the annotations and window quals. Anything else - an unexpected filter, a second IN, an
     expression rhs, a slice - returns ``None`` (the windowed body runs).
 
     The branch is a clone of the query whose WHERE is that residue plus the
@@ -445,10 +371,7 @@ def _recognize_lateral_fetch(
     query = queryset.query
     if query.select_related or query.extra_tables or query.group_by is not None:
         return None
-    if _select_columns(queryset) != spec.select_columns:
-        return None
-    foreign = set(query.annotations) - _WINDOW_ANNOTATIONS
-    if foreign or set(query.extra or ()) != set(spec.prefetch_value_aliases):
+    if set(query.extra or ()) != set(spec.prefetch_value_aliases):
         return None
     column, table = spec.parent_link_field.column, spec.parent_link_table
     planned = queryset._planned_parent_in(spec.query_order_by, column=column, table=table)
@@ -464,31 +387,6 @@ def _recognize_lateral_fetch(
     branch.where = WhereNode(planned[1], AND)
     _ = object_result(branch.where.add, Exact(read_attr(parent_in, "lhs"), parent_ref), AND)
     return planned[0], branch
-
-
-def _instantiate_row(spec: LateralWindowSpec, row: tuple[object, ...], db: str) -> models.Model:
-    """Build one model instance from a lateral result row.
-
-    Column order is fixed by ``build_lateral_sql``: parent id, the
-    ``select_columns`` projection, ``_dst_row_number``, then
-    ``_dst_total_count`` when planned. ``Model.from_db`` yields the same
-    deferred-instance shape the windowed ``.only()`` path produces; the
-    window attributes and (for M2M) the ``_prefetch_related_val_*``
-    parent-id attributes are set exactly as Django's iterators would.
-    """
-    width = len(spec.select_columns)
-    parent_id = row[0]
-    instance = spec.model.from_db(
-        db,
-        [attname for attname, _ in spec.select_columns],
-        row[1 : 1 + width],
-    )
-    setattr(instance, WINDOW_ROW_NUMBER, row[1 + width])
-    if spec.with_total_count:
-        setattr(instance, WINDOW_TOTAL_COUNT, row[2 + width])
-    for alias in spec.prefetch_value_aliases:
-        setattr(instance, alias, parent_id)
-    return instance
 
 
 class LateralPrefetchStrategy:
@@ -570,8 +468,9 @@ def _build_lateral_spec(request: NestedConnectionRequest) -> LateralWindowSpec |
       relation name the compiler orders by its model's ``Meta.ordering``
       included: it arrives expanded into those terms
       (``utils/querysets.py::expand_relation_order``);
-    - a projection Django selects from a multi-table parent table
-      (``_select_columns``), or a composite/columnless primary key;
+    - a projection Django selects from a multi-table parent table, a column name
+      two fields share (``_reads_own_columns``), or a composite/columnless primary
+      key;
     - a many-to-many whose through model holds its two keys on different
       multi-table-inheritance levels - no one through table carries both
       columns; the windowed body leaves the join to Django.
@@ -624,11 +523,8 @@ def _build_lateral_spec(request: NestedConnectionRequest) -> LateralWindowSpec |
             # derives both from the window's effective order); an arity/order
             # mismatch means the two drifted - downgrade.
             return None
-    select_columns = _select_columns(child_queryset)
-    if select_columns is None:
+    if not _reads_own_columns(child_queryset):
         return None
-    fields_by_attname = {field.attname: field for field in child_meta.concrete_fields}
-    select_fields = tuple(fields_by_attname[attname] for attname, _column in select_columns)
     # Only the link-shaped fields differ between the two join shapes;
     # the resolved link FIELD OBJECTS come from the request's join descriptor
     # (``join_taxonomy.classify_relation_join`` owns everything join-shaped a
@@ -658,15 +554,11 @@ def _build_lateral_spec(request: NestedConnectionRequest) -> LateralWindowSpec |
         return None
     return LateralWindowSpec(
         model=child_queryset.model,
-        db_table=child_meta.db_table,
-        select_columns=select_columns,
-        select_fields=select_fields,
         query_order_by=tuple(request.order_by),
         parent_link_field=parent_link_field,
         parent_link_table=parent_link_table,
         prefetch_value_aliases=prefetch_value_aliases,
         range_plan=request.range_plan,
-        with_total_count=request.with_total_count,
     )
 
 
@@ -713,17 +605,18 @@ def _order_columns(
     return tuple(columns) or None
 
 
-def _select_columns(queryset: QuerySet[models.Model]) -> tuple[tuple[str, str], ...] | None:
-    """Return the loaded ``(attname, column)`` projection in concrete-field order, or ``None``.
+def _reads_own_columns(queryset: QuerySet[models.Model]) -> bool:
+    """Whether the lateral rows can be read by column name: the child table's own, each unique.
 
-    The columns are ``selected_cols``'s, the ones the windowed body selects for
-    the same queryset. ``None`` when a selected column lives on a multi-table
-    inheritance parent (its ``Col`` carries the parent-link join's alias, which
-    the lateral branch does not join).
+    Django computes the projection: ``Query.get_select_mask`` reads the ``.only()`` /
+    ``.defer()`` state and ``SQLCompiler.get_default_columns`` turns it into the selected
+    ``Col``s, raising Django's own error for an unknown name. A column of a multi-table
+    inheritance parent carries that join's alias, and a parent's column the child's table
+    names again would be read into both fields.
     """
-    query, cols = selected_cols(queryset)
-    base_alias = query.get_initial_alias()
-    if any(column.alias != base_alias for column in cols):
-        return None
-    # A column's target is a concrete field, whose ``column`` is its db column name.
-    return tuple((column.target.attname, require(column.target.column, is_str)) for column in cols)
+    names = [field.column for field in queryset.model._meta.concrete_fields]
+    query = queryset.query.clone()
+    selected = _query_compiler(query, queryset.db).get_default_columns(query.get_select_mask())
+    own_alias = query.get_initial_alias()
+    own = all(require_instance(column, Col).alias == own_alias for column in selected)
+    return own and len(set(names)) == len(names)
