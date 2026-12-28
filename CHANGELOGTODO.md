@@ -1679,8 +1679,8 @@ Progress: 0 done, 337 to do.
   the schema serves: a branch a `get_filters()` override drops is no longer refused
 - [ ] 1253. CHANGELOG entry (breaking where such a declaration was accepted): these mistakes raise a
   `ConfigurationError` that names the declaration, where they failed with another library's error, failed on a request
-  or built a wrong schema: a serializer mutation over an abstract model; a serializer-only field whose converter gives
-  no annotation; a file field with `source="pk"`; a relation field the runtime serializer drops;
+  or built a wrong schema: a serializer-only field whose converter gives no annotation; a file field with
+  `source="pk"`; a nested serializer field in `Meta.injected_fields`;
   empty `choices` on an `ArrayField` or `HStoreField`; a manager or list as the queryset of an
   `OptimizerHint.prefetch`; a `resolve_nodes` that returns no iterable; a WebSocket consumer class whose `as_asgi` returns
   no application; a `RelatedFilter(None)` placeholder with no `queryset=`, at finalize on a set a type

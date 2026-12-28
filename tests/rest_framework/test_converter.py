@@ -72,7 +72,6 @@ from apps.scalars import models as scalar_models
 from apps.scalars.models import MediaSpecimen, ScalarSpecimen
 from django.contrib.contenttypes.models import ContentType
 from django.db import models
-from django.utils.functional import SimpleLazyObject
 from rest_framework import serializers
 from strawberry import relay
 from typing_extensions import override
@@ -3243,47 +3242,6 @@ def test_unbound_model_backed_field_is_treated_as_auto_generated() -> None:
     _attr, annotation, spec = resolve_serializer_field(field, product_models.Item, "X")
     assert spec.kind == SCALAR
     assert annotation is str
-
-
-def test_lazy_proxy_parent_keeps_consumer_declared_classification() -> None:
-    """A lazy-proxy ``parent`` still classifies the field through the wrapped serializer.
-
-    A consumer ``bind()`` override may wrap its parent in a ``SimpleLazyObject``;
-    DRF validates such a serializer fine, so the schema build must classify the
-    field by the wrapped serializer's declared fields (an agreeing declared
-    scalar resolves, a disagreeing one gets the agreement refusal) instead of
-    reading ``_declared_fields`` off the proxy class.
-    """
-    register_products_types()
-
-    class AgreeSer(ModelSerializerBase[product_models.Item]):
-        name = serializers.CharField()
-
-        class Meta:
-            model = product_models.Item
-            fields = ("name",)
-
-    class DisagreeSer(ModelSerializerBase[product_models.Item]):
-        name = serializers.IntegerField()
-
-        class Meta:
-            model = product_models.Item
-            fields = ("name",)
-
-    agreeing = bind_parentless(serializers.CharField(), "name")
-    # The parent slot directly: a typed assignment cannot name the proxy parent a
-    # consumer bind() override installs.
-    object.__setattr__(agreeing, "parent", SimpleLazyObject(AgreeSer))
-    assert serializer_converter._is_consumer_declared(agreeing) is True
-    _attr, annotation, spec = resolve_serializer_field(agreeing, product_models.Item, "X")
-    assert spec.kind == SCALAR
-    assert annotation is str
-
-    disagreeing = bind_parentless(serializers.IntegerField(), "name")
-    object.__setattr__(disagreeing, "parent", SimpleLazyObject(DisagreeSer))
-    assert serializer_converter._is_consumer_declared(disagreeing) is True
-    with pytest.raises(ConfigurationError, match="disagrees with the backing model column"):
-        resolve_serializer_field(disagreeing, product_models.Item, "X")
 
 
 @pytest.mark.usefixtures("_restore_converter_registry")

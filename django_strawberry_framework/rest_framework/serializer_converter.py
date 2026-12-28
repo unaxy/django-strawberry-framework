@@ -124,7 +124,6 @@ from django_strawberry_framework.utils.inputs import (
     InputFieldSpec,
     predicted_input_field_name,
 )
-from django_strawberry_framework.utils.lazy import unwrap_lazy_object
 from django_strawberry_framework.utils.relations import (
     field_by_attribute,
     non_pk_relation_key_attname,
@@ -761,9 +760,9 @@ def _reject_kind_mismatch(field: DRFField, column: ModelField, kind: str) -> Non
 
     Two shapes, each with no correct write. Over a scalar column, DRF writes what it validates
     the field to (a related instance, an uploaded file) into the column ``source`` names, which
-    cannot hold it: a relation or file field there, or a relation over a scalar primary key's
-    ``pk`` alias (depending on the shape, the database rejects it or a text column silently
-    stores the related row's ``str()``). Over a
+    cannot hold it: a relation or file field there, one spelled through the ``pk`` alias
+    included (depending on the shape, the database rejects it or a text column silently
+    stores the related row's ``str()`` or the file's name). Over a
     file column, the input is the column's ``Upload``, which anything but a ``FileField``
     cannot validate. Either fails loud at construction, naming the field, its class, its
     ``source``, the column and both kinds. The check reads the schema-time field, the input's
@@ -923,10 +922,11 @@ def backing_model_field(model: type[models.Model] | None, field: DRFField) -> Mo
     one-segment source names neither a model field nor a reverse accessor (a
     serializer-only extra field), yields ``None`` - the caller routes it through the
     model-less path. So does the ``pk`` alias, which is no ``Options.get_field`` name: a
-    scalar over it keeps the model-less scalar, a PK relation over the alias of a scalar
-    primary key is refused there as a kind mismatch (``_reject_kind_mismatch``), and one over the alias of a
-    relation primary key as a column binding (``_reject_relation_column_source``), both
-    against ``written_model_field``.
+    scalar over it keeps the model-less scalar, a file field over it is refused there as a
+    kind mismatch (``_reject_kind_mismatch``), and so is a PK relation over the alias of a
+    scalar primary key; a PK relation over the alias of a relation primary key is refused
+    as a column binding (``_reject_relation_column_source``). Each check reads
+    ``written_model_field``.
 
     **Dotted ``source`` / ``source="*"`` is rejected** for every input or injected field of a
     serializer with a model (spec-039 Decision 7 - the renamed-fields rule) via
@@ -1028,12 +1028,9 @@ def _is_consumer_declared(field: DRFField) -> bool:
     type(field.parent)._declared_fields``. An unbound field (no ``parent``) is treated as
     not-declared (the auto-generated default). This is the signal the type-override conflict
     policy uses to tell a consumer's EXPLICIT serializer contract from a
-    model-backed auto-generated field. A lazy-proxy parent (a consumer ``bind()``
-    override wrapping its parent) is unwrapped first: ``is_serializer`` answers for the
-    wrapped serializer, whose class declares the fields, while ``type(proxy)`` is the
-    proxy class, which declares none.
+    model-backed auto-generated field.
     """
-    parent: object = unwrap_lazy_object(getattr(field, "parent", None))
+    parent: object = getattr(field, "parent", None)
     if not is_serializer(parent):
         return False
     return field.field_name in declared_fields_of(type(parent))
@@ -1414,8 +1411,8 @@ def resolve_serializer_field(
     with the column's fails loud rather than silently picking the column). A field
     whose kind disagrees with its column's (a relation or file field over a scalar
     column, anything but a ``FileField`` over a file column) is refused
-    (``_reject_kind_mismatch``), and so is a relation over ``pk`` where the primary key is
-    a scalar, which has no backing column but writes one. Every
+    (``_reject_kind_mismatch``), and so is a file field over ``pk``, or a relation over it
+    where the primary key is a scalar, which has no backing column but writes one. Every
     branch names the field through ``serializer_field_input_attr`` over the DECLARED
     name, never ``source``. A column-less field uses
     ``convert_serializer_field`` (the model-less table) for the kind, and the

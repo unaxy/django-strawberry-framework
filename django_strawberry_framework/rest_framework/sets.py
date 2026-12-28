@@ -101,7 +101,6 @@ from .serializer_converter import is_nested_serializer_field, nested_serializer_
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from django.db import models
     from strawberry.types import Info
 
     from django_strawberry_framework.types.base import DjangoType
@@ -165,37 +164,6 @@ def _validate_schema_field_map(name: str, field_map: object) -> dict[str, DRFFie
             f"map: {details}. Return a mapping of bound field name -> DRF serializers.Field.",
         )
     return normalized
-
-
-def _require_concrete_serializer_model(
-    name: str,
-    serializer_class: type[DRFBaseSerializer],
-    model: type[models.Model] | None,
-    *,
-    path: str = "",
-) -> None:
-    """Raise ``ConfigurationError`` when a serializer's ``Meta.model`` is abstract.
-
-    DRF's ``ModelSerializer.get_fields()`` refuses an abstract model with a raw
-    ``ValueError``, so an abstract ``Meta.model`` would escape schema discovery
-    (root or nested) as that raw error instead of this package's typed
-    configuration error. Callers run this before any ``.fields`` read for the
-    level it guards; a plain (model-less) nested serializer passes.
-    """
-    if model is None or not model._meta.abstract:
-        return
-    if path:
-        raise ConfigurationError(
-            f"SerializerMutation {name}: nested serializer path {path!r} "
-            f"({serializer_class.__name__}) declares Meta.model {model.__name__}, which is "
-            "abstract; a nested write needs a concrete model. Point Meta.model at a concrete "
-            "model subclass, or remove the nested field.",
-        )
-    raise ConfigurationError(
-        f"SerializerMutation {name}.Meta.serializer_class {serializer_class.__name__} "
-        f"Meta.model {model.__name__} is abstract; a ModelSerializer must set a concrete "
-        "Meta.model so the mutation has a model + a DjangoType to return.",
-    )
 
 
 def _validate_serializer_nested_fields(
@@ -300,13 +268,6 @@ def _assert_schema_source_ownership(
         child_serializer, _many = nested_serializer_child(nested_field)
         child_class = type(child_serializer)
         guard_nested_recursion(child_class, nested_path, field_name)
-        child_path = f"{path}.{field_name}" if path else field_name
-        _require_concrete_serializer_model(
-            name,
-            child_class,
-            serializer_model(child_class),
-            path=child_path,
-        )
         child_fields = read_nested_serializer_fields(child_serializer)
         effective = resolve_effective_serializer_fields(
             child_class,
@@ -314,6 +275,7 @@ def _assert_schema_source_ownership(
             exclude=config.exclude,
             field_map=child_fields,
         )
+        child_path = f"{path}.{field_name}" if path else field_name
         _assert_schema_source_ownership(
             name,
             child_fields,
@@ -386,9 +348,6 @@ class SerializerMutation(DjangoMutation):
           raises (``_resolve_model`` returns ``None``). All serializer-type checks
           run BEFORE ``_resolve_model`` so a wrong-type / model-less serializer is a
           clean error, never a raw ``AttributeError``.
-        - **abstract ``Meta.model``** - a ``ModelSerializer`` over an abstract model raises
-          (``_require_concrete_serializer_model``; DRF's discovery would otherwise leak its
-          raw ``ValueError``), at the root and at every opted-in nested level.
         - **bad ``operation``** - missing or not in ``NON_DELETE_WRITE_OPERATIONS``
           (``"delete"`` rejected - DRF serializers do not delete, Decision 10) via
           the shared ``require_operation``.
@@ -444,7 +403,6 @@ class SerializerMutation(DjangoMutation):
             key="serializer_class",
             noun="ModelSerializer",
         )
-        _require_concrete_serializer_model(name, serializer_class, model)
 
         operation = require_operation(
             "SerializerMutation",
@@ -525,10 +483,9 @@ class SerializerMutation(DjangoMutation):
                     "Meta.injected_fields.",
                 )
             # A nested serializer field cannot be injected: the bind resolves injected specs
-            # through the flat field converter, which refuses nested fields, so the declaration
-            # could never materialize (and the converter's remedy would name the opt-in the
-            # declaration may already carry). Nested data reaches the serializer only through
-            # the generated input under ``Meta.nested_fields``.
+            # through the flat field converter, which refuses nested fields and names an opt-in
+            # the declaration may already carry. It takes its data only from the generated
+            # input, under ``Meta.nested_fields``.
             nested_injected = sorted(
                 field_name
                 for field_name in injected_fields
@@ -539,8 +496,8 @@ class SerializerMutation(DjangoMutation):
                     f"SerializerMutation {name}.Meta.injected_fields names nested serializer "
                     f"field(s) {nested_injected!r}; a nested Serializer / ListSerializer field "
                     "cannot accept injected data. Expose it in the generated input under "
-                    "Meta.nested_fields instead (the serializer's write method owns the nested "
-                    "write), or inject its leaf fields individually.",
+                    "Meta.nested_fields instead; the serializer's write method owns the nested "
+                    "write.",
                 )
         # ``Meta.nested_fields``: the explicit opt-in for nested serializer writes.
         # Validated at class creation - each key must name a nested serializer field the schema

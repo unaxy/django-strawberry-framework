@@ -554,8 +554,8 @@ live-first mandate, so the resolver's reachable lines are covered by a real
 
     The serializer-specific `_validate_meta` logic is the `serializer_class`
     is-a-`ModelSerializer` (+ resolvable `Meta.model`) check, `optional_fields` normalization,
-    `Meta.injected_fields` (normalize, then guard against the writable basis and against a name
-    still present in the generated input), `Meta.nested_fields` including the
+    `Meta.injected_fields` (normalize, then guard against the writable basis, a name still
+    present in the generated input and a nested serializer field), `Meta.nested_fields` including the
     `create()` / `update()`-override requirement, validation of the
     `get_serializer_for_schema()` field map, and the recursive writable-`source`
     ownership walk.
@@ -1333,8 +1333,8 @@ DRF-absent build needs no import-guarded clear.
 
 The serializer-specific `_validate_meta` logic is the `serializer_class`
 is-a-`ModelSerializer` (+ resolvable `Meta.model`) check, `optional_fields` normalization,
-`Meta.injected_fields` (normalize, then guard against the writable basis and against a name
-still present in the generated input), `Meta.nested_fields` including the
+`Meta.injected_fields` (normalize, then guard against the writable basis, a name still
+present in the generated input and a nested serializer field), `Meta.nested_fields` including the
 `create()` / `update()`-override requirement, validation of the
 `get_serializer_for_schema()` field map, and the recursive writable-`source`
 ownership walk.
@@ -1561,7 +1561,7 @@ supported `source` scope:
   (`ref = PrimaryKeyRelatedField(source="pk")` over `Item.id`) writes a scalar column, so it
   is refused as a kind mismatch
   ([Model-backed serializer type-override conflict policy](#model-backed-serializer-type-override-conflict-policy)),
-  as `source="id"` is. A
+  as `source="id"` is, and so is a file field over the `pk` alias of any primary key. A
   `read_only` field is dropped before the converter, so a read-only echo of the attname is
   unaffected.
 - A **dotted `source`** (`source="user.email"`) is **rejected** at finalization for every
@@ -3391,7 +3391,7 @@ same transport, different app.
     field of a serializer with a `Meta.model`, a relation bound to its `attname` or to the `pk`
     alias of a relation key, and a field whose kind disagrees with the column it writes (a
     relation over a scalar or file column, the scalar key's `pk` alias included, a file
-    field over a scalar column, any other field over a file column), raise
+    field over a scalar column or a `pk` alias, any other field over a file column), raise
     [`ConfigurationError`][glossary-configurationerror]; **the fail-loud dispatch — a
     known field maps, but a custom `class CustomField(serializers.Field)` raises
     [`ConfigurationError`][glossary-configurationerror]** (the catch-all-shadowing
@@ -3698,7 +3698,7 @@ The completion contract.
    inherited `permission_classes` key kept; unknown key →
    [`ConfigurationError`][glossary-configurationerror]) **and the rest of the shipped
    validator**: `Meta.injected_fields` (normalized, then guarded against the writable
-   basis and against a name still present in the generated input),
+   basis, a name still present in the generated input and a nested serializer field),
    `Meta.permission_classes` and `Meta.select_for_update` through the shared
    `model_backed_permission_and_lock`, `Meta.nested_fields` including its `create()` /
    `update()`-override requirement,
@@ -3854,7 +3854,10 @@ shared `utils/converters.py::convert_with_mro` MRO skeleton with NO base-`Field`
 public extension (resolved by name through the root `__getattr__` under the DRF guard, like
 `SerializerMutation`; `SerializerFieldConversion` is exported the same way): a consumer maps
 their OWN DRF field without patching the framework, while an unregistered custom field still
-hits the raising fallthrough. Mirrors the read-side `SCALAR_MAP` mutable-module-dict hook
+hits the raising fallthrough. A scalar conversion with `annotation=None`
+takes the backing column's type. A serializer-only field has no column to take it from, so
+unless its declared choices generate an enum it is a
+[`ConfigurationError`][glossary-configurationerror] at the bind. Mirrors the read-side `SCALAR_MAP` mutable-module-dict hook
 (persists for the process, not reset by `registry.clear()`; a re-registration without
 `override=True` fails loud).
 
@@ -3924,14 +3927,16 @@ auto-generated one (a `serializer_field_mapping` override can build a file field
 column) and one `get_fields()` adds. No write through such a field is correct. Over a scalar
 column, DRF writes what it validates a relation or file field to (a related instance, an
 uploaded file) into the column `source` names, which cannot hold it: depending on the shape
-the database rejects it or a text column stores the related row's `str()`. Over a file column, the input is the column's `Upload`,
+the database rejects it or a text column stores the related row's `str()` or the file's name.
+Over a file column, the input is the column's `Upload`,
 which anything but a `FileField` cannot validate. A relation (`PrimaryKeyRelatedField`, `many=True`
 included) or file field (`FileField` / `ImageField`) over a scalar column, and any field other
 than a `FileField` over a file column, FAIL LOUD naming the field, its class, its `source`,
 the column, both kinds and the remedy (declare a field of the column's kind, or point
-`source` at a column of the field's kind). A relation over `pk` where the primary key is a
-scalar (an integer or a text key) has no backing column but writes one, so it is refused the
-same way. The check reads the schema-time field (`get_serializer_for_schema()`, the input's
+`source` at a column of the field's kind). A file field over `pk`, or a relation over it where
+the primary key is a scalar (an integer or a text key), has no backing column but writes one,
+so it is refused the same way. The check reads the schema-time field
+(`get_serializer_for_schema()`, the input's
 source of truth per
 [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth)),
 so a wrong-kind field there is refused even when the runtime
@@ -4076,7 +4081,8 @@ not declared injected still raises. Each injected name is validated at class cre
 the same writable schema-time field basis as generated input (typos, `read_only` fields, and
 `HiddenField` instances fail loud) and must be narrowed out of the generated input (a name
 still exposed there fails loud, so a client value and an injected value never compete for one
-key). The schema-time specs are stashed in `_injected_field_specs`.
+key). A nested serializer field fails loud there too, opted in through `Meta.nested_fields` or
+not: it takes its data only from the generated input. The schema-time specs are stashed in `_injected_field_specs`.
 
 The framework builds serializer `data` itself from decoded client data plus the values supplied
 exclusively by `get_serializer_injected_data(self, info, *, data, hook_context)`, whose keys
