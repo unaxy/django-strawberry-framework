@@ -139,7 +139,7 @@ Every other field the installed Strawberry's [`StrawberryConfig`][config] declar
 ```python path=null start=null
 schema = DjangoSchema(
     query=Query,
-    config=strawberry_config(auto_camel_case=False, relay_max_results=200),
+    config=strawberry_config(auto_camel_case=False, relay_max_results=50),
     extensions=[lambda: _optimizer],
 )
 ```

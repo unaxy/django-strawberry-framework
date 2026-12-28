@@ -251,3 +251,13 @@ repos:
         files: ^(.*\.py|KANBAN\.md|docs/(SPECS/.*|spec-.*\.md))$
         pass_filenames: false
         require_serial: true
+
+      - id: missing-migrations
+        name: fakeshop models match their migrations
+        entry: uv run python examples/fakeshop/manage.py makemigrations --check --dry-run --skip-checks
+        language: system
+        # The fakeshop's own code (models, migrations, what they import), the settings that
+        # install it, and the lock, whose Django decides what a migration records.
+        files: ^(examples/fakeshop/(apps/.*|config/settings)\.py|uv\.lock)$
+        pass_filenames: false
+        require_serial: true

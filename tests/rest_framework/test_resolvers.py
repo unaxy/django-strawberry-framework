@@ -85,7 +85,7 @@ from django.db import IntegrityError, connections, transaction
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.models import Model, QuerySet
 from django.db.models.signals import post_save, pre_save
-from django.db.utils import OperationalError
+from django.db.utils import InternalError, OperationalError
 from django.http import HttpRequest
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
@@ -2377,6 +2377,45 @@ def test_authorization_phase_enforces_db_read_only_on_non_pinned_auth_aliases(
             BaseDatabaseWrapper.close(connections["auth_barrier"])
             del connections["auth_barrier"]
             del connections.databases["auth_barrier"]
+
+
+@pytest.mark.pg
+@pytest.mark.django_db
+def test_authorization_phase_enforces_server_read_only_on_a_postgres_auth_alias() -> None:
+    """PostgreSQL itself refuses a write on a non-pinned auth alias, and only for the phase.
+
+    A second connection to the test database stands for the auth alias. The phase puts it in
+    ``SET TRANSACTION READ ONLY``: a read passes, a write to a real table is refused by the
+    server, and the connection writes again once the phase has ended.
+    """
+    connections.databases["auth_barrier_pg"] = dict(connections.databases["default"])
+    conn = connections["auth_barrier_pg"]
+    # Django's test case refuses to open an alias it did not declare on first use, so it
+    # is opened here.
+    conn.connect()
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("CREATE TABLE auth_barrier_probe (id integer PRIMARY KEY)")
+            cursor.execute("INSERT INTO auth_barrier_probe (id) VALUES (1)")
+        with (
+            write_pipeline("default", lock=False),
+            authorization_phase({"auth_barrier_pg"}),
+            conn.cursor() as cursor,
+        ):
+            cursor.execute("SELECT COUNT(*) FROM auth_barrier_probe")
+            assert _first_column(cursor) == 1
+            with pytest.raises(InternalError, match="read-only transaction"):
+                cursor.execute("INSERT INTO auth_barrier_probe (id) VALUES (2)")
+        with conn.cursor() as cursor:
+            cursor.execute("INSERT INTO auth_barrier_probe (id) VALUES (3)")
+            cursor.execute("SELECT COUNT(*) FROM auth_barrier_probe")
+            assert _first_column(cursor) == 2
+    finally:
+        with conn.cursor() as cursor:
+            cursor.execute("DROP TABLE IF EXISTS auth_barrier_probe")
+        conn.close()
+        del connections["auth_barrier_pg"]
+        del connections.databases["auth_barrier_pg"]
 
 
 @pytest.mark.django_db

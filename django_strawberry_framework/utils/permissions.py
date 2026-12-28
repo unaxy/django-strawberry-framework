@@ -172,6 +172,9 @@ class ChannelsRequestAdapter:
 
     def __getattr__(self, name: str) -> object:
         """Read a Django request attribute off the scope; delegate the rest to the wrapped value."""
+        if name == "_request":
+            # ``copy`` and ``pickle`` read attributes before the instance has its state.
+            raise AttributeError(name)
         if name in _DJANGO_REQUEST_ATTRS:
             return read_attr(self._django_request, name)
         if name == "consumer":

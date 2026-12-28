@@ -187,6 +187,13 @@ jobs:
         # terms CSV and fails on a terms CSV no spec owns; writes nothing.
         run: uv run python scripts/check_all_spec_glossaries.py
 
+      - name: Fakeshop models match their migrations
+        # Parity with the `missing-migrations` pre-commit hook. A schema is built from the
+        # models and the test database from the migrations, so a field with no migration
+        # publishes a column that does not exist. The test settings and the sharded mode
+        # install the same models, so one run answers for all three; writes nothing.
+        run: uv run python examples/fakeshop/manage.py makemigrations --check --dry-run --skip-checks
+
       - name: Generated docs match their generators
         # Every one of these files is script-rendered from the fakeshop DB or
         # from module docstrings, and hand edits to them are silently discarded

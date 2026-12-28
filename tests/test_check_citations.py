@@ -1261,6 +1261,34 @@ def test_a_spec_decision_citation_must_name_a_decision_heading(tree: Path) -> No
     assert "no spec-002 under docs/ or docs/SPECS/" in (outcomes[6].message or "")
 
 
+@pytest.mark.parametrize(
+    ("decision", "resolves"),
+    [("1", True), ("9", False)],
+    ids=["heading", "no-heading"],
+)
+@pytest.mark.parametrize(
+    "text",
+    [
+        "# (spec-001, Decision {})\n",
+        "# ``spec-001-x-0_0_1``, Decision {}\n",
+        "# spec-001,\n# Decision {}\n",
+    ],
+    ids=["plain", "file-name", "wrapped"],
+)
+def test_a_decision_citation_with_a_comma_is_checked(
+    tree: Path,
+    text: str,
+    decision: str,
+    *,
+    resolves: bool,
+) -> None:
+    _write(tree, "docs/SPECS/spec-001-x-0_0_1.md", SPEC_WITH_DECISIONS)
+    [outcome] = _cite(tree, text.format(decision))
+    assert outcome.citation.text == f"spec-001 Decision {decision}"
+    assert outcome.resolved is resolves
+    assert outcome.violation is not resolves
+
+
 def test_a_decision_citation_on_the_board_fails_only_on_a_missing_heading(
     tree: Path,
     capsys: pytest.CaptureFixture[str],

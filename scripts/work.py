@@ -5948,6 +5948,7 @@ GATE_HINTS = (
     ("check_kanban_anchors.py", "fix the anchors it names"),
     ("import_spec_terms", "python examples/fakeshop/manage.py import_spec_terms"),
     ("check_all_spec_glossaries.py", "fix the spec glossary rows it names"),
+    ("makemigrations", "python examples/fakeshop/manage.py makemigrations"),
     ("--check", "run the generator without --check"),
 )
 #: The first ``gate`` command, as in CI's lint job: it refuses a ``uv.lock`` that

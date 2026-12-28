@@ -6,6 +6,7 @@ Channels scope adapters and hostile ``info.context`` reads have no HTTP mount
 ``examples/fakeshop/test_query/test_library_api.py``.
 """
 
+import copy
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import NoReturn
@@ -162,6 +163,25 @@ def test_channels_adapter_delegates_unknown_attributes_to_the_wrapped_request() 
     # A genuinely missing attribute is a normal AttributeError, not a swallow.
     with pytest.raises(AttributeError):
         _ = adapter.definitely_not_a_request_attribute
+
+
+@pytest.mark.parametrize(
+    "duplicate",
+    [copy.copy, copy.deepcopy],
+    ids=["copy", "deepcopy"],
+)
+def test_a_channels_adapter_copies_with_its_scope_and_wrapped_request(
+    duplicate: Callable[[object], object],
+) -> None:
+    """A copy reads the scope and delegates to the wrapped request, as the original does."""
+    adapter = ChannelsRequestAdapter(
+        SimpleNamespace(body=b"payload"),
+        {"user": "reader", "path": "/graphql/"},
+    )
+    copied = duplicate(adapter)
+    assert isinstance(copied, ChannelsRequestAdapter)
+    assert copied is not adapter
+    assert (copied.user, copied.path, copied.body) == ("reader", "/graphql/", b"payload")
 
 
 def test_channels_adapter_scope_fields_default_to_none_when_middleware_absent() -> None:

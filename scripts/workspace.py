@@ -473,6 +473,7 @@ LINT_COMMANDS = (
     "python scripts/check_kanban_anchors.py",
     "python examples/fakeshop/manage.py import_spec_terms --check --skip-checks",
     "python scripts/check_all_spec_glossaries.py",
+    "python examples/fakeshop/manage.py makemigrations --check --dry-run --skip-checks",
     "python scripts/build_kanban_md.py --check",
     "python scripts/build_kanban_html.py --check",
     "python scripts/build_glossary_md.py --check",

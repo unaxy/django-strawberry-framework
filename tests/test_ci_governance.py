@@ -2275,6 +2275,24 @@ def test_the_source_rules_hook_runs_the_lint_step_on_every_input_the_rules_read(
     assert command in LINT_COMMANDS
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "examples/fakeshop/apps/library/models.py",
+        "examples/fakeshop/apps/library/migrations/0002_new.py",
+        "examples/fakeshop/config/settings.py",
+        "uv.lock",
+    ],
+)
+def test_the_missing_migrations_hook_runs_the_lint_step_on_every_input(path: str) -> None:
+    hook = _hook("missing-migrations")
+    assert re.search(str(hook["files"]), path)
+    assert hook["pass_filenames"] is False
+    command = str(hook["entry"]).removeprefix("uv run ")
+    assert "makemigrations --check --dry-run" in command
+    assert command in LINT_COMMANDS
+
+
 #: Files the project's ruff config excludes, each holding source ``ruff format`` would change.
 RUFF_EXCLUDED_FILES = (
     ("docs/example.md", "# Example\n\n```python\nx = [1,2 ,3]\n```\n"),

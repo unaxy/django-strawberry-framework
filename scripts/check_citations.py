@@ -28,7 +28,8 @@ dunder (``Class.__init_subclass__``, ``__all__``) is one symbol and is resolved
 like any other name; only a trailing ``_`` or ``.`` on a non-dunder names a
 family of symbols by prefix and is skipped.
 
-A ``spec-NNN Decision N`` citation (also ``spec-NNN-<stem>`` and ``Decisions``)
+A ``spec-NNN Decision N`` citation (also ``spec-NNN-<stem>``, ``Decisions`` and a
+comma before ``Decision``)
 resolves when the spec numbered ``NNN`` (``docs/spec-NNN-*.md`` or
 ``docs/SPECS/spec-NNN-*.md``, rationale companions excluded) carries a heading
 ``Decision N`` at any level (``### Decision 8 ...``, ``### Decision 8: ...``,
@@ -335,10 +336,11 @@ WRAPPED_FILE_PATH_RE = re.compile(
     r"(?![\w/-])(?!`*::|(?:[ \t]+|" + _BREAK + r')#")',
 )
 
-# `spec-NNN Decision N` (also `spec-NNN-<stem>` and `Decisions`, either break
-# wrapped): the spec found by number must carry a `Decision N` heading.
+# `spec-NNN Decision N` (also `spec-NNN-<stem>`, `Decisions` and a comma before
+# `Decision`, either break wrapped): the spec found by number must carry a
+# `Decision N` heading.
 DECISION_RE = re.compile(
-    r"\b[Ss]pec-(\d{3})(?:-[\w-]*?\d+_\d+_\d+)?(?:\.md)?`*"
+    r"\b[Ss]pec-(\d{3})(?:-[\w-]*?\d+_\d+_\d+)?(?:\.md)?`*,?"
     r"(?:[ \t]+|" + _BREAK + r")Decisions?(?:[ \t]+|" + _LINE_BREAK + r")(\d+[a-z]?)\b",
 )
 # A spec's decision heading at any level, its number then a dash, a colon or a

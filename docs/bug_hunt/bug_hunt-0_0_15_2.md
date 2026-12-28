@@ -981,7 +981,8 @@ sentence. Three changes cover many items and have no sentence of their own:
   `createBranchViaShelvesSerializer` / `updateBranchViaShelvesSerializer`, whose live rows pin the `[Int!]` input, one
   batched visibility read, attach-only writes and the hidden-shelf `shelves` relation error with no write; the
   package stand-in `test_many_pk_related_field_over_reverse_fk_column_emits_multi` is deleted, its lines and mutants
-  all covered live. The `CompositePrimaryKey` and `db_column=` gaps are `docs/builder/TODO.md` item 27's
+  all covered live. The `CompositePrimaryKey` and `db_column=` shapes have live rows of their own
+  (`examples/fakeshop/test_query/test_mti_composite_relations_api.py`, `test_decimal_column_name_readback_api.py`)
 - [x] 405. The package row is promoted, then deleted: the live `_NEGATIVE_CURSOR_ROWS` gain a `before` + `last` row
   (sync and async) and `test_minted_offset_cursors_still_page` pages the root `QuerySet`, list and tuple resolvers
   from a minted `after`;
@@ -1020,8 +1021,8 @@ sentence. Three changes cover many items and have no sentence of their own:
   Docs: spec-036, spec-038, README.
 - [x] 586. fixed: an update input over a `CompositePrimaryKey` model leaves out every key member column in all three
   flavors; one predicate (`utils/relations.py::is_row_key_column`) answers row identity for the input builders and
-  `located_row_update_fields`. Package rows pin it; the live row waits on a fakeshop composite model
-  (`docs/builder/TODO.md` item 27).
+  `located_row_update_fields`. Package rows pin it, and live
+  `test_mti_composite_relations_api.py::test_composite_key_update_input_offers_no_key_member_over_http`.
 - [x] 353. fixed: `nodes(ids:)` keeps Django 6.1 peer batching. `relay.py::_stamp_nodes` stamps each `resolve_nodes`
   group, then gives the copies whose originals shared one `_state.peers` list a fresh list of weak references to the
   copies, so a lazy FK across 3 loans under `FETCH_PEERS` costs 1 query instead of 3 (sync and async, a repeated id
