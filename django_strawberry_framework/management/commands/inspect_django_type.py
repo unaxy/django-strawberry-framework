@@ -22,6 +22,7 @@ from strawberry.relay import GlobalID
 from strawberry.schema.schema_converter import GraphQLCoreConverter
 from strawberry.types.base import StrawberryList, StrawberryOptional, get_object_definition
 from strawberry.types.field import UNRESOLVED
+from strawberry.types.private import is_private
 from typing_extensions import override
 
 from django_strawberry_framework.management.commands._imports import (
@@ -214,6 +215,10 @@ def _published_cells(
     """
     published = get_object_definition(definition.origin, strict=True)
     own = published.get_field(field.name)
+    if own is not None and is_private(own.type):
+        # Strawberry sees a private annotation written as a string only once it evaluates it,
+        # so the field stays on the type and the schema build drops it.
+        own = None
     connections = definition.relation_connections or {}
     connection = next(
         (f for f in published.fields if connections.get(f.python_name) == field.name),

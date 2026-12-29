@@ -60,7 +60,7 @@ from django_strawberry_framework.registry import registry
 from django_strawberry_framework.types import converters
 from django_strawberry_framework.types.base import _is_suppressed_relay_pk
 from django_strawberry_framework.utils.typing import object_result
-from tests._idioms import declare_lazy_category_type, stub_module
+from tests._idioms import declare_django_type, declare_lazy_category_type, stub_module
 from tests._postgres_fields import FakeArrayField, FakeHStoreField, patch_array_field
 from tests.optimizer import _link_models
 
@@ -1037,6 +1037,47 @@ def test_inspect_class_var_column_is_not_a_field() -> None:
         "id BigAutoField Int! no SCALAR_MAP[BigAutoField]",
         "name TextField String! no SCALAR_MAP[TextField]",
         "house_code TextField - - (not a GraphQL field)",
+    ]
+
+
+@pytest.mark.parametrize("annotation", ["strawberry.Private[str]", "relay.NodeID[str]"])
+def test_inspect_private_column_annotated_by_a_string_is_not_a_field(annotation: str) -> None:
+    """A private annotation written as a string publishes no field either.
+
+    ``from __future__ import annotations`` writes every annotation that way, and the schema
+    leaves the column out.
+    """
+    meta = type("Meta", (), {"model": Publisher, "fields": ("id", "house_code")})
+    private_type = declare_django_type(
+        "InspStringPrivateType",
+        {"__module__": __name__, "__annotations__": {"house_code": annotation}, "Meta": meta},
+    )
+    finalize_django_types()
+    assert _table(_inspect_text("InspStringPrivateType")) == [
+        "InspStringPrivateType (model: apps.library.models.Publisher)",
+        "id BigAutoField Int! no SCALAR_MAP[BigAutoField]",
+        "house_code TextField - - (not a GraphQL field)",
+    ]
+    query = type("Query", (), {"__annotations__": {"publisher": private_type | None}})
+    assert "houseCode" not in str(strawberry.Schema(query=strawberry.type(query)))
+
+
+def test_inspect_node_id_string_over_relay_pk_reports_the_interface_id_row() -> None:
+    """``id: "relay.NodeID[int]"`` over a Relay key reads the interface's ``ID!``."""
+    meta = type(
+        "Meta",
+        (),
+        {"model": Publisher, "fields": ("id", "name"), "interfaces": (relay.Node,)},
+    )
+    _ = declare_django_type(
+        "InspStringNodeIdType",
+        {"__module__": __name__, "__annotations__": {"id": "relay.NodeID[int]"}, "Meta": meta},
+    )
+    finalize_django_types()
+    assert _table(_inspect_text("InspStringNodeIdType")) == [
+        "InspStringNodeIdType (model: apps.library.models.Publisher)",
+        "id BigAutoField ID! no relay.Node id",
+        "name TextField String! no SCALAR_MAP[TextField]",
     ]
 
 
