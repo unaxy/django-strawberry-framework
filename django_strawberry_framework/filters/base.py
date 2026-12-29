@@ -163,6 +163,7 @@ from django_strawberry_framework.utils.typing import object_result, strawberry_s
 
 from .provenance import (
     _FRAMEWORK_GENERATED_ORIGINS,
+    _OVERRIDE_GENERATED_ORIGIN,
     ChildProjection,
     _expansion_record,
     _leaf_declaration,
@@ -3457,7 +3458,7 @@ def _generated_null_test(filter_instance: Filter) -> bool:
     origin = filter_generation_provenance(filter_instance)
     return filter_instance.lookup_expr == "isnull" and (
         origin in _FRAMEWORK_GENERATED_ORIGINS
-        or (origin == "override_generated" and _runs_shipped_filter(filter_instance))
+        or (origin == _OVERRIDE_GENERATED_ORIGIN and _runs_shipped_filter(filter_instance))
     )
 
 

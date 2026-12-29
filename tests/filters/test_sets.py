@@ -11348,6 +11348,52 @@ def test_generation_provenance_declared_for_consumer_declared_filter() -> None:
     assert record == "declared"
 
 
+def test_generation_provenance_stamps_each_literal_origin() -> None:
+    """Each generation path stamps the literal origin its leaf was generated under."""
+
+    class DeclaredFilter(FilterSet):
+        title_search = django_filters.CharFilter(field_name="title")
+
+        class Meta:
+            model = library_models.Book
+            fields = {"title": ["exact"]}
+
+    class GeneratedFilter(FilterSet):
+        class Meta:
+            model = library_models.Book
+            fields = {"title": ["icontains"]}
+
+    def _override_extra(_f: object) -> dict[str, object]:
+        return {"required": True}
+
+    class OverriddenFilter(FilterSet):
+        class Meta:
+            model = library_models.Book
+            fields = {"title": ["exact"]}
+            filter_overrides = {
+                models.TextField: {
+                    "filter_class": django_filters.CharFilter,
+                    "extra": _override_extra,
+                },
+            }
+
+    CategoryType = _register_relay_target(Category)
+    CategoryFilter = _category_filter()
+    CategoryFilter._owner_definition = CategoryType.__django_strawberry_definition__
+    resolved = CategoryFilter.filter_for_field(Category._meta.pk, "id", "exact")
+
+    assert filter_generation_provenance(DeclaredFilter.get_filters()["title_search"]) == (
+        "declared"
+    )
+    assert filter_generation_provenance(GeneratedFilter.get_filters()["title__icontains"]) == (
+        "framework_default"
+    )
+    assert filter_generation_provenance(OverriddenFilter.get_filters()["title"]) == (
+        "override_generated"
+    )
+    assert filter_generation_provenance(resolved) == "package_replacement"
+
+
 def test_generation_provenance_override_generated_for_meta_filter_overrides() -> None:
     """A leaf produced through ``Meta.filter_overrides`` is ``override_generated``.
 
