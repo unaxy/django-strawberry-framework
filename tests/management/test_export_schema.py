@@ -1,17 +1,13 @@
-"""Package tests for export_schema argparse contracts and newline-preserving file writes.
+"""Package tests for export_schema contracts that need no project schema.
 
-Handle-level selector errors, the non-schema symbol check, whitespace ``--path``,
-and stdout/``--path``/``print_schema`` byte identity run against ``config.schema``
-in ``examples/fakeshop/tests/test_export_schema.py``. What stays here has no
-project-schema shape: argparse rejects a missing positional and a bare ``--path``
-before ``handle`` runs; ``Command.create_parser`` is the only place the
-destructive-write help string is asserted; ``Path.write_text(..., newline="")`` is a
-kwargs pin that Unix SDL text cannot distinguish from the platform default.
+Argparse refuses a missing selector and a bare ``--path`` before ``handle`` runs, the
+``--path`` help is read off the parser, and the project schema holds no text that UTF-8
+cannot encode. The command's other tests are in
+``examples/fakeshop/tests/test_export_schema.py``.
 """
 
 import sys
 import types
-from io import StringIO
 from pathlib import Path
 
 import pytest
@@ -29,8 +25,8 @@ def _make_test_module(monkeypatch: pytest.MonkeyPatch, **attrs: object) -> types
     return module
 
 
-def _make_schema() -> strawberry.Schema:
-    @strawberry.type
+def _make_schema(*, description: str) -> strawberry.Schema:
+    @strawberry.type(description=description)
     class Query:
         hello: str = "world"
 
@@ -54,33 +50,20 @@ def test_export_schema_path_help_documents_destructive_utf8_write() -> None:
     assert path_action.help == "Write UTF-8 SDL to this file, overwriting it without prompting"
 
 
-def test_export_schema_file_write_disables_newline_translation(
+def test_export_schema_raises_command_error_when_sdl_cannot_be_encoded(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    """File output preserves SDL LF bytes on platforms with different native newlines."""
-    schema = _make_schema()
-    _make_test_module(monkeypatch, schema=schema)
-    captured: dict[str, object] = {}
+    """SDL that UTF-8 cannot encode is a ``CommandError``.
 
-    def write_text(
-        _self: Path,
-        data: str,
-        *,
-        encoding: str | None = None,
-        errors: str | None = None,
-        newline: str | None = None,
-    ) -> int:
-        captured.update(data=data, encoding=encoding, errors=errors, newline=newline)
-        return len(data)
+    The kept bytes are no promise to a user. They tell the bytes write from a text write,
+    which empties the file before it encodes. Where lines end in LF, no other test does.
+    """
+    _make_test_module(monkeypatch, schema=_make_schema(description="\ud83d"))
+    path = tmp_path / "schema.graphql"
+    _ = path.write_bytes(b"kept")
 
-    monkeypatch.setattr("pathlib.Path.write_text", write_text)
-    call_command(
-        "export_schema",
-        "test_module:schema",
-        "--path",
-        "schema.graphql",
-        stdout=StringIO(),
-    )
+    with pytest.raises(CommandError, match="surrogates not allowed"):
+        call_command("export_schema", "test_module:schema", "--path", str(path))
 
-    assert captured["encoding"] == "utf-8"
-    assert captured["newline"] == ""
+    assert path.read_bytes() == b"kept"

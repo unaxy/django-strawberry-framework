@@ -24,14 +24,14 @@ def test_export_schema_writes_fakeshop_sdl_to_stdout_by_default() -> None:
     ids=["colon-symbol", "default-symbol"],
 )
 def test_export_schema_stdout_matches_print_schema(selector: str) -> None:
-    """Stdout SDL bytes match ``print_schema`` for both selector spellings."""
+    """Stdout gets exactly what ``print_schema`` returns, for both selector spellings."""
     out = StringIO()
     call_command("export_schema", selector, stdout=out)
     assert out.getvalue() == print_schema(config_schema.schema)
 
 
 def test_export_schema_path_file_matches_print_schema(tmp_path: Path) -> None:
-    """``--path`` writes the same UTF-8 SDL bytes ``print_schema`` returns."""
+    """The ``--path`` file holds what ``print_schema`` returns, as UTF-8."""
     path = tmp_path / "schema.graphql"
     call_command(
         "export_schema",
@@ -40,7 +40,7 @@ def test_export_schema_path_file_matches_print_schema(tmp_path: Path) -> None:
         str(path),
         stdout=StringIO(),
     )
-    assert path.read_text(encoding="utf-8") == print_schema(config_schema.schema)
+    assert path.read_bytes() == print_schema(config_schema.schema).encode()
 
 
 def test_export_schema_raises_command_error_for_unimportable_module() -> None:
@@ -111,12 +111,7 @@ def test_export_schema_overwrites_existing_path_with_utf8_fakeshop_sdl(tmp_path:
 
 
 def test_export_schema_raises_command_error_when_path_directory_missing(tmp_path: Path) -> None:
-    """A ``--path`` whose parent directory is missing surfaces a ``CommandError``.
-
-    The ``--path`` failure branch (``write_text`` ``OSError`` -> ``CommandError``)
-    is reached only after the real ``config.schema`` is imported, finalized, and
-    rendered to SDL.
-    """
+    """A ``--path`` whose parent directory is missing surfaces a ``CommandError``."""
     missing_dir_path = tmp_path / "nonexistent_dir" / "schema.graphql"
     with pytest.raises(CommandError, match="No such file or directory"):
         call_command(
@@ -134,7 +129,7 @@ def test_export_schema_raises_command_error_when_path_flag_is_empty_string() -> 
 
 
 def test_export_schema_raises_command_error_when_path_contains_embedded_null() -> None:
-    """A path rejected by ``pathlib`` is reported as a normal command failure."""
+    """A null byte in the path, a ``ValueError`` on opening the file, is a ``CommandError``."""
     with pytest.raises(CommandError, match="embedded null byte"):
         call_command("export_schema", "config.schema", "--path", "schema\x00.graphql")
 

@@ -32,14 +32,9 @@ class Command(BaseCommand):
     def handle(self, *args: object, **options: object) -> None:
         """Resolve the dotted-path schema symbol and emit SDL.
 
-        Routes through three branches: ``--path`` omitted prints SDL to
-        stdout (byte-identical to ``print_schema`` / ``--path`` file bytes,
-        with Django's default trailing newline suppressed); ``--path`` with
-        an empty or whitespace-only value raises ``CommandError`` with
-        "--path requires a non-empty value"; ``--path <file>`` writes UTF-8
-        SDL to the named path. A bare ``--path`` with no following value is
-        rejected earlier by argparse, before ``handle`` runs. A non-empty
-        target is encoded as UTF-8 and replaced without prompting.
+        Without ``--path`` the SDL goes to stdout, with no newline added. ``--path <file>``
+        writes it to that file as UTF-8, overwriting without prompting. An empty or blank
+        ``--path`` is a ``CommandError``; argparse refuses one with no value before this runs.
         """
         schema_symbol = import_module_symbol_or_command_error(
             require(options["schema"], is_str),
@@ -52,15 +47,14 @@ class Command(BaseCommand):
         schema_output = print_schema(schema_symbol)
         path = options.get("path")
         if path is None:
-            # Match ``Path.write_text`` / ``print_schema`` bytes exactly: Django's
-            # OutputWrapper defaults ``ending="\n"``, which would diverge stdout
-            # from ``--path`` by a trailing newline and break redirect-vs-file diffs.
+            # Django would add a final newline, which the ``--path`` file does not have.
             self.stdout.write(schema_output, ending="")
             return
         if not isinstance(path, str) or not path.strip():
             raise CommandError("--path requires a non-empty value")
         try:
-            _ = pathlib.Path(path).write_text(schema_output, encoding="utf-8", newline="")
+            # Bytes, because a text write by default changes line endings on some platforms.
+            _ = pathlib.Path(path).write_bytes(schema_output.encode())
         except (OSError, ValueError) as e:
             raise CommandError(str(e)) from e
         self.stdout.write(self.style.SUCCESS(f"Wrote schema to {path}"))

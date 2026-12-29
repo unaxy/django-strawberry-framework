@@ -47,7 +47,7 @@ The translation lives in `_imports.py` because a second command, `inspect_django
 
 `print_schema` is Strawberry's canonical SDL serializer and handles directives, custom scalars, federation extensions, descriptions, and deprecation reasons; re-implementing it would re-walk the type graph for nothing. SDL is the Strawberry-native serialization, and consumers needing JSON pipe through downstream tools — `strawberry export-schema` takes the same posture. UTF-8 on the file write matches the upstream and avoids locale surprises.
 
-The Decision marks the scope of the two newline suppressions because, read together with nothing marking the change of scope, the `ending=""` and `newline=""` bullets read as one cross-platform guarantee about `… > out.graphql` versus `--path out.graphql`. `ending=""` only removes an appended byte from the string handed to `self.stdout`; the interpreter's own `sys.stdout` translation still applies to whatever a shell redirects. Stating the scope once at the source text is cheaper than correcting each derived doc that over-reads it.
+The Decision says what a redirect may change because "one text" is easily read as a promise that `… > out.graphql` and `--path out.graphql` give the same file. Forcing UTF-8 on stdout would override the encoding the user's environment gives it.
 
 **Alternatives rejected:**
 
@@ -61,7 +61,7 @@ The Decision marks the scope of the two newline suppressions because, read toget
 
 **Alternatives rejected:**
 
-- **Catch `Exception` and wrap it.** A broad catch would hide errors such as a `KeyError` in the consumer's `Schema(...)` constructor behind `CommandError`. `tests/management/test_imports.py::test_import_or_command_error_does_not_swallow_other_exceptions` checks propagation from an importer, and `tests/management/test_imports.py::test_import_module_symbol_or_command_error_preserves_symbol_lookup_valueerror` checks that a `ValueError` raised during symbol lookup on the imported object reaches the caller unchanged. The file-write path wraps only `OSError` and `ValueError` from `pathlib`.
+- **Catch `Exception` and wrap it.** A broad catch would hide errors such as a `KeyError` in the consumer's `Schema(...)` constructor behind `CommandError`. `tests/management/test_imports.py::test_import_or_command_error_does_not_swallow_other_exceptions` checks propagation from an importer, and `tests/management/test_imports.py::test_import_module_symbol_or_command_error_preserves_symbol_lookup_valueerror` checks that a `ValueError` raised during symbol lookup on the imported object reaches the caller unchanged. The file write wraps only `OSError` and `ValueError`.
 - **Distinguish "module not found" from "attribute not found" with different messages.** The upstream does not, and `__cause__` carries the distinction for anyone who wants it.
 - **Let the isinstance failure fall through to a `TypeError` inside `print_schema`.** The explicit check produces an attributable `CommandError` instead of a deep Strawberry-internal traceback.
 

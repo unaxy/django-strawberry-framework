@@ -611,7 +611,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 │   ├── test_resolvers.py         # Form-mutation construction, omitted-field, binding and save-time seam tests.
 │   └── test_sets.py              # ``DjangoFormMutation`` / ``DjangoModelFormMutation`` bases, ``Meta`` validation, and the bind.
 ├── management/    # Package tests for django-strawberry-framework management commands.
-│   ├── test_export_schema.py     # Package tests for export_schema argparse contracts and newline-preserving file writes.
+│   ├── test_export_schema.py     # Package tests for export_schema contracts that need no project schema.
 │   ├── test_imports.py           # Package tests for management-command import helpers' CommandError wrapping.
 │   └── test_inspect_django_type.py  # Package tests for inspect_django_type helpers and throwaway-type branches.
 ├── middleware/    # Tests for package Django middleware integrations.
@@ -1045,7 +1045,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 │   └── test_sets.py              # ``DjangoFormMutation`` / ``DjangoModelFormMutation`` bases, ``Meta`` validation, and the bind.
 ├── graph/    # planned by TODO-BETA-060-0.1.1 - Graph substrate: shared graph policy and dependency planning.
 ├── management/    # Package tests for django-strawberry-framework management commands.
-│   ├── test_export_schema.py     # Package tests for export_schema argparse contracts and newline-preserving file writes.
+│   ├── test_export_schema.py     # Package tests for export_schema contracts that need no project schema.
 │   ├── test_imports.py           # Package tests for management-command import helpers' CommandError wrapping.
 │   └── test_inspect_django_type.py  # Package tests for inspect_django_type helpers and throwaway-type branches.
 ├── middleware/    # Tests for package Django middleware integrations.
