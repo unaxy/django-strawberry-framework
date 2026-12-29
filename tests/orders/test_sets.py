@@ -17,6 +17,7 @@ order live in ``examples/fakeshop/test_query/test_library_api.py``.
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager
@@ -29,6 +30,7 @@ from apps.library.models import (
     Branch,
     DeskProfile,
     Genre,
+    Loan,
     Patron,
     PatronProfile,
     ReadingList,
@@ -39,7 +41,7 @@ from apps.library.models import (
 )
 from django.contrib.auth.models import AnonymousUser, User
 from django.db import connection, models
-from django.db.models import F, Model, QuerySet
+from django.db.models import Model, QuerySet
 from django.http import HttpRequest
 from django.test.utils import CaptureQueriesContext
 from django.utils.functional import SimpleLazyObject
@@ -47,7 +49,7 @@ from django.utils.translation import gettext_lazy
 from graphql import GraphQLError
 from typing_extensions import override
 
-from django_strawberry_framework.exceptions import ConfigurationError
+from django_strawberry_framework.exceptions import ConfigurationError, PathResolutionError
 from django_strawberry_framework.orders import Ordering, OrderSet, RelatedOrder
 from django_strawberry_framework.orders.factories import OrderArgumentsFactory
 from django_strawberry_framework.orders.inputs import (
@@ -371,28 +373,33 @@ def test_an_order_set_over_an_abstract_base_orders_its_models_rows_by_pk() -> No
     assert fired == ["pk"]
 
 
-def test_orderset_resolve_order_expressions_rejects_unknown_order_path() -> None:
-    """The expression builder re-validates rather than trusting its caller.
+def test_orderset_apply_rejects_an_unknown_order_path() -> None:
+    """An apply re-validates every path rather than trusting ``get_flat_orders``.
 
-    ``Meta.fields`` validation catches a bad path at declaration, but the
-    builder is reachable directly and runs against the concrete
+    ``Meta.fields`` validation catches a bad path at declaration, but an
+    override's terms run against the concrete
     ``queryset.model`` -- which may be a descendant of ``Meta.model``, so a
     path valid at declaration is not proven valid here. Failing loud keeps the
-    error a framework ``ConfigurationError`` instead of a Django ``FieldError``
-    raised from deep inside query compilation.
+    error a framework ``ConfigurationError``, its cause the path refusal, instead of a
+    Django ``FieldError`` raised from deep inside query compilation.
     """
 
-    class ValidPathOrder(OrderSet):
+    class UnknownPathOrder(OrderSet):
         class Meta:
             model = Book
             fields = ["title"]
 
-    with pytest.raises(ConfigurationError, match="invalid order path"):
-        ValidPathOrder._resolve_order_expressions(
-            [("does_not_exist", Ordering.ASC)],
-            model=Book,
-            visible_rows=_every_row,
-        )
+        @classmethod
+        @override
+        def get_flat_orders(
+            cls,
+            order_data: list[tuple[str, Ordering | None]],
+        ) -> list[tuple[str, Ordering | None]]:
+            return [("does_not_exist", Ordering.ASC)]
+
+    with pytest.raises(ConfigurationError, match="invalid order path") as excinfo:
+        UnknownPathOrder.apply_sync(None, Book.objects.all(), _make_info())
+    assert isinstance(excinfo.value.__cause__, PathResolutionError)
 
 
 def test_orderset_all_excludes_virtual_generic_fields() -> None:
@@ -569,12 +576,15 @@ def test_orderset_meta_exclude_of_a_carrier_column_keeps_the_foreign_object_orde
         "branch",
         "shelf",
     ]
-    expressions = carrier_only._resolve_order_expressions(
-        [("shelf", Ordering.ASC)],
-        model=ShelfLabel,
-        visible_rows=_every_row,
+    ordered = carrier_only.apply_sync(
+        {"shelf": Ordering.ASC},
+        ShelfLabel.objects.all(),
+        _make_info(),
     )
-    assert [expression.expression for expression in expressions] == [F("branch"), F("shelf_code")]
+    assert ordered.query.order_by == (
+        Ordering.ASC.resolve("branch"),
+        Ordering.ASC.resolve("shelf_code"),
+    )
 
     with_link = _order_class({"model": ShelfLabel, "exclude": ("shelf_code", "shelf")})
     assert list(with_link.get_fields()) == ["id", "text", "branch"]
@@ -738,6 +748,16 @@ def test_orderset_meta_exclude_refuses_a_declared_related_order_name(
     )
 
 
+def test_orderset_meta_exclude_naming_a_branch_is_refused_before_a_model_that_is_none() -> None:
+    """Of two faults in one declaration, the exclude answers before the sweep reads the model."""
+    order = _order_class({"model": "Book", "exclude": ["shelf"]}, shelf=RelatedOrder(None))
+    with pytest.raises(ConfigurationError) as excinfo:
+        order.get_fields()
+    assert str(excinfo.value).startswith(
+        "OrderSet ExcludeOrder.Meta.exclude names declared RelatedOrder branches: ['shelf']. ",
+    )
+
+
 def test_orderset_meta_exclude_accepts_the_field_name_of_a_tombstoned_branch() -> None:
     """A branch disabled with ``name = None`` is no declaration, so its field excludes."""
     parent = _order_class(
@@ -865,11 +885,6 @@ def _isolate_orderset_state() -> Iterator[None]:
     _type_name_claims.clear()
 
 
-def _every_row(scope: type[DjangoType]) -> QuerySet[Model]:
-    """Every row of ``scope``'s model: a visibility reader for terms no hook should scope."""
-    return model_for(scope)._base_manager.all()
-
-
 def _make_info(*, user_is_anonymous: bool = False) -> SimpleNamespace:
     """Build a minimal ``info``-shaped stub with a Django ``HttpRequest`` on it."""
     request = HttpRequest()
@@ -932,6 +947,31 @@ def test_orderset_apply_async_runs_check_permission_in_sync_to_async() -> None:
     queryset = Book.objects.all()
     with pytest.raises(GraphQLError):
         asyncio.run(GatedAsyncOrder.apply_async(input_value, queryset, info))
+
+
+def test_orderset_apply_async_runs_its_gates_off_the_event_loops_thread() -> None:
+    """A gate may read the database, which Django refuses on the loop's own thread."""
+    gate_threads: list[int] = []
+
+    class ThreadedGateOrder(OrderSet):
+        class Meta:
+            model = Book
+            fields = ["title"]
+
+        def check_title_permission(self, _request: object) -> None:
+            gate_threads.append(threading.get_ident())
+
+    async def apply_on_the_loop() -> int:
+        _ = await ThreadedGateOrder.apply_async(
+            {"title": Ordering.ASC},
+            Book.objects.all(),
+            _make_info(),
+        )
+        return threading.get_ident()
+
+    loop_thread = asyncio.run(apply_on_the_loop())
+    assert len(gate_threads) == 1
+    assert gate_threads != [loop_thread]
 
 
 # ---------------------------------------------------------------------------
@@ -1824,8 +1864,78 @@ def _plain_type(model: type[Model], name: str) -> type[DjangoType]:
 
 def _scoped_hops(orderset: type[OrderSet], model: type[Model], path: str) -> tuple[object, ...]:
     """Return ``orderset``'s hiding hops for the one term ``path`` resolves to over ``model``."""
-    (term,) = orderset._active_order_terms([(path, Ordering.ASC)], model=model)
-    return orderset._scoped_hops(model, term)
+    return orderset._scoped_hops(path, orderset._classified_order_path(model, path))
+
+
+def _applied(
+    entry: str,
+    orderset: type[OrderSet],
+    term: dict[str, Ordering] | None,
+    queryset: QuerySet[_M],
+    *,
+    info: SimpleNamespace | None = None,
+) -> QuerySet[_M]:
+    """Order ``queryset`` by ``term`` through ``apply_<entry>``."""
+    info = info or _make_info()
+    if entry == "sync":
+        return orderset.apply_sync(term, queryset, info)
+    return asyncio.run(orderset.apply_async(term, queryset, info))
+
+
+@pytest.mark.usefixtures("isolate_global_registry")
+@pytest.mark.parametrize("entry", ["sync", "async"])
+def test_a_hiding_type_reads_its_rows_on_the_ordered_querysets_alias(entry: str) -> None:
+    """The hook is seeded on the alias the parent rows are read from, the default one or not."""
+    aliases: list[str] = []
+
+    def get_queryset(
+        _cls: type[DjangoType],
+        queryset: QuerySet[Model],
+        _info: object,
+        **_kwargs: object,
+    ) -> QuerySet[Model]:
+        aliases.append(queryset.db)
+        return queryset.exclude(topic="secret")
+
+    _ = type(
+        "AliasShelfType",
+        (DjangoType,),
+        {
+            "Meta": type("Meta", (), {"model": Shelf, "fields": ("code",)}),
+            "get_queryset": classmethod(get_queryset),
+        },
+    )
+
+    class ShelvedBookOrder(OrderSet):
+        class Meta:
+            model = Book
+            fields = ["shelf__code"]
+
+    books = Book.objects.using("elsewhere")
+    ordered = _applied(entry, ShelvedBookOrder, {"shelf_code": Ordering.ASC}, books)
+    assert ordered.db == "elsewhere"
+    assert aliases == ["elsewhere"]
+
+
+@pytest.mark.parametrize("entry", ["sync", "async"])
+def test_an_apply_without_a_request_is_refused_though_its_input_orders_by_nothing(
+    entry: str,
+) -> None:
+    """The request is read before the input, so a resolver's bad ``info`` never waits for a term."""
+
+    class TermlessOrder(OrderSet):
+        class Meta:
+            model = Book
+            fields = ["title"]
+
+    with pytest.raises(ConfigurationError, match="without a context"):
+        _ = _applied(
+            entry,
+            TermlessOrder,
+            None,
+            Book.objects.all(),
+            info=SimpleNamespace(context=None),
+        )
 
 
 @pytest.mark.usefixtures("isolate_global_registry")
@@ -1954,6 +2064,48 @@ def test_scoped_hops_reentering_the_sets_model_read_the_type_the_set_is_bound_to
     )
 
 
+@pytest.mark.usefixtures("isolate_global_registry")
+def test_scoped_hops_past_a_declared_hop_reenter_the_type_its_target_set_is_bound_to() -> None:
+    """Past ``shelf`` the walk is the shelf set's: its own type answers for a shelf, no book type does.
+
+    The book set's type is a secondary one, so a walk that kept the book set would ask it.
+    """
+    _hiding_type(Shelf, "PrimaryShelfType", topic="secret")
+    primary_book = _hiding_type(Book, "PrimaryBookType", title="secret")
+    shelf_type = _hiding_type(Shelf, "SecondaryShelfType", primary=False, topic="private")
+    book_type = _hiding_type(Book, "SecondaryBookType", primary=False, title="private")
+    shelf_order = _set_named("ShelfOrder", Shelf, ["topic"])
+    shelf_order._owner_definition = shelf_type.__django_strawberry_definition__
+    book_order = _set_named("BookOrder", Book, ["title"], shelf=RelatedOrder(shelf_order))
+    book_order._owner_definition = book_type.__django_strawberry_definition__
+
+    shelf = Book._meta.get_field("shelf")
+    assert _scoped_hops(book_order, Book, "shelf__books__shelf__topic") == (
+        ("shelf", shelf_type, shelf),
+        ("shelf__books", primary_book, Shelf._meta.get_field("books")),
+        ("shelf__books__shelf", shelf_type, shelf),
+    )
+
+
+@pytest.mark.usefixtures("isolate_global_registry")
+def test_scoped_hops_inside_a_multi_relation_declaration_reenter_the_declaring_sets_type() -> None:
+    """``field_name="books__shelf__branch"`` passes back through the declaring set's own table."""
+    _hiding_type(Shelf, "PrimaryShelfType", topic="secret")
+    secondary = _hiding_type(Shelf, "SecondaryShelfType", primary=False, topic="private")
+    branch_order = _set_named("BranchOrder", Branch, ["city"])
+    shelf_order = _set_named(
+        "ShelfOrder",
+        Shelf,
+        ["topic"],
+        sibling=RelatedOrder(branch_order, field_name="books__shelf__branch"),
+    )
+    shelf_order._owner_definition = secondary.__django_strawberry_definition__
+
+    assert _scoped_hops(shelf_order, Shelf, "books__shelf__branch__city") == (
+        ("books__shelf", secondary, Book._meta.get_field("shelf")),
+    )
+
+
 @pytest.mark.django_db(transaction=True)
 def test_orders_over_a_visible_reverse_generic_relation_order_by_the_one_holder() -> None:
     """The reverse ``GenericRel`` orders as the single-valued relation it is.
@@ -2017,7 +2169,10 @@ _DESK_PROFILE_REFUSAL = (
 
 @pytest.mark.usefixtures("isolate_global_registry")
 def test_apply_refuses_a_declared_hop_whose_unwired_owner_names_an_unscopable_target() -> None:
-    """An owner no finalize audits refuses its mismatched target when a term crosses it."""
+    """An owner no finalize audits refuses its mismatched target when a term crosses it.
+
+    The refusal names the set that declares the branch, not the one the order is applied through.
+    """
     desk_type = _plain_type(DeskProfile, "DeskType")
     desk_order = _set_named("DeskOrder", DeskProfile, ["code"])
     desk_order._owner_definition = desk_type.__django_strawberry_definition__
@@ -2031,6 +2186,15 @@ def test_apply_refuses_a_declared_hop_whose_unwired_owner_names_an_unscopable_ta
     with pytest.raises(ConfigurationError) as exc_info:
         book_order.apply_sync({"shelf": {"code": Ordering.ASC}}, Book.objects.all(), _make_info())
     assert str(exc_info.value) == _DESK_PROFILE_REFUSAL
+
+    loan_order = _set_named("LoanOrder", Loan, ["note"], book=RelatedOrder(book_order))
+    with pytest.raises(ConfigurationError) as nested:
+        loan_order.apply_sync(
+            {"book": {"shelf": {"code": Ordering.ASC}}},
+            Loan.objects.all(),
+            _make_info(),
+        )
+    assert str(nested.value) == _DESK_PROFILE_REFUSAL
 
 
 class _OsDesk(_OsUnmanagedModel):

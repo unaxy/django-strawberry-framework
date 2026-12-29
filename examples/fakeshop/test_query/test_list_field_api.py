@@ -75,6 +75,7 @@ from django_strawberry_framework import (
     strawberry_config,
 )
 from django_strawberry_framework.optimizer import DjangoOptimizerExtension
+from django_strawberry_framework.orders import Ordering, OrderSet
 from django_strawberry_framework.resource_policy import (
     _windowed_rows,
     bounded_rows,
@@ -672,6 +673,72 @@ _BRANCHES_OFFSET_REFUSAL: JSONObject = {
         },
     ],
 }
+
+
+def _reworded_branches_page(terms: list[tuple[str, Ordering | None]], order_by: str) -> JSONObject:
+    """Post a page at ``offset: 1`` over name-ordered rows whose ``get_flat_orders`` answers ``terms``."""
+
+    class _RewordingBranchOrder(OrderSet):
+        class Meta:
+            model = library_models.Branch
+            fields = ["name"]
+
+        @classmethod
+        @override
+        def get_flat_orders(
+            cls,
+            order_data: list[tuple[str, Ordering | None]],
+        ) -> list[tuple[str, Ordering | None]]:
+            return terms
+
+    branch_type = make_django_type(
+        "RewordedBranchType",
+        library_models.Branch,
+        ("name",),
+        node=False,
+        meta_extra={"orderset_class": _RewordingBranchOrder},
+    )
+    query = strawberry.type(
+        type(
+            "Query",
+            (),
+            {
+                "__annotations__": {"branches": list[branch_type]},
+                "branches": DjangoListField(
+                    branch_type,
+                    resolver=list_resolver(
+                        lambda _root, _info: library_models.Branch.objects.order_by("name"),
+                    ),
+                ),
+            },
+        ),
+    )
+    finalize_django_types()
+    schema = DjangoSchema(query=query, config=strawberry_config())
+    return _post_sync(
+        schema,
+        f"{{ branches(offset: 1, limit: 2, orderBy: [{{ name: {order_by} }}]) {{ name }} }}",
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+def test_holder_offset_is_backed_by_a_term_get_flat_orders_adds() -> None:
+    """An override that orders where the input names no direction backs the offset it pages."""
+    _seed_three_branches()
+    payload = _reworded_branches_page([("name", Ordering.DESC)], "null")
+    assert payload == {"data": {"branches": [{"name": "Bravo"}, {"name": "Alpha"}]}}
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize("terms", [[], [("name", None)]], ids=["no-term", "no-direction"])
+def test_holder_offset_is_refused_when_get_flat_orders_leaves_no_term(
+    terms: list[tuple[str, Ordering | None]],
+) -> None:
+    """An override that drops the input's one term leaves the resolver's own order, which backs none."""
+    _seed_three_branches()
+    assert _reworded_branches_page(terms, "ASC") == _BRANCHES_OFFSET_REFUSAL
 
 
 def _branches_offset_page(

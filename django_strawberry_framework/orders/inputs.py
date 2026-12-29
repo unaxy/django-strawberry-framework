@@ -31,7 +31,7 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.sets_mixins import undeclared_branch_refusal
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import require_instance
-from django_strawberry_framework.utils.input_values import RELATED, ActiveField, iter_active_fields
+from django_strawberry_framework.utils.input_values import RELATED
 from django_strawberry_framework.utils.inputs import (
     GeneratedInputFieldSpec,
     emit_set_input_field_triples,
@@ -51,7 +51,6 @@ if TYPE_CHECKING:
 
     from django.db.models.expressions import BaseExpression, OrderBy
 
-    from django_strawberry_framework.types.definition import DjangoTypeDefinition
     from django_strawberry_framework.utils.inputs import MaterializeFn
 
     from .sets import OrderSet
@@ -93,7 +92,7 @@ class Ordering(enum.Enum):
         """Whether the direction is ascending.
 
         ``resolve`` uses this decision to order an expression, and
-        ``OrderSet._resolve_order_expressions`` uses it to select Min or Max
+        ``OrderSet._order_steps`` uses it to select Min or Max
         for a to-many term.
         """
         return self.name.startswith("ASC")
@@ -163,7 +162,6 @@ def _get_concrete_field_names_for_order(model: object) -> list[str]:
 
 def _build_input_fields(
     orderset_cls: type[OrderSet],
-    owner_definition: DjangoTypeDefinition | None = None,
 ) -> list[tuple[str, object, dict[str, object]]]:
     """Emit optional direction fields and related-input references for expanded members.
 
@@ -182,9 +180,6 @@ def _build_input_fields(
     Terms and permission gates read a branch from ``related_orders``, so one a
     ``get_fields()`` override adds, renames or replaces is refused.
     """
-    # The shared factory hook accepts an owner definition. Order leaves have the fixed
-    # ``Ordering | None`` type (spec-028 Decision 5).
-    del owner_definition
     fields = orderset_cls.get_fields()
     for name, published in fields.items():
         declaration = orderset_cls.related_orders.get(name)
@@ -241,16 +236,14 @@ def normalize_input_value(
     inactive-value skip, the ``_field_specs`` lookup, and the
     leaf-vs-related classification are the shared traversal mechanics owned by
     ``utils/input_values.py::iter_active_fields``, driven by the family's ONE
-    canonical traversal config, ``OrderSet._permission.traversal`` -- the same
-    object the permission walkers classify through. This function
-    owns the order-specific recursion and direction handling.
+    canonical traversal config, ``OrderSet._permission.traversal``, through
+    ``OrderSet._permission_fields`` -- the read the permission walkers classify
+    through. This function owns the order-specific recursion and direction handling.
     ``handle_top_level_list`` is set on the family config because the
     resolver-facing order argument shape is ``list[<T>OrderInputType] | None``.
     """
     result: list[tuple[str, Ordering | None]] = []
-    # Direct input can arrive before the factory emits field metadata. Build it on
-    # the first supplied value so shorthand and related paths can be expanded.
-    for field in _ensure_field_specs(orderset_cls, input_value):
+    for field in orderset_cls._permission_fields(input_value):
         if field.spec is None:
             raise ConfigurationError(
                 f"OrderSet {orderset_cls.__qualname__}: {field.python_attr!r} is not an "
@@ -279,25 +272,3 @@ def normalize_input_value(
                 )
             result.append((field.spec.django_source_path, field.raw_value))
     return result
-
-
-def _ensure_field_specs(orderset_cls: type[OrderSet], input_value: object) -> list[ActiveField]:
-    """Populate provenance before direct normalization or permission checks; return the fields.
-
-    Specs are built only when a supplied field has none, so a published owner reads no
-    other owner's entries. The supplied-value gate is answered THROUGH the family
-    classifier -- ``orderset_cls._permission.traversal`` drives
-    ``iter_active_fields`` here exactly as it drives ``normalize_input_value``
-    and the permission walkers -- so every grammar fact (the top-level-list
-    shape) is read only from ``orderset_cls._permission``; a gate that
-    disagreed with the normalizer would skip spec building and silently
-    discard the very fields the gates fired for. The classified fields come back, walked
-    again only when specs were just built, so the normalizer reads this one walk.
-    """
-    traversal = orderset_cls._permission.traversal
-    fields = iter_active_fields(orderset_cls, input_value, traversal) or []
-    if all(field.spec is not None for field in fields):
-        return fields
-    if callable(getattr(orderset_cls, "get_fields", None)):
-        _ = _build_input_fields(orderset_cls)
-    return iter_active_fields(orderset_cls, input_value, traversal) or []

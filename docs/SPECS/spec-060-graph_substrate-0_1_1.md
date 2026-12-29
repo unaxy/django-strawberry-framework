@@ -406,7 +406,7 @@ of the first foundation card.
     `utils/querysets.py::VisibleRowExists`);
     `optimizer/predicates.py::visible_value` reads a
     field path as `NULL` wherever any such test fails
-    (`orders/sets.py::OrderSet._resolve_order_expressions`);
+    (`orders/sets.py::OrderSet._order_steps`);
     `optimizer/predicates.py::visible_value_path` finds that guarded path
     so `connection.py::_keyset_order_state` refuses it as a nullable keyset
     column;

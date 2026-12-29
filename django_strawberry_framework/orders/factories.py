@@ -74,8 +74,9 @@ class OrderArgumentsFactory(GeneratedInputArgumentsFactory[OrderSet]):
         owner_definition: DjangoTypeDefinition | None,
     ) -> list[tuple[str, object, dict[str, object]]]:
         """Order input triples -- no operator bag (spec-028 Decision 8)."""
-        del type_name  # the order side has no ``and_`` / ``or_`` / ``not_`` bag.
-        return _build_input_fields(set_cls, owner_definition)
+        # No logic bag, and every leaf is ``Ordering | None`` (spec-028 Decision 5).
+        del type_name, owner_definition
+        return _build_input_fields(set_cls)
 
     @override
     def _member_lever(self, set_cls: type[OrderSet], member: str) -> MemberLever:

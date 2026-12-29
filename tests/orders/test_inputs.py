@@ -383,7 +383,7 @@ def test_field_specs_populated_by_build_input_fields_for_leaf() -> None:
             model = Book
             fields = ["title"]
 
-    _build_input_fields(BookOrderLeafSpec, None)
+    _build_input_fields(BookOrderLeafSpec)
     spec = _field_specs[BookOrderLeafSpec, "title"]
     assert isinstance(spec, GeneratedInputFieldSpec)
     assert spec.python_attr == "title"
@@ -399,7 +399,7 @@ def test_field_specs_populated_by_build_input_fields_for_flat_shorthand() -> Non
             model = Book
             fields = ["shelf__code"]
 
-    _build_input_fields(BookOrderFlat, None)
+    _build_input_fields(BookOrderFlat)
     spec = _field_specs[BookOrderFlat, "shelf_code"]
     assert spec.python_attr == "shelf_code"
     assert spec.django_source_path == "shelf__code"
@@ -420,7 +420,7 @@ def test_field_specs_populated_by_build_input_fields_for_relatedorder() -> None:
             model = Book
             fields = ["title"]
 
-    _build_input_fields(BookOrderRelSpec, None)
+    _build_input_fields(BookOrderRelSpec)
     spec = _field_specs[BookOrderRelSpec, "shelf"]
     assert spec.django_source_path == "shelf"
 

@@ -12,7 +12,7 @@ On top of that skeleton the module carries:
 - The ``"__all__"`` expansion via the
   ``_get_concrete_field_names_for_order`` walk, narrowed by
   ``Meta.exclude`` as the filter family narrows it.
-- The order-expression builder (``_resolve_order_expressions``): a term
+- The order-expression builder (``_order_steps``): a term
   ending on a forward ``ForeignObject`` orders by each of its carrier
   columns (``utils/relations.py::order_column_paths``), a to-many term by the
   ``Min`` / ``Max`` a subquery of its own reads, and a term reading a related row
@@ -25,14 +25,14 @@ On top of that skeleton the module carries:
   active-input-only per-field ``check_<field>_permission`` dispatch per
   spec-028 Decision 8.
 - ``_normalize_input`` emits flat path and direction pairs. ``get_flat_orders``
-  copies the list before ``_resolve_order_expressions`` builds Django expressions.
+  copies the list before ``_order_steps`` builds Django expressions.
 """
 
 from __future__ import annotations
 
+import contextlib
 from collections import OrderedDict
-from collections.abc import Callable
-from typing import TYPE_CHECKING, ClassVar, NamedTuple, TypeVar
+from typing import TYPE_CHECKING, ClassVar, TypeVar
 
 from asgiref.sync import sync_to_async
 from django.db import models
@@ -61,15 +61,15 @@ from django_strawberry_framework.sets_mixins import (
     should_cache_expansion,
 )
 from django_strawberry_framework.utils import introspection
-from django_strawberry_framework.utils.input_values import SetInputTraversal
+from django_strawberry_framework.utils.input_values import SetInputTraversal, iter_active_fields
 from django_strawberry_framework.utils.inputs import (
     plain_set_meta_fields,
     read_set_meta_fields,
     reject_unknown_meta_keys,
 )
 from django_strawberry_framework.utils.permissions import (
-    _set_model,
     declared_relation_text,
+    descendant_relation_path_of,
     set_bound_type,
     walk_declared_relation_path,
 )
@@ -83,58 +83,43 @@ from django_strawberry_framework.utils.querysets import (
 )
 from django_strawberry_framework.utils.relations import (
     classify_path,
-    descendant_relation_path,
     field_named_path,
     is_model_class,
-    leading_relation_hops,
     order_column_paths,
     relation_path_target,
-)
-from django_strawberry_framework.utils.relations import (
-    path_traverses_to_many as _path_traverses_to_many,
 )
 
 from .base import RelatedOrder
 from .inputs import (
     Ordering,
-    _ensure_field_specs,
+    _build_input_fields,
     _field_specs,
     _get_concrete_field_names_for_order,
     normalize_input_value,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from typing import TypeAlias
+
     from django.db.models.expressions import OrderBy
 
     from django_strawberry_framework.types.base import DjangoType
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
     from django_strawberry_framework.utils.input_values import ActiveField
-    from django_strawberry_framework.utils.permissions import DeclaredHop
+    from django_strawberry_framework.utils.querysets import VisibleRowExists
+    from django_strawberry_framework.utils.relations import ClassifiedPath
     from django_strawberry_framework.utils.typing import ModelField
 
-_M = TypeVar("_M", bound=models.Model)
-#: The rows a scoping ``DjangoType``'s ``get_queryset`` lets one request see, per type.
-_VisibleRows = Callable[["type[DjangoType]"], "models.QuerySet[models.Model]"]
+    #: The rows a scoping ``DjangoType``'s ``get_queryset`` lets one apply see, per type.
+    _VisibleRows: TypeAlias = dict[type[DjangoType], models.QuerySet[models.Model]]
 
+_M = TypeVar("_M", bound=models.Model)
 #: Recourse for an async-only ``get_queryset`` behind a related order term on ``apply_sync``.
 _ORDER_ASYNC_RECOURSE = apply_async_recourse(
     "A related order term reads its target type's get_queryset",
     "await OrderSet.apply_async from an async resolver",
 )
-
-
-class _OrderTerm(NamedTuple):
-    """One active order term: its declared and resolved paths, direction and field.
-
-    ``resolved_path`` is ``declared_path`` continued through an inherited column's parent
-    link where only that spelling resolves; ``terminal`` is the field it ends on, the
-    ``terminal`` of the one ``classify_path`` that validates it.
-    """
-
-    declared_path: str
-    resolved_path: str
-    direction: Ordering
-    terminal: ModelField
 
 
 def _classify_declared_path(model: object, field_path: str) -> None:
@@ -187,15 +172,6 @@ def _require_scoped_order_target(
 #: The ``Meta`` keys an ``OrderSet`` reads (``OrderSet._expand_meta_fields``); a class
 #: body's own ``Meta`` declaring any other key is refused at class creation.
 _ALLOWED_ORDERSET_META_KEYS: frozenset[str] = frozenset({"model", "fields", "exclude"})
-
-
-def _order_join_path(model: type[models.Model], hop: DeclaredHop) -> str:
-    """Read the declaration's path from ``model``, continued to its descendant target set."""
-    relation = declared_relation_text(hop.declared_attr, hop.related_obj)
-    target = _set_model(hop.target)
-    return (
-        descendant_relation_path(model, relation, target) if is_model_class(target) else relation
-    )
 
 
 class OrderSetMetaclass(type):
@@ -383,8 +359,8 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         excluding one is refused (disable an inherited one with ``name = None``),
         and so is a name that is no field of ``Meta.model`` and no ``Meta.fields``
         entry (``sets_mixins.py::reject_unknown_exclude_names``); a model-less set
-        has no field names to check the rest against. ``_read_meta_exclude`` owns
-        its shape gate.
+        has no field names to check the rest against. Its shape gate is the one
+        ``Meta.fields`` entries pass (``sets_mixins.py::require_field_names``).
 
         Two declaration contracts are enforced at this gate:
 
@@ -406,19 +382,29 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         """
         fields: OrderedDict[str, RelatedOrder | None] = OrderedDict()
         meta = introspection.mro_attr(cls, "Meta", None)
+        model = introspection.mro_attr(meta, "model", None)
         meta_fields = read_set_meta_fields(meta)
-        excluded = cls._read_meta_exclude(meta)
-        if meta_fields is None and excluded is None:
+        exclude = plain_set_meta_fields(introspection.mro_attr(meta, "exclude", None))
+        if meta_fields is None and exclude is None:
             return fields
+        excluded: list[str] = []
+        if exclude is not None:
+            excluded = require_field_names(
+                cls,
+                exclude,
+                subject="OrderSet",
+                accepted="a re-readable collection of field names",
+                meta_attr="exclude",
+            )
+        listed: list[str] = []
         sweep = meta_fields == "__all__" or meta_fields is None
         if sweep:
             model = require_sweep_model(
                 cls,
-                introspection.mro_attr(meta, "model", None),
+                model,
                 fields_declared=meta_fields is not None,
                 noun="order",
             )
-            listed: list[str] = []
         else:
             listed = require_field_names(
                 cls,
@@ -426,8 +412,7 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
                 subject="OrderSet",
                 accepted="'__all__' or a re-readable collection of field names",
             )
-            model = introspection.mro_attr(meta, "model", None)
-        if excluded is not None:
+        if excluded:
             reject_unknown_exclude_names(
                 cls,
                 excluded,
@@ -438,7 +423,7 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
                 declared_kind="RelatedOrder branches",
             )
         for field_path in _get_concrete_field_names_for_order(model) if sweep else listed:
-            if excluded is not None and field_path in excluded:
+            if field_path in excluded:
                 continue
             if not sweep and model is not None:
                 try:
@@ -451,36 +436,6 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
             fields[field_path] = None
         return fields
 
-    @classmethod
-    def _read_meta_exclude(cls, meta: object) -> frozenset[str] | None:
-        """Return ``Meta.exclude`` as a set of plain field names, or ``None`` when unset.
-
-        Read without mutating class Meta, through the MRO
-        (``utils/introspection.py::mro_attr``), so a subclass inheriting its parent's ``Meta``
-        inherits the exclusion. Every name is read as plain ``str`` text
-        (``utils/inputs.py::plain_set_meta_fields``), as the filter family
-        reads its ``Meta.exclude``. The shape gate is the filter family's
-        (``sets_mixins.py::require_field_names`` under ``meta_attr="exclude"``): a bare
-        string would exclude by character and a one-shot iterator only on the first of
-        the expansion's re-runs, so both are refused. An entry that is not a field-name
-        string is refused as ``Meta.fields`` entries are by the same gate, instead of
-        silently matching nothing.
-        """
-        if meta is None:
-            return None
-        exclude = plain_set_meta_fields(introspection.mro_attr(meta, "exclude", None))
-        if exclude is None:
-            return None
-        return frozenset(
-            require_field_names(
-                cls,
-                exclude,
-                subject="OrderSet",
-                accepted="a re-readable collection of field names",
-                meta_attr="exclude",
-            ),
-        )
-
     # ------------------------------------------------------------------
     # Resolver-facing API (spec-028 Decision 8)
     # ------------------------------------------------------------------
@@ -488,7 +443,7 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
     @classmethod
     def _input_has_active_terms(cls, input_value: object) -> bool:
         """Return True if input_value contains at least one non-null ordering direction."""
-        return any(direction is not None for _, direction in cls._prepared_orderings(input_value))
+        return bool(cls._active_orders(input_value))
 
     @classmethod
     def _normalize_input(cls, input_value: object) -> list[tuple[str, Ordering | None]]:
@@ -503,12 +458,18 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
     @classmethod
     @override
     def _permission_fields(cls, input_value: object) -> list[ActiveField]:
-        """Return the input level's fields, building this class's field specs if it has none.
+        """Return the input level's active fields, for the gates and the normalizer alike.
 
-        The order family builds its field specs lazily, so a direct call can
-        reach the shared facade before this class has any.
+        The order family builds its field specs lazily, so a direct call can arrive before
+        this class has any: they are built only when a supplied field has none, then read again.
+        One read for both keeps a gate from firing for a field the normalizer discards.
         """
-        return _ensure_field_specs(cls, input_value)
+        traversal = cls._permission.traversal
+        fields = iter_active_fields(cls, input_value, traversal) or []
+        if all(field.spec is not None for field in fields):
+            return fields
+        _ = _build_input_fields(cls)
+        return iter_active_fields(cls, input_value, traversal) or []
 
     @classmethod
     def get_flat_orders(
@@ -528,7 +489,8 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         hops, rest = walk_declared_relation_path(cls, field_path)
         paths: list[str] = []
         for hop in hops:
-            path = _order_join_path(model, hop)
+            relation = declared_relation_text(hop.declared_attr, hop.related_obj)
+            path = descendant_relation_path_of(model, relation, hop.related_obj, "orderset")
             reached = relation_path_target(model, path)
             if reached is None:
                 return field_path
@@ -537,49 +499,34 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         return LOOKUP_SEP.join((*paths, *rest))
 
     @classmethod
-    def _active_order_terms(
-        cls,
-        flat_orders: list[tuple[str, Ordering | None]],
-        *,
-        model: type[models.Model],
-    ) -> list[_OrderTerm]:
-        """Return each term with a direction as an ``_OrderTerm``.
+    def _classified_order_path(cls, model: type[models.Model], field_path: str) -> ClassifiedPath:
+        """Classify a term's path on ``model``, the applied queryset's own.
 
-        A ``None`` direction contributes no term. A path
-        ``classify_path`` cannot resolve against ``model`` raises ``ConfigurationError``
-        naming the term.
+        ``Meta.model`` may be absent, or name a base of it. A path that does not resolve as
+        declared is read again continued to its branches' targets, whose own columns only that
+        spelling reaches. A path neither resolves raises ``ConfigurationError``.
         """
-        terms: list[_OrderTerm] = []
-        for field_path, direction in flat_orders:
-            if direction is None:
-                continue
-            resolved_path = field_path
-            try:
-                terminal = classify_path(model, resolved_path).terminal
-            except PathResolutionError as exc:
-                # Inherited columns keep a short path that already resolves.
-                resolved_path = cls._continued_order_path(model, field_path)
-                try:
-                    terminal = classify_path(model, resolved_path).terminal
-                except PathResolutionError:
-                    raise ConfigurationError(
-                        f"OrderSet {cls.__qualname__} received invalid order path "
-                        f"{field_path!r} for model {introspection.kind(model)}: {exc}",
-                    ) from exc
-            terms.append(_OrderTerm(field_path, resolved_path, direction, terminal))
-        return terms
+        try:
+            return classify_path(model, field_path)
+        except PathResolutionError as exc:
+            # Inherited columns keep a short path that already resolves.
+            with contextlib.suppress(PathResolutionError):
+                return classify_path(model, cls._continued_order_path(model, field_path))
+            raise ConfigurationError(
+                f"OrderSet {cls.__qualname__} received invalid order path "
+                f"{field_path!r} for model {introspection.kind(model)}: {exc}",
+            ) from exc
 
     @classmethod
     def _scoped_hops(
         cls,
-        model: type[models.Model],
-        term: _OrderTerm,
+        declared_path: str,
+        order: ClassifiedPath,
     ) -> tuple[tuple[str, type[DjangoType], ModelField], ...]:
-        """Return ``(joined path, scoping type, relation)`` per hop of ``term`` that hides rows.
+        """Return ``(joined path, scoping type, relation)`` per hop of a term that hides rows.
 
-        The relations are ``utils/relations.py::leading_relation_hops``'s over
-        ``model``, each reaching the model Django's join reaches; a ``pk`` segment
-        on a model keyed by a relation is that relation, named by its field. Each
+        The relations are ``order``'s, each reaching the model Django's join reaches; a
+        ``pk`` segment on a model keyed by a relation is that relation, named by its field. Each
         answers for one ``DjangoType``: a relation a ``RelatedOrder`` declares
         (``utils/permissions.py::walk_declared_relation_path``) for the type its
         target set is bound to, any other relation, the intermediate models of a
@@ -604,226 +551,111 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         (``utils/relations.py::non_pk_forward_link``) is tested on its carriers
         rather than by joining the relation, wherever the path goes on past it.
         """
-        joins = leading_relation_hops(model, term.resolved_path)
-        if not joins:
+        if not order.hops:
             return ()
-        segments = term.resolved_path.split(LOOKUP_SEP)
-        declared, _remainder = walk_declared_relation_path(cls, term.declared_path)
-        # The set each join is walked from (its re-entry root) and, for the join a
-        # declaration ends on, that declaration, whose target set's bound type the
-        # join answers for when ``_require_scoped_order_target`` accepts it.
+        # Relation ``n`` starts at ``reached[n]`` and reaches ``reached[n + 1]``.
+        reached = (order.model, *(hop.target_model for hop in order.hops))
+        named = field_named_path(order.model, order.path).split(LOOKUP_SEP)
+        scopes: list[type[DjangoType] | None] = []
         root = set_bound_type(cls)
-        roots: dict[int, type[DjangoType] | None] = {}
-        ends: dict[int, tuple[DeclaredHop, str]] = {}
-        start = 0
+        declared, _remainder = walk_declared_relation_path(cls, declared_path)
         for hop in declared:
-            source_model = model if start == 0 else joins[start - 1].target_model
-            relation = _order_join_path(source_model, hop)
+            start = len(scopes)
+            source = reached[start]
+            declaration = declared_relation_text(hop.declared_attr, hop.related_obj)
+            relation = descendant_relation_path_of(
+                source,
+                declaration,
+                hop.related_obj,
+                "orderset",
+            )
             end = start + len(relation.split(LOOKUP_SEP))
-            left = field_named_path(source_model, LOOKUP_SEP.join(segments[start:end]))
-            if left != field_named_path(source_model, relation):
+            if LOOKUP_SEP.join(named[start:end]) != field_named_path(source, relation):
                 # The path spells the hop as declared, short of its descendant target.
-                relation = declared_relation_text(hop.declared_attr, hop.related_obj)
+                relation = declaration
                 end = start + len(relation.split(LOOKUP_SEP))
-            roots.update(dict.fromkeys(range(start, end), root))
-            root = set_bound_type(hop.target)
-            ends[end - 1] = (hop, relation)
-            start = end
-        types: list[type[DjangoType] | None] = []
-        for position, join in enumerate(joins):
-            ending = ends.get(position)
-            scope = None
-            if ending is not None:
-                hop, relation = ending
-                scope = _require_scoped_order_target(
+            scopes += (
+                relation_target_type(model, root=root) for model in reached[start + 1 : end + 1]
+            )
+            # A declaration naming a column, which only finalize refuses, ends on no relation.
+            if len(scopes) == end:
+                bound = _require_scoped_order_target(
                     hop.owner,
                     hop.declared_attr,
                     relation,
-                    join.target_model,
+                    reached[end],
                     hop.target,
                 )
-            types.append(
-                scope or relation_target_type(join.target_model, root=roots.get(position, root)),
+                scopes[-1] = bound or scopes[-1]
+            root = set_bound_type(hop.target)
+        scopes += (relation_target_type(model, root=root) for model in reached[len(scopes) + 1 :])
+        return tuple(
+            (
+                LOOKUP_SEP.join(named[: index + 1]),
+                scope,
+                reached[index]._meta.get_field(named[index]),
             )
-        reached = model
-        joined: list[str] = []
-        scoped: list[tuple[str, type[DjangoType], ModelField]] = []
-        for segment, join, target_type in zip(segments, joins, types, strict=False):
-            joined.append(reached._meta.pk.name if segment == "pk" else segment)
-            reached = join.target_model
-            if target_type is not None and target_type.has_custom_get_queryset():
-                joined_path = LOOKUP_SEP.join(joined)
-                relation = classify_path(model, joined_path).terminal
-                scoped.append((joined_path, target_type, relation))
-        return tuple(scoped)
-
-    @classmethod
-    def _resolve_order_expressions(
-        cls,
-        flat_orders: list[tuple[str, Ordering | None]],
-        *,
-        model: type[models.Model],
-        visible_rows: _VisibleRows,
-    ) -> list[OrderBy]:
-        """Build the order expressions of flat ``(path, direction)`` pairs.
-
-        A term reads only related rows the request may see. Each relation the
-        path crosses whose type hides rows (``_scoped_hops``) contributes one
-        ``optimizer/predicates.py::visible_row_exists`` test over that type's
-        rows (``visible_rows``), correlated to the row the term's own join
-        reaches; the term's value is ``optimizer/predicates.py::visible_value``,
-        ``NULL`` wherever a test fails, so a hidden related row orders the parent
-        exactly as a missing one does. A path crossing no such relation orders
-        by its plain column. A test never removes a row the plain term keeps:
-        each hop over a relation keyed by columns other than the related pk (a
-        ``to_field`` key, a ``ForeignObject`` onto other columns) correlates on
-        the link's carrier / target pairs instead of joining the relation, at any
-        position on the path, so a value Django trims to the carriers
-        (``shelf__code``, ``viaslot__slot__id``) adds no join, and a row whose
-        carriers match no related row stays and reads as missing. Rows of a
-        scoping type whose model lacks a target column (a multi-table-inheritance
-        parent of a model keyed by a ``to_field`` the child declares) are matched
-        to the related row the carriers name inside the test's own subquery
-        (``visible_row_exists``), so they join nothing either.
-
-        A path ending on a forward ``ForeignObject`` that is not a
-        ``ForeignKey`` names a relation held in carrier columns rather than a
-        column of its own; ``utils/relations.py::order_column_paths`` expands it
-        to one key per carrier in link order, each under the term's direction
-        and the same visibility tests, as Django's ``order_by("<link>")`` does
-        (the related model's ``Meta.ordering`` never applied). Every other path
-        is one key.
-
-        A term whose path traverses a **to-many** relation (reverse FK or M2M --
-        ``_path_traverses_to_many``) orders by one value of the parent row per key:
-        the ``Min`` of the related values for an ascending direction, the ``Max``
-        for a descending one, each read by a correlated subquery of its own
-        (``optimizer/predicates.py::related_extreme``). An order only arranges the
-        rows a hook returned: with no join or ``GROUP BY`` added to the outer
-        statement, no parent is multiplied, a row the hook's own join repeats stays
-        repeated, and the hook's annotations, ``count()``, ``DISTINCT`` and row lock
-        read what they read without the order
-        (spec-030 Decision 11 -- aggregate-ordering coexistence). A hidden child's
-        value is ``NULL`` inside the aggregate, which ``Min`` / ``Max`` skip, so a
-        parent whose related rows are all hidden sorts like a parent with none.
-        Scalar columns and to-one relation paths (forward FK / O2O, reverse O2O --
-        which never multiply) are ordered directly.
-
-        NULLS positioning applies to the subquery's value because it goes through
-        the same ``Ordering.resolve``; every term is a value of the parent row, so
-        terms of any kind compose in one ``orderBy``.
-
-        A nested relation connection carrying ``orderBy:`` is not window/lateral
-        planned and runs the per-parent pipeline, so such a term never sits below the
-        optimizer's ``_dst_row_number`` window annotation.
-
-        ``model`` is the concrete ``queryset.model`` supplied by
-        ``_apply_orderings``. Order paths execute against that queryset, so its
-        model is the only authoritative metadata root: ``Meta.model`` may be
-        absent for a related-only set, or may name a base model while a valid
-        direct caller applies the set to a concrete descendant carrying
-        additional relations. Inferring from class/binding metadata makes
-        correctness depend on declaration history and can miss a concrete
-        to-many path, leaving the raw fan-out join this method exists to prevent.
-        """
-        expressions: list[OrderBy] = []
-        for term in cls._active_order_terms(flat_orders, model=model):
-            tests = [
-                visible_row_exists(visible_rows(scope), joined, relation)
-                for joined, scope, relation in cls._scoped_hops(model, term)
-            ]
-            to_many = _path_traverses_to_many(model, term.resolved_path)
-            # Ascending vs descending: ``Ordering.is_ascending`` (same rule
-            # ``Ordering.resolve`` uses) picks Min / Max for the aggregate.
-            aggregate = models.Min if term.direction.is_ascending else models.Max
-            for column_path in order_column_paths(term.resolved_path, term.terminal):
-                value = visible_value(column_path, tests) if tests else column_path
-                if to_many:
-                    value = related_extreme(model, value, aggregate)
-                expressions.append(term.direction.resolve(value))
-        return expressions
-
-    @classmethod
-    def _visible_rows_sync(cls, queryset: models.QuerySet[_M], info: object) -> _VisibleRows:
-        """Return a reader of each scoping type's visible rows, derived on first use.
-
-        A type's rows are its ``get_queryset`` over that type's model on
-        ``queryset``'s database alias (``apply_type_visibility_sync``, which raises
-        ``SyncMisuseError`` for an async-only hook), derived once per call.
-        """
-        derived: dict[type[DjangoType], models.QuerySet[models.Model]] = {}
-
-        def rows(scope: type[DjangoType]) -> models.QuerySet[models.Model]:
-            found = derived.get(scope)
-            if found is None:
-                seed = related_queryset(model_for(scope), using=queryset.db)
-                found = derived[scope] = apply_type_visibility_sync(
-                    scope,
-                    seed,
-                    info,
-                    async_recourse=_ORDER_ASYNC_RECOURSE,
-                )
-            return found
-
-        return rows
-
-    @classmethod
-    async def _visible_rows_async(
-        cls,
-        flat_orders: list[tuple[str, Ordering | None]],
-        queryset: models.QuerySet[_M],
-        info: object,
-    ) -> _VisibleRows:
-        """Await every scoping type's visible rows the active terms read, before the sync tail.
-
-        ``_visible_rows_sync``'s rows, derived up front with
-        ``apply_type_visibility_async`` so an async-only ``get_queryset`` works:
-        the order expressions are built synchronously and read only this map.
-        """
-        derived: dict[type[DjangoType], models.QuerySet[models.Model]] = {}
-        for term in cls._active_order_terms(flat_orders, model=queryset.model):
-            for _joined, scope, _relation in cls._scoped_hops(queryset.model, term):
-                if scope not in derived:
-                    seed = related_queryset(model_for(scope), using=queryset.db)
-                    derived[scope] = await apply_type_visibility_async(scope, seed, info)
-        return derived.__getitem__
-
-    @classmethod
-    def _prepared_orderings(cls, input_value: object) -> list[tuple[str, Ordering | None]]:
-        """Return the flat ``(field_path, direction)`` orders for ``input_value``."""
-        return cls.get_flat_orders(cls._normalize_input(input_value))
-
-    @classmethod
-    def _apply_orderings(
-        cls,
-        queryset: models.QuerySet[_M],
-        flat_orders: list[tuple[str, Ordering | None]],
-        visible_rows: _VisibleRows,
-    ) -> models.QuerySet[_M]:
-        """Apply the prepared orderings to ``queryset`` - the un-colored tail.
-
-        The shared body behind ``apply_sync`` / ``apply_async`` (the order-side
-        mirror of the filter side's ``_apply_common_prelude``): ``flat_orders`` is
-        ``_prepared_orderings``'s result, and
-        ``visible_rows`` reads each scoping type's rows (``_visible_rows_sync``,
-        or ``_visible_rows_async``'s awaited map).
-        ``_resolve_order_expressions`` (``None`` directions filtered; hidden
-        related rows read as missing; to-many paths ordered by the ``Min`` /
-        ``Max`` of a correlated subquery) -> ``order_by(*expressions)``; a term-less
-        input returns ``queryset`` unchanged. Omitted fields and explicit
-        GraphQL ``null`` directions both produce no term, preserving any
-        pre-existing queryset order. Pure Python parsing + queryset-method calls
-        that do no I/O, so the sync and async colorings differ ONLY in the
-        permission-check and visibility colorings they run before this.
-        """
-        expressions = cls._resolve_order_expressions(
-            flat_orders,
-            model=queryset.model,
-            visible_rows=visible_rows,
+            for index, scope in enumerate(scopes)
+            if scope is not None and scope.has_custom_get_queryset()
         )
-        if not expressions:
-            return queryset
-        return queryset.order_by(*expressions)
+
+    @classmethod
+    def _active_orders(cls, input_value: object) -> list[tuple[str, Ordering]]:
+        """Return the ``(path, direction)`` terms ``input_value`` orders by.
+
+        ``get_flat_orders`` has the last say; a ``None`` direction is no term, whatever its path.
+        Nothing is applied: a list field asks again (``_input_has_active_terms``).
+        """
+        flat_orders = cls.get_flat_orders(cls._normalize_input(input_value))
+        return [(path, direction) for path, direction in flat_orders if direction is not None]
+
+    @classmethod
+    def _order_steps(
+        cls,
+        input_value: object,
+        queryset: models.QuerySet[_M],
+        visible_rows: _VisibleRows,
+        expressions: list[OrderBy],
+    ) -> Iterator[tuple[type[DjangoType], models.QuerySet[models.Model]]]:
+        """Fill ``expressions`` with ``input_value``'s terms, asking for each hiding type's rows.
+
+        The whole pipeline past the gates, for both entries. Each step names a type whose
+        ``get_queryset`` hides rows a term crosses, with every row of its model on
+        ``queryset``'s alias; the entry stores what that hook leaves in ``visible_rows`` before
+        it resumes, the one thing ``apply_sync`` and ``apply_async`` do differently. Every
+        term's path is checked before the first step.
+
+        A term reads only related rows the request may see. Each relation it crosses whose type
+        hides rows (``_scoped_hops``) contributes one ``optimizer/predicates.py::visible_row_exists``
+        test, and its value is ``optimizer/predicates.py::visible_value``: ``NULL`` where a test
+        fails, so a hidden related row orders the parent as a missing one does.
+
+        A path ending on a forward ``ForeignObject`` is one key per carrier column
+        (``utils/relations.py::order_column_paths``), every other path one key. A key past a
+        to-many relation is one value of the parent row, the ``Min`` of the related values
+        ascending and their ``Max`` descending, each read by a correlated subquery of its own
+        (``optimizer/predicates.py::related_extreme``). An order only arranges the rows a hook
+        returned: with no join or ``GROUP BY`` added to the outer statement, no parent is
+        multiplied and the hook's annotations, ``count()``, ``DISTINCT`` and row lock read what
+        they read without the order (spec-030 Decision 11 -- aggregate-ordering coexistence).
+        """
+        model = queryset.model
+        terms = [
+            (path, direction, cls._classified_order_path(model, path))
+            for path, direction in cls._active_orders(input_value)
+        ]
+        for path, direction, order in terms:
+            tests: list[VisibleRowExists] = []
+            for joined, scope, relation in cls._scoped_hops(path, order):
+                if scope not in visible_rows:
+                    yield scope, related_queryset(model_for(scope), using=queryset.db)
+                tests.append(visible_row_exists(visible_rows[scope], joined, relation))
+            extreme = models.Min if direction.is_ascending else models.Max
+            for column_path in order_column_paths(order.path, order.terminal):
+                value = visible_value(column_path, tests) if tests else column_path
+                if order.first_many_index is not None:
+                    value = related_extreme(model, value, extreme)
+                expressions.append(direction.resolve(value))
 
     @classmethod
     def apply_sync(
@@ -832,33 +664,27 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         queryset: models.QuerySet[_M],
         info: object,
     ) -> models.QuerySet[_M]:
-        """Sync resolver entry point per spec-028 Decision 8.
+        """Order ``queryset`` by ``input_value`` from a sync resolver (spec-028 Decision 8).
 
-        Steps:
-
-        1. Resolve the request via ``_request_from_info``.
-        2. Run per-field / per-branch permission checks BEFORE any
-           ``order_by(...)`` clause touches the queryset
-           (spec-028 Decision 8 -- denial gates raise pre-mutation).
-        3. Normalize the input into a flat
-           ``[(field_path, Ordering | None), ...]`` list.
-        4. Convert each ``(field_path, direction)`` pair into a Django
-           ``OrderBy`` expression via ``_resolve_order_expressions`` --
-           scalar / to-one paths order directly via ``direction.resolve``,
-           while a to-many path orders by the ``Min`` / ``Max`` a correlated
-           subquery reads, so the parent row is not multiplied
-           (spec-030 Decision 11 -- aggregate-ordering coexistence); a related
-           row a scoping type hides reads as missing (``_visible_rows_sync``
-           derives each such type's rows); ``None`` directions are filtered
-           (spec-028 Decision 8 -- term-less input returns the queryset
+        1. Resolve the request via ``_request_from_info``, whatever the input holds.
+        2. Run the per-field / per-branch permission checks: a denial is raised before the
+           input's keys, directions and paths are judged.
+        3. Build the terms (``_order_steps``), reading each hiding type's rows once.
+        4. ``order_by(*expressions)`` when there is a term; otherwise ``queryset`` itself, its
+           own order kept (spec-028 Decision 8 -- term-less input returns the queryset
            unchanged; Edge cases -- null-direction no-op).
-        5. ``order_by(*expressions)`` when at least one expression survived;
-           otherwise return ``queryset`` unchanged.
         """
-        request = cls._request_from_info(info)
-        cls._run_permission_checks(input_value, request)
-        flat_orders = cls._prepared_orderings(input_value)
-        return cls._apply_orderings(queryset, flat_orders, cls._visible_rows_sync(queryset, info))
+        cls._run_permission_checks(input_value, cls._request_from_info(info))
+        visible_rows: _VisibleRows = {}
+        expressions: list[OrderBy] = []
+        for scope, rows in cls._order_steps(input_value, queryset, visible_rows, expressions):
+            visible_rows[scope] = apply_type_visibility_sync(
+                scope,
+                rows,
+                info,
+                async_recourse=_ORDER_ASYNC_RECOURSE,
+            )
+        return queryset.order_by(*expressions) if expressions else queryset
 
     @classmethod
     async def apply_async(
@@ -869,18 +695,15 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
     ) -> models.QuerySet[_M]:
         """Async sibling of ``apply_sync`` per spec-028 Decision 8 sync/async-split.
 
-        Wraps ``_run_permission_checks`` in ``sync_to_async``
-        so a consumer's ``check_*_permission`` hook that performs a
-        blocking ORM read does not block the event loop.
-        It then awaits the visible rows of every type scoping a relation
-        the active terms cross (``_visible_rows_async``), so an async-only
-        target ``get_queryset`` works. ``get_flat_orders`` and
-        ``queryset.order_by(...)`` are NOT wrapped -- they are pure-Python
-        parsing + a queryset-method call that does no I/O (per spec-028
-        Decision 8).
+        The permission checks run in one ``sync_to_async`` worker, so a consumer's
+        ``check_*_permission`` hook that performs a blocking ORM read does not block the event
+        loop, and each hiding type's ``get_queryset`` is awaited, so an async-only one works.
+        ``get_flat_orders`` and ``queryset.order_by(...)`` are NOT wrapped: they do no I/O.
         """
         request = cls._request_from_info(info)
         await sync_to_async(cls._run_permission_checks)(input_value, request)
-        flat_orders = cls._prepared_orderings(input_value)
-        visible_rows = await cls._visible_rows_async(flat_orders, queryset, info)
-        return cls._apply_orderings(queryset, flat_orders, visible_rows)
+        visible_rows: _VisibleRows = {}
+        expressions: list[OrderBy] = []
+        for scope, rows in cls._order_steps(input_value, queryset, visible_rows, expressions):
+            visible_rows[scope] = await apply_type_visibility_async(scope, rows, info)
+        return queryset.order_by(*expressions) if expressions else queryset

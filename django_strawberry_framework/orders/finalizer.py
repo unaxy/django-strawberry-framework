@@ -18,9 +18,11 @@ from django_strawberry_framework.types.finalizer import (
     _SidecarBindingSpec,
 )
 from django_strawberry_framework.utils._narrowing import require
-from django_strawberry_framework.utils.permissions import _set_model, declared_relation_text
+from django_strawberry_framework.utils.permissions import (
+    declared_relation_text,
+    descendant_relation_path_of,
+)
 from django_strawberry_framework.utils.relations import (
-    descendant_relation_path,
     is_model_class,
     relation_path_target,
     require_relation_path,
@@ -61,7 +63,7 @@ def _audit_related_order_targets(wired: Sequence[type[OrderSet]]) -> None:
     The walk starts at each wired set with the model of each type serving it (the
     model its paths resolve against, spec-028 Decision 8) and crosses every
     declaration, transitively, under the two readings a term through it has
-    (``OrderSet._active_order_terms``): its relations as declared, from the model the
+    (``OrderSet._classified_order_path``): its relations as declared, from the model the
     walk reached, and every hop continued down to its target's multi-table-inheritance
     descendant (``OrderSet._continued_order_path``). A declaration either reading
     resolves passes; ``utils/relations.py::require_relation_path`` refuses one neither
@@ -85,26 +87,19 @@ def _audit_related_order_targets(wired: Sequence[type[OrderSet]]) -> None:
         for name, related in orderset_cls.related_orders.items():
             relation = declared_relation_text(name, related)
             target = related.orderset
-            target_model = _set_model(target)
-            continued = (
-                descendant_relation_path(descended, relation, target_model)
-                if descended is not None and is_model_class(target_model)
-                else relation
-            )
+            continued = descendant_relation_path_of(descended, relation, related, "orderset")
             reached = None if model is None else relation_path_target(model, relation)
             further = None if descended is None else relation_path_target(descended, continued)
-            if reached is None and further is None:
-                _ = require_relation_path(
+            path, rows = (continued, further) if reached is None else (relation, reached)
+            if rows is None:
+                rows = require_relation_path(
                     ("OrderSet", "RelatedOrder"),
                     orderset_cls,
                     name,
                     relation,
                     require(model or descended, is_model_class),
                 )
-            if reached is not None:
-                _ = _require_scoped_order_target(orderset_cls, name, relation, reached, target)
-            elif further is not None:
-                _ = _require_scoped_order_target(orderset_cls, name, continued, further, target)
+            _ = _require_scoped_order_target(orderset_cls, name, path, rows, target)
             if target is not None and (walk := (target, reached, further)) not in seen:
                 seen.add(walk)
                 pending.append(walk)

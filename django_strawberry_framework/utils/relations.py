@@ -538,7 +538,7 @@ def path_traverses_to_many(model: type[models.Model], field_path: str) -> bool:
     Each hop answers by ``PathInfo.m2m``, not by ``relation_kind``, which reads every
     ``ManyToOneRel`` as many-side: the reverse side of a ``ForeignKey(unique=True)`` is
     single-valued, so it needs neither the ``distinct`` that filter generation sets nor the
-    row-preserving aggregate that order resolution uses for a ``True`` path.
+    row-preserving aggregate that order resolution reads off ``ClassifiedPath.first_many_index``.
     """
     return _path_traverses_to_many_cached(model, field_path)
 

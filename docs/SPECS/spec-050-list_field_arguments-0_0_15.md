@@ -1086,7 +1086,7 @@ itself emits only column orders (one key per carrier column for a carrier-backed
 a correlated subquery reading the `Min` / `Max` of a to-many path, and, for a path crossing a type whose
 `get_queryset` hides rows, the `Case` / `When` value
 `django_strawberry_framework/optimizer/predicates.py::visible_value` builds over
-`VisibleRowExists` tests (`django_strawberry_framework/orders/sets.py::OrderSet._resolve_order_expressions`).
+`VisibleRowExists` tests (`django_strawberry_framework/orders/sets.py::OrderSet._order_steps`).
 An order Django cannot compile - a related `"?"`, or a related ordering that leads back on
 itself (`FieldError("Infinite loop caused by ordering.")`) - is not random either: it passes
 the guard and fails when the page compiles, with the error an `offset: 0` request over the

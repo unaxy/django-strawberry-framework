@@ -39,6 +39,7 @@ from typing_extensions import override
 
 import django_strawberry_framework.filters.sets as filter_sets
 import django_strawberry_framework.orders.inputs as order_inputs
+import django_strawberry_framework.orders.sets as order_sets
 import django_strawberry_framework.sets_mixins as sm
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet, RelatedFilter
@@ -864,7 +865,7 @@ def test_order_normalizer_consumes_the_family_permission_traversal(
         captured["config"] = config
         return []
 
-    monkeypatch.setattr(order_inputs, "iter_active_fields", _spy)
+    monkeypatch.setattr(order_sets, "iter_active_fields", _spy)
 
     spec_a = GeneratedInputFieldSpec("a", "a", "a")
 
@@ -919,7 +920,7 @@ def test_the_order_gates_read_each_input_level_once(
         return iter_active_fields(set_cls, input_value, config)
 
     monkeypatch.setattr(sm, "iter_active_fields", _spy)
-    monkeypatch.setattr(order_inputs, "iter_active_fields", _spy)
+    monkeypatch.setattr(order_sets, "iter_active_fields", _spy)
     _ReadOnceBookOrder._run_permission_checks(order_input, None)
     assert reads == levels
 

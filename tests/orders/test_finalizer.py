@@ -24,6 +24,7 @@ Covers:
   carries builds, and one neither carries is refused naming the reached model. One only
   the descendant carries builds and orders through the parent links over HTTP
   (``test_order_target_scope_api.py``).
+- The audit starts at the model of the type serving a wired set, not at ``Meta.model``.
 - A ``RelatedOrder`` ``field_name`` spelled as a ``(str, Enum)`` member names the
   relation its value spells, at finalize and at apply.
 - Materialization writes input classes to ``orders.inputs.__dict__``;
@@ -1423,6 +1424,37 @@ def test_related_order_with_no_target_finalizes() -> None:
     assert hasattr(sys.modules[INPUTS_MODULE_PATH], "OwnerOrderInputType")
 
 
+def _finalize_a_parent_set_served_by_a_child_type(field_name: str) -> None:
+    """Wire a set over ``Venue`` declaring ``field_name`` to a type of its child ``LendingDesk``."""
+    owner = _order_set(
+        "OwnerOrder",
+        Venue,
+        ["name"],
+        rel=RelatedOrder(None, field_name=field_name),
+    )
+    _ = _serving_type(LendingDesk, "OwnerType", owner)
+    finalize_django_types()
+
+
+def test_a_declaration_only_the_serving_types_model_carries_finalizes() -> None:
+    """The audit starts at the serving type's model, the one its queryset's paths resolve against."""
+    _finalize_a_parent_set_served_by_a_child_type("selfservedesk")
+    assert hasattr(sys.modules[INPUTS_MODULE_PATH], "OwnerOrderInputType")
+
+
+def test_a_declaration_only_the_sets_own_model_carries_is_refused_at_finalize() -> None:
+    """``Venue.lendingdesk`` is no relation of the ``LendingDesk`` rows the set orders."""
+    with pytest.raises(ConfigurationError) as exc_info:
+        _finalize_a_parent_set_served_by_a_child_type("lendingdesk")
+    assert str(exc_info.value) == _path_refusal(
+        "OwnerOrder",
+        "rel",
+        "lendingdesk",
+        "lendingdesk",
+        "LendingDesk",
+    )
+
+
 def test_related_order_cycle_ends_at_a_walked_set_and_model() -> None:
     """``BookOrder.shelf`` <-> ``ShelfOrder.books`` binds; the walk stops at a pair it has seen."""
 
@@ -1587,6 +1619,39 @@ def test_a_descendant_target_refuses_a_declaration_neither_model_resolves() -> N
         ConfigurationError,
         _path_refusal("MiddleOrder", "leaf", "kiosk_code", "kiosk_code", "Venue"),
     )
+
+
+def test_the_audit_continues_a_branch_below_one_only_the_descendant_carries() -> None:
+    """Once ``faults`` leaves ``Venue`` behind, the continued reading alone is audited.
+
+    The last ``faults`` resolves only where the ``venue`` before it is continued down to the desk.
+    """
+    last_desk = _order_set(
+        "LastDeskOrder",
+        SelfServeDesk,
+        ["kiosk_code"],
+        faults=RelatedOrder(None),
+    )
+    lead = _order_set("LeadOrder", RepairTicket, ["code"], venue=RelatedOrder(last_desk))
+    middle_desk = _order_set(
+        "MiddleDeskOrder",
+        SelfServeDesk,
+        ["kiosk_code"],
+        lead_ticket=RelatedOrder(lead),
+    )
+    fault = _order_set("FaultOrder", KioskFault, ["note"], kiosk=RelatedOrder(middle_desk))
+    first_desk = _order_set(
+        "FirstDeskOrder",
+        SelfServeDesk,
+        ["kiosk_code"],
+        faults=RelatedOrder(fault),
+    )
+    owner = _order_set("OwnerOrder", RepairTicket, ["code"], venue=RelatedOrder(first_desk))
+    _ = _serving_type(RepairTicket, "OwnerType", owner)
+
+    finalize_django_types()
+
+    assert hasattr(sys.modules[INPUTS_MODULE_PATH], "OwnerOrderInputType")
 
 
 def _import_failing_order_factory() -> NoReturn:

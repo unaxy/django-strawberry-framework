@@ -651,7 +651,7 @@ def require_field_names(
     a one-shot exclude is exhausted by the first membership test and every later
     field passes (the excluded column becomes a filter), and a bare string
     answers that test by substring. The same gate refuses both shapes there,
-    and in the order family's ``Meta.exclude`` (``OrderSet._read_meta_exclude``).
+    and in the order family's ``Meta.exclude`` (``OrderSet._expand_meta_fields``).
     A lazy translation string is a bare string here: its proxy is no ``str``,
     but it iterates and answers membership as the text it stands for, so it is
     refused with the same message, naming its proxy class.
