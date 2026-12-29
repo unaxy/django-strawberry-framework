@@ -6,23 +6,35 @@ whether that request answers, raises or is cancelled, that the middleware clears
 afterwards, that a mount the resolver calls under ``csrf_protect`` measures its own
 request before CSRF reads it, and that a mount reads the URL arguments its callback was
 called with, a lazy one unevaluated.
+
+One set of rows counts what a request costs behind the boundary entry, on either server and
+either view, beside a middleware of one transport only and with the entry listed twice: one
+view set up, one CSRF check, and no parse of a form over the cap. The rest hold what a
+project may do around a mount: call it twice, serve it in a task or thread of its own, call a
+second mount before or after it, exempt it from CSRF, keep the token in the session, or
+refuse from the context hook. Two overlapping requests never read each other's boundary.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import functools
 import json
-from collections.abc import Awaitable, Callable, Coroutine, Generator
-from typing import IO, NoReturn
+import threading
+from collections.abc import Awaitable, Callable, Coroutine, Generator, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from typing import IO, NamedTuple, NoReturn
 
 import pytest
 import strawberry
+from cross_web import HTTPException
+from django.contrib.sessions.backends.signed_cookies import SessionStore
 from django.core.files.uploadhandler import MemoryFileUploadHandler
 from django.db.models import TextChoices
 from django.http import HttpRequest, HttpResponse, HttpResponseBase, HttpResponseForbidden
-from django.middleware.csrf import CsrfViewMiddleware, get_token
+from django.middleware.csrf import CSRF_SESSION_KEY, CsrfViewMiddleware, get_token
 from django.test import (
     AsyncClient,
     AsyncRequestFactory,
@@ -32,9 +44,10 @@ from django.test import (
 )
 from django.test.client import encode_multipart
 from django.urls import URLPattern, path, re_path, resolve
+from django.utils.decorators import async_only_middleware, sync_only_middleware
 from django.utils.deprecation import MiddlewareMixin
 from django.utils.functional import SimpleLazyObject
-from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.csrf import csrf_exempt, csrf_protect
 from graphql_client import SchemaMount
 from strawberry.django.context import StrawberryDjangoContext
 from typing_extensions import override
@@ -68,6 +81,46 @@ _POLICY_CALLS: list[str] = []
 _UPLOAD_CALLS: list[str] = []
 _ARGUMENTS_READ: list[tuple[tuple[object, ...], dict[object, object]]] = []
 _EVALUATED: list[str] = []
+#: The path of every request a recording mount set a view up for.
+_SETUPS: list[str] = []
+#: What a wrapper's other call answered: its first of two, or a second mount's.
+_WRAPPER_CALLS: list[int] = []
+#: How long a held request, or the test waiting for it, may wait before the row fails.
+_HOLD_SECONDS = 20
+
+
+class _Hold:
+    """Where one request waits, on an event loop or in a thread, until the test releases it.
+
+    ``headers`` are what a request sends to be held there.
+    """
+
+    def __init__(self, headers: Mapping[str, str]) -> None:
+        self.headers = headers
+        self._arrived, self._released = threading.Event(), threading.Event()
+
+    def reset(self) -> None:
+        """Forget the last row's request."""
+        self._arrived.clear()
+        self._released.clear()
+
+    def wait(self) -> None:
+        """Hold the calling request."""
+        self._arrived.set()
+        assert self._released.wait(_HOLD_SECONDS), "the test never released the request"
+
+    async def arrival(self) -> None:
+        """Wait for a request to be held."""
+        arrived = await asyncio.to_thread(self._arrived.wait, _HOLD_SECONDS)
+        assert arrived, "no request was held"
+
+    def release(self) -> None:
+        """Let the held request go on."""
+        self._released.set()
+
+
+#: Between the boundary entry's hook and the CSRF entry's, and inside the operation.
+_HOOK_HOLD, _OPERATION_HOLD = _Hold({"X-Hold": "1"}), _Hold({})
 
 
 def _nested_answer(request: HttpRequest) -> HttpResponse:
@@ -93,12 +146,12 @@ async def _nested_cancel(_request: HttpRequest) -> NoReturn:
 _NESTED_ROUTES = {"answer": _nested_answer, "raise": _nested_raise, "cancel": _nested_cancel}
 
 
-def _upload_body(*, oversized: bool) -> bytes:
-    """A multipart ``ping`` operation on one side of ``_CAP``."""
+def _upload_body(*, oversized: bool, query: str = "{ ping }") -> bytes:
+    """A multipart operation on one side of ``_CAP``."""
     body = encode_multipart(
         _BOUNDARY,
         {
-            "operations": json.dumps({"query": "{ ping }"}),
+            "operations": json.dumps({"query": query}),
             "map": "{}",
             "padding": "x" * (2 * _CAP if oversized else 1),
         },
@@ -126,6 +179,20 @@ def _in_process_upload(
     )
     request.COOKIES["csrftoken"] = csrf_token
     return request
+
+
+def _protected_status(url: str, *, oversized: bool, token: bool) -> int:
+    """Call the sync mount at ``url`` under ``csrf_protect`` with an upload of its own."""
+    request = _in_process_upload(RequestFactory(), url, oversized=oversized, token=token)
+    response = object_result(csrf_protect(resolve(url).func), request)
+    return require_instance(response, HttpResponse).status_code
+
+
+async def _protected_async_status(url: str, *, oversized: bool, token: bool) -> int:
+    """The async twin of :func:`_protected_status`, over an async mount."""
+    request = _in_process_upload(AsyncRequestFactory(), url, oversized=oversized, token=token)
+    answer = object_result(csrf_protect(resolve(url).func), request)
+    return require_instance(await require(answer, is_awaitable), HttpResponse).status_code
 
 
 @strawberry.type
@@ -174,21 +241,29 @@ class _Query:
     def protected_upload(self, *, oversized: bool, token: bool) -> int:
         """Call the capped mount under ``csrf_protect`` with a request of its own."""
         url = _path(is_async=False, shape="marked")
-        request = _in_process_upload(RequestFactory(), url, oversized=oversized, token=token)
-        response = object_result(csrf_protect(resolve(url).func), request)
-        return require_instance(response, HttpResponse).status_code
+        return _protected_status(url, oversized=oversized, token=token)
 
     @strawberry.field
     async def protected_async_upload(self, *, oversized: bool, token: bool) -> int:
         """The async twin of ``protected_upload``, over the async mount."""
         url = _path(is_async=True, shape="marked")
-        request = _in_process_upload(AsyncRequestFactory(), url, oversized=oversized, token=token)
-        answer = object_result(csrf_protect(resolve(url).func), request)
-        return require_instance(await require(answer, is_awaitable), HttpResponse).status_code
+        return await _protected_async_status(url, oversized=oversized, token=token)
 
     @strawberry.field
     def request_is_current(self, info: strawberry.Info[StrawberryDjangoContext, object]) -> bool:
         return _boundary_middleware_request.get() is info.context.request
+
+    @strawberry.field
+    def held(self) -> str:
+        """Wait inside the operation, in the thread the request runs in."""
+        _OPERATION_HOLD.wait()
+        return "released"
+
+    @strawberry.field
+    async def held_async(self) -> str:
+        """Wait inside the operation, leaving the event loop free."""
+        await asyncio.to_thread(_OPERATION_HOLD.wait)
+        return "released"
 
 
 def _partial_sync(
@@ -241,6 +316,115 @@ def _routed_async(
     return routed
 
 
+_SyncMount = Callable[[HttpRequest], HttpResponseBase]
+_AsyncMount = Callable[[HttpRequest], Awaitable[HttpResponseBase]]
+
+
+class _Upload(NamedTuple):
+    """The form a wrapper sends a second mount."""
+
+    oversized: bool
+    token: bool
+
+    def sync_status(self) -> int:
+        """What the capped sync mount answers it."""
+        url = _path(is_async=False, shape="marked")
+        return _protected_status(url, oversized=self.oversized, token=self.token)
+
+    async def async_status(self) -> int:
+        """What the capped async mount answers it."""
+        url = _path(is_async=True, shape="marked")
+        return await _protected_async_status(url, oversized=self.oversized, token=self.token)
+
+
+#: Each second upload, by the last word of its wrapper's route.
+_SECOND_UPLOADS = {
+    "oversized": _Upload(oversized=True, token=True),
+    "tokenless": _Upload(oversized=False, token=False),
+}
+
+
+def _twice_sync(mount: _SyncMount) -> _SyncMount:
+    """Call the mount two times with the one request, and answer the second."""
+
+    @functools.wraps(mount)
+    def called(request: HttpRequest) -> HttpResponseBase:
+        _WRAPPER_CALLS.append(mount(request).status_code)
+        return mount(request)
+
+    return called
+
+
+def _twice_async(
+    mount: _AsyncMount,
+) -> Callable[[HttpRequest], Coroutine[object, object, HttpResponseBase]]:
+    """The async twin of :func:`_twice_sync`."""
+
+    @functools.wraps(mount)
+    async def called(request: HttpRequest) -> HttpResponseBase:
+        first = await mount(request)
+        _WRAPPER_CALLS.append(first.status_code)
+        return await mount(request)
+
+    return called
+
+
+def _detached_sync(mount: _SyncMount, upload: _Upload) -> _SyncMount:
+    """Serve the mount in a thread with a copy of the context, then call a second mount."""
+
+    @functools.wraps(mount)
+    def detached(request: HttpRequest) -> HttpResponseBase:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            answer = pool.submit(contextvars.copy_context().run, mount, request).result()
+        _WRAPPER_CALLS.append(upload.sync_status())
+        return answer
+
+    return detached
+
+
+def _detached_async(
+    mount: _AsyncMount,
+    upload: _Upload,
+) -> Callable[[HttpRequest], Coroutine[object, object, HttpResponseBase]]:
+    """Serve the mount in a task of its own, as a timeout does, then call a second mount."""
+
+    @functools.wraps(mount)
+    async def detached(request: HttpRequest) -> HttpResponseBase:
+        async def served() -> HttpResponseBase:
+            return await mount(request)
+
+        answer = await asyncio.create_task(served())
+        _WRAPPER_CALLS.append(await upload.async_status())
+        return answer
+
+    return detached
+
+
+def _preceded_sync(mount: _SyncMount, upload: _Upload) -> _SyncMount:
+    """Call a second mount before the wrapped one takes the request."""
+
+    @functools.wraps(mount)
+    def preceded(request: HttpRequest) -> HttpResponseBase:
+        _WRAPPER_CALLS.append(upload.sync_status())
+        return mount(request)
+
+    return preceded
+
+
+def _preceded_async(
+    mount: _AsyncMount,
+    upload: _Upload,
+) -> Callable[[HttpRequest], Coroutine[object, object, HttpResponseBase]]:
+    """The async twin of :func:`_preceded_sync`."""
+
+    @functools.wraps(mount)
+    async def preceded(request: HttpRequest) -> HttpResponseBase:
+        _WRAPPER_CALLS.append(await upload.async_status())
+        return await mount(request)
+
+    return preceded
+
+
 def _read_arguments(
     view: DjangoGraphQLView[object, None] | AsyncDjangoGraphQLView[object, None],
 ) -> None:
@@ -265,6 +449,68 @@ class _AsyncTenantView(AsyncDjangoGraphQLView[object, None]):
     async def get_context(self, request: HttpRequest, response: HttpResponse) -> object:
         _read_arguments(self)
         return await super().get_context(request, response)
+
+
+class _RecordingView(DjangoGraphQLView[object, None]):
+    """A mount that records every view set up for a request."""
+
+    @override
+    def setup(self, request: HttpRequest, *args: object, **kwargs: object) -> None:
+        super().setup(request, *args, **kwargs)
+        _SETUPS.append(request.path)
+
+
+class _AsyncRecordingView(AsyncDjangoGraphQLView[object, None]):
+    """The async twin of :class:`_RecordingView`."""
+
+    @override
+    def setup(self, request: HttpRequest, *args: object, **kwargs: object) -> None:
+        super().setup(request, *args, **kwargs)
+        _SETUPS.append(request.path)
+
+
+#: The cap ``setup`` gives the first view of a request, then the second.
+_NARROWING_CAPS = (8 * _CAP, _CAP)
+
+
+class _NarrowingView(_RecordingView):
+    """A mount whose second view of a request has the narrower cap."""
+
+    @override
+    def setup(self, request: HttpRequest, *args: object, **kwargs: object) -> None:
+        super().setup(request, *args, **kwargs)
+        self.max_request_body_bytes = _NARROWING_CAPS[len(_SETUPS) - 1]
+
+
+class _AsyncNarrowingView(_AsyncRecordingView):
+    """The async twin of :class:`_NarrowingView`."""
+
+    @override
+    def setup(self, request: HttpRequest, *args: object, **kwargs: object) -> None:
+        super().setup(request, *args, **kwargs)
+        self.max_request_body_bytes = _NARROWING_CAPS[len(_SETUPS) - 1]
+
+
+def _refuse_with_a_token(request: HttpRequest) -> NoReturn:
+    """Ask for the CSRF token, then refuse the operation."""
+    _ = get_token(request)
+    raise HTTPException(418, "the context hook refused the operation")
+
+
+class _RefusingView(DjangoGraphQLView[object, None]):
+    """A mount whose context hook refuses every operation."""
+
+    @override
+    def get_context(self, request: HttpRequest, response: HttpResponse) -> NoReturn:
+        _refuse_with_a_token(request)
+
+
+class _AsyncRefusingView(AsyncDjangoGraphQLView[object, None]):
+    """The async twin of :class:`_RefusingView`."""
+
+    @override
+    async def get_context(self, request: HttpRequest, response: HttpResponse) -> NoReturn:
+        _refuse_with_a_token(request)
 
 
 class _Tier(TextChoices):
@@ -350,6 +596,58 @@ class ProjectPolicyMiddleware(CsrfViewMiddleware):
             return super().process_view(request, callback, callback_args, callback_kwargs)
         _POLICY_CALLS.append(request.path)
         return HttpResponseForbidden("project policy refused the operation")
+
+
+class RecordingPolicyMiddleware(CsrfViewMiddleware):
+    """A project's own CSRF class, recording each request it checks and deciding as Django does."""
+
+    @override
+    def process_view(
+        self,
+        request: HttpRequest,
+        callback: Callable[..., HttpResponseBase],
+        callback_args: tuple[object, ...],
+        callback_kwargs: dict[str, object],
+    ) -> HttpResponseForbidden | None:
+        if not getattr(callback, "csrf_exempt", False):
+            _POLICY_CALLS.append(request.path)
+        return super().process_view(request, callback, callback_args, callback_kwargs)
+
+
+class HoldMiddleware(MiddlewareMixin):
+    """Hold a request that asks for it, once every ``process_view`` listed earlier has run."""
+
+    async def process_view(
+        self,
+        request: HttpRequest,
+        _callback: Callable[..., HttpResponseBase],
+        _callback_args: tuple[object, ...],
+        _callback_kwargs: dict[str, object],
+    ) -> None:
+        if "X-Hold" in request.headers:
+            await asyncio.to_thread(_HOOK_HOLD.wait)
+
+
+@sync_only_middleware
+def sync_only(get_response: _SyncMount) -> _SyncMount:
+    """A project middleware written for the sync chain alone."""
+
+    def middleware(request: HttpRequest) -> HttpResponseBase:
+        return get_response(request)
+
+    return middleware
+
+
+@async_only_middleware
+def async_only(
+    get_response: _AsyncMount,
+) -> Callable[[HttpRequest], Coroutine[object, object, HttpResponseBase]]:
+    """A project middleware written for the async chain alone."""
+
+    async def middleware(request: HttpRequest) -> HttpResponseBase:
+        return await get_response(request)
+
+    return middleware
 
 
 class TenantArgumentMiddleware(MiddlewareMixin):
@@ -456,6 +754,16 @@ def _mounted(chain: list[str]) -> Generator[None, None, None]:
     async_lax = AsyncDjangoGraphQLView.as_view(schema=schema, max_request_body_bytes=8 * _CAP)
     sync_tenant = _TenantView.as_view(schema=schema)
     async_tenant = _AsyncTenantView.as_view(schema=schema)
+    sync_recorded = _RecordingView.as_view(
+        schema=schema,
+        max_request_body_bytes=_CAP,
+        multipart_uploads_enabled=True,
+    )
+    async_recorded = _AsyncRecordingView.as_view(
+        schema=schema,
+        max_request_body_bytes=_CAP,
+        multipart_uploads_enabled=True,
+    )
     urlpatterns[:] = [
         path("graphql-chain/sync-marked/", sync_callback),
         path("graphql-chain/async-marked/", async_callback),
@@ -465,6 +773,27 @@ def _mounted(chain: list[str]) -> Generator[None, None, None]:
         path("graphql-chain/async-strict-routed/", _routed_async(async_callback, async_lax)),
         path("graphql-chain/sync-partial/", _partial_sync(sync_callback)),
         path("graphql-chain/async-partial/", _partial_async(async_callback)),
+        path("graphql-chain/sync-recorded/", sync_recorded),
+        path("graphql-chain/async-recorded/", async_recorded),
+        path("graphql-chain/sync-exempt/", csrf_exempt(sync_callback)),
+        path("graphql-chain/async-exempt/", csrf_exempt(async_callback)),
+        path("graphql-chain/sync-refusing/", _RefusingView.as_view(schema=schema)),
+        path("graphql-chain/async-refusing/", _AsyncRefusingView.as_view(schema=schema)),
+        path("graphql-chain/sync-twice/", _twice_sync(_NarrowingView.as_view(schema=schema))),
+        path(
+            "graphql-chain/async-twice/",
+            _twice_async(_AsyncNarrowingView.as_view(schema=schema)),
+        ),
+        *(
+            path(f"graphql-chain/{color}-{order}-{name}/", wrapped)
+            for name, upload in _SECOND_UPLOADS.items()
+            for color, order, wrapped in (
+                ("sync", "detached", _detached_sync(sync_callback, upload)),
+                ("async", "detached", _detached_async(async_callback, upload)),
+                ("sync", "preceded", _preceded_sync(sync_callback, upload)),
+                ("async", "preceded", _preceded_async(async_callback, upload)),
+            )
+        ),
         *(
             path(f"graphql-chain/sync-{shape}/<str:slug>/", _rewritten_sync(sync_tenant, rewrite))
             for shape, rewrite in _KEYWORD_REWRITES.items()
@@ -498,6 +827,10 @@ def _mounted(chain: list[str]) -> Generator[None, None, None]:
     ]
     _POLICY_CALLS.clear()
     _UPLOAD_CALLS.clear()
+    _SETUPS.clear()
+    _WRAPPER_CALLS.clear()
+    _HOOK_HOLD.reset()
+    _OPERATION_HOLD.reset()
     try:
         with override_settings(
             ROOT_URLCONF=__name__,
@@ -542,34 +875,55 @@ async def _json_response(
     return response
 
 
-async def _multipart_response(*, is_async: bool, shape: str, oversized: bool) -> HttpResponse:
-    url = _path(is_async=is_async, shape=shape)
+async def _upload_response(
+    url: str,
+    *,
+    is_async_server: bool,
+    oversized: bool = False,
+    token: bool = True,
+    query: str = "{ ping }",
+    headers: Mapping[str, str] | None = None,
+    session: SessionStore | None = None,
+) -> HttpResponse:
+    """Post a form through one server's handler, a thread serving the sync one.
+
+    The CSRF secret is in the cookie, and in ``session`` where one is given.
+    """
     csrf_token = get_token(RequestFactory().get(url))
-    client = (
-        AsyncClient(enforce_csrf_checks=True) if is_async else Client(enforce_csrf_checks=True)
-    )
+    client = (AsyncClient if is_async_server else Client)(enforce_csrf_checks=True)
     client.cookies["csrftoken"] = csrf_token
-    body = _upload_body(oversized=oversized)
+    if session is not None:
+        session[CSRF_SESSION_KEY] = csrf_token
+        session.save()
+        client.cookies["sessionid"] = str(session.session_key)
+    sent = {**(headers or {}), **({"X-CSRFToken": csrf_token} if token else {})}
+    body = _upload_body(oversized=oversized, query=query)
+    content_type = f"multipart/form-data; boundary={_BOUNDARY}"
     if isinstance(client, AsyncClient):
         # raw-envelope exemption: multipart framing, token headers and declared body size.
         response = await client.generic(
             "POST",
             url,
             data=body,
-            content_type=f"multipart/form-data; boundary={_BOUNDARY}",
-            headers={"X-CSRFToken": csrf_token},
+            content_type=content_type,
+            headers=sent,
         )
     else:
-        # raw-envelope exemption: multipart framing, token headers and declared body size.
-        response = client.generic(
+        response = await asyncio.to_thread(
+            client.generic,
             "POST",
             url,
             data=body,
-            content_type=f"multipart/form-data; boundary={_BOUNDARY}",
-            headers={"X-CSRFToken": csrf_token},
+            content_type=content_type,
+            headers=sent,
         )
     assert isinstance(response, HttpResponse)
     return response
+
+
+async def _multipart_response(*, is_async: bool, shape: str, oversized: bool) -> HttpResponse:
+    url = _path(is_async=is_async, shape=shape)
+    return await _upload_response(url, is_async_server=is_async, oversized=oversized)
 
 
 def _assert_success(response: HttpResponse) -> None:
@@ -966,6 +1320,378 @@ async def test_a_lazy_url_argument_is_not_evaluated_before_the_view_reads_it(
     assert _EVALUATED == []
     [(_, kwargs)] = _ARGUMENTS_READ
     assert type(kwargs["slug"]) is SimpleLazyObject
+
+
+class _Counted(NamedTuple):
+    """What one or more requests came to: the last status, and how often each step ran."""
+
+    status: int
+    parses: int
+    checks: int
+    setups: int
+
+
+def _counted(response: HttpResponse) -> _Counted:
+    """Count the steps recorded since the mounts were made."""
+    return _Counted(
+        status=response.status_code,
+        parses=len(_UPLOAD_CALLS),
+        checks=len(_POLICY_CALLS),
+        setups=len(_SETUPS),
+    )
+
+
+_SERVERS = pytest.mark.parametrize(
+    "is_async_server",
+    [False, True],
+    ids=["wsgi", "asgi"],
+)
+_RECORDING_ENTRY = f"{__name__}.RecordingPolicyMiddleware"
+_SYNC_ONLY = f"{__name__}.sync_only"
+_ASYNC_ONLY = f"{__name__}.async_only"
+
+
+@pytest.mark.parametrize(
+    ("oversized", "token", "expected"),
+    [
+        pytest.param(False, True, _Counted(200, parses=1, checks=1, setups=1), id="served"),
+        pytest.param(False, False, _Counted(403, parses=1, checks=1, setups=1), id="tokenless"),
+        pytest.param(True, True, _Counted(413, parses=0, checks=0, setups=1), id="oversized"),
+    ],
+)
+@_TRANSPORTS
+@_SERVERS
+@pytest.mark.parametrize(
+    "chain",
+    [
+        pytest.param([_BOUNDARY_ENTRY, _RECORDING_ENTRY], id="plain"),
+        pytest.param([_BOUNDARY_ENTRY, _BOUNDARY_ENTRY, _RECORDING_ENTRY], id="listed-twice"),
+        pytest.param([_SYNC_ONLY, _BOUNDARY_ENTRY, _RECORDING_ENTRY], id="sync-only-first"),
+        pytest.param([_BOUNDARY_ENTRY, _SYNC_ONLY, _RECORDING_ENTRY], id="sync-only-between"),
+        pytest.param([_BOUNDARY_ENTRY, _RECORDING_ENTRY, _SYNC_ONLY], id="sync-only-last"),
+        pytest.param([_ASYNC_ONLY, _BOUNDARY_ENTRY, _RECORDING_ENTRY], id="async-only-first"),
+        pytest.param([_BOUNDARY_ENTRY, _ASYNC_ONLY, _RECORDING_ENTRY], id="async-only-between"),
+        pytest.param([_BOUNDARY_ENTRY, _RECORDING_ENTRY, _ASYNC_ONLY], id="async-only-last"),
+    ],
+)
+async def test_a_request_behind_the_boundary_is_set_up_and_checked_once(
+    chain: list[str],
+    expected: _Counted,
+    *,
+    is_async_server: bool,
+    is_async: bool,
+    oversized: bool,
+    token: bool,
+) -> None:
+    """One view, one CSRF check by the project's class, and no parse of a form over the cap.
+
+    A middleware of the other transport makes Django hand the rest of the chain to another
+    thread or loop, and a second boundary entry finds the first one's result.
+    """
+    with _mounted(chain):
+        response = await _upload_response(
+            _path(is_async=is_async, shape="recorded"),
+            is_async_server=is_async_server,
+            oversized=oversized,
+            token=token,
+        )
+        counted = _counted(response)
+    assert counted == expected
+
+
+@_TRANSPORTS
+async def test_a_mount_called_twice_applies_the_second_views_own_cap(*, is_async: bool) -> None:
+    """The view the chain prepared serves one call; the next builds and measures its own.
+
+    The first view admits this body and the second, set up with the narrower cap, does not.
+    The one CSRF check the chain made stands for both.
+    """
+    with _mounted([_BOUNDARY_ENTRY, _RECORDING_ENTRY]):
+        response = await _json_response(
+            is_async=is_async,
+            shape="twice",
+            token=True,
+            padding=2 * _CAP,
+        )
+        counted, first = _counted(response), list(_WRAPPER_CALLS)
+    assert first == [200]
+    assert counted == _Counted(413, parses=0, checks=1, setups=2)
+
+
+@_TRANSPORTS
+@pytest.mark.parametrize(
+    ("upload", "status", "parses"),
+    [
+        pytest.param("oversized", 413, 1, id="oversized"),
+        pytest.param("tokenless", 403, 2, id="tokenless"),
+    ],
+)
+async def test_a_second_mount_called_after_a_detached_one_measures_before_csrf(
+    upload: str,
+    status: int,
+    parses: int,
+    *,
+    is_async: bool,
+) -> None:
+    """Taking the request ends the chain's claim, whatever task or thread takes it.
+
+    A project's timeout serves the mount in a task or thread of its own, whose context
+    changes never reach the wrapper. A second mount the wrapper then calls under
+    ``csrf_protect`` still refuses an oversized form unparsed: the only parse is the
+    outer request's.
+    """
+    with _mounted([_BOUNDARY_ENTRY, _STOCK_CSRF_ENTRY]):
+        response = await _multipart_response(
+            is_async=is_async,
+            shape=f"detached-{upload}",
+            oversized=False,
+        )
+        second, parsed = list(_WRAPPER_CALLS), len(_UPLOAD_CALLS)
+    _assert_success(response)
+    assert second == [status]
+    assert parsed == parses
+
+
+@_TRANSPORTS
+@pytest.mark.parametrize(
+    ("upload", "status"),
+    [pytest.param("oversized", 413), pytest.param("tokenless", 403)],
+)
+async def test_a_second_mount_called_before_the_wrapped_one_refuses_its_own_request(
+    upload: str,
+    status: int,
+    *,
+    is_async: bool,
+) -> None:
+    """A second mount called first applies its cap and its token check, and the outer one serves."""
+    with _mounted([_BOUNDARY_ENTRY, _STOCK_CSRF_ENTRY]):
+        response = await _multipart_response(
+            is_async=is_async,
+            shape=f"preceded-{upload}",
+            oversized=False,
+        )
+        second = list(_WRAPPER_CALLS)
+    _assert_success(response)
+    assert second == [status]
+
+
+@pytest.mark.parametrize(
+    (
+        "shape",
+        "oversized",
+        "token",
+        "expected",
+    ),
+    [
+        pytest.param("marked", True, True, _Counted(413, 1, 1, 0), id="oversized"),
+        pytest.param("partial", True, True, _Counted(413, 1, 1, 0), id="oversized-unrecognized"),
+        pytest.param("marked", False, False, _Counted(403, 2, 2, 0), id="tokenless"),
+    ],
+)
+@pytest.mark.parametrize(
+    (
+        "is_async_server",
+        "is_async",
+        "query",
+        "hold",
+    ),
+    [
+        pytest.param(False, False, "{ ping }", _HOOK_HOLD, id="wsgi-sync-between-hooks"),
+        pytest.param(False, True, "{ ping }", _HOOK_HOLD, id="wsgi-async-between-hooks"),
+        pytest.param(True, False, "{ ping }", _HOOK_HOLD, id="asgi-sync-between-hooks"),
+        pytest.param(True, True, "{ ping }", _HOOK_HOLD, id="asgi-async-between-hooks"),
+        pytest.param(False, False, "{ held }", _OPERATION_HOLD, id="wsgi-sync-operation"),
+        pytest.param(False, True, "{ heldAsync }", _OPERATION_HOLD, id="wsgi-async-operation"),
+        pytest.param(True, True, "{ heldAsync }", _OPERATION_HOLD, id="asgi-async-operation"),
+    ],
+)
+async def test_overlapping_requests_never_read_each_others_boundary(
+    shape: str,
+    query: str,
+    hold: _Hold,
+    expected: _Counted,
+    *,
+    oversized: bool,
+    token: bool,
+    is_async_server: bool,
+    is_async: bool,
+) -> None:
+    """A request held between two hooks, or in its operation, neither lends nor loses its result.
+
+    The second request runs whole while the first is held: an oversized form is refused
+    unparsed and a tokenless one by CSRF, so the counts beyond the second request's own are
+    the first one's single parse and its single check by the project's class.
+    """
+    with _mounted([_BOUNDARY_ENTRY, f"{__name__}.HoldMiddleware", _RECORDING_ENTRY]):
+        held = asyncio.create_task(
+            _upload_response(
+                _path(is_async=is_async, shape="marked"),
+                is_async_server=is_async_server,
+                query=query,
+                headers=hold.headers,
+            ),
+        )
+        try:
+            await hold.arrival()
+            second = await _upload_response(
+                _path(is_async=is_async, shape=shape),
+                is_async_server=is_async_server,
+                oversized=oversized,
+                token=token,
+            )
+        finally:
+            hold.release()
+        first = await held
+        counted = _counted(second)
+    assert first.status_code == 200
+    assert counted == expected
+
+
+@pytest.mark.parametrize(
+    ("is_async_server", "is_async", "query"),
+    [
+        pytest.param(False, False, "{ held }", id="wsgi-sync"),
+        pytest.param(False, True, "{ heldAsync }", id="wsgi-async"),
+        pytest.param(True, True, "{ heldAsync }", id="asgi-async"),
+    ],
+)
+async def test_a_request_resumed_while_another_runs_keeps_its_own_boundary(
+    query: str,
+    *,
+    is_async_server: bool,
+    is_async: bool,
+) -> None:
+    """The first request goes on to its CSRF check while the second one's operation runs.
+
+    The second request started later and its view has taken it, so an answer read from the
+    latest request would hand the first one's check to the view's stock class.
+    """
+    url = _path(is_async=is_async, shape="marked")
+    with _mounted([_BOUNDARY_ENTRY, f"{__name__}.HoldMiddleware", _RECORDING_ENTRY]):
+        first = asyncio.create_task(
+            _upload_response(url, is_async_server=is_async_server, headers=_HOOK_HOLD.headers),
+        )
+        try:
+            await _HOOK_HOLD.arrival()
+            second = asyncio.create_task(
+                _upload_response(url, is_async_server=is_async_server, query=query),
+            )
+            await _OPERATION_HOLD.arrival()
+            _HOOK_HOLD.release()
+            counted = _counted(await first)
+        finally:
+            _HOOK_HOLD.release()
+            _OPERATION_HOLD.release()
+        later = await second
+    assert counted == _Counted(200, parses=2, checks=2, setups=0)
+    assert later.status_code == 200
+
+
+_EXEMPTED_CHAINS = pytest.mark.parametrize(
+    "chain",
+    [
+        pytest.param([], id="empty"),
+        pytest.param([_STOCK_CSRF_ENTRY], id="csrf"),
+        pytest.param([_BOUNDARY_ENTRY], id="boundary"),
+        pytest.param([_BOUNDARY_ENTRY, _STOCK_CSRF_ENTRY], id="boundary-and-csrf"),
+    ],
+)
+
+
+@_TRANSPORTS
+@_EXEMPTED_CHAINS
+async def test_csrf_exempt_on_the_mount_does_not_turn_the_check_off(
+    chain: list[str],
+    *,
+    is_async: bool,
+) -> None:
+    """``csrf_exempt(mount)`` in the URLconf exempts nothing, whichever side makes the check.
+
+    Django's decorator copies the mount's own mark over the ``True`` it sets.
+    """
+    with _mounted(chain):
+        response = await _json_response(is_async=is_async, shape="exempt", token=False)
+    assert response.status_code == 403
+    assert response.content == b"project token check refused the operation"
+
+
+@_TRANSPORTS
+@_EXEMPTED_CHAINS
+async def test_a_csrf_exempt_mount_serves_a_tokened_request(
+    chain: list[str],
+    *,
+    is_async: bool,
+) -> None:
+    """The check behind ``csrf_exempt`` is a check, not a blanket refusal."""
+    with _mounted(chain):
+        response = await _json_response(is_async=is_async, shape="exempt", token=True)
+    _assert_success(response)
+
+
+@_TRANSPORTS
+@pytest.mark.parametrize(
+    "chain",
+    [pytest.param([], id="empty"), pytest.param([_BOUNDARY_ENTRY], id="boundary")],
+)
+async def test_a_hook_refusal_leaves_without_the_token_cookie(
+    chain: list[str],
+    *,
+    is_async: bool,
+) -> None:
+    """An ``HTTPException`` raised after the view's own check carries no cookie and no ``Vary``.
+
+    The hook asked for the token first, so an answer would have carried both.
+    """
+    url = _path(is_async=is_async, shape="refusing")
+    query = {"query": "{ ping }"}
+    with _mounted(chain):
+        response = await AsyncClient().get(url, query) if is_async else Client().get(url, query)
+    assert response.status_code == 418
+    assert response.content == b"the context hook refused the operation"
+    assert "csrftoken" not in response.cookies
+    assert not response.has_header("Vary")
+
+
+@pytest.mark.parametrize(
+    ("token", "expected"),
+    [
+        pytest.param(True, _Counted(200, parses=1, checks=1, setups=1), id="tokened"),
+        pytest.param(False, _Counted(403, parses=1, checks=1, setups=1), id="tokenless"),
+    ],
+)
+@_TRANSPORTS
+@_SERVERS
+async def test_the_configured_class_checks_a_token_kept_in_the_session(
+    expected: _Counted,
+    *,
+    is_async_server: bool,
+    is_async: bool,
+    token: bool,
+) -> None:
+    """Under ``CSRF_USE_SESSIONS`` the project's class behind the boundary makes the one check.
+
+    Its answer stands on both servers: the view's own stock check has nothing left to do.
+    """
+    chain = [
+        "django.contrib.sessions.middleware.SessionMiddleware",
+        _BOUNDARY_ENTRY,
+        _RECORDING_ENTRY,
+    ]
+    with (
+        _mounted(chain),
+        override_settings(
+            SESSION_ENGINE="django.contrib.sessions.backends.signed_cookies",
+            CSRF_USE_SESSIONS=True,
+        ),
+    ):
+        response = await _upload_response(
+            _path(is_async=is_async, shape="recorded"),
+            is_async_server=is_async_server,
+            token=token,
+            session=SessionStore(),
+        )
+        counted = _counted(response)
+    assert counted == expected
 
 
 @pytest.mark.parametrize("route", list(_MARKED_ROUTES))

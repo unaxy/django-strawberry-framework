@@ -21,7 +21,9 @@ _UNCHANGED = object()
 _ENCODING: dict[str, object] = {"effective": _UNCHANGED}
 _ENCODING_ATTRIBUTE = "encoding"
 _BOUNDARY = "GraphQLCodecBoundary"
+_FORM_TYPE = f"multipart/form-data; boundary={_BOUNDARY}"
 _VALUE = "caf\u00e9_\u00fcber"
+_REFUSAL = b"Unable to parse request body as JSON"
 _BOUNDARY_ENTRY = (
     "django_strawberry_framework.middleware.request_body.GraphQLRequestBodyBoundaryMiddleware"
 )
@@ -51,7 +53,11 @@ class EncodingMiddleware:
 
 
 @contextlib.contextmanager
-def _mounted(effective: object = _UNCHANGED) -> Generator[None, None, None]:
+def _mounted(
+    effective: object = _UNCHANGED,
+    *,
+    default_charset: str = "utf-8",
+) -> Generator[None, None, None]:
     previous_patterns = list(urlpatterns)
     previous_encoding = _ENCODING["effective"]
     schema = DjangoSchema(query=_Query)
@@ -70,7 +76,7 @@ def _mounted(effective: object = _UNCHANGED) -> Generator[None, None, None]:
         with override_settings(
             ROOT_URLCONF=__name__,
             MIDDLEWARE=[f"{__name__}.EncodingMiddleware", _BOUNDARY_ENTRY],
-            DEFAULT_CHARSET="utf-8",
+            DEFAULT_CHARSET=default_charset,
         ):
             yield
     finally:
@@ -78,41 +84,56 @@ def _mounted(effective: object = _UNCHANGED) -> Generator[None, None, None]:
         urlpatterns[:] = previous_patterns
 
 
-async def _multipart_response(*, is_async: bool, declared: str | None) -> HttpResponse:
-    operations = json.dumps(
-        {
-            "query": "query Echo($value: String!) { echo(value: $value) }",
-            "variables": {"value": _VALUE},
-        },
-        ensure_ascii=False,
-    )
-    body = encode_multipart(_BOUNDARY, {"operations": operations, "map": "{}"})
-    content_type = f"multipart/form-data; boundary={_BOUNDARY}"
-    if declared is not None:
-        content_type += f"; charset={declared}"
+def _declaring(content_type: str, declared: str | None) -> str:
+    """``content_type`` with a ``charset`` parameter, or as it stands."""
+    return content_type if declared is None else f"{content_type}; charset={declared}"
+
+
+async def _response(
+    *,
+    is_async: bool,
+    body: bytes,
+    content_type: str,
+    method: str = "POST",
+) -> HttpResponse:
     url = "/graphql-codec/async/" if is_async else "/graphql-codec/sync/"
     if is_async:
-        # raw-envelope exemption: the multipart bytes and declared codec are the subject.
-        response = await AsyncClient().generic(
-            "POST",
-            url,
-            data=body,
-            content_type=content_type,
-        )
+        # raw-envelope exemption: the body's bytes and declared codec are the subject.
+        response = await AsyncClient().generic(method, url, data=body, content_type=content_type)
     else:
-        # raw-envelope exemption: the multipart bytes and declared codec are the subject.
-        response = Client().generic("POST", url, data=body, content_type=content_type)
+        # raw-envelope exemption: the body's bytes and declared codec are the subject.
+        response = Client().generic(method, url, data=body, content_type=content_type)
     assert isinstance(response, HttpResponse)
     return response
 
 
-def _assert_response(response: HttpResponse, *, accepted: bool) -> None:
+async def _multipart_response(
+    *,
+    is_async: bool,
+    declared: str | None,
+    value: str = _VALUE,
+) -> HttpResponse:
+    operations = json.dumps(
+        {
+            "query": "query Echo($value: String!) { echo(value: $value) }",
+            "variables": {"value": value},
+        },
+        ensure_ascii=False,
+    )
+    return await _response(
+        is_async=is_async,
+        body=encode_multipart(_BOUNDARY, {"operations": operations, "map": "{}"}),
+        content_type=_declaring(_FORM_TYPE, declared),
+    )
+
+
+def _assert_response(response: HttpResponse, *, accepted: bool, value: str = _VALUE) -> None:
     if accepted:
         assert response.status_code == 200
-        assert json.loads(response.content) == {"data": {"echo": _VALUE}}
+        assert json.loads(response.content) == {"data": {"echo": value}}
     else:
         assert response.status_code == 400
-        assert response.content == b"Unable to parse request body as JSON"
+        assert response.content == _REFUSAL
         assert response.headers["Content-Type"].startswith("text/plain")
 
 
@@ -125,6 +146,8 @@ def _assert_response(response: HttpResponse, *, accepted: bool) -> None:
         pytest.param("utf8", True, id="unhyphenated"),
         pytest.param("u8", True, id="obscure-alias"),
         pytest.param("utf-8-sig", False, id="different-bom-codec"),
+        pytest.param("iso-8859-1; charset=utf-8", True, id="repeated-utf-8-last"),
+        pytest.param("utf-8; charset=iso-8859-1", False, id="repeated-latin1-last"),
     ],
 )
 async def test_declared_utf8_aliases_preserve_the_multibyte_operation(
@@ -133,7 +156,10 @@ async def test_declared_utf8_aliases_preserve_the_multibyte_operation(
     accepted: bool,
     is_async: bool,
 ) -> None:
-    """Python's UTF-8 aliases execute unchanged while the distinct BOM codec is refused."""
+    """Python's UTF-8 aliases execute unchanged while the distinct BOM codec is refused.
+
+    A repeated parameter counts as Django reads it, by its last value.
+    """
     with _mounted():
         response = await _multipart_response(is_async=is_async, declared=declared)
         _assert_response(response, accepted=accepted)
@@ -183,6 +209,126 @@ async def test_the_declaration_and_the_actual_form_decoder_must_each_be_utf8(
     with _mounted(effective):
         response = await _multipart_response(is_async=is_async, declared=declared)
         _assert_response(response, accepted=accepted)
+
+
+#: Django's ``DEFAULT_CHARSET`` beside the encoding a project middleware assigned.
+_PROJECT_ENCODINGS = pytest.mark.parametrize(
+    ("default_charset", "effective"),
+    [
+        pytest.param("utf-8", _UNCHANGED, id="default-utf8"),
+        pytest.param("iso-8859-1", _UNCHANGED, id="default-latin1"),
+        pytest.param("utf-8", "iso-8859-1", id="assigned-latin1"),
+        pytest.param("iso-8859-1", "iso-8859-1", id="default-and-assigned-latin1"),
+    ],
+)
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    (
+        "declared",
+        "effective",
+        "default_charset",
+        "accepted",
+    ),
+    [
+        pytest.param(None, _UNCHANGED, "utf-8", True, id="nothing-else"),
+        pytest.param(None, _UNCHANGED, "iso-8859-1", False, id="default-latin1"),
+        pytest.param(None, "iso-8859-1", "utf-8", False, id="assigned-latin1"),
+        pytest.param(None, "iso-8859-1", "iso-8859-1", False, id="both-latin1"),
+        pytest.param("utf-8", _UNCHANGED, "utf-8", True, id="declared-utf8"),
+        pytest.param("utf-8", _UNCHANGED, "iso-8859-1", True, id="declared-utf8-default-latin1"),
+        pytest.param("utf-8", "iso-8859-1", "utf-8", False, id="declared-utf8-assigned-latin1"),
+        pytest.param("utf-8", "iso-8859-1", "iso-8859-1", False, id="declared-utf8-both-latin1"),
+        pytest.param("iso-8859-1", _UNCHANGED, "utf-8", False, id="declared-latin1"),
+        pytest.param("iso-8859-1", "utf-8", "utf-8", False, id="declared-latin1-assigned-utf8"),
+    ],
+)
+async def test_a_form_is_served_only_when_declared_and_decoded_as_utf8(
+    declared: str | None,
+    effective: object,
+    default_charset: str,
+    *,
+    accepted: bool,
+    is_async: bool,
+) -> None:
+    """A form meets both requirements: its declaration, and the codec Django decodes it with.
+
+    A declared UTF-8 outranks a Latin-1 ``DEFAULT_CHARSET``, because Django decodes with it,
+    and nothing outranks an assigned encoding. The document is ASCII: the test client
+    transcodes its payload to ``DEFAULT_CHARSET``.
+    """
+    with _mounted(effective, default_charset=default_charset):
+        response = await _multipart_response(is_async=is_async, declared=declared, value="plain")
+        _assert_response(response, accepted=accepted, value="plain")
+
+
+#: Every method and body type Django decodes no form field of for this endpoint, with the
+#: status it gets once its declaration passes.
+_OTHER_BODIES = {
+    ("POST", "application/json"): 200,
+    ("POST", "application/x-www-form-urlencoded"): 400,
+    ("PUT", "application/json"): 405,
+    ("PUT", "application/x-www-form-urlencoded"): 405,
+    ("PUT", _FORM_TYPE): 405,
+}
+_ASCII_DOCUMENT = b'{"query": "{ echo(value: \\"plain\\") }"}'
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("declared", [None, "utf-8"], ids=["undeclared", "declared-utf8"])
+@_PROJECT_ENCODINGS
+@pytest.mark.parametrize(
+    ("method", "content_type", "status"),
+    [(*body, status) for body, status in _OTHER_BODIES.items()],
+)
+async def test_only_a_form_answers_for_the_projects_own_encoding(
+    method: str,
+    content_type: str,
+    status: int,
+    default_charset: str,
+    effective: object,
+    declared: str | None,
+    *,
+    is_async: bool,
+) -> None:
+    """Every other body is decoded as UTF-8 by the view, so the project's encoding is no matter.
+
+    A multipart type on a method Django parses no form for is one of them. The bodies this
+    endpoint does not serve get upstream's own refusal.
+    """
+    with _mounted(effective, default_charset=default_charset):
+        response = await _response(
+            is_async=is_async,
+            body=_ASCII_DOCUMENT,
+            content_type=_declaring(content_type, declared),
+            method=method,
+        )
+    assert response.status_code == status
+    assert response.content != _REFUSAL
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+@_PROJECT_ENCODINGS
+@pytest.mark.parametrize(("method", "content_type"), list(_OTHER_BODIES))
+async def test_every_other_body_is_refused_for_a_latin1_declaration(
+    method: str,
+    content_type: str,
+    default_charset: str,
+    effective: object,
+    *,
+    is_async: bool,
+) -> None:
+    """A declared codec the endpoint does not use is ``400``, on a method it does not serve too."""
+    with _mounted(effective, default_charset=default_charset):
+        response = await _response(
+            is_async=is_async,
+            body=_ASCII_DOCUMENT,
+            content_type=_declaring(content_type, "iso-8859-1"),
+            method=method,
+        )
+    assert response.status_code == 400
+    assert response.content == _REFUSAL
 
 
 @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])

@@ -193,7 +193,7 @@ Source: `django_strawberry_framework/`
 
 ```text
 django_strawberry_framework/    # Public API of django-strawberry-framework, a DRF-inspired Django integration for Strawberry GraphQL.
-├── _boundary_ordering.py         # The marks and the method name the request-body boundary's ordering rests on.
+├── _boundary_ordering.py         # The marks the request-body boundary's ordering rests on.
 ├── _completion.py                # Window that joins a generated mutation's async payload completion before its atomic exits.
 ├── _json_decode.py               # Strawberry's JSON decode seam, refusing an over-long integer literal as malformed JSON.
 ├── _logger.py                    # The package logger, in a leaf module so the package ``__init__`` imports it like any name.
@@ -334,7 +334,7 @@ Source: `django_strawberry_framework/ (+ planned card paths)`
 
 ```text
 django_strawberry_framework/    # Public API of django-strawberry-framework, a DRF-inspired Django integration for Strawberry GraphQL.
-├── _boundary_ordering.py         # The marks and the method name the request-body boundary's ordering rests on.
+├── _boundary_ordering.py         # The marks the request-body boundary's ordering rests on.
 ├── _completion.py                # Window that joins a generated mutation's async payload completion before its atomic exits.
 ├── _json_decode.py               # Strawberry's JSON decode seam, refusing an over-long integer literal as malformed JSON.
 ├── _logger.py                    # The package logger, in a leaf module so the package ``__init__`` imports it like any name.

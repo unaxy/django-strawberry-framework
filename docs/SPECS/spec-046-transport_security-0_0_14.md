@@ -165,9 +165,8 @@ Each top-level item maps to one commit / PR.
         Subclasses pass through as raised. Upstream's `parse_json` and `iter_json` answer the
         translated error independently of `APPLY_UPSTREAM_PATCHES`
         ([Decision 9](#decision-9--the-strict-utf-8-wire-contract-is-enforced-by-the-package-view-its-own-body-source-one-strict-decode)).
-  - [ ] `_RequestBodyBoundaryMixin._enforce_body_charset_declaration` refuses a non-multipart
-        body whose declared `charset` this endpoint will not honour, with the same controlled
-        `400`
+  - [ ] `_RequestBodyBoundaryMixin._enforce_utf8_encoding` refuses a body whose declared
+        `charset` this endpoint will not honour, with the same controlled `400`
         ([Decision 9](#decision-9--the-strict-utf-8-wire-contract-is-enforced-by-the-package-view-its-own-body-source-one-strict-decode)).
   - [ ] `_RequestBodyBoundaryMixin.parse_json` also answers a document nested past the
         parser's C stack (`RecursionError`) with the same `400`, and a parsed body that is
@@ -918,7 +917,7 @@ the actor before its first `await`, runs on the event loop, where that read rais
 `SynchronousOnlyOperation` (a synchronous `get_queryset` runs in a `sync_to_async` worker,
 `django_strawberry_framework/utils/querysets.py::apply_type_visibility_async`).
 `django_strawberry_framework/views.py::AsyncDjangoGraphQLView.run` therefore evaluates the
-proxy once, through `django_strawberry_framework/views.py::_evaluate_request_user` in one
+proxy once, through `django_strawberry_framework/views.py::_prepare_async_run` in one
 asgiref `sync_to_async` worker, after the
 body boundary and before CSRF and execution. It evaluates the proxy in place, by reading
 `is_authenticated`, rather than assigning `await request.auser()`: before Django 6.1 the
@@ -1163,9 +1162,9 @@ scalar, or an array holding a non-object, which upstream's `parse_http_body` rea
 `.get("query")`) gets a controlled `400`. The *success* set narrows on the package view.
 
 **The declared half: a `charset` this endpoint will not honour is refused at the boundary.**
-The strict decode governs the bytes; `views.py::_RequestBodyBoundaryMixin
-._enforce_body_charset_declaration` governs what the client *said* about them. One byte
-sequence must not be `é` to this view and two Latin-1 characters to any hop that honours the
+The strict decode governs the bytes;
+`views.py::_RequestBodyBoundaryMixin._enforce_utf8_encoding` governs what the client *said* about
+them. One byte sequence must not be `é` to this view and two Latin-1 characters to any hop that honours the
 declaration, so a request declaring an encoding this endpoint will not decode with is refused
 rather than having its bytes silently reinterpreted. The contract:
 
@@ -1179,10 +1178,10 @@ rather than having its bytes silently reinterpreted. The contract:
 - **A refusal is the shared `HTTPException(400, "Unable to parse request body as JSON")`**, the
   same wire shape the strict decode's failure produces, so a client cannot distinguish which of
   the two encoding boundaries refused it.
-- **Multipart is excluded here** and belongs to the narrower owner in
-  [Decision 17](#decision-17--multipart-control-fields-stay-django-parsed-behind-a-strict-loss-detection-guard):
-  Django consults the declaration itself on that path, and the package's business there is loss
-  detection on the control documents.
+- **A multipart form owes more than its declaration.** The same method also judges the encoding
+  Django will decode the form's fields with, and what a decode may still have lost is checked on
+  the control documents. Both are
+  [Decision 17](#decision-17--multipart-control-fields-stay-django-parsed-behind-a-strict-loss-detection-guard)'s.
 
 **Method scope, with its consequences stated rather than discovered.** The guard is skipped
 for `GET` only — deliberately the same scope as
@@ -2114,7 +2113,7 @@ sync view synchronously in two statements, the async view as a coroutine in thre
 request adapter's form data must be awaited before it can be handed over, which is the same
 forced sync/async asymmetry the two `run` overrides carry. The two encoding requirements are
 header-only, so they run earlier, inside the request boundary `run` enforces
-(`_RequestBodyBoundaryMixin._enforce_multipart_form_encoding`); the delegate carries the
+(`_RequestBodyBoundaryMixin._enforce_utf8_encoding`); the delegate carries the
 replacement-marker check, and answers a malformed `map`, or an `operations` document nested past
 the recursion limit, that fails inside upstream's `replace_placeholders_with_files` with
 Strawberry's own multipart `400`; a `map` that puts a file in place of a whole operation of a
@@ -2206,11 +2205,11 @@ after the body gate. The fixed order inside the view is:
    below).
 
 The exemption is stamped by the package, once, on the callback `as_view()` returns — each
-view's `as_view` hands upstream's callback to the one private `views.py::_boundary_view`, so
+view's `as_view` hands its callback to the one private `views.py::_boundary_view`, so
 both views get it and a URLconf author cannot forget it. That callback is a `functools.wraps`
-wrapper whose async arm is a real coroutine function, so `AsyncDjangoGraphQLView` keeps being
-dispatched on the event loop (its `as_view` refuses, with a `TypeError`, an upstream callback
-that is not marked a coroutine function); when the chain prepared the
+wrapper of upstream's, on the async view a real coroutine function, so `AsyncDjangoGraphQLView`
+keeps being dispatched on the event loop (its `as_view` refuses, with a `TypeError`, an upstream
+callback that is not marked a coroutine function); when the chain prepared the
 mount's view instance and the wrapper is called with the URL arguments that instance was set
 up with, the wrapper dispatches on it instead of building a second one.
 
@@ -2285,8 +2284,8 @@ the GraphQL POST endpoint stays CSRF-protected **even if a consumer omits `CsrfV
 `MIDDLEWARE` entirely**. The reordering therefore strengthens the boundary it reorders.
 Django's own `csrf_protect` docstring settles the double-processing question — "Using both, or
 using the decorator multiple times, is harmless and efficient" — so a project with the global
-middleware installed pays one more cookie-secret read on the sync view, two more on the async
-one, and nothing else. Where a CSRF check has already run for this request, Django's own
+middleware installed pays one more cookie-secret read, on either view, and nothing else. Where a
+CSRF check has already run for this request, Django's own
 `csrf_processing_done` makes every later `process_view` a no-op, which is what makes **exactly one complete CSRF check** the guarantee in
 all three states rather than one-or-two.
 
@@ -2450,7 +2449,8 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   its own module-level key constant, exactly like `NESTED_CONNECTION_STRATEGY`. The rule is
   about **package** settings — the `DJANGO_STRAWBERRY_FRAMEWORK` keys. A **Django** setting a
   decision requires be read verbatim to mirror Django's own expression is not a package
-  setting and is read where the mirroring happens: `views.py::_form_encoding_is_utf8` reads
+  setting and is read where the mirroring happens:
+  `views.py::_RequestBodyBoundaryMixin._enforce_utf8_encoding` reads
   `DEFAULT_CHARSET` through `conf.py::django_setting`, which returns Django's
   configured value at call time with no package key or default, because
   [Decision 17](#decision-17--multipart-control-fields-stay-django-parsed-behind-a-strict-loss-detection-guard)
@@ -3127,8 +3127,8 @@ live, real multipart requests, **both** package views):
     `request.encoding` assignment that a declared `charset=utf-8` must not mask → `400`.
     Each refusal is paired with the otherwise-identical request that executes normally, so no
     row can pass on a boundary that refuses everything. Both package views, since the guard's
-    sync and async delegates are different code paths, except the `DEFAULT_CHARSET` pair and the
-    `\uXXXX`-escape success, which run on the sync view. A `map` that puts a file in place of
+    sync and async delegates are different code paths, except the `\uXXXX`-escape success, which
+    runs on the sync view. A `map` that puts a file in place of
     a whole operation of a batch → `400` on both views, also when its other targets are good,
     beside the batch whose `map` fills a variable of each operation and executes.
 44. The upload path still works: an accepted multipart request with a real file reaches the

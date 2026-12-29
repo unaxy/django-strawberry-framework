@@ -72,8 +72,8 @@ reasons all stay in ``views.py``, and this module reaches them by instantiating
 the resolved view exactly as ``View.as_view`` does. It recognizes a package view
 by the marker attribute stamped on the callback and the ``view_class`` /
 ``view_initkwargs`` bookkeeping behind it (:func:`_package_view_instance`), never
-by importing the view classes - the marker and the boundary method's *name* both
-reach this module through ``_boundary_ordering.py`` - so no non-package view is
+by importing the view classes - the marker reaches this module through
+``_boundary_ordering.py`` - so no non-package view is
 touched and this module imports neither ``views.py`` nor anything that imports
 it. And it translates the boundary's
 ``HTTPException`` into the same ``text/plain`` response upstream's ``dispatch``
@@ -96,16 +96,15 @@ from typing_extensions import override
 
 from django_strawberry_framework._boundary_ordering import (
     _BOUNDARY_MARKER,
-    _BOUNDARY_METHOD,
     _boundary_middleware_request,
     boundary_enforced,
-    stamp_boundary_enforced,
     stamp_prepared_view,
 )
 from django_strawberry_framework.conf import django_setting
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
+    call_method,
     is_class,
     is_dict,
     is_str,
@@ -166,19 +165,19 @@ class GraphQLRequestBodyBoundaryMiddleware(MiddlewareMixin):
         super().__init__(get_response)
         # Chain-build time, so a misordered deployment fails at startup. Entries
         # resolve to classes so a subclass of either middleware counts; a function
-        # middleware is skipped. The first entry of each type decides; a chain with
-        # no CSRF middleware passes (the view's own CSRF check protects it).
-        boundary_index = csrf_index = None
-        for index, path in enumerate(list_of(django_setting("MIDDLEWARE"))):
+        # middleware is skipped. The first boundary entry decides, against any CSRF entry
+        # before it; a chain with no CSRF middleware passes (the view's own CSRF check
+        # protects it).
+        csrf_listed = False
+        for path in list_of(django_setting("MIDDLEWARE")):
             entry = _import_entry(require(path, is_str))
             if not is_class(entry):
                 continue
-            if issubclass(entry, GraphQLRequestBodyBoundaryMiddleware) and boundary_index is None:
-                boundary_index = index
-            elif issubclass(entry, CsrfViewMiddleware) and csrf_index is None:
-                csrf_index = index
-        if boundary_index is not None and csrf_index is not None and csrf_index < boundary_index:
-            raise ConfigurationError(_MISORDERED_MIDDLEWARE_MESSAGE)
+            if issubclass(entry, GraphQLRequestBodyBoundaryMiddleware):
+                if csrf_listed:
+                    raise ConfigurationError(_MISORDERED_MIDDLEWARE_MESSAGE)
+                break
+            csrf_listed = csrf_listed or issubclass(entry, CsrfViewMiddleware)
 
     @override
     def __call__(self, request: HttpRequest) -> HttpResponseBase | Awaitable[HttpResponseBase]:
@@ -227,9 +226,8 @@ class GraphQLRequestBodyBoundaryMiddleware(MiddlewareMixin):
         ``HTTPException``, so a client cannot tell from the response which side of
         the CSRF check refused it.
 
-        It is invoked under the name ``_boundary_ordering.py::_BOUNDARY_METHOD``
-        holds, not spelled again here, so the boundary this hook runs cannot come to
-        differ from the one ``views.py`` defines under that name.
+        It is invoked by name (``views.py::_RequestBodyBoundaryMixin._enforce_request_boundary``)
+        because this module does not import ``views.py``.
 
         A callback :func:`_package_view_instance` declines is left entirely alone:
         no boundary run here, and therefore no stamp, which is what leaves that
@@ -243,7 +241,7 @@ class GraphQLRequestBodyBoundaryMiddleware(MiddlewareMixin):
         mount, view = recognized
         view.setup(request, *view_args, **view_kwargs)
         try:
-            getattr(view, _BOUNDARY_METHOD)(request)
+            _ = call_method(view, "_enforce_request_boundary", request)
         except HTTPException as exc:
             return HttpResponse(
                 content=exc.reason,
@@ -251,7 +249,6 @@ class GraphQLRequestBodyBoundaryMiddleware(MiddlewareMixin):
                 content_type="text/plain",
             )
         stamp_prepared_view(request, view, mount, view_args, view_kwargs)
-        stamp_boundary_enforced(request)
         return None
 
 

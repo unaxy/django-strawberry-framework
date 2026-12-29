@@ -108,11 +108,10 @@ import django_strawberry_framework
 from django_strawberry_framework import views as views_module
 from django_strawberry_framework._boundary_ordering import (
     _BOUNDARY_MARKER,
-    _BOUNDARY_METHOD,
     _CSRF_ORDERING_EXEMPTION,
     _boundary_middleware_request,
     boundary_enforced,
-    stamp_boundary_enforced,
+    stamp_prepared_view,
 )
 from django_strawberry_framework._request_body import _UNREADABLE_STREAM_LOG_MESSAGE
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -1918,48 +1917,6 @@ def test_djangos_effective_latin1_multipart_decode_preserves_bytes_without_repla
     assert json.loads(decoded)["note"] == "\u00e9"
 
 
-def test_a_non_multipart_request_is_not_subject_to_the_form_encoding_check() -> None:
-    """The two declaration guards own disjoint request shapes.
-
-    The multipart guard exists because Django decodes the control documents before
-    the package sees them, using the value ``MultiPartParser`` receives - a question
-    that only arises for a form. A JSON body never reaches that parser, so its
-    declaration has its own owner,
-    ``_enforce_body_charset_declaration``, and the same
-    request must be refused by that one instead of by this one. Asserting both
-    halves on the one request is what keeps the split from becoming a gap: either
-    guard claiming both shapes, or neither claiming this one, fails here.
-    """
-    view = DjangoGraphQLView(schema=SCHEMA)
-    request = RequestFactory().post(
-        "/graphql/",
-        data=b"{}",
-        content_type="application/json; charset=iso-8859-1",
-    )
-
-    view._enforce_multipart_form_encoding(request)
-
-    with pytest.raises(HTTPException, match=_JSON_PARSE_REASON):
-        view._enforce_body_charset_declaration(request)
-
-
-def test_a_multipart_declaration_is_left_to_the_form_encoding_guard() -> None:
-    """The other direction of the same split, on a request both guards see.
-
-    A multipart POST passes through both halves of the composed boundary, so the
-    body-charset guard has to return without judging it - Django's own promotion
-    rules and ``MultiPartParser``'s ``encoding or DEFAULT_CHARSET`` are what decide
-    a form's encoding, and the multipart guard is written against exactly those.
-    The body guard asks only whether the declaration is honourable, which is the
-    multipart guard's first condition; answering it twice would give one request
-    shape two owners.
-    """
-    view = _capped_view(_PROBE_CAP)
-
-    view._enforce_request_boundary(_multipart_request("utf-8"))
-    view._enforce_body_charset_declaration(_multipart_request("iso-8859-1"))
-
-
 def test_a_bytes_control_field_is_left_to_the_strict_decode_rather_than_the_marker_check() -> None:
     """A ``bytes`` value still carries its own encoding, so ``parse_json`` owns it.
 
@@ -2025,22 +1982,6 @@ def test_the_view_callback_of_both_views_carries_the_csrf_exempt_mark(
     assert _view_class_of(view) is view_class
     assert _view_initkwargs_of(view) == {"schema": SCHEMA}
     assert is_marked_coroutine_function(view) is (view_class is AsyncDjangoGraphQLView)
-
-
-def test_the_sync_csrf_continuation_is_checked_and_not_exempt() -> None:
-    """The sync view's continuation is ``csrf_protect``'s sync wrapper, carrying no exemption.
-
-    The exemption belongs to the outer callback alone. One on the continuation, which
-    ``csrf_protect`` checks the token for, would be the bypass it must never be.
-    """
-    assert is_marked_coroutine_function(views_module._csrf_protected_run) is False
-    assert views_module._csrf_protected_run is not views_module._run_after_csrf_check
-    continuations = (views_module._run_after_csrf_check, views_module._csrf_protected_run)
-    assert [
-        function
-        for function in continuations
-        if getattr(function, "csrf_exempt", False) is not False
-    ] == []
 
 
 # ---------------------------------------------------------------------------
@@ -2136,25 +2077,19 @@ def _marked_callback_with_a_callable_view_class(_request: HttpRequest) -> HttpRe
 
 
 #: Every boundary run the minimal view class below received, so a row can assert
-#: the middleware ran the boundary named by ``_BOUNDARY_METHOD``.
+#: the middleware ran the boundary.
 _MINIMAL_BOUNDARY_RUNS: list[HttpRequest] = []
 
 
 class _MinimalBoundaryViewClass(View):
     """A Django view that is a package view in exactly the one respect the protocol names.
 
-    It carries a callable under ``_BOUNDARY_METHOD`` - installed below with
-    ``setattr`` from the constant, never spelled out - so it answers whether the
-    name the protocol holds is the name ``process_view`` runs.
+    It carries the boundary method ``process_view`` calls by name, and nothing else.
     """
 
-
-def _record_the_boundary_run(_self: object, request: HttpRequest) -> None:
-    """The boundary the class above carries: it records the request and refuses nothing."""
-    _MINIMAL_BOUNDARY_RUNS.append(request)
-
-
-setattr(_MinimalBoundaryViewClass, _BOUNDARY_METHOD, _record_the_boundary_run)
+    def _enforce_request_boundary(self, request: HttpRequest) -> None:
+        """Record the request and refuse nothing."""
+        _MINIMAL_BOUNDARY_RUNS.append(request)
 
 
 def _marked_callback_with_a_minimal_boundary_view_class(_request: HttpRequest) -> HttpResponse:
@@ -2185,6 +2120,8 @@ _BOUNDARY_MIDDLEWARE_PATH = (
 )
 _DERIVED_BOUNDARY_MIDDLEWARE_PATH = "tests.test_views._DerivedBoundaryMiddleware"
 _CSRF_MIDDLEWARE_PATH = f"tests.test_views.{_ProjectCsrfMiddleware.__qualname__}"
+#: A class, so the audit reads it; the function-style entry below is skipped.
+_SESSION_MIDDLEWARE_PATH = "django.contrib.sessions.middleware.SessionMiddleware"
 _PASSTHROUGH_MIDDLEWARE_PATH = "tests.test_views._passthrough_middleware"
 
 _ORDERED_CHAIN = [_PASSTHROUGH_MIDDLEWARE_PATH, _BOUNDARY_MIDDLEWARE_PATH, _CSRF_MIDDLEWARE_PATH]
@@ -2293,7 +2230,16 @@ def test_the_middleware_preserves_djangos_non_callable_setup_failure() -> None:
     assert boundary_enforced(prepared_request) is False
 
 
-def test_a_chain_that_lists_the_boundary_after_csrf_is_refused_at_startup() -> None:
+@pytest.mark.parametrize(
+    "between",
+    [
+        pytest.param([], id="next-to-it"),
+        pytest.param([_SESSION_MIDDLEWARE_PATH], id="behind-another-entry"),
+    ],
+)
+def test_a_chain_that_lists_the_boundary_after_csrf_is_refused_at_startup(
+    between: list[str],
+) -> None:
     """A chain that looks right and is not must fail loud, not fail silently.
 
     The whole guarantee is positional, and a deployment that appends the middleware
@@ -2301,14 +2247,17 @@ def test_a_chain_that_lists_the_boundary_after_csrf_is_refused_at_startup() -> N
     boundary - with the exemption now withdrawn, so nothing catches it. That is
     exactly the state the middleware exists to leave behind, and it is invisible from
     the outside: every response looks correct until an oversized multipart request
-    arrives and has already been parsed.
+    arrives and has already been parsed. What stands between the two entries does
+    not matter, so the audit remembers a CSRF entry through the ones that follow it.
 
     So the audit runs where the chain is built. The accepting chains, which keep it
     from being a blanket refusal, are
     ``test_a_chain_the_boundary_audit_accepts_builds_the_middleware``.
     """
     with (
-        override_settings(MIDDLEWARE=[_CSRF_MIDDLEWARE_PATH, _BOUNDARY_MIDDLEWARE_PATH]),
+        override_settings(
+            MIDDLEWARE=[_CSRF_MIDDLEWARE_PATH, *between, _BOUNDARY_MIDDLEWARE_PATH],
+        ),
         pytest.raises(ConfigurationError) as excinfo,
     ):
         GraphQLRequestBodyBoundaryMiddleware(_plain_view)
@@ -2462,7 +2411,7 @@ async def test_the_async_chain_resets_the_ordering_mark_around_the_downstream_ca
 
     async def downstream(request: HttpRequest) -> NoReturn:
         assert bool(_CSRF_ORDERING_EXEMPTION) is True
-        stamp_boundary_enforced(request)
+        stamp_prepared_view(request, object(), object(), (), {})
         assert bool(_CSRF_ORDERING_EXEMPTION) is False
         raise RuntimeError("the downstream chain failed")
 
@@ -2513,61 +2462,6 @@ def test_a_callable_view_class_that_is_not_a_class_is_never_called() -> None:
 
     assert _package_view_instance(_marked_callback_with_a_callable_view_class) is None
     assert len(_VIEW_CLASS_FACTORY_CALLS) == calls_before
-
-
-def test_the_named_boundary_method_is_the_one_the_package_views_define() -> None:
-    """The protocol's name and the method the package views define are one fact.
-
-    ``_BOUNDARY_METHOD`` is a string naming a method defined in another module, so a
-    rename on either side of it would make ``process_view`` raise ``AttributeError``
-    on every genuine mount the chain recognizes. Both directions fail here by name:
-    the identity assertion catches a rename of one side, and the predicate assertion
-    states the property that identity buys - both transports carry a callable under
-    that name.
-    """
-    mixin = views_module._RequestBodyBoundaryMixin
-
-    assert getattr(mixin, _BOUNDARY_METHOD) is mixin._enforce_request_boundary
-    assert callable(getattr(DjangoGraphQLView, _BOUNDARY_METHOD, None))
-    assert callable(getattr(AsyncDjangoGraphQLView, _BOUNDARY_METHOD, None))
-
-
-def test_the_middleware_runs_the_boundary_the_protocol_names() -> None:
-    """The protocol's name and the invoked name are one fact, held in one place.
-
-    ``process_view`` invokes the boundary through ``_BOUNDARY_METHOD`` rather than a
-    literal attribute access, which would state the name a second time and let the
-    call site drift from the method ``views.py`` defines. The row above pins the
-    constant against ``views.py``; this one pins it against the call site, so the
-    three sites cannot come apart in either direction.
-
-    The class is a package view in one respect only - it carries a callable installed
-    under ``_BOUNDARY_METHOD`` and defines nothing else - and the row never spells the
-    name, so the recorded run is evidence about the protocol's name rather than about
-    the method ``views.py`` happens to define. Asserting the stamp as well is what
-    makes it a statement about ``process_view``'s whole promise to the view: the
-    boundary ran, and the request now says so.
-    """
-    _MINIMAL_BOUNDARY_RUNS.clear()
-    request = RequestFactory().generic(
-        "POST",
-        "/graphql/",
-        data=json.dumps({"query": "{ ping }"}).encode(),
-        content_type="application/json",
-    )
-
-    with _chain(_ORDERED_CHAIN):
-        middleware = GraphQLRequestBodyBoundaryMiddleware(lambda _request: HttpResponse())
-        answer = middleware.process_view(
-            request,
-            _marked_callback_with_a_minimal_boundary_view_class,
-            (),
-            {},
-        )
-
-    assert answer is None
-    assert [request] == _MINIMAL_BOUNDARY_RUNS
-    assert boundary_enforced(request) is True
 
 
 def test_duplicate_boundary_entries_do_not_run_the_request_boundary_twice() -> None:

@@ -1,16 +1,15 @@
-"""The marks and the method name the request-body boundary's ordering rests on.
+"""The marks the request-body boundary's ordering rests on.
 
 ``views.py`` owns the boundary itself - the cumulative body cap (spec-046
 Decision 7) and the header-only wire-encoding refusals (Decision 9) - while
 ``middleware/request_body.py`` owns *where in the request lifecycle* it runs
-(Decision 18). Neither module imports the other, so the marks they exchange, the
-method name they share and what each one means live here, and this module imports
-neither of them.
+(Decision 18). Neither module imports the other, so the marks they exchange and what
+each one means live here, and this module imports neither of them.
 
 The protocol
 ------------
 
-:data:`_BOUNDARY_MARKER` holds the token ``views.py::_boundary_view`` mints for each
+:data:`_BOUNDARY_MARKER` holds the token each ``as_view`` in ``views.py`` mints for the
 callback it returns, and is read by the boundary middleware. It says: *this
 callback claims to mount a package view whose body boundary a chain entry can
 run* - a claim ``middleware/request_body.py::_package_view_instance`` still checks
@@ -35,9 +34,6 @@ mount's token and the URL arguments ``setup`` was given. A callback dispatches t
 prepared instance only when that token is its own and those are the arguments it was
 called with: a decorator or a later ``process_view`` can change what the URL resolver
 matched. Otherwise it builds a fresh one, which checks its own limit.
-
-:data:`_BOUNDARY_METHOD` names the method the middleware invokes on the instance it
-prepares, so the middleware reaches the boundary without importing the views.
 """
 
 from __future__ import annotations
@@ -58,32 +54,13 @@ if TYPE_CHECKING:
 _BOUNDARY_MARKER = "graphql_request_body_boundary"
 
 #: ``True``, on the request, from a passed boundary until a package callback takes the
-#: request: absent before, ``False`` after. Written and read only through
-#: :func:`stamp_boundary_enforced`, :func:`clear_boundary_enforced` and
-#: :func:`boundary_enforced`.
+#: request: absent before, ``False`` after. Set by :func:`stamp_prepared_view`, cleared by
+#: :func:`consume_prepared_view`, read by :func:`boundary_enforced`.
 _BOUNDARY_ENFORCED = "graphql_request_body_boundary_enforced"
 
 #: ``(what _handoff_objects returns, prepared view instance)``, on the request. Written
 #: and read only through :func:`stamp_prepared_view` and :func:`consume_prepared_view`.
 _BOUNDARY_PREPARED_VIEW = "graphql_request_body_boundary_prepared_view"
-
-#: ``views.py::_RequestBodyBoundaryMixin._enforce_request_boundary``, by name.
-_BOUNDARY_METHOD = "_enforce_request_boundary"
-
-
-def stamp_boundary_enforced(request: HttpRequest) -> None:
-    """Record that a chain participant ran a boundary for this request and it passed."""
-    setattr(request, _BOUNDARY_ENFORCED, True)
-
-
-def clear_boundary_enforced(request: HttpRequest) -> None:
-    """End the chain's claim on this request as a package callback takes it.
-
-    The exemption cannot see which request a CSRF check is about. A callback the
-    operation calls under ``csrf_protect`` with a request of its own travelled no
-    chain, so an outer stamp still standing would let CSRF parse that body unmeasured.
-    """
-    setattr(request, _BOUNDARY_ENFORCED, False)
 
 
 def boundary_enforced(request: HttpRequest) -> bool:
@@ -111,13 +88,14 @@ def stamp_prepared_view(
     args: tuple[object, ...],
     kwargs: dict[str, object],
 ) -> None:
-    """Stamp the prepared view on the request, keyed by its mount token and URL arguments.
+    """Record on the request that its boundary passed, and the view it passed on.
 
     The pack half of the prepared-view handoff; :func:`consume_prepared_view` is the
-    unpack half. The key is a dict of its own because Django hands every
-    ``process_view`` the one ``kwargs`` it then calls the callback with, and a later
-    one may edit it.
+    unpack half. The view is keyed by its mount token and URL arguments, in a dict of its
+    own because Django hands every ``process_view`` the one ``kwargs`` it then calls the
+    callback with, and a later one may edit it.
     """
+    setattr(request, _BOUNDARY_ENFORCED, True)
     setattr(request, _BOUNDARY_PREPARED_VIEW, (_handoff_objects(mount, args, kwargs), view))
 
 
@@ -127,7 +105,12 @@ def consume_prepared_view(
     args: tuple[object, ...],
     kwargs: dict[str, object],
 ) -> object | None:
-    """Return the view prepared for this mount and these URL arguments, or ``None``.
+    """Take the request for a package callback; return the view prepared for this call, or ``None``.
+
+    Taking it ends the chain's claim, whichever mount was measured. The exemption cannot see
+    which request a CSRF check is about: a callback the operation calls under
+    ``csrf_protect`` with a request of its own travelled no chain, so an outer stamp still
+    standing would let CSRF parse that body unmeasured.
 
     A stamp is honored only when it holds this mount's own token and the very objects
     the callback was called with, at the same positions and under the same names. A
@@ -139,6 +122,7 @@ def consume_prepared_view(
     An honored stamp is deleted, so a second call of the same callback dispatches a
     fresh instance; a declined one stays on the request.
     """
+    setattr(request, _BOUNDARY_ENFORCED, False)
     prepared = read_attr(request, _BOUNDARY_PREPARED_VIEW, None)
     if not is_exact_pair(prepared):
         return None
@@ -158,7 +142,7 @@ def consume_prepared_view(
 #: the chain a request travels through is not. A ``ContextVar`` rather than a
 #: thread local so the async chain sees it too, set and reset around the downstream
 #: call. A request the operation dispatches in-process without a chain of its own
-#: still reads the enclosing one, which is why :func:`clear_boundary_enforced` ends
+#: still reads the enclosing one, which is why :func:`consume_prepared_view` ends
 #: that request's stamp.
 _boundary_middleware_request: ContextVar[HttpRequest | None] = ContextVar(
     "django_strawberry_framework_boundary_middleware_request",
@@ -184,7 +168,7 @@ class _CsrfOrderingExemption:
     whose callback the middleware did not recognize, which degrades the CSRF *class*
     to Django's stock implementation rather than the *ordering* the body refusal
     depends on; and every check made after a package callback has taken the request
-    (:func:`clear_boundary_enforced`).
+    (:func:`consume_prepared_view`).
 
     It is never a bypass in either state: exactly one complete CSRF check runs on
     every request that gets past the boundary.

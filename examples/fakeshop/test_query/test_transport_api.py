@@ -813,6 +813,9 @@ def _asgi_post(
     path_: str,
     fragments: Sequence[bytes],
     extra_headers: Iterable[tuple[bytes, bytes]] = (),
+    *,
+    method: str = "POST",
+    content_type: bytes = b"application/json",
 ) -> tuple[int, dict[str, str], bytes]:
     """Drive Django's own ``ASGIHandler`` in-process; return ``(status, headers, body)``.
 
@@ -843,7 +846,7 @@ def _asgi_post(
         "type": "http",
         "http_version": "1.1",
         "asgi": {"version": "3.0"},
-        "method": "POST",
+        "method": method,
         "scheme": "http",
         "path": path_,
         "raw_path": path_.encode(),
@@ -851,7 +854,7 @@ def _asgi_post(
         "root_path": "",
         "headers": [
             (b"host", b"testserver"),
-            (b"content-type", b"application/json"),
+            (b"content-type", content_type),
             (b"cookie", f"csrftoken={csrf_token}".encode()),
             (b"x-csrftoken", csrf_token.encode()),
             *extra_headers,
@@ -1815,6 +1818,74 @@ def test_on_asgi_an_absent_or_lying_content_length_cannot_buy_a_larger_body(
     assert status == 413, case_id
     assert headers["Content-Type"].startswith("text/plain")
     assert body == _BODY_LIMIT_REASON.encode()
+
+
+_DECLARED_OVER_CAP = ((b"content-length", str(_TINY_CAP * 4).encode()),)
+
+
+@pytest.mark.parametrize("path_", ["/multipart-tiny/", "/async-multipart-tiny/"])
+@pytest.mark.parametrize(
+    (
+        "content_type",
+        "size",
+        "extra_headers",
+        "status",
+    ),
+    [
+        pytest.param(b"application/json", 64, (), 405, id="served-to-upstream"),
+        pytest.param(b"application/json; charset=iso-8859-1", 64, (), 400, id="latin1"),
+        pytest.param(b"application/json", _TINY_CAP * 4, _DECLARED_OVER_CAP, 413, id="over"),
+        pytest.param(b"multipart/form-data; boundary=x", _TINY_CAP * 4, (), 413, id="form-over"),
+    ],
+)
+def test_a_put_body_is_measured_and_judged_before_upstream_refuses_the_method(
+    path_: str,
+    content_type: bytes,
+    size: int,
+    extra_headers: tuple[tuple[bytes, bytes], ...],
+    status: int,
+) -> None:
+    """The cap and the charset rule hold on every method but GET, one the view refuses included.
+
+    A multipart type is held to its declared length only on a POST, the one method Django
+    parses a form for, so an undeclared one on PUT is counted like any body.
+    """
+    with override_settings(ROOT_URLCONF=__name__):
+        answered, _, _ = _asgi_post(
+            path_,
+            [_sized_body(size).encode()],
+            extra_headers,
+            method="PUT",
+            content_type=content_type,
+        )
+
+    assert answered == status
+
+
+@pytest.mark.parametrize("path_", ["/cap-tiny/", "/async-cap-tiny/"])
+@pytest.mark.parametrize(
+    ("first", "last", "status"),
+    [
+        pytest.param(b"iso-8859-1", b"utf-8", 200, id="utf8-last"),
+        pytest.param(b"utf-8", b"iso-8859-1", 400, id="latin1-last"),
+    ],
+)
+def test_the_last_of_two_content_type_headers_declares_the_charset(
+    path_: str,
+    first: bytes,
+    last: bytes,
+    status: int,
+) -> None:
+    """A repeated header counts as Django joins it, so the last declaration decides."""
+    with override_settings(ROOT_URLCONF=__name__):
+        answered, _, _ = _asgi_post(
+            path_,
+            [_sized_body(64).encode()],
+            ((b"content-type", b"application/json; charset=" + last),),
+            content_type=b"application/json; charset=" + first,
+        )
+
+    assert answered == status
 
 
 def test_a_body_arriving_in_several_asgi_fragments_is_capped_on_the_cumulative_total() -> None:

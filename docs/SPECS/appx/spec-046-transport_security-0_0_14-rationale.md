@@ -270,7 +270,7 @@ body.
   that does exist is deliberate and explicit: mount upstream's own view.
 
 **The declared `charset`.** The strict decode governs the bytes; the declared `charset` is
-refused separately (`views.py::_RequestBodyBoundaryMixin._enforce_body_charset_declaration`),
+refused separately (`views.py::_RequestBodyBoundaryMixin._enforce_utf8_encoding`),
 because without it one byte sequence can be `é` to this endpoint and two Latin-1 characters to
 any hop that honours the declaration.
 
@@ -282,9 +282,9 @@ any hop that honours the declaration.
   `utf-8-sig` is refused despite canonicalizing *near* UTF-8 because it is a different codec
   whose BOM [Decision 10][s65-d10] independently refuses.
 - **Two copies of the "is the declaration honourable" test.** Rejected: the JSON gate and the
-  multipart gate both ask it, so the answer is one function
-  (`views.py::_declared_charset_is_unhonourable`) rather than two copies that can drift on
-  what "declared" means — the same reason `views.py::_is_multipart_form_post` is named once.
+  multipart gate both ask it, so one method judges it for both
+  (`views.py::_RequestBodyBoundaryMixin._enforce_utf8_encoding`) rather than two copies that can
+  drift on what "declared" means — the same reason `views.py::_is_multipart_form_post` is named once.
 - **Enumerating methods to preserve upstream's `405`.** The guard is skipped for `GET` only,
   matching `views.py::_RequestBodyBoundaryMixin._enforce_request_body_limit`'s scope so the two
   body boundaries cannot disagree about which requests they govern. A method this endpoint does
@@ -638,8 +638,8 @@ their own boundary.
   `U+FFFD` check cannot see the substitution either); and it **accepts** a declared codec name
   Django cannot load, because the promotion never happens, `request.encoding` stays `None`, and
   the chain falls through to a UTF-8 `DEFAULT_CHARSET` while the client's declaration was
-  honoured by nobody. `views.py::_form_encoding_is_utf8` therefore checks two **independent**
-  conditions joined with `and`, and the loss check runs beside them.
+  honoured by nobody. `views.py::_RequestBodyBoundaryMixin._enforce_utf8_encoding` therefore
+  checks two **independent** conditions, both required, and the loss check runs beside them.
 
 **Escalation path.** If distinguishing a genuine literal `U+FFFD` from a replacement-generated
 one ever becomes mandatory, the root fix is **upstream**: a public Django hook for strict,
