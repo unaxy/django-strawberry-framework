@@ -17,6 +17,9 @@ model a mutation writes has these shapes.
   field's error, one on an unprovided column the application's own exception; a ``DateField``'s
   date check in year 9999 is written west of UTC, and an ``OverflowError`` a model's own
   ``validate_unique()`` raises is never the date check's error.
+- Through the model and ``ModelForm`` flavors, a null date skips its date checks, a year the
+  zone cannot bound is reported beside another date's duplicate, and one no query compiles (a
+  default manager answering ``none()``) is written.
 """
 
 from __future__ import annotations
@@ -43,6 +46,7 @@ from graphql_client import (
     captured_sql,
     statement_shapes,
 )
+from typing_extensions import override
 
 from django_strawberry_framework import (
     DjangoModelFormMutation,
@@ -167,9 +171,9 @@ def _error(field: str, message: str, *codes: str) -> dict[str, object]:
     }
 
 
-def _refused(error: dict[str, object]) -> dict[str, object]:
-    """The payload of a write refused with ``error``."""
-    return {"data": {"write": {"result": None, "errors": [error]}}}
+def _refused(*errors: dict[str, object]) -> dict[str, object]:
+    """The payload of a write refused with ``errors``."""
+    return {"data": {"write": {"result": None, "errors": list(errors)}}}
 
 
 def _raised(message: str) -> dict[str, object]:
@@ -895,6 +899,185 @@ def test_date_field_date_check_in_year_9999_west_of_utc_is_written() -> None:
         payload = _create(model_class, ("slug", "pub"), {"slug": "s", "pub": "9999-12-31"})
         assert payload == _written(slug="s", pub="9999-12-31")
         assert stored_rows(model_class, "slug", "pub") == [("s", datetime.date(9999, 12, 31))]
+
+
+class _ElsewhereManager(models.Manager[models.Model]):
+    """Names another database than the write's: a date check reading it refuses the write."""
+
+    @override
+    def get_queryset(self) -> models.QuerySet[models.Model]:
+        return super().get_queryset().using("elsewhere")
+
+
+@pytest.mark.parametrize("flavor", ["model", "form"])
+@pytest.mark.parametrize("manager", [models.Manager, _ElsewhereManager])
+def test_null_date_beside_its_date_checks_is_written(
+    manager: type[models.Manager[models.Model]],
+    flavor: str,
+) -> None:
+    """A null ``pub`` skips both its date checks before either reads the default manager.
+
+    A second undated ``slug`` is no duplicate, and a manager no check may read is never read.
+    """
+    model_class = _model(
+        "UndatedRow",
+        slug=models.TextField(unique_for_date="pub"),
+        edition=models.TextField(unique_for_year="pub"),
+        pub=models.DateTimeField(null=True, blank=True),
+        objects=manager(),
+    )
+    columns = ("slug", "edition", "pub")
+    with model_tables(model_class):
+        _ = model_class._base_manager.create(slug="s", edition="e", pub=None)
+        write = _declare(model_class, "create", columns, flavor)
+        payload = write.send({"slug": "s", "edition": "e", "pub": None}, selected=columns)
+        assert payload == _written(slug="s", edition="e", pub=None)
+        assert stored_rows(model_class, *columns) == [("s", "e", None), ("s", "e", None)]
+
+
+_LATE = "9999-06-01T00:00:00+00:00"
+_UNBOUNDED = "Enter a date whose whole year the current time zone can represent."
+
+
+@pytest.mark.skipif(connection.vendor != "sqlite", reason="SQLite projects the bound onto UTC")
+@pytest.mark.parametrize("flavor", ["model", "form"])
+@override_settings(TIME_ZONE="America/New_York")
+def test_unbounded_year_after_another_dates_duplicate_reports_both(flavor: str) -> None:
+    """``title`` repeats in ``pub``'s year and ``alt``'s year has no bound: both are errors.
+
+    The model flavor answers them in the order of the checks. The form flavor adds the unbounded
+    year to the form as the check runs, before Django reports the duplicates it collected.
+    """
+    model_class = _model(
+        "TwiceDatedRow",
+        title=models.TextField(unique_for_year="pub"),
+        label=models.TextField(unique_for_year="alt"),
+        pub=models.DateTimeField(),
+        alt=models.DateTimeField(),
+    )
+    stamp = datetime.datetime(2020, 6, 1, tzinfo=datetime.timezone.utc)
+    columns = (
+        "title",
+        "label",
+        "pub",
+        "alt",
+    )
+    with model_tables(model_class):
+        _ = model_class._base_manager.create(title="t", label="stored", pub=stamp, alt=stamp)
+        write = _declare(model_class, "create", columns, flavor)
+        payload = write.send(
+            {
+                "title": "t",
+                "label": "new",
+                "pub": "2020-07-01T00:00:00+00:00",
+                "alt": _LATE,
+            },
+            selected=columns,
+        )
+        errors = [
+            _error("title", "Title must be unique for Pub year.", "unique_for_date"),
+            _error("alt", _UNBOUNDED, "invalid"),
+        ]
+        assert payload == _refused(*(errors if flavor == "model" else reversed(errors)))
+        assert stored_rows(model_class, "title", "label") == [("t", "stored")]
+
+
+@pytest.mark.skipif(connection.vendor != "sqlite", reason="SQLite projects the bound onto UTC")
+@pytest.mark.parametrize("flavor", ["model", "form"])
+@override_settings(TIME_ZONE="America/New_York")
+def test_unbounded_year_before_a_date_field_duplicate_reports_both(flavor: str) -> None:
+    """The checks after the one with no year bound still run: a ``DateField`` duplicate is found."""
+    model_class = _model(
+        "StampedDayRow",
+        title=models.TextField(unique_for_year="pub"),
+        label=models.TextField(unique_for_date="day"),
+        pub=models.DateTimeField(),
+        day=models.DateField(),
+    )
+    stamp = datetime.datetime(2020, 6, 1, tzinfo=datetime.timezone.utc)
+    columns = (
+        "title",
+        "label",
+        "pub",
+        "day",
+    )
+    with model_tables(model_class):
+        _ = model_class._base_manager.create(title="stored", label="l", pub=stamp, day=_DAY)
+        write = _declare(model_class, "create", columns, flavor)
+        payload = write.send(
+            {
+                "title": "new",
+                "label": "l",
+                "pub": _LATE,
+                "day": _DAY.isoformat(),
+            },
+            selected=columns,
+        )
+        assert payload == _refused(
+            _error("pub", _UNBOUNDED, "invalid"),
+            _error("label", "Label must be unique for Day date.", "unique_for_date"),
+        )
+        assert stored_rows(model_class, "title", "label") == [("stored", "l")]
+
+
+@pytest.mark.parametrize("flavor", ["model", "form"])
+def test_checks_after_a_null_dates_report_every_duplicate_of_one_field(flavor: str) -> None:
+    """A null ``pub`` ends its own check alone: ``label`` still answers both of ``day``'s."""
+    model_class = _model(
+        "HalfDatedRow",
+        title=models.TextField(unique_for_year="pub"),
+        label=models.TextField(unique_for_date="day", unique_for_year="day"),
+        pub=models.DateTimeField(null=True, blank=True),
+        day=models.DateField(),
+    )
+    columns = (
+        "title",
+        "label",
+        "pub",
+        "day",
+    )
+    with model_tables(model_class):
+        _ = model_class._base_manager.create(title="t", label="l", pub=None, day=_DAY)
+        write = _declare(model_class, "create", columns, flavor)
+        payload = write.send(
+            {
+                "title": "t",
+                "label": "l",
+                "pub": None,
+                "day": _DAY.isoformat(),
+            },
+            selected=columns,
+        )
+        by_date, by_year = (f"Label must be unique for Day {part}." for part in ("date", "year"))
+        both = _error("label", by_date, "unique_for_date", "unique_for_date")
+        assert payload == _refused({**both, "messages": [by_date, by_year]})
+        assert stored_rows(model_class, "title", "label") == [("t", "l")]
+
+
+class _NoTenantManager(models.Manager[models.Model]):
+    """A tenant manager with no tenant selected: it answers no row."""
+
+    @override
+    def get_queryset(self) -> models.QuerySet[models.Model]:
+        return super().get_queryset().none()
+
+
+@pytest.mark.parametrize("flavor", ["model", "form"])
+@override_settings(TIME_ZONE="America/New_York")
+def test_year_9999_under_a_default_manager_answering_no_row_is_written(flavor: str) -> None:
+    """Django compiles no year bound for a ``none()`` queryset, so none is refused: stored."""
+    model_class = _model(
+        "TenantRow",
+        slug=models.TextField(unique_for_year="pub"),
+        pub=models.DateTimeField(),
+        objects=_NoTenantManager(),
+    )
+    with model_tables(model_class):
+        write = _declare(model_class, "create", ("slug", "pub"), flavor)
+        payload = write.send({"slug": "s", "pub": _LATE}, selected=("slug",))
+        assert payload == _written(slug="s")
+        late = datetime.datetime(9999, 6, 1, tzinfo=datetime.timezone.utc)
+        assert stored_rows(model_class, "slug", "pub") == [("s", late)]
 
 
 def _overflowing_validate_unique(

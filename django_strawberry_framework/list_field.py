@@ -9,7 +9,7 @@ from __future__ import annotations
 import functools
 from dataclasses import dataclass
 from types import GenericAlias
-from typing import TYPE_CHECKING, ClassVar, Literal, TypeVar, cast, get_args
+from typing import TYPE_CHECKING, ClassVar, Literal, TypeVar, cast
 
 from asgiref.sync import sync_to_async
 from django.db import models
@@ -79,7 +79,16 @@ _ListArgumentReason = Literal[
     "over_ceiling",
     "queryset_required",
 ]
-_KNOWN_LIST_ARGUMENT_REASONS: frozenset[str] = frozenset(get_args(_ListArgumentReason))
+#: What each reason says after ``Invalid argument '<argument>' on <field>: ``.
+_LIST_ARGUMENT_WORDING: dict[_ListArgumentReason, str] = {
+    "negative": "expected a non-negative integer, got {value!r}.",
+    "non_integer": "expected a non-negative integer, got {value}.",
+    "order_required": (
+        "non-zero offset ({value!r}) requires an active ordering via {order}model 'Meta.ordering'."
+    ),
+    "over_ceiling": "value {value!r} exceeds the maximum allowed ceiling of {ceiling}.",
+    "queryset_required": "an ordering argument requires a QuerySet source.",
+}
 
 
 def _validate_djangotype_target(
@@ -184,52 +193,31 @@ class ListArgumentError(_PickledByArguments, GraphQLError, DjangoStrawberryFrame
         order_argument: str | None = None,
     ) -> None:
         """Record which argument of ``field`` failed and why; ``reason`` must be a known reason."""
-        if reason not in _KNOWN_LIST_ARGUMENT_REASONS:
+        if reason not in _LIST_ARGUMENT_WORDING:
             raise ValueError(f"Unknown ListArgumentError reason {reason!r}.")
+        if reason == "non_integer":
+            value = introspection.text(value) if is_str(value) else introspection.describe(value)
         self.field: str = field
         self.argument: str = argument
         self.reason: _ListArgumentReason = reason
+        self.value: object = value
         self.ceiling: int | None = ceiling
         self.order_argument: str | None = order_argument
-        self.value: object = value
 
-        if reason == "non_integer":
-            self.value = (
-                introspection.text(value) if is_str(value) else introspection.describe(value)
-            )
-            msg = (
-                f"Invalid argument {argument!r} on {field}: expected a non-negative "
-                f"integer, got {self.value}."
-            )
-        elif reason == "negative":
-            msg = (
-                f"Invalid argument {argument!r} on {field}: expected a non-negative "
-                f"integer, got {value!r}."
-            )
-        elif reason == "over_ceiling":
-            msg = (
-                f"Invalid argument {argument!r} on {field}: value {value!r} "
-                f"exceeds the maximum allowed ceiling of {ceiling}."
-            )
-        elif reason == "order_required":
-            argument_phrase = f"{order_argument!r} or " if order_argument else ""
-            msg = (
-                f"Invalid argument {argument!r} on {field}: non-zero offset "
-                f"({value!r}) requires an active ordering via {argument_phrase}"
-                "model 'Meta.ordering'."
-            )
-        elif reason == "queryset_required":
-            msg = (
-                f"Invalid argument {argument!r} on {field}: an ordering argument "
-                "requires a QuerySet source."
-            )
+        wording = _LIST_ARGUMENT_WORDING[reason].format(
+            value=value,
+            ceiling=ceiling,
+            order=f"{order_argument!r} or " if order_argument else "",
+        )
         detail: dict[str, object] = {"argument": argument, "reason": reason}
-        if self.value is not None:
-            detail["value"] = self.value
+        if value is not None:
+            detail["value"] = value
         if ceiling is not None:
             detail["ceiling"] = ceiling
-
-        super().__init__(msg, extensions=coded_error_extensions("LIST_ARGUMENT_INVALID", **detail))
+        super().__init__(
+            f"Invalid argument {argument!r} on {field}: {wording}",
+            extensions=coded_error_extensions("LIST_ARGUMENT_INVALID", **detail),
+        )
 
 
 # ``slots=True`` is deliberately absent: combined with ``frozen=True`` on Python
@@ -251,13 +239,15 @@ def _checked_bound(
     argument: str,
     value: object,
     ceiling: int,
-) -> int:
-    """Return ``value`` when it is an exact ``int`` in ``0..ceiling``; raise the typed rejection.
+) -> int | None:
+    """Return ``None`` for an omitted bound, or an exact ``int`` in ``0..ceiling``.
 
-    Rejections name the argument as the executing schema published it
-    (``utils/connections.py::published_page_argument_name``), read only on the
-    error path.
+    Any other value raises the typed rejection. It names the argument as the executing
+    schema published it (``utils/connections.py::published_page_argument_name``), read only on
+    the error path.
     """
+    if not is_supplied(value):
+        return None
     reason: _ListArgumentReason
     if type(value) is not int:
         reason, shown = "non_integer", introspection.describe(value)
@@ -297,34 +287,21 @@ def _normalize_list_arguments(
     ``utils/querysets.py::require_orderset_class`` rejects a direct call that supplies one to a
     target without an OrderSet.
     """
-    offset_supplied = is_supplied(offset)
-    limit_supplied = is_supplied(limit)
     order_by_supplied = is_supplied(order_by)
-    any_argument_supplied = offset_supplied or limit_supplied or order_by_supplied
-
-    norm_offset = None if not offset_supplied else offset
-    norm_limit = None if not limit_supplied else limit
-    norm_order_by = None if not order_by_supplied else order_by
-
-    if not any_argument_supplied:
-        return _ListArguments(offset=None, limit=None, order_by=None, order_by_supplied=False)
-
-    policy = policy_from_info(info)
-    if norm_offset is not None:
-        norm_offset = _checked_bound(field_name, info, "offset", norm_offset, policy.max_list_rows)
-    if norm_limit is not None:
-        norm_limit = _checked_bound(
+    ordering = order_by if order_by_supplied else None
+    if not (is_supplied(offset) or is_supplied(limit)):  # no bound to judge reads no policy
+        return _ListArguments(None, None, ordering, order_by_supplied)
+    ceiling = policy_from_info(info).max_list_rows
+    return _ListArguments(
+        offset=_checked_bound(field_name, info, "offset", offset, ceiling),
+        limit=_checked_bound(
             field_name,
             info,
             "limit",
-            norm_limit,
-            effective_bound(policy.max_list_rows, max_rows, trusted=trusted_max_rows),
-        )
-
-    return _ListArguments(
-        offset=norm_offset,
-        limit=norm_limit,
-        order_by=norm_order_by,
+            limit,
+            effective_bound(ceiling, max_rows, trusted=trusted_max_rows),
+        ),
+        order_by=ordering,
         order_by_supplied=order_by_supplied,
     )
 

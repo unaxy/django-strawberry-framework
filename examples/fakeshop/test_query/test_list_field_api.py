@@ -2054,6 +2054,61 @@ def test_holder_trusted_max_rows_rejects_a_limit_above_the_field_bound() -> None
 
 
 @pytest.mark.django_db
+def test_holder_trusted_max_rows_widens_the_limit_and_leaves_the_offset_ceiling() -> None:
+    """A trusted ``max_rows`` of 7 under a policy of 5 serves ``limit: 7``, never ``offset: 6``."""
+
+    @strawberry.type
+    class _TrustedQuery:
+        branches_trusted: list[library_schema.BranchType] = DjangoListField(
+            library_schema.BranchType,
+            max_rows=7,
+            trusted_max_rows=True,
+        )
+
+    schema = DjangoSchema(
+        query=_TrustedQuery,
+        config=strawberry_config(),
+        resource_policy={"max_list_rows": 5},
+    )
+    library_models.Branch.objects.bulk_create(
+        [library_models.Branch(name=f"Branch {i}", city="Boston") for i in range(8)],
+    )
+
+    payload = _post_sync(schema, "{ branchesTrusted(limit: 7) { name } }")
+    assert "errors" not in payload, payload
+    assert len(json_list(payload, "data", "branchesTrusted")) == 7
+
+    refused = _post_sync(schema, "{ branchesTrusted(offset: 6) { name } }")
+    assert json_at(refused, "errors", 0, "extensions", "reason") == "over_ceiling"
+    assert json_at(refused, "errors", 0, "extensions", "argument") == "offset"
+    assert json_at(refused, "errors", 0, "extensions", "ceiling") == 5
+
+
+@pytest.mark.django_db
+def test_holder_an_order_alone_is_served_under_a_narrow_policy() -> None:
+    """``orderBy`` with no bound is applied and refused nothing; the policy caps its rows."""
+    create_users(1)
+    _seed_three_branches()
+
+    @strawberry.type
+    class _OrderedQuery:
+        branches: list[library_schema.BranchType] = DjangoListField(library_schema.BranchType)
+
+    schema = DjangoSchema(
+        query=_OrderedQuery,
+        config=strawberry_config(),
+        resource_policy={"max_list_rows": 2},
+    )
+
+    payload = _post_sync(
+        schema,
+        "{ branches(orderBy: [{ name: DESC }]) { name } }",
+        client=_staff_client(),
+    )
+    assert payload == {"data": {"branches": [{"name": "Charlie"}, {"name": "Bravo"}]}}
+
+
+@pytest.mark.django_db
 def test_holder_untrusted_max_rows_caps_an_omitted_limit() -> None:
     """A field ``max_rows`` without the trusted opt-in narrows the default window."""
 
@@ -2349,6 +2404,21 @@ def test_shipped_branches_a_negative_offset_is_named_before_a_negative_limit() -
     )
     assert json_at(payload, "errors", 0, "extensions", "reason") == "negative"
     assert json_at(payload, "errors", 0, "extensions", "argument") == "offset"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("limit", [-1, 101])
+def test_shipped_branches_an_offset_over_its_ceiling_is_named_before_a_bad_limit(
+    limit: int,
+) -> None:
+    """The rejection names ``offset`` alone, whatever is wrong with ``limit``."""
+    payload = graphql_payload(
+        f"{{ allLibraryBranchesViaListField(offset: 101, limit: {limit}) {{ name }} }}",
+    )
+    assert len(json_list(payload, "errors")) == 1
+    assert json_at(payload, "errors", 0, "extensions", "reason") == "over_ceiling"
+    assert json_at(payload, "errors", 0, "extensions", "argument") == "offset"
+    assert json_at(payload, "errors", 0, "extensions", "value") == 101
 
 
 @pytest.mark.django_db

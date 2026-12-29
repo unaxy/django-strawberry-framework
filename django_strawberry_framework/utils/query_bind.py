@@ -13,6 +13,7 @@ from __future__ import annotations
 import functools
 import inspect
 from contextlib import contextmanager
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 from django.core.exceptions import EmptyResultSet, FullResultSet, ValidationError
@@ -23,19 +24,17 @@ from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._array_field import array_leaf_field
 from django_strawberry_framework.utils._narrowing import (
     call_method,
-    dict_items,
+    dict_of,
     instance_state,
     is_dict,
     is_list,
     is_list_or_tuple,
     is_lookup,
-    is_str,
     is_tuple,
-    list_iter,
+    list_of,
     read_attr,
     require,
     require_class,
-    require_instance,
 )
 from django_strawberry_framework.utils.errors import (
     FIELD_ERROR_CODE_INVALID,
@@ -46,15 +45,13 @@ from django_strawberry_framework.utils.errors import (
     refuses_numeric_format,
     refuses_utc_offset,
 )
-from django_strawberry_framework.utils.relations import is_model_class
 from django_strawberry_framework.utils.typing import object_result
 from django_strawberry_framework.utils.write_transaction import pin_write_queryset
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Container, Generator, Mapping
+    from collections.abc import Callable, Container, Generator, Iterable, Mapping
 
     from django.db.backends.base.base import BaseDatabaseWrapper
-    from django.db.models import QuerySet
     from django.db.models.sql.query import Query
 
     from django_strawberry_framework.utils.typing import ConcreteField
@@ -382,28 +379,18 @@ def date_checks_guarded(
     alias: str,
     answer: Callable[[str, ValidationError], Mapping[str, list[ValidationError]]],
 ) -> Generator[None]:
-    """Run each ``unique_for_date`` / ``unique_for_year`` date check of ``instance`` guarded.
+    """Answer each date check of ``instance`` whose year ``alias`` cannot bound as a field error.
 
-    For the length of the block ``Model._perform_date_checks`` (the method
-    ``validate_unique()`` runs a model's date checks through) is shadowed on ``instance``
-    when the body ``instance``'s class resolves is one ``_AUDITED_DATE_CHECKS`` holds;
-    any other body is left to run unguarded. Django calls the shadow once with every
-    check (``validate_unique()`` with none still calls it with an empty list); the shadow
-    calls the original once per check, with that one check, its model's default manager
-    handing Django's own body a queryset whose query carries ``guard_query`` with the
-    check's date field as its one source. Django bounds a ``__year`` lookup's year in the
-    current time zone (the one ``timezone.activate`` set, else ``TIME_ZONE``) and SQLite,
-    MySQL and Oracle project each bound onto the connection's time zone, where year 9999
-    west of UTC, or year 1 east of it, overflows: that refusal, and only one compiling a
-    lookup the check's query builds on the date field, is the check's ``invalid``
-    ``UNBOUNDED_YEAR_IN_ZONE_MESSAGE`` error, keyed to the date field when ``provided`` names
-    it, else to the field the check validates. ``answer`` takes that key and error
-    and returns the errors the check reports (the model flavor reports it, the
-    ``ModelForm`` flavor adds it to the form itself); a key refused once is answered once.
-    Any other error, a ``unique_for_month`` check's included, is Django's own, and the
-    other checks still run; a parameter the guard refuses on another lookup (the validated
-    value, the row's own ``pk`` exclude, a filter the manager's queryset already held) is
-    an ``OverflowError``, the query's own error. The shadow is removed after the block.
+    For the length of the block an audited ``Model._perform_date_checks`` is shadowed on
+    ``instance``; any other body, a model's own override included, is left to run unguarded.
+    The shadow runs Django's own body once per check, over its model's default manager rows
+    pinned to ``alias``, their query carrying ``guard_query`` with the date field as its one
+    source. Django bounds a ``unique_for_date`` / ``unique_for_year`` check's year in the
+    current time zone and SQLite, MySQL and Oracle project each bound onto the connection's,
+    where year 9999 west of it, or year 1 east of it, overflows: that refusal alone is the
+    ``invalid`` ``UNBOUNDED_YEAR_IN_ZONE_MESSAGE`` error, keyed to the date field when
+    ``provided`` names it, else to the field the check validates. ``answer`` takes it, once
+    per key, and returns the errors the check reports. Any other error is the query's own.
     """
     if _date_checks_digest(read_attr(type(instance), _DATE_CHECKS)) not in _AUDITED_DATE_CHECKS:
         yield
@@ -411,48 +398,38 @@ def date_checks_guarded(
     namespace = instance_state(instance)
     perform = require(read_attr(instance, _DATE_CHECKS), callable)
 
-    def checked(date_checks: object) -> dict[str, list[ValidationError]]:
-        errors: dict[str, list[ValidationError]] = {}
-        refused: set[str] = set()
-        for check in list_iter(require(date_checks, is_list)):
-            model_class, lookup_type, field, unique_for = require(check, is_tuple)
-            date_field = require(unique_for, is_str)
-            key = date_field if date_field in provided else require(field, is_str)
-            guarded = _GuardedDateCheck(
-                require(model_class, is_model_class),
+    def checked(
+        date_checks: Iterable[tuple[type[models.Model], str, str, str]],
+    ) -> dict[object, list[object]]:
+        errors: dict[object, list[object]] = {}
+        answered: set[str] = set()
+        for check in date_checks:
+            model, _, field, date_field = check
+            if read_attr(instance, date_field) is None:
+                continue  # as Django's body does, before the manager is read
+            rows = pin_write_queryset(model._default_manager.all(), alias)
+            _ = guard_query(
+                rows.query,
                 alias=alias,
-                sources={key: date_field},
+                sources={date_field: date_field},
+                refusal=_YearUnboundedError,
+                provenance=[],
             )
+            guarded = (SimpleNamespace(_default_manager=rows), *check[1:])
             try:
-                found = require(
-                    object_result(
-                        perform,
-                        [
-                            (
-                                guarded,
-                                lookup_type,
-                                field,
-                                unique_for,
-                            ),
-                        ],
-                    ),
-                    is_dict,
-                )
+                found = dict_of(object_result(perform, [guarded]))
             except _YearUnboundedError:
-                if key not in refused:
-                    refused.add(key)
-                    error = ValidationError(
-                        UNBOUNDED_YEAR_IN_ZONE_MESSAGE,
-                        code=FIELD_ERROR_CODE_INVALID,
-                    )
-                    for name, messages in answer(key, error).items():
-                        errors.setdefault(name, []).extend(messages)
-                continue
-            for name, messages in dict_items(found):
-                errors.setdefault(require(name, is_str), []).extend(
-                    require_instance(message, ValidationError)
-                    for message in list_iter(require(messages, is_list))
+                key = date_field if date_field in provided else field
+                if key in answered:
+                    continue
+                answered.add(key)
+                error = ValidationError(
+                    UNBOUNDED_YEAR_IN_ZONE_MESSAGE,
+                    code=FIELD_ERROR_CODE_INVALID,
                 )
+                found = dict_of(answer(key, error))
+            for name, messages in found.items():
+                errors.setdefault(name, []).extend(list_of(messages))
         return errors
 
     namespace[_DATE_CHECKS] = checked
@@ -460,41 +437,6 @@ def date_checks_guarded(
         yield
     finally:
         del namespace[_DATE_CHECKS]
-
-
-class _GuardedDateCheck:
-    """One date check's model as ``Model._perform_date_checks`` reads it: its default manager.
-
-    Django's body reads only ``model_class._default_manager.filter(**lookup_kwargs)``;
-    the queryset returned is the manager's own (its ``get_queryset`` rows), its query
-    carrying ``guard_query`` before Django adds the check's lookups, so the guard sees
-    each lookup's construction and compilation.
-    """
-
-    def __init__(
-        self,
-        model_class: type[models.Model],
-        *,
-        alias: str,
-        sources: Mapping[str, str],
-    ) -> None:
-        self.model_class: type[models.Model] = model_class
-        self.alias: str = alias
-        self.sources: Mapping[str, str] = sources
-        # The stand-in is its own default manager: its ``filter`` is the manager's.
-        self._default_manager: _GuardedDateCheck = self
-
-    def filter(self, *args: object, **kwargs: object) -> QuerySet[models.Model]:
-        """Return the manager's ``filter(*args, **kwargs)``, guarded on the pinned write alias."""
-        queryset = pin_write_queryset(self.model_class._default_manager.all(), self.alias)
-        _ = guard_query(
-            queryset.query,
-            alias=self.alias,
-            sources=self.sources,
-            refusal=_YearUnboundedError,
-            provenance=[],
-        )
-        return queryset.filter(*args, **kwargs)
 
 
 @functools.cache

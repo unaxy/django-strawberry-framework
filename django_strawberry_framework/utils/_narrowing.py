@@ -32,9 +32,9 @@ Django lazy proxy forwards ``__class__`` and passes ``isinstance(proxy, type)``,
 ``instance_state`` are ``vars``, typed ``Mapping[str, object]`` for a class's own namespace
 and ``dict[str, object]`` for an instance's ``__dict__``.
 
-The typed slots (``dict_items``, ``list_iter``, ...) are the builtin base
+The typed slots (``dict_items``, ``dict_get``, ...) are the builtin base
 methods themselves at runtime, so a subclass override of ``items`` /
-``__iter__`` still cannot decide what a walk sees; under the checker they are
+``get`` still cannot decide what a read sees; under the checker they are
 declared generic over the container they read.
 
 The typed reads (``read_attr``, ``call_method``, ``pk_of``, ``enum_value``,
@@ -146,10 +146,6 @@ if TYPE_CHECKING:
         """``dict.get`` read through the base slot."""
         ...
 
-    def list_iter(_value: list[_ValueT], /) -> Iterator[_ValueT]:
-        """``list.__iter__`` read through the base slot."""
-        ...
-
     def mapping_get(_value: Mapping[_KeyT, _ValueT], _key: _KeyT, /) -> _ValueT | None:
         """``Mapping.get`` read through the ABC's own method."""
         ...
@@ -237,7 +233,6 @@ else:
     is_lookup = Lookup.__instancecheck__
     dict_items = dict.items
     dict_get = dict.get
-    list_iter = list.__iter__
     mapping_get = Mapping.get
     is_awaitable = inspect.isawaitable
     is_instance = isinstance
@@ -297,7 +292,6 @@ __all__ = (
     "is_text_atom",
     "is_tuple",
     "iter_of",
-    "list_iter",
     "list_of",
     "mapping_get",
     "optional_annotation",
@@ -409,7 +403,7 @@ def is_real_instance(value: object, cls: type[object], /) -> bool:
 
     A Django lazy proxy forwards ``__class__``, so ``isinstance`` would run its factory
     and answer for the wrapped value; the real type answers for the proxy itself, which
-    the base slots (``dict_items``, ``list_iter``, ...) refuse.
+    the base slots (``dict_items``, ``dict_get``, ...) refuse.
     """
     return issubclass(type(value), cls)
 
