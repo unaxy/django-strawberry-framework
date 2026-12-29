@@ -184,10 +184,10 @@ class RelatedSetTargetMixin(LazyRelatedClassMixin, Generic[_SetT_co]):
       (``"bound_filterset"`` / ``"bound_orderset"``).
     - ``_gate_words`` -- the refusal's wording: the declaration class name, the
       family set with its article, the twin set with its article, and the verb.
+    - ``_family_class`` -- the family's set base, stored by the family's ``sets``
+      module, which imports the declaration class.
 
-    Plus one family-supplied hook: ``_family_class`` returns the family's set
-    base (a deferred import, since each family's ``sets`` module imports its
-    ``base``). ``_validate_target`` is the resolved-target TYPE gate (a
+    ``_validate_target`` is the resolved-target TYPE gate (a
     ``ConfigurationError`` for anything outside the family, else the set class
     it proved). Firing it inside ``_resolved_target`` -- not inline in each
     family's property getter -- means each new target is family-checked
@@ -206,6 +206,7 @@ class RelatedSetTargetMixin(LazyRelatedClassMixin, Generic[_SetT_co]):
     _target_attr: str
     _owner_attr: str
     _gate_words: tuple[str, str, str, str]
+    _family_class: type[_SetT_co]
     _validated_target_memo: type[_SetT_co] | None = None
 
     def _bind_owner(self, owner: FilterSetMetaclass | OrderSetMetaclass) -> None:
@@ -238,18 +239,13 @@ class RelatedSetTargetMixin(LazyRelatedClassMixin, Generic[_SetT_co]):
         self._validated_target_memo = validated
         return validated
 
-    def _family_class(self) -> type[_SetT_co]:
-        """Return the family's set base for the target gate; each family supplies it."""
-        raise NotImplementedError(f"{introspection.kind(self)} must supply `_family_class()`.")
-
     def _validate_target(self, resolved: object) -> type[_SetT_co]:
         """Return a resolved target as the family's set class, or raise ``ConfigurationError``.
 
         Called with every non-``None`` RESOLVED target -- strings / callables
         have already been through ``resolve_lazy_class``.
         """
-        family_class = self._family_class()
-        if not (is_class(resolved) and issubclass(resolved, family_class)):
+        if not (is_class(resolved) and issubclass(resolved, self._family_class)):
             # ``_bind_owner`` is the one writer of the owner slot, and it stores a set class.
             owner: type[object] | None = getattr(self, self._owner_attr, None)
             owner_label = owner.__qualname__ if is_class(owner) else "<unbound>"

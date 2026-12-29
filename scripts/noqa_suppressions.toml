@@ -18,7 +18,6 @@
 "django_strawberry_framework/consumers.py::_refreshed_actor" = { PLC0415 = 1 }
 "django_strawberry_framework/extensions/operation_state.py::_OperationBoundExtension.execution_context" = { PLC0415 = 1 }
 "django_strawberry_framework/filters/base.py::RangeField.default_validators" = { RUF012 = 1 }
-"django_strawberry_framework/filters/base.py::_filter_set_class" = { PLC0415 = 1 }
 "django_strawberry_framework/filters/base.py::_global_id_from_filter_text" = { TRY004 = 1 }
 "django_strawberry_framework/filters/base.py::_refuses_deep_copy" = { BLE001 = 1 }
 "django_strawberry_framework/filters/sets.py::FilterSetMetaclass.__new__" = { PYI034 = 1 }
@@ -38,7 +37,6 @@
 "django_strawberry_framework/optimizer/nested_fetch.py::WindowedPrefetchStrategy.plan" = { PLC0415 = 1 }
 "django_strawberry_framework/optimizer/nested_fetch.py::_lateral_strategy" = { PLC0415 = 1 }
 "django_strawberry_framework/optimizer/nested_planner.py::_every_backend_supports_index_column_ordering" = { BLE001 = 1 }
-"django_strawberry_framework/orders/base.py::RelatedOrder._family_class" = { PLC0415 = 1 }
 "django_strawberry_framework/relay.py::DjangoNodeField" = { N802 = 1 }
 "django_strawberry_framework/relay.py::DjangoNodesField" = { N802 = 1 }
 "django_strawberry_framework/resource_policy.py::ResourceLimitExceeded" = { N818 = 1 }

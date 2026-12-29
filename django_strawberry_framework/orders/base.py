@@ -21,8 +21,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from typing_extensions import override
-
 from django_strawberry_framework.sets_mixins import RelatedSetTargetMixin
 
 if TYPE_CHECKING:
@@ -73,13 +71,6 @@ class RelatedOrder(RelatedSetTargetMixin["OrderSet"]):
         super().__init__()
         self._orderset: _OrderSetTarget = orderset
         self.field_name: str | None = field_name
-
-    @override
-    def _family_class(self) -> type[OrderSet]:
-        """Return ``OrderSet``, imported here: ``orders.sets`` imports this module at load."""
-        from .sets import OrderSet  # noqa: PLC0415 - import cycle
-
-        return OrderSet
 
     @property
     def orderset(self) -> type[OrderSet] | None:

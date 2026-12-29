@@ -695,8 +695,8 @@ Nothing open.
   `RelatedFilter` / `RelatedOrder` carry the former inline gates verbatim. Fixed (`a8f31a2d`, tests
   `tests/test_sets_mixins.py::test_related_set_target_mixin_hook_is_abstract_without_a_family_validator`,
   `test_both_families_supply_their_own_target_validator`). Found hunting `sets_mixins.py` (Sep-3). Since: `ed5d171df`
-  moved the gate into `RelatedSetTargetMixin._validate_target`; a family supplies its set class through `_family_class`,
-  which raises `NotImplementedError` on the base.
+  moved the gate into `RelatedSetTargetMixin._validate_target`; a family's `sets` module stores its set class as
+  `_family_class`, and a read without one raises `AttributeError`.
 - [x] 126. (robustness) A hostile owner or declaration reached `sets_mixins.py` raw:
   `require_re_readable_field_declaration` let a raising-`__class__` `Meta.fields` generator escape, `resolve_lazy_class`
   ran a raising `__bool__` on `bound_class`, and the class labels interpolated `__qualname__` unguarded (nine sites

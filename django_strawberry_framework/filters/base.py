@@ -984,7 +984,7 @@ def _filterset_lookup_operand(
     """
     if isinstance(filter_instance, ProjectedChildFilter):
         owner = filterset if isinstance(filterset, type) else type(filterset)
-        if issubclass(owner, _filter_set_class()):
+        if issubclass(owner, RelatedFilter._family_class):
             declaration = _leaf_declaration(filter_instance, owner)
             if declaration.declared is not filter_instance:
                 return _filterset_lookup_operand(declaration.filterset, declaration.declared)
@@ -1172,7 +1172,7 @@ def comparison_form_field(
     Built on the path Django walks for the declaration, with the params django-filter pairs
     with the class. ``None`` for a field django-filter builds no filter for.
     """
-    if issubclass(filterset_cls, _filter_set_class()):
+    if issubclass(filterset_cls, RelatedFilter._family_class):
         filterset_cls, filter_instance = filterset_cls._leaf_declared_on(filter_instance)
         filter_class, params = filterset_cls._upstream_filter_for_lookup(model_field, "gte")
     else:
@@ -4281,21 +4281,6 @@ def _refusal(start: ModelField, lookup_expr: str) -> LookupValidationError | Non
     return None
 
 
-def _filter_set_class() -> type[FilterSet]:
-    """Return the ``FilterSet`` family base for the target-type gate.
-
-    Deferred so the ``filters.sets -> filters.base`` module-load edge stays
-    one-directional: ``filters.sets`` imports this module at module scope
-    (the ``FilterSet`` base needs ``RelatedFilter``), so a module-level import
-    back would re-enter a partially-initialized ``filters.sets`` at import
-    time -- the same cycle-keeping contract as
-    ``orders/base.py::RelatedOrder._family_class``.
-    """
-    from .sets import FilterSet  # noqa: PLC0415 - import cycle
-
-    return FilterSet
-
-
 class ProjectedChildFilter(Filter):
     """A ``RelatedFilter`` expansion of a child filter whose behavior the child filter set owns.
 
@@ -4542,11 +4527,6 @@ class RelatedFilter(RelatedSetTargetMixin["FilterSet"], ModelChoiceFilter):
         elif value in EMPTY_VALUES:
             return qs
         return _apply_lookup_predicate(self, qs, value)
-
-    @override
-    def _family_class(self) -> type[FilterSet]:
-        """Return ``FilterSet`` for the shared target gate."""
-        return _filter_set_class()
 
     @property
     def filterset(self) -> type[FilterSet] | None:

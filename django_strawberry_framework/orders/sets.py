@@ -707,3 +707,7 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         for scope, rows in cls._order_steps(input_value, queryset, visible_rows, expressions):
             visible_rows[scope] = await apply_type_visibility_async(scope, rows, info)
         return queryset.order_by(*expressions) if expressions else queryset
+
+
+# ``orders.base`` cannot import this module, so the gate's base class is stored here.
+RelatedOrder._family_class = OrderSet

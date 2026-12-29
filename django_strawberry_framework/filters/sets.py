@@ -9211,3 +9211,7 @@ class FilterSet(
             raise RuntimeError(
                 "FilterSet.apply called against async get_queryset; use apply_async instead.",
             ) from exc
+
+
+# ``filters.base`` cannot import this module, so the gate's base class is stored here.
+RelatedFilter._family_class = FilterSet

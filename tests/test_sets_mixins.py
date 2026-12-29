@@ -296,7 +296,7 @@ def test_related_set_target_mixin() -> None:
 
     Bind/lazy machinery has no wire shape. The type gate is pinned by
     ``test_related_set_target_mixin_gates_resolved_targets_at_the_seam``, the
-    families' hooks by ``test_both_families_supply_their_own_family_class``.
+    families' set bases by ``test_both_families_supply_their_own_family_class``.
     """
 
     class _TargetStub:
@@ -344,25 +344,25 @@ def test_related_set_target_mixin() -> None:
     assert item._resolved_target() is _AlternativeStub
 
 
-def test_related_set_target_mixin_hook_is_abstract_without_a_family_class() -> None:
-    """The base ``_family_class`` fails loud: a hookless subclass cannot read targets.
+def test_related_set_target_mixin_refuses_a_read_without_a_family_class() -> None:
+    """A subclass whose family stored no ``_family_class`` cannot read targets.
 
     The resolution seam is the one site every consumer's resolved target flows
     through (the input build's BFS enqueue reads the family property, which resolves
-    through ``_resolved_target``), so the family TYPE gate reads the hook
-    there: a future set family that forgets to supply it fails at first
+    through ``_resolved_target``), so the family TYPE gate reads the class
+    there: a future set family that forgets to store it fails at first
     resolved read instead of silently accepting any target.
     """
 
-    class _Hookless(RelatedSetTargetMixin[object]):
+    class _Baseless(RelatedSetTargetMixin[object]):
         _target_attr = "_target"
         _owner_attr = "bound_owner"
 
         def __init__(self, target: object) -> None:
             self._target = target
 
-    with pytest.raises(NotImplementedError, match="_family_class"):
-        _Hookless(object())._resolved_target()
+    with pytest.raises(AttributeError, match="_family_class"):
+        _Baseless(_ModuleScopedTargetClass)._resolved_target()
 
 
 def test_related_set_target_mixin_gates_resolved_targets_at_the_seam() -> None:
@@ -484,14 +484,9 @@ def test_resolved_target_validates_a_refused_substitution_again_on_every_read() 
 
 
 def test_both_families_supply_their_own_family_class() -> None:
-    """The shipped families override the hook (a deleted override fails this pin).
-
-    Identity of the override vs the mixin's abstract ``NotImplementedError``.
-    A request never sees a hookless ``RelatedFilter``.
-    """
-    mixin_hook = _unbound(RelatedSetTargetMixin, "_family_class")
-    assert _unbound(RelatedFilter, "_family_class") is not mixin_hook
-    assert _unbound(RelatedOrder, "_family_class") is not mixin_hook
+    """Each shipped declaration class gates its targets on its own family's set base."""
+    assert RelatedFilter._family_class is FilterSet
+    assert RelatedOrder._family_class is OrderSet
 
 
 #: One row per set family: its set base, its declaration class, and the attribute its map is under.
