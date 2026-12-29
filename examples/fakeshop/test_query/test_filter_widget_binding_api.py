@@ -6,7 +6,8 @@ A form rebinding each value as its text keeps a one-key widget's value, while a 
 date/time widget cannot split a datetime's text: its masked ``AttributeError``. A nested
 split range bound whose wall clock in the current time zone leaves years 1..9999 is the
 field's ``FILTER_INVALID`` refusal, an empty-permitted form cleaning itself in ``__init__``
-included. A consumer form cleaned again over new data is asked about that data alone.
+included. An empty-permitted form reads a relation key's empty list as sent, not as omitted.
+A consumer form cleaned again over new data is asked about that data alone.
 A form class a typed request generated, reused as ``Meta.form``, reads a later raw
 construction's data under its own widget keys alone. A model-choice field a ``Meta.form``
 declares for its own ``clean`` is that form's, typed or raw. A typed date filters through a
@@ -948,6 +949,37 @@ def test_empty_permitted_form_delegates_unchanged_and_propagates_consumer_change
         refused = graphql_payload("{ valid(refusing: true) }", url="/graphql-filter-widgets/")
     assert json_at(refused, "errors", 0, "message") == "consumer change detection"
     assert calls == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("key_shape", ["raw-key", "globalid"])
+def test_an_empty_permitted_form_reads_an_empty_relation_key_list_as_sent(
+    key_shape: str,
+) -> None:
+    """A relation key's ``[]`` matches no rows through an empty-permitted form; omission keeps all."""
+    _branches()
+    if key_shape == "globalid":
+
+        class ShelfNode(DjangoType):
+            class Meta:
+                model = models.Shelf
+                fields = ("id", "code")
+                interfaces = (relay.Node,)
+
+        _ = ShelfNode
+
+    class ShelvedFilter(FilterSet):
+        class Meta:
+            model = models.Branch
+            fields = {"shelves": ["exact"]}
+            form = _data_form("plain", empty_permitted=True)
+
+    schema = _schema(ShelvedFilter)
+    omitted = _post(schema, {})
+    empty = _post(schema, {"shelves": {"exact": []}})
+
+    assert omitted == _expected(_NAMES), omitted
+    assert empty == _expected(()), empty
 
 
 @pytest.mark.django_db

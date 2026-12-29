@@ -1103,7 +1103,7 @@ def _column_form_field(
     by django-filter's own form field for a relation, ``ModelChoiceField``, which looks
     every value up in the target's default manager: a key no row holds would answer
     "Select a valid choice" where one the target's ``get_queryset`` hides answers rows, an
-    existence oracle the package's own relation keys refuse (``_RelationIdentityListField``).
+    existence oracle the package's own relation keys refuse (``RelationPkMultipleFilter``).
     A ``lookup_expr`` continuing the path across a relation is cleaned as the column the
     walk reaches (``_bound_lookup_operand``, over ``_filterset_walked_lookup``), as
     ``field_name="<relation>__<column>"`` cleans it.
@@ -3213,6 +3213,10 @@ class _GlobalIDMultipleChoiceField(MultipleChoiceField):
     ``MultipleChoiceField.to_python`` maps a widget-provided ``None`` to ``[]``.
     An explicit empty list remains ``[]`` and therefore keeps its match-nothing
     membership semantics.
+
+    ``RelationPkMultipleFilter`` uses it for raw keys too: django-filter's
+    ``ModelMultipleChoiceField`` checks each member against the target's default manager,
+    which tells a missing row from one ``get_queryset`` hides.
     """
 
     widget = _AbsentGlobalIDMultipleChoiceWidget
@@ -3220,16 +3224,23 @@ class _GlobalIDMultipleChoiceField(MultipleChoiceField):
     # basedpyright: upstream's list-only return cannot express the preserved omission; it rejects
     # the ``None`` arm against the ``list[str]`` return
     @override
-    def to_python(self, value: object) -> list[str] | None:  # pyright: ignore[reportIncompatibleMethodOverride]
-        """Preserve omission without bypassing ``Field.clean`` validation."""
+    def to_python(self, value: object) -> list[object] | None:  # pyright: ignore[reportIncompatibleMethodOverride]
+        """Return ``None`` for omission and the members as sent; refuse a value that is no list."""
         if value is None:
             return None
-        return super().to_python(value)
+        if not is_list_or_tuple(value):
+            raise ValidationError(self.error_messages["invalid_list"], code="invalid_list")
+        return list(value)
 
     @override
     def validate(self, value: object) -> None:
         """Validate only ``required``; GlobalID validation happens in the filter."""
         Field.validate(self, value)
+
+    @override
+    def has_changed(self, initial: object, data: object) -> bool:
+        """Compare as ``Field`` does: a sent ``[]`` is a change, where upstream reads omission."""
+        return Field.has_changed(self, initial, data)
 
 
 class GlobalIDMultipleChoiceFilter(MultipleChoiceFilter):
@@ -3686,35 +3697,6 @@ def _relation_identity_members(
     return _identifying_members(columns[0], members, alias) if len(columns) == 1 else []
 
 
-@final
-class _RelationIdentityListField(Field):
-    """Form field for a list of raw relation identities: no choice set, no existence check.
-
-    django-filter's ``ModelMultipleChoiceField`` validates every member against the target
-    model's default manager, which answers "Select a valid choice" for a key that exists
-    nowhere and an empty match for one the target's ``get_queryset`` hides: an existence
-    oracle for hidden rows. This field only preserves the list; coercion happens in
-    ``RelationPkMultipleFilter.filter``, where a key that names no row simply matches
-    nothing, exactly as a GlobalID relation leaf treats it. Omission stays ``None`` (the
-    widget keeps an absent key distinct from ``[]``).
-    """
-
-    widget = _AbsentGlobalIDMultipleChoiceWidget
-
-    @override
-    def to_python(self, value: object) -> list[object] | None:
-        """Return ``None`` for omission and a list for a list or tuple; reject anything else.
-
-        The rejection reuses ``MultipleChoiceField``'s ``invalid_list`` code, so a form
-        error reads the same as it does for django-filter's list-valued fields.
-        """
-        if value is None:
-            return None
-        if not is_list_or_tuple(value):
-            raise ValidationError("Enter a list of values.", code="invalid_list")
-        return list(value)
-
-
 class RelationPkFilter(Filter):
     """Single raw-primary-key filter for a relation leaf whose target is not a Relay node.
 
@@ -3756,7 +3738,7 @@ class RelationPkMultipleFilter(Filter):
     matches nothing. Omission (``None``) is the no-constraint path.
     """
 
-    field_class: type[_RelationIdentityListField] = _RelationIdentityListField
+    field_class: type[_GlobalIDMultipleChoiceField] = _GlobalIDMultipleChoiceField
 
     @override
     def filter(self, qs: models.QuerySet[_M], value: object) -> models.QuerySet[_M]:

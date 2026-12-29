@@ -566,8 +566,7 @@ def _is_text_column(field_class: type[ModelField]) -> bool:
 # ``FILTER_FOR_DBFIELD_DEFAULTS``; ``empty_label`` / ``null_label`` /
 # ``null_value`` ride along on single-valued relations). The package relation
 # replacements (GlobalID and raw-pk) back onto plain ``CharField`` / ``Field`` /
-# ``_GlobalIDMultipleChoiceField`` / ``_RelationIdentityListField`` form
-# fields, which reject every one of
+# ``_GlobalIDMultipleChoiceField`` form fields, which reject every one of
 # these at ``Field.__init__`` -- forwarding them crashes form-field
 # construction before any predicate can run.
 _MODEL_CHOICE_ONLY_EXTRAS = frozenset(
@@ -1216,46 +1215,20 @@ class FilterSetMetaclass(_FilterSetMetaclassBase):
         return new_class
 
 
-#: The shipped comparisons that read a null sentinel, by the class defining each, to whether
-#: it reads the value's members one at a time: django-filter's ``ChoiceFilter.filter``
-#: compares the whole value with ``null_value`` (``ModelChoiceFilter`` keeps it,
-#: ``RelatedFilter`` adapts it), and ``MultipleChoiceFilter.filter`` each member
-#: (``ModelMultipleChoiceFilter`` keeps it); a value or member equal to it is sent to the
-#: lookup as ``None``.
-_NULL_SENTINEL_COMPARISONS: Mapping[type[Filter], bool] = MappingProxyType(
-    {ChoiceFilter: False, MultipleChoiceFilter: True},
-)
-
-
-def _sentinel_comparison(filter_instance: Filter) -> bool | None:
-    """Return whether ``filter_instance``'s shipped comparison reads a null sentinel per member.
-
-    The real MRO of its class is asked, past every ``filter`` it defines that is consumer
-    code (the comparison a class-level override replaces, as ``_shipped_filter_class``
-    reads it), for the first class that is one of ``_NULL_SENTINEL_COMPARISONS``; ``None``
-    when none is. A shipped ``filter`` ahead of it hands the value on to it or replaces it:
-    ``filters/base.py::EnumChoiceFilter``'s mixin applies an ``EnumMemberValue`` itself and
-    hands every other value, a raw form's sentinel included, to ``ChoiceFilter.filter``
-    (GraphQL sends a member, which never equals the sentinel), while ``DateRangeFilter``
-    replaces it; the leaf's own comparison, run for the sentinel
-    (``_null_sentinel_reading``), tells the two apart.
-    """
-    for klass in type(filter_instance).__mro__:
-        per_member = _NULL_SENTINEL_COMPARISONS.get(klass)
-        if per_member is not None:
-            return per_member
-    return None
-
-
 def _null_sentinel_members(filter_instance: Filter, value: object) -> list[object] | None:
     """Return the members of ``value`` other than the null sentinel, ``None`` when it carries none.
 
-    Read as the shipped comparison of ``filter_instance``'s class reads it
-    (``_sentinel_comparison``): ``ChoiceFilter.filter`` the whole value (an empty list when
-    it is the sentinel), ``MultipleChoiceFilter.filter`` each member of a nonempty list.
+    Read as the shipped comparison of ``filter_instance``'s class reads it, a consumer
+    ``filter`` replacing it read past: django-filter's ``ChoiceFilter.filter`` compares the
+    whole value with ``null_value`` (an empty list when it is the sentinel),
+    ``MultipleChoiceFilter.filter`` each member of a nonempty list; either sends a match to
+    the lookup as ``None``. A shipped ``filter`` ahead of them hands the sentinel on
+    (``filters/base.py::EnumChoiceFilter``) or replaces the comparison
+    (``DateRangeFilter``); the leaf's own comparison, run for the sentinel
+    (``_null_sentinel_reading``), tells the two apart.
     """
-    per_member = _sentinel_comparison(filter_instance)
-    if per_member is None:
+    per_member = isinstance(filter_instance, MultipleChoiceFilter)
+    if not per_member and not isinstance(filter_instance, ChoiceFilter):
         return None
     null_value = read_attr(filter_instance, "null_value", None)
     if not per_member:

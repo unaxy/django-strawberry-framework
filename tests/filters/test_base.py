@@ -4529,6 +4529,53 @@ def test_relation_pk_list_field_skips_existence_checks_and_rejects_a_non_list() 
     assert scalar.errors.as_data()["genres"][0].code == "invalid_list"
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize("key_shape", ["raw-key", "globalid"])
+def test_an_empty_permitted_form_refuses_a_relation_key_value_that_is_no_list(
+    key_shape: str,
+) -> None:
+    """Change detection reads a value with no length too, leaving the field's coded refusal."""
+    if key_shape == "globalid":
+
+        class GenreNode(DjangoType):
+            class Meta:
+                model = models.Genre
+                fields = ("id", "name")
+                interfaces = (relay.Node,)
+
+        _ = GenreNode
+
+        finalize_django_types()
+
+    class EmptyPermittedForm(Form):
+        def __init__(self, data: Mapping[str, object], *, prefix: str | None = None) -> None:
+            super().__init__(
+                data,
+                prefix=prefix,
+                empty_permitted=True,
+                use_required_attribute=False,
+            )
+
+    class BookGenreFilter(FilterSet):
+        class Meta:
+            model = models.Book
+            fields = {"genres": ["exact"]}
+            form = EmptyPermittedForm
+
+    form = BookGenreFilter(
+        data={"genres": 5},
+        queryset=models.Book.objects.all(),
+        request=HttpRequest(),
+    ).form
+
+    expected = (
+        GlobalIDMultipleChoiceFilter if key_shape == "globalid" else RelationPkMultipleFilter
+    )
+    assert isinstance(BookGenreFilter.base_filters["genres"], expected)
+    assert not form.is_valid()
+    assert form.errors.as_data()["genres"][0].code == "invalid_list"
+
+
 def test_an_unbound_relation_key_primitive_preserves_the_omission_queryset_identity() -> None:
     """Only exact returned QuerySet identity remains a Python-level observation.
 
