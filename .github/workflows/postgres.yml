@@ -35,7 +35,10 @@ jobs:
     # push/PR.
     name: Postgres - Python ${{ matrix.python }} - Django ${{ matrix.django }}${{ matrix.compatibility_only == '1' && ' [compatibility floor]' || '' }} - ${{ matrix.shard }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # The longest shard, `library-api`, takes 20 to 50 minutes, depending on the runner
+    # it gets: many of its tests rebuild the whole project schema, which is CPU work the
+    # 12 workers share the runner's cores for.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

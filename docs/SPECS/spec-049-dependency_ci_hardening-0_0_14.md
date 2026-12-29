@@ -383,15 +383,15 @@ catching.
 
 ### Decision 7 — Timeouts are per job, and sized by tier rather than uniformly
 
-Every job carries `timeout-minutes`: 10 for `django.yml`'s lint and coverage jobs, 45 for its
-test matrix, 45 for the Postgres shards, 15 for the audit, 15 / 25 for `kanban-pages.yml`'s
+Every job carries `timeout-minutes`: 10 for `django.yml`'s lint and coverage jobs, 60 for its
+test shards, 60 for the Postgres shards, 15 for the audit, 15 / 25 for `kanban-pages.yml`'s
 `build` / `deploy`, and 10 for each of `publish.yml`'s `build` and `publish`.
 
 A timeout's job is to convert a hang into a failure. Its value therefore has to sit far
 enough above the observed run time that a slow-but-healthy run is not killed, and far
 enough below GitHub's six-hour default that a wedged runner is released promptly. Uniform
 values fail on one side or the other: 10 minutes on the test matrix would kill legitimate
-full-matrix runs, and 45 on the lint job would hold a runner long past the point a static
+full-matrix runs, and 60 on the lint job would hold a runner long past the point a static
 check could still be working. All three tiers install a Python and sync dependencies, but
 the lint job runs only static, packaging, and generated-file checks, never the suite; the
 test and Postgres tiers run tests under `xdist`. The Pages
@@ -466,8 +466,8 @@ state, so they land on their own.
 | Slice | Files | Carries |
 |---|---|---|
 | 1 | `uv.lock` | The audited resolution: Django behind the `python_full_version < '3.12'` / `>= '3.12'` split, every package off known advisories outside `osv-scanner.toml`'s expiring exemptions. |
-| 2 | `.github/workflows/django.yml` | Top-level `permissions: contents: read`; `timeout-minutes` 10 / 45; every checkout SHA-pinned with `persist-credentials: false`; `compatibility_only` on the exact-floor rows plus the job-name suffix and the contract comment. |
-| 2 | `.github/workflows/postgres.yml` | Top-level `permissions: contents: read`; `timeout-minutes: 45`; checkout SHA-pinned with `persist-credentials: false`; `postgres@sha256:…` with the refresh-procedure comment. |
+| 2 | `.github/workflows/django.yml` | Top-level `permissions: contents: read`; `timeout-minutes` 10 / 60; every checkout SHA-pinned with `persist-credentials: false`; `compatibility_only` on the exact-floor rows plus the job-name suffix and the contract comment. |
+| 2 | `.github/workflows/postgres.yml` | Top-level `permissions: contents: read`; `timeout-minutes: 60`; checkout SHA-pinned with `persist-credentials: false`; `postgres@sha256:…` with the refresh-procedure comment. |
 | 2 | `.github/workflows/kanban-pages.yml` | `checkout`, `configure-pages`, `upload-pages-artifact`, `deploy-pages` SHA-pinned with version comments; `persist-credentials: false` on the checkout; the `deploy` job's job-level `id-token` / `pages` grant. |
 | 3 | `.github/workflows/dependency-audit.yml` | `pull_request` and `push` to `main` (paths-filtered) + daily `schedule` + `workflow_dispatch`; `permissions: contents: read`; `concurrency` group; `timeout-minutes: 15`; SHA-pinned checkout and `osv-scanner-action` with `--lockfile=uv.lock`. |
 | 3 | `osv-scanner.toml` | Expiring, reasoned `[[IgnoredVulns]]` entries only. |
