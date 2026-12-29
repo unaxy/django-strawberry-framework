@@ -12,7 +12,7 @@ the window and the remedy, one row per surface, sync with the optimizer installe
 ``/graphql-test/`` with no extension), and async. The same seal refuses a windowed
 ``FilterSet.apply_sync`` result, a windowed source a consumer ``resolver=`` hands the
 visibility boundary, a windowed cascade root or target, a windowed ``Prefetch`` child and a
-windowed default manager's rows below a nested connection, and a
+windowed default manager's rows below a relation, a plain list or a connection, and a
 ``Meta.select_for_update = False`` update locates and decodes relation ids through it too. A
 sliced windowed hook is refused as ``sliced`` where the seal refuses slices. A window the
 hook selects but never compares, and a windowed ``union()`` branch, are served.
@@ -963,8 +963,13 @@ def _managed_books_schema(
     body: Callable[[QuerySet[models.Book]], QuerySet[models.Book]],
     *,
     optimizer: bool,
+    shape: str = "list",
+    shelves: Callable[[], QuerySet[models.Shelf]] = models.Shelf.objects.all,
 ) -> DjangoSchema:
-    """A schema whose types declare no hook, over a ``Book`` default manager answering ``body``."""
+    """A schema whose types declare no hook, over a ``Book`` default manager answering ``body``.
+
+    ``shape`` is the form ``books`` is published in; ``shelves`` answers the root list.
+    """
 
     class ManagedBooks(Manager[models.Book]):
         @override
@@ -992,18 +997,21 @@ def _managed_books_schema(
             model = models.Shelf
             fields = ("id", "code", "books")
             interfaces = (relay.Node,)
-            relation_shapes = {"books": "connection"}
+            relation_shapes = {"books": shape}
 
     class ManagedGenreType(DjangoType):
         class Meta:
             model = models.Genre
             fields = ("id", "name", "books")
             interfaces = (relay.Node,)
-            relation_shapes = {"books": "connection"}
+            relation_shapes = {"books": shape}
+
+    def _resolve(_root: object, _info: strawberry.Info) -> QuerySet[models.Shelf]:
+        return shelves()
 
     @strawberry.type
     class Query:
-        shelves: list[ManagedShelfType] = DjangoListField(ManagedShelfType)
+        shelves: list[ManagedShelfType] = DjangoListField(ManagedShelfType, resolver=_resolve)
         genres: list[ManagedGenreType] = DjangoListField(ManagedGenreType)
 
     assert registry.get(models.Book) is ManagedBookType
@@ -1026,7 +1034,7 @@ def _seed_owners(owners: int) -> None:
             genre.books.add(models.Book.objects.create(title=f"{word}-{owner}", shelf=shelf))
 
 
-_MANAGED_PAGES = pytest.mark.parametrize(
+_MANAGED_RELATIONS = pytest.mark.parametrize(
     ("relation", "owners"),
     [
         pytest.param("shelves", 1, id="fk-one-parent"),
@@ -1036,31 +1044,38 @@ _MANAGED_PAGES = pytest.mark.parametrize(
     ],
 )
 
+#: What selects ``books`` in each form a relation is published in.
+_BOOKS = {
+    "list": "books { title }",
+    "connection": "booksConnection(first: 2) { edges { node { title } } }",
+}
+_EACH_SHAPE = pytest.mark.parametrize("shape", list(_BOOKS))
+
 
 @_OPTIMIZER
-@_MANAGED_PAGES
+@_EACH_SHAPE
+@_MANAGED_RELATIONS
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
-def test_a_windowed_default_manager_is_refused_below_a_connection(
+def test_a_windowed_default_manager_is_refused_below_a_relation(
     monkeypatch: pytest.MonkeyPatch,
     relation: str,
     owners: int,
+    shape: str,
     *,
     optimizer: bool,
 ) -> None:
-    """A manager that keeps rows by a window is refused, never paged through a window of our own."""
+    """A manager that keeps rows by a window is refused, not ranked by parent or by batch."""
     _seed_owners(owners)
     schema = _managed_books_schema(
         monkeypatch,
         lambda rows: _first_overall(rows, "title"),
         optimizer=optimizer,
+        shape=shape,
     )
 
     with _MOUNT.serving(schema, **_ERROR_POLICY_PASS_THROUGH):
-        response = post_graphql(
-            f"{{ {relation} {{ booksConnection(first: 2) {{ edges {{ node {{ title }} }} }} }} }}",
-            url="/graphql-test/",
-        )
+        response = post_graphql(f"{{ {relation} {{ {_BOOKS[shape]} }} }}", url="/graphql-test/")
 
     payload = response_json(response)
     assert "errors" in payload, payload
@@ -1069,24 +1084,26 @@ def test_a_windowed_default_manager_is_refused_below_a_connection(
     }
 
 
+@_OPTIMIZER
+@_EACH_SHAPE
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
-async def test_a_windowed_default_manager_is_refused_below_a_connection_over_the_async_view(
+async def test_a_windowed_default_manager_is_refused_below_a_relation_over_the_async_view(
     monkeypatch: pytest.MonkeyPatch,
+    shape: str,
+    *,
+    optimizer: bool,
 ) -> None:
-    """The async view refuses the same page with the same text."""
-    await sync_to_async(_seed_owners)(1)
+    """The async view refuses the same rows with the same text."""
+    await sync_to_async(_seed_owners)(2)
     schema = _managed_books_schema(
         monkeypatch,
         lambda rows: _first_overall(rows, "title"),
-        optimizer=True,
+        optimizer=optimizer,
+        shape=shape,
     )
 
-    payload = await _post_async(
-        "{ shelves { booksConnection(first: 2) { edges { node { title } } } } }",
-        None,
-        schema=schema,
-    )
+    payload = await _post_async(f"{{ shelves {{ {_BOOKS[shape]} }} }}", None, schema=schema)
 
     assert "errors" in payload, payload
     assert _messages(payload) == {
@@ -1095,33 +1112,71 @@ async def test_a_windowed_default_manager_is_refused_below_a_connection_over_the
 
 
 @_OPTIMIZER
-@_MANAGED_PAGES
+@pytest.mark.parametrize(
+    ("shape", "first", "empty"),
+    [
+        pytest.param("list", {"books": [{"title": "Aurora-0"}]}, {"books": []}, id="list"),
+        pytest.param(
+            "connection",
+            {"booksConnection": {"edges": [{"node": {"title": "Aurora-0"}}]}},
+            {"booksConnection": {"edges": []}},
+            id="connection",
+        ),
+    ],
+)
+@_MANAGED_RELATIONS
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
-def test_the_named_remedy_in_a_default_manager_is_served_below_a_connection(
+def test_the_named_remedy_in_a_default_manager_is_served_below_a_relation(
     monkeypatch: pytest.MonkeyPatch,
     relation: str,
     owners: int,
+    shape: str,
+    first: JSONObject,
+    empty: JSONObject,
     *,
     optimizer: bool,
 ) -> None:
-    """A manager that ranks in a ``pk__in`` subquery pages the one book it ranks first."""
+    """A manager that ranks in a ``pk__in`` subquery serves the one book it ranks first."""
     _seed_owners(owners)
     schema = _managed_books_schema(
         monkeypatch,
         lambda rows: rows.filter(pk__in=_first_overall(rows, "title").values("pk")),
         optimizer=optimizer,
+        shape=shape,
     )
 
     with _MOUNT.serving(schema, **_ERROR_POLICY_PASS_THROUGH):
-        response = post_graphql(
-            f"{{ {relation} {{ booksConnection(first: 2) {{ edges {{ node {{ title }} }} }} }} }}",
-            url="/graphql-test/",
-        )
+        response = post_graphql(f"{{ {relation} {{ {_BOOKS[shape]} }} }}", url="/graphql-test/")
 
-    first = {"booksConnection": {"edges": [{"node": {"title": "Aurora-0"}}]}}
-    empty: dict[str, object] = {"booksConnection": {"edges": []}}
     assert response_json(response) == {"data": {relation: [first, empty][:owners]}}
+
+
+@_OPTIMIZER
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_a_consumer_prefetch_beside_a_windowed_default_manager_is_served(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    optimizer: bool,
+) -> None:
+    """A resolver's ``Prefetch`` that ranks nothing supplies the list in the manager's place."""
+    _seed_owners(2)
+    schema = _managed_books_schema(
+        monkeypatch,
+        lambda rows: _first_overall(rows, "title"),
+        optimizer=optimizer,
+        shelves=lambda: models.Shelf.objects.prefetch_related(
+            Prefetch("books", queryset=models.Book._base_manager.filter(title__startswith="Zed")),
+        ),
+    )
+
+    with _MOUNT.serving(schema, **_ERROR_POLICY_PASS_THROUGH):
+        response = post_graphql("{ shelves { books { title } } }", url="/graphql-test/")
+
+    assert response_json(response) == {
+        "data": {"shelves": [{"books": [{"title": f"Zed-{owner}"}]} for owner in range(2)]},
+    }
 
 
 @_OPTIMIZER

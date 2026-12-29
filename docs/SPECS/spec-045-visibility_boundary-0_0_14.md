@@ -368,9 +368,16 @@ annotations and the remedy (rank the model's own rows in a subquery:
 `queryset.filter(pk__in=<Model.objects ranked>.values("pk"))`): Django evaluates a window
 comparison over the rows the query's other conditions keep, so a surface's own
 narrowing would recompute the window, and since a window's membership depends on
-its source rows, which differ by surface, it is refused rather than rewritten. A
-combinator is checked as a combinator (its outer `where` is an unread copy of
-branch 0's), so a windowed branch is served with the union; a sliced windowed query
+its source rows, which differ by surface, it is refused rather than rewritten. The
+rows a relation's own default manager supplies are held to this with no hook on the
+target type, as the root's are: a many-side relation, published as a list or a
+connection, over a manager that filters by a window is left unplanned, since one batch
+would rank its parents' rows together, and the per-parent read refuses it with and
+without the optimizer. A single-valued relation reads no default manager, and list rows
+the consumer's own prefetch loaded are served as Django loaded them when the target has
+no hook, a relation selected below them read per row. A relation whose target model has no
+`DjangoType` is read as Django reads it. A combinator is checked as a combinator (its
+outer `where` is an unread copy of branch 0's), so a windowed branch is served with the union; a sliced windowed query
 is `sliced` where that check runs; a windowed `Prefetch` child is the `prefetch`
 defect; a window annotation the query selects but never compares is served. A page
 the optimizer planned below a relation (a `Prefetch` under the reserved `_dst_`
@@ -399,7 +406,9 @@ projection rejections);
 #"elif query.where.contains_over_clause",
 [`utils/querysets.py::_window_filter_detail`][querysets] and
 [`utils/querysets.py::_with_prefetch_children_served`][querysets] (the window
-rejection); [`utils/querysets.py::_normalized_visibility_result`][querysets] (the
+rejection), with
+[`django_strawberry_framework/optimizer/walker.py::_plan_prefetch_relation`][walker]
+leaving a windowed default manager's list unplanned; [`utils/querysets.py::_normalized_visibility_result`][querysets] (the
 `DISTINCT ON` rejection, on both runners);
 [`utils/querysets.py::_foreign_combined_model`][querysets] (the branch-table check);
 [`utils/querysets.py::_pk_membership_query_or_defect`][querysets] and
@@ -538,7 +547,7 @@ The seal / row-survival matrix (run in full only in GitHub Actions, per `AGENTS.
   and the async view.
 - [`examples/fakeshop/test_query/test_window_visibility_api.py`][window-visibility-tests]
   — the `windowed` refusal on every read and write surface (optimizer on and off,
-  async), at every message site, a windowed default manager below a nested connection, a
+  async), at every message site, a windowed default manager below a list or connection relation, a
   sliced windowed hook, the served controls (a
   windowed `union()` branch, a selected but uncompared window) and the remedy; the
   `distinct_on` refusal on the same surfaces with its masked client error, the served

@@ -968,7 +968,6 @@ def _plan_prefetch_relation(
     if not django_field.prefetchable:
         # Left to the per-parent read, and so to strictness, as a ``SKIP`` hint is.
         return
-    append_unique_many(plan.planned_resolver_keys, resolver_identities)
     lookup_path = f"{lookup_prefix}{instance_accessor(django_field)}"
     has_custom_get_queryset = _target_has_custom_get_queryset(target_definition)
     if has_custom_get_queryset or (
@@ -977,6 +976,7 @@ def _plan_prefetch_relation(
     ):
         plan.cacheable = False
     if django_field.related_model is None:
+        append_unique_many(plan.planned_resolver_keys, resolver_identities)
         record_path_resolver_keys(
             plan.prefetch_path_resolver_keys,
             lookup_path,
@@ -984,6 +984,17 @@ def _plan_prefetch_relation(
         )
         append_unique(plan.prefetch_related, lookup_path)
         return
+    base_queryset = None if row is None else row.base
+    if base_queryset is None:
+        base_queryset = _build_child_queryset(
+            django_field,
+            info,
+            target_definition=target_definition,
+        )
+    if target_definition is not None and base_queryset.query.where.contains_over_clause:
+        # One batch would rank its parents' rows together: the per-parent read refuses them.
+        return
+    append_unique_many(plan.planned_resolver_keys, resolver_identities)
 
     # Snapshot before the child absorb so nested PLANNED keys that land on
     # the parent are attributed to THIS prefetch lookup (queryset diffing's
@@ -1000,13 +1011,7 @@ def _plan_prefetch_relation(
         plan,
         info,
         runtime_paths,
-        base_queryset=_build_child_queryset(
-            django_field,
-            info,
-            target_definition=target_definition,
-        )
-        if row is None or row.base is None
-        else row.base,
+        base_queryset=base_queryset,
         target_definition=target_definition,
         lookup_path=lookup_path if relation_field.one_to_one else None,
         row=row,

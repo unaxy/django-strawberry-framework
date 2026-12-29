@@ -26,7 +26,9 @@ import pytest
 import strawberry
 from asgiref.sync import sync_to_async
 from django.db import connection
-from django.db.models import Model, QuerySet
+from django.db.models import Manager, Model, QuerySet, Window
+from django.db.models.functions import RowNumber
+from django.db.models.lookups import Exact
 from django.test.utils import CaptureQueriesContext
 from graphql_client import (
     JSONObject,
@@ -39,6 +41,7 @@ from graphql_client import (
 from strategy_schemas import build_strategy_schema, make_django_type
 from strawberry import relay
 from strawberry.relay import NodeID
+from typing_extensions import override
 
 from django_strawberry_framework import (
     DjangoListField,
@@ -207,6 +210,40 @@ def test_sync_forward_m2m_reuses_the_mti_ancestor_prefetch_over_http() -> None:
 
         assert payload == _expected_shops(["Alpha", "Beta", "Hidden"])
         _assert_mti_cost([entry["sql"] for entry in captured], tag_reads=1)
+    finally:
+        drop_mti_tag_tables(*models_in_order)
+
+
+@_ANCESTOR_PREFETCH_ONLY
+@pytest.mark.django_db(transaction=True)
+def test_the_tags_an_mti_ancestor_prefetched_through_a_windowed_manager_are_served_over_http(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A window filter in the tags' default manager refuses no rows a prefetch already loaded."""
+
+    class FirstTag(Manager[Model]):
+        @override
+        def get_queryset(self) -> QuerySet[Model]:
+            return super().get_queryset().filter(Exact(Window(RowNumber(), order_by="name"), 1))
+
+    tag_model, place_model, shop_model = declare_mti_tag_models()
+    models_in_order = (tag_model, place_model, shop_model)
+    create_mti_tag_tables(*models_in_order)
+    try:
+        manager = FirstTag()
+        manager.model = tag_model
+        manager.name = "_default_manager"
+        monkeypatch.setitem(vars(tag_model._meta), "default_manager", manager)
+        seed_mti_tags(tag_model, shop_model)
+        schema = mti_tag_schema(tag_model, place_model, shop_model, run_async=False)
+
+        payload = _post(schema, _MTI_TAGS_QUERY)
+
+        shops: list[JSONObject] = [
+            {"name": "One", "tags": [{"name": "Alpha"}]},
+            {"name": "Two", "tags": []},
+        ]
+        assert payload == {"data": {"shops": shops}}
     finally:
         drop_mti_tag_tables(*models_in_order)
 

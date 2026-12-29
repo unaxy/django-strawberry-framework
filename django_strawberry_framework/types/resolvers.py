@@ -411,6 +411,21 @@ def _visible_many_rows(
     )
 
 
+def _unwindowed_rows(
+    source: models.QuerySet[models.Model],
+    target: DjangoTypeDefinition | None,
+    info: Info[object, object],
+) -> models.QuerySet[models.Model]:
+    """Return ``source``, or have the seal refuse a window filter in it (spec-045 Decision 5).
+
+    Rows a prefetch already loaded, an ancestor's of a multi-table child included, are kept.
+    """
+    fetched = source._result_cache is not None
+    if target is None or fetched or not source.query.where.contains_over_clause:
+        return source
+    return apply_type_visibility_sync(target.origin, source, info, _RELATION_ASYNC_RECOURSE)
+
+
 def _optimizer_scoped_relation(
     parent_type: "type[DjangoType]",
     field_name: str,
@@ -581,8 +596,9 @@ def _make_relation_resolver(
         def read_many(root: object, info: Info[object, object]) -> object:
             # Bound the queryset, not the list, so the LIMIT reaches SQL; rows Django
             # already fetched are bounded from memory (``resource_policy.py::bounded_rows``).
-            rows = list(bounded_rows(related_manager_rows(root, accessor_name), info))
-            return built_as(rows, published_as()[1])
+            target = parent_definition.published_relation_target(field_name)
+            source = _unwindowed_rows(related_manager_rows(root, accessor_name), target, info)
+            return built_as(list(bounded_rows(source, info)), published_as()[1])
 
         def many_resolver(root: object, info: Info[object, object]) -> object:
             # Prefetched path (the optimized norm): Django stores the rows under
