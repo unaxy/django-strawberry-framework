@@ -712,10 +712,7 @@ def _signage_schema(
             (),
             {
                 "__annotations__": {
-                    "rows": _connection_type_for(
-                        signage,
-                        signage.__django_strawberry_definition__,
-                    ),
+                    "rows": _connection_type_for(signage.__django_strawberry_definition__),
                     "listed": list[signage],
                 },
                 "rows": DjangoConnectionField(signage),
@@ -1343,7 +1340,7 @@ def _desk_ticket_schema(child: type[FilterSet]) -> DjangoSchema:
             (),
             {
                 "__annotations__": {
-                    "rows": _connection_type_for(ticket, ticket.__django_strawberry_definition__),
+                    "rows": _connection_type_for(ticket.__django_strawberry_definition__),
                 },
                 "rows": DjangoConnectionField(ticket),
                 "raw": strawberry.field(resolver=_raw, graphql_type=list[ticket]),
@@ -4182,7 +4179,7 @@ def _key_type(
 def _key_schema(row: type[DjangoType], *, optimizer: bool = True) -> DjangoSchema:
     """A schema whose ``rows`` is a connection over ``row``."""
     finalize_django_types()
-    annotation = _connection_type_for(row, row.__django_strawberry_definition__)
+    annotation = _connection_type_for(row.__django_strawberry_definition__)
     namespace = {"__annotations__": {"rows": annotation}, "rows": DjangoConnectionField(row)}
     extension = DjangoOptimizerExtension()
     return DjangoSchema(

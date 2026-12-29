@@ -1351,11 +1351,11 @@ def test_registry_clear_evicts_a_generated_connection(*, finalized: bool) -> Non
     else:
         registry.clear()
 
-    connection = _connection_type_for(node_type, definition)
-    assert _connection_type_for(node_type, definition) is connection
+    connection = _connection_type_for(definition)
+    assert _connection_type_for(definition) is connection
 
     registry.clear()
-    assert _connection_type_for(node_type, definition) is not connection
+    assert _connection_type_for(definition) is not connection
 
 
 @pytest.mark.parametrize(

@@ -124,7 +124,7 @@ def _make_issue_type(name: str = "KeysetIssueNode", **meta_extra: object) -> typ
 
 def _issue_connection_of(node_type: type[DjangoType]) -> type[DjangoConnection[DjangoType]]:
     """The generated connection class over ``node_type``, an ``Issue`` node."""
-    return _connection_type_for(node_type, node_type.__django_strawberry_definition__)
+    return _connection_type_for(node_type.__django_strawberry_definition__)
 
 
 def _issue_state(issue_type: type) -> CursorState | None:

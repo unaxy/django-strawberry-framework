@@ -1591,7 +1591,7 @@ def _reread_loans_schema(*, strategy: str | None, fetched: bool) -> DjangoSchema
     )
     _ = _make_type("BookType", Book, ("id", "loans"), namespace_extra=hook if fetched else None)
     _ = _make_type("CardType", MembershipCard, ("id", "patron"))
-    own_type = _connection_type_for(loan_type, loan_type.__django_strawberry_definition__)
+    own_type = _connection_type_for(loan_type.__django_strawberry_definition__)
     patron_type = _make_type(
         "PatronType",
         Patron,
@@ -2505,7 +2505,6 @@ def _second_type_schema(*, declared: bool) -> DjangoSchema:
     namespace: dict[str, object] = {"__annotations__": annotations}
     if declared:
         annotations["loans_connection"] = _connection_type_for(
-            desk_loan,
             desk_loan.__django_strawberry_definition__,
         )
         namespace["loans_connection"] = DjangoConnectionField(desk_loan, resolver=_all_loans)
@@ -3886,7 +3885,7 @@ def test_outer_total_count_predicate_ignores_nested_total_count() -> None:
     )
     finalize_django_types()
 
-    conn_type = _connection_type_for(genre_type, genre_type.__django_strawberry_definition__)
+    conn_type = _connection_type_for(genre_type.__django_strawberry_definition__)
     query_cls = strawberry.type(
         type(
             "Query",
@@ -4057,7 +4056,7 @@ def _sidecar_variable_schema(
     )
     genre_type = _make_type("GenreType", Genre, ("id", "name", "books"))
     finalize_django_types()
-    books_type = _connection_type_for(book_type, book_type.__django_strawberry_definition__)
+    books_type = _connection_type_for(book_type.__django_strawberry_definition__)
     query_cls = strawberry.type(
         type(
             "Query",

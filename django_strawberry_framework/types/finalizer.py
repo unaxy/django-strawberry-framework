@@ -888,14 +888,13 @@ def _synthesize_relation_connections() -> None:
             # connection's ``StrawberryField``.
             connection_field = object_result(
                 relay.connection,
-                _connection_type_for(target_type, target_definition),
+                _connection_type_for(target_definition),
                 # The resolver reads rows off the instance, so it gets the
                 # ACCESSOR (``get_accessor_name()``); ``name`` (the related
                 # query name) stays the GraphQL vocabulary for the generated
                 # field name and the collision guard. The two diverge for a
                 # reverse relation without ``related_name``.
                 resolver=_build_relation_connection_resolver(
-                    target_type,
                     instance_accessor(field),
                     # The relation FIELD NAME (``name``) - the key the walker
                     # builds the window ``to_attr`` ``_dst_<field>_connection``

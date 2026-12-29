@@ -1430,10 +1430,7 @@ def test_a_synthesized_relation_connection_is_built_from_the_registries_definiti
     finalize_django_types()
     child.__django_strawberry_definition__ = decoy.__django_strawberry_definition__
 
-    parent_conn = _connection_type_for(
-        RelationParentNode,
-        RelationParentNode.__django_strawberry_definition__,
-    )
+    parent_conn = _connection_type_for(RelationParentNode.__django_strawberry_definition__)
     query_cls = strawberry.type(
         type(
             "RelationQuery",

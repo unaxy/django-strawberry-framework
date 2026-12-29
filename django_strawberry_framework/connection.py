@@ -182,7 +182,6 @@ _ConnectionT = TypeVar("_ConnectionT", bound="DjangoConnection[Any]")  # pyright
 _ModelT = TypeVar("_ModelT", bound=models.Model)
 # A queryset's row type, carried through unchanged (``object`` for an unchecked source).
 _RowT = TypeVar("_RowT")
-_DjangoTypeT = TypeVar("_DjangoTypeT", bound="DjangoType")
 
 # The selected non-null count field requires a captured integer on the
 # connection instance. The page builder and count helpers attach it only for
@@ -236,7 +235,6 @@ class _WindowedConnectionRows:
 
 
 def _relation_pipeline(
-    target_type: type[DjangoType],
     read_source: Callable[[], object],
     info: Info[object, object],
     definition: DjangoTypeDefinition,
@@ -268,7 +266,6 @@ def _relation_pipeline(
 
         async def _resolve() -> object:
             rows = await _pipeline_async(
-                target_type,
                 await sync_to_async(relation.run)(read_source),
                 info,
                 definition=definition,
@@ -279,7 +276,6 @@ def _relation_pipeline(
         return _resolve()
     return reported(
         _pipeline_sync(
-            target_type,
             relation.run(read_source),
             info,
             definition=definition,
@@ -289,7 +285,6 @@ def _relation_pipeline(
 
 
 def _build_windowed_fallback(
-    target_type: type[DjangoType],
     read_source: Callable[[], object],
     info: Info[object, object],
     definition: DjangoTypeDefinition,
@@ -304,7 +299,6 @@ def _build_windowed_fallback(
     """
     return functools.partial(
         _relation_pipeline,
-        target_type,
         read_source,
         info,
         definition,
@@ -996,13 +990,12 @@ register_subsystem_clear(_connection_type_cache.clear, owner="connection.type_ca
 
 
 def _generate_connection_class(
-    target_type: type[_DjangoTypeT],
     definition: DjangoTypeDefinition,
     populate: Callable[[dict[str, object]], None] | None = None,
     *,
     description: str | None = None,
-) -> type[DjangoConnection[_DjangoTypeT]]:
-    """Generate a concrete ``<TypeName>Connection`` subclass of ``DjangoConnection[target_type]``.
+) -> type[DjangoConnection[DjangoType]]:
+    """Generate the concrete ``<TypeName>Connection`` over ``definition.origin``.
 
     ``populate`` (when given) fills the class namespace with the ``totalCount`` variant's
     members; ``description`` is forwarded to ``strawberry.type``. The name comes from the node
@@ -1022,9 +1015,10 @@ def _generate_connection_class(
 
     # A connection field declared before ``finalize_django_types()`` reads the
     # entries here first, so a bad one takes the same worded refusal.
-    validate_cursor_field_columns(target_type.__name__, definition.model, definition.cursor_field)
+    node_type = definition.origin
+    validate_cursor_field_columns(node_type.__name__, definition.model, definition.cursor_field)
     name = f"{definition.graphql_type_name}Connection"
-    generated = types.new_class(name, (DjangoConnection[target_type],), exec_body=_populate)
+    generated = types.new_class(name, (DjangoConnection[node_type],), exec_body=_populate)
     taken = {held.__qualname__ for held in _connection_type_cache.values()}
     generated.__qualname__ = next(
         qualname
@@ -1035,9 +1029,8 @@ def _generate_connection_class(
 
 
 def _build_total_count_connection(
-    target_type: type[_DjangoTypeT],
     definition: DjangoTypeDefinition,
-) -> type[DjangoConnection[_DjangoTypeT]]:
+) -> type[DjangoConnection[DjangoType]]:
     """Generate the concrete ``<TypeName>Connection`` carrying ``totalCount``.
 
     Declares ``total_count`` and flips ``_resolves_total_count``. The inherited
@@ -1061,7 +1054,7 @@ def _build_total_count_connection(
         namespace["_resolves_total_count"] = True
 
     # Only the bare variant publishes the base's SDL description.
-    return _generate_connection_class(target_type, definition, _populate, description=None)
+    return _generate_connection_class(definition, _populate, description=None)
 
 
 def _guard_total_count_countable(nodes: object) -> models.QuerySet[models.Model, object]:
@@ -1106,34 +1099,30 @@ async def _attach_count_async(
     return conn
 
 
-def _connection_type_for(
-    target_type: type[DjangoType],
-    definition: DjangoTypeDefinition,
-) -> type[DjangoConnection[DjangoType]]:
+def _connection_type_for(definition: DjangoTypeDefinition) -> type[DjangoConnection[DjangoType]]:
     """Return (and cache) the connection class for a node ``DjangoType``.
 
-    One generated class per node type, cached on ``target_type`` identity. The definition's
+    One generated class per node type, cached on the type's identity. The definition's
     ``connection`` slot (the validated ``Meta.connection``) decides whether it carries
     ``totalCount`` (spec-030 Decision 4). ``definition`` is the caller's captured read: the
     field factory's own, or the finalizer's registry lookup for a synthesized relation.
     """
-    cached = _connection_type_cache.get(target_type)
+    cached = _connection_type_cache.get(definition.origin)
     if cached is not None:
         return cached
 
     connection_options = definition.connection
     if connection_options and connection_options.get("total_count"):
-        connection_type = _build_total_count_connection(target_type, definition)
+        connection_type = _build_total_count_connection(definition)
     else:
-        # Never the ``DjangoConnection[target_type]`` alias, which mints offset cursors
+        # Never the ``DjangoConnection[NodeType]`` alias, which mints offset cursors
         # (spec-030 Decision 4). The description is read from the parent's strawberry
         # definition, so the SDL is byte-for-byte the bare alias's.
         connection_type = _generate_connection_class(
-            target_type,
             definition,
             description=get_object_definition(DjangoConnection, strict=True).description,
         )
-    _connection_type_cache[target_type] = connection_type
+    _connection_type_cache[definition.origin] = connection_type
     return connection_type
 
 
@@ -1251,7 +1240,6 @@ def _guard_source_not_pre_sliced(
 
 
 def _finalize_queryset(
-    target_type: type[DjangoType],
     qs: models.QuerySet[models.Model],
     info: Info[object, object],
     *,
@@ -1270,7 +1258,7 @@ def _finalize_queryset(
     window order reads the same declaration.
     """
     return apply_connection_optimization(
-        target_type,
+        definition.origin,
         _ordered_for_window(qs, definition=definition),
         info,
     )
@@ -1299,7 +1287,7 @@ def _ordered_for_window(
 
 def _prepare_pipeline_source(
     source: object,
-    target_type: type[DjangoType],
+    definition: DjangoTypeDefinition,
     info: Info[object, object],
     *,
     async_guard: Callable[[object, type[DjangoType]], None],
@@ -1316,7 +1304,7 @@ def _prepare_pipeline_source(
     """
     return prepared_resolver_source(
         source,
-        target_type,
+        definition.origin,
         async_guard=async_guard,
         non_queryset_guard=functools.partial(
             _guard_sidecar_input_against_non_queryset,
@@ -1367,7 +1355,6 @@ _CONNECTION_ASYNC_RECOURSE = sync_execute_recourse(
 
 
 def _pipeline_sync(
-    target_type: type[DjangoType],
     source: object,
     info: Info[object, object],
     *,
@@ -1388,7 +1375,7 @@ def _pipeline_sync(
     """
     prepared = _prepare_pipeline_source(
         source,
-        target_type,
+        definition,
         info,
         async_guard=reject_awaitable_sync_source,
         sidecars=sidecars,
@@ -1396,7 +1383,7 @@ def _pipeline_sync(
     if prepared[1] is False:
         return prepared[0]
     qs = apply_type_visibility_sync(
-        target_type,
+        definition.origin,
         prepared[0],
         info,
         async_recourse=_CONNECTION_ASYNC_RECOURSE,
@@ -1410,11 +1397,10 @@ def _pipeline_sync(
             info,
             model=definition.model,
         )
-    return _finalize_queryset(target_type, qs, info, definition=definition)
+    return _finalize_queryset(qs, info, definition=definition)
 
 
 async def _pipeline_async(
-    target_type: type[DjangoType],
     source: object,
     info: Info[object, object],
     *,
@@ -1430,7 +1416,7 @@ async def _pipeline_async(
     """
     prepared = _prepare_pipeline_source(
         await manager_queryset_async(source),
-        target_type,
+        definition,
         info,
         async_guard=reject_residual_async_source,
         sidecars=sidecars,
@@ -1438,7 +1424,7 @@ async def _pipeline_async(
     if prepared[1] is False:
         return prepared[0]
     qs = await apply_type_visibility_async(
-        target_type,
+        definition.origin,
         prepared[0],
         info,
         model=definition.model,
@@ -1452,14 +1438,13 @@ async def _pipeline_async(
             model=definition.model,
         )
     return await apply_connection_optimization_async(
-        target_type,
+        definition.origin,
         _ordered_for_window(qs, definition=definition),
         info,
     )
 
 
 def _pipeline_for_executor(
-    target_type: type[DjangoType],
     source: object,
     info: Info[object, object],
     *,
@@ -1477,7 +1462,6 @@ def _pipeline_for_executor(
     queries = isinstance(source, models.QuerySet) or is_manager(source)
     pipeline = _pipeline_async if queries and async_execution() else _pipeline_sync
     return pipeline(
-        target_type,
         source,
         info,
         definition=definition,
@@ -1513,7 +1497,6 @@ def _connection_arguments(definition: DjangoTypeDefinition) -> list[StrawberryAr
 
 
 def _async_connection_resolver(
-    target_type: type[DjangoType],
     resolver: Callable[..., Awaitable[object]],
     definition: DjangoTypeDefinition,
 ) -> Callable[..., object]:
@@ -1521,7 +1504,6 @@ def _async_connection_resolver(
 
     async def _resolve(root: object, info: Info[object, object], **kwargs: object) -> object:
         return await _pipeline_async(
-            target_type,
             await resolver(root, info),
             info,
             definition=definition,
@@ -1532,7 +1514,6 @@ def _async_connection_resolver(
 
 
 def _sync_connection_resolver(
-    target_type: type[DjangoType],
     resolver: Callable[..., object] | None,
     definition: DjangoTypeDefinition,
 ) -> Callable[..., object]:
@@ -1557,7 +1538,6 @@ def _sync_connection_resolver(
                 async_executor=operation_is_async(),
             )
         return _pipeline_for_executor(
-            target_type,
             source,
             info,
             definition=definition,
@@ -1568,27 +1548,25 @@ def _sync_connection_resolver(
 
 
 def _build_connection_resolver(
-    target_type: type[DjangoType],
     resolver: Callable[..., object] | None,
     definition: DjangoTypeDefinition,
 ) -> Callable[..., object]:
-    """Build the field resolver: the pipeline body plus its ``Iterable[target_type]`` return.
+    """Build the field resolver: the pipeline body plus its ``Iterable[<node type>]`` return.
 
     Strawberry fixes a field's sync/async resolver chain at schema-build time from whether the
     resolver is ``async def``, so the resolver's SHAPE is chosen here once, while the pipeline's
     COLORING is chosen per call (spec-030 Decision 10).
     """
     if is_async_callable(resolver):
-        resolve = _async_connection_resolver(target_type, resolver, definition)
+        resolve = _async_connection_resolver(resolver, definition)
     else:
-        resolve = _sync_connection_resolver(target_type, resolver, definition)
+        resolve = _sync_connection_resolver(resolver, definition)
     # ``ConnectionExtension.apply`` reads the node type off the resolver's return annotation.
-    resolve.__annotations__["return"] = GenericAlias(Iterable, (target_type,))
+    resolve.__annotations__["return"] = GenericAlias(Iterable, (definition.origin,))
     return resolve
 
 
 def _build_relation_connection_resolver(
-    target_type: type[DjangoType],
     accessor_name: str,
     relation_field_name: str,
     declaring_type: type[DjangoType],
@@ -1639,7 +1617,6 @@ def _build_relation_connection_resolver(
             return _WindowedConnectionRows(
                 rows=window_rows,
                 fallback=_build_windowed_fallback(
-                    target_type,
                     read_source,
                     info,
                     definition,
@@ -1663,7 +1640,6 @@ def _build_relation_connection_resolver(
         if planned is None:
             relation.report()
         return _relation_pipeline(
-            target_type,
             read_source,
             info,
             definition,
@@ -1671,7 +1647,7 @@ def _build_relation_connection_resolver(
             sidecars=sidecars,
         )
 
-    _resolve.__annotations__["return"] = GenericAlias(Iterable, (target_type,))
+    _resolve.__annotations__["return"] = GenericAlias(Iterable, (definition.origin,))
     return _resolve
 
 
@@ -1708,13 +1684,11 @@ def DjangoConnectionField(  # noqa: N802 - PascalCase for graphene-django parity
             "`relay.Node` to `Meta.interfaces` (or inherit `relay.Node` directly)"
         ),
     )
-    # The registry keys each definition by its own class, so ``origin`` is ``target_type``.
-    node_type = definition.origin
     # The field object stands in for the value it resolves to (see the docstring).
     field = object_result(
         relay.connection,
-        _connection_type_for(node_type, definition),
-        resolver=_build_connection_resolver(node_type, resolver, definition),
+        _connection_type_for(definition),
+        resolver=_build_connection_resolver(resolver, definition),
         description=description,
         deprecation_reason=deprecation_reason,
         # One shared gate for every field factory (list, mutation, node, auth,

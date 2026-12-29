@@ -122,7 +122,7 @@ def _schema(**fields: type[DjangoType]) -> DjangoSchema:
             (),
             {
                 "__annotations__": {
-                    name: _connection_type_for(node, node.__django_strawberry_definition__)
+                    name: _connection_type_for(node.__django_strawberry_definition__)
                     for name, node in fields.items()
                 },
                 **{name: DjangoConnectionField(node) for name, node in fields.items()},

@@ -892,7 +892,7 @@ def _consume_a_window_planned_for_three(
     book_type = make_django_type("BookType", Book, ("id", "title"))
     finalize_django_types()
     definition = book_type.__django_strawberry_definition__
-    connection_cls = _connection_type_for(book_type, definition)
+    connection_cls = _connection_type_for(definition)
     context: dict[str, object] = {DST_OPTIMIZER_STRICTNESS: strictness}
     info = _page_info(connection_cls, "{ edges { node { title } } }", context=context)
     planned_key = resolver_key(book_type, "books", runtime_path_from_info(info))
@@ -901,7 +901,6 @@ def _consume_a_window_planned_for_three(
         # Decoy rows (no title) standing for the first-three page.
         rows=_window_rows(1, 2, 3),
         fallback=_build_windowed_fallback(
-            book_type,
             Book.objects.order_by("title").all,
             info,
             definition,
@@ -1103,7 +1102,7 @@ def _windowed_book_connection_class(
         meta_extra={"connection": {"total_count": True}} if total_count else None,
     )
     finalize_django_types()
-    return _connection_type_for(book_type, book_type.__django_strawberry_definition__)
+    return _connection_type_for(book_type.__django_strawberry_definition__)
 
 
 #: A count-free plain ``first: 2`` window row: with ``totalCount`` observed and no
@@ -1218,13 +1217,12 @@ async def test_consume_window_recovery_runs_the_async_pipeline_under_async_execu
     )
     await sync_to_async(finalize_django_types)()
     definition = book_type.__django_strawberry_definition__
-    connection_cls = _connection_type_for(book_type, definition)
+    connection_cls = _connection_type_for(definition)
     await sync_to_async(_seed_library_books)(["shown", "hidden"])
     info = await sync_to_async(_page_info)(connection_cls, "{ edges { node { title } } }")
     window = _WindowedConnectionRows(
         rows=_COUNT_LESS_WINDOW_ROWS,
         fallback=_build_windowed_fallback(
-            book_type,
             Book.objects.all,
             info,
             definition,

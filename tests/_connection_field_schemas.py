@@ -73,7 +73,7 @@ def _schema_for(node_type: type[DjangoType]) -> strawberry.Schema:
     without ``totalCount``) the node type's ``Meta.connection`` selects,
     through the real Strawberry relay slicing / ``info`` path.
     """
-    connection_type = _connection_type_for(node_type, node_type.__django_strawberry_definition__)
+    connection_type = _connection_type_for(node_type.__django_strawberry_definition__)
 
     def items_resolver() -> Iterable[Category]:
         return Category.objects.all().order_by("pk")
@@ -143,7 +143,7 @@ def _field_schema(
     ``config`` overrides the default ``strawberry_config()`` (e.g. a
     ``relay_max_results`` passthrough); ``None`` keeps the default.
     """
-    conn_type = _connection_type_for(node_type, node_type.__django_strawberry_definition__)
+    conn_type = _connection_type_for(node_type.__django_strawberry_definition__)
     query_cls = strawberry.type(
         type(
             "Query",
@@ -172,7 +172,7 @@ def _capture_info(node_type: type[DjangoType]) -> Info[object, object]:
     is insufficient. A hand-written ``relay.connection`` resolver stashes the
     ``Info`` it is handed during a throwaway query.
     """
-    conn_type = _connection_type_for(node_type, node_type.__django_strawberry_definition__)
+    conn_type = _connection_type_for(node_type.__django_strawberry_definition__)
     captured: dict[str, strawberry.Info[object, object]] = {}
 
     def capture(info: strawberry.Info[object, object]) -> Iterable[Category]:
@@ -571,10 +571,7 @@ def _planned_relation_schema(
     assert decoy.__django_strawberry_definition__.model is Category
 
     finalize_django_types()
-    parent_conn = _connection_type_for(
-        OptimizedParentNode,
-        OptimizedParentNode.__django_strawberry_definition__,
-    )
+    parent_conn = _connection_type_for(OptimizedParentNode.__django_strawberry_definition__)
     query_cls = strawberry.type(
         type(
             f"OptimizedQuery{suffix}",

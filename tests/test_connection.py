@@ -123,7 +123,7 @@ def test_first_and_last_guard_on_generated_subclass(monkeypatch: pytest.MonkeyPa
         _ran_ahead_of_the_guard,
     )
     node_type = _make_node_type("GuardCountNode", total_count=True)
-    connection_type = _connection_type_for(node_type, node_type.__django_strawberry_definition__)
+    connection_type = _connection_type_for(node_type.__django_strawberry_definition__)
 
     with pytest.raises(GraphQLError, match="mutually exclusive"):
         connection_type.resolve_connection([], info=make_info(), first=1, last=1)
@@ -149,8 +149,8 @@ def test_connection_type_for_caches_per_target() -> None:
     """``_connection_type_for`` returns one cached class object per node type."""
     node_type = _make_node_type("CacheNode", total_count=True)
 
-    first = _connection_type_for(node_type, node_type.__django_strawberry_definition__)
-    second = _connection_type_for(node_type, node_type.__django_strawberry_definition__)
+    first = _connection_type_for(node_type.__django_strawberry_definition__)
+    second = _connection_type_for(node_type.__django_strawberry_definition__)
     assert first is second
 
 
@@ -158,7 +158,7 @@ def test_connection_type_for_generates_named_subclass_when_opted_in() -> None:
     """A ``total_count``-enabled type yields ``<TypeName>Connection`` declaring ``total_count``."""
     node_type = _make_node_type("OptedNode", total_count=True)
 
-    connection_type = _connection_type_for(node_type, node_type.__django_strawberry_definition__)
+    connection_type = _connection_type_for(node_type.__django_strawberry_definition__)
     assert connection_type.__name__ == "OptedNodeConnection"
     count_field = get_object_definition(connection_type, strict=True).get_field("total_count")
     # Each generated connection owns the declaration: a consumer name converter reads ``origin``.
@@ -198,8 +198,8 @@ def test_generated_connection_name_uses_graphql_type_name_not_python_name() -> N
     category_node = _dup_named_node("PublicCategory", Category)
     item_node = _dup_named_node("PublicItem", Item)
 
-    cat_conn = _connection_type_for(category_node, category_node.__django_strawberry_definition__)
-    item_conn = _connection_type_for(item_node, item_node.__django_strawberry_definition__)
+    cat_conn = _connection_type_for(category_node.__django_strawberry_definition__)
+    item_conn = _connection_type_for(item_node.__django_strawberry_definition__)
 
     # Distinct classes, each named from its ``graphql_type_name`` (Meta.name) -
     # not a single colliding ``NodeTypeConnection``.
@@ -363,7 +363,7 @@ def test_connection_type_for_returns_concrete_subclass_without_opt_in() -> None:
     """
     node_type = _make_node_type("BareNode", total_count=None)
 
-    connection_type = _connection_type_for(node_type, node_type.__django_strawberry_definition__)
+    connection_type = _connection_type_for(node_type.__django_strawberry_definition__)
     assert issubclass(connection_type, DjangoConnection)
     assert connection_type is not DjangoConnection
     assert connection_type.__name__ == "BareNodeConnection"
@@ -374,7 +374,7 @@ def test_connection_type_for_returns_concrete_subclass_when_total_count_false() 
     """``connection = {"total_count": False}`` yields the concrete subclass, no ``totalCount`` variant."""
     node_type = _make_node_type("FalseNode", total_count=False)
 
-    connection_type = _connection_type_for(node_type, node_type.__django_strawberry_definition__)
+    connection_type = _connection_type_for(node_type.__django_strawberry_definition__)
     assert issubclass(connection_type, DjangoConnection)
     assert connection_type is not DjangoConnection
     assert connection_type.__name__ == "FalseNodeConnection"
@@ -606,10 +606,7 @@ def test_connection_type_for_generates_total_count_for_direct_relay_inheritance(
             connection = {"total_count": True}
 
     assert relay.Node not in DirectCountNode.__django_strawberry_definition__.interfaces
-    connection_type = _connection_type_for(
-        DirectCountNode,
-        DirectCountNode.__django_strawberry_definition__,
-    )
+    connection_type = _connection_type_for(DirectCountNode.__django_strawberry_definition__)
     assert connection_type.__name__ == "DirectCountConnection"
     assert get_object_definition(connection_type, strict=True).get_field("total_count")
 
@@ -690,7 +687,6 @@ def test_default_ordering_applied_when_unordered() -> None:
     info = _capture_info(node_type)
 
     qs = _pipeline_sync(
-        node_type,
         Category.objects.all(),
         info,
         definition=node_type.__django_strawberry_definition__,
@@ -718,7 +714,6 @@ def test_default_ordering_preserves_existing_ordering(node_name: str, order: str
     info = _capture_info(node_type)
 
     qs = _pipeline_sync(
-        node_type,
         Category.objects.order_by(order),
         info,
         definition=node_type.__django_strawberry_definition__,
@@ -915,7 +910,6 @@ def test_finalize_queryset_appends_pk_tiebreaker_to_non_unique_ordering() -> Non
     """
     node = _node_over(Item, "P1ItemNode")
     result = _finalize_queryset(
-        node,
         Item.objects.order_by("name"),
         make_info(),
         definition=node.__django_strawberry_definition__,
@@ -928,7 +922,6 @@ def test_finalize_queryset_skips_pk_when_terminal_already_unique() -> None:
     node = _node_over(Category, "P1CatNode")
     # Category.name is unique=True -> already a deterministic total order.
     by_name = _finalize_queryset(
-        node,
         Category.objects.order_by("name"),
         make_info(),
         definition=node.__django_strawberry_definition__,
@@ -936,7 +929,6 @@ def test_finalize_queryset_skips_pk_when_terminal_already_unique() -> None:
     assert tuple(by_name.query.order_by) == ("name",)
     # Ordering by the pk itself is not doubled into ``("id", "id")``.
     by_pk = _finalize_queryset(
-        node,
         Category.objects.order_by("id"),
         make_info(),
         definition=node.__django_strawberry_definition__,
@@ -958,7 +950,6 @@ def test_finalize_queryset_preserves_meta_ordering_and_appends_pk() -> None:
     assert qs.ordered is True
     assert tuple(qs.query.order_by) == ()  # order comes implicitly from Meta.ordering
     result = _finalize_queryset(
-        node,
         qs,
         make_info(),
         definition=node.__django_strawberry_definition__,
@@ -1016,7 +1007,6 @@ def test_pipeline_async_coerces_manager_source_and_finalizes() -> None:
     info = _capture_info(node_type)
     qs = asyncio.run(
         _pipeline_async(
-            node_type,
             Category.objects,
             info,
             definition=node_type.__django_strawberry_definition__,
@@ -1031,7 +1021,7 @@ def test_pipeline_async_coerces_manager_source_and_finalizes() -> None:
 def test_registry_clear_also_clears_connection_type_cache() -> None:
     """``registry.clear()`` resets the connection-type cache too."""
     node_type = _make_node_type("CacheClearRegistryNode", total_count=True)
-    _connection_type_for(node_type, node_type.__django_strawberry_definition__)
+    _connection_type_for(node_type.__django_strawberry_definition__)
     assert _connection_type_cache
     registry.clear()
     assert not _connection_type_cache
@@ -1041,7 +1031,7 @@ def test_registry_clear_also_clears_window_edge_class_cache() -> None:
     """``registry.clear()`` drops the resolved edge classes with the connection classes."""
     node_type = _make_node_type("EdgeClassCacheNode", total_count=None)
     _window_edge_class(
-        _connection_type_for(node_type, node_type.__django_strawberry_definition__),
+        _connection_type_for(node_type.__django_strawberry_definition__),
     )
     assert _window_edge_class.cache_info().currsize
     registry.clear()
@@ -1060,7 +1050,7 @@ def test_generated_connections_decode_under_the_stock_edge_prefix(
     generated connections alone and each inherits the stock edge class.
     """
     node_type = _make_node_type(f"StockPrefix{total_count}Node", total_count=total_count)
-    connection_type = _connection_type_for(node_type, node_type.__django_strawberry_definition__)
+    connection_type = _connection_type_for(node_type.__django_strawberry_definition__)
     assert _window_edge_class(connection_type).CURSOR_PREFIX == relay.Edge.CURSOR_PREFIX
 
 
@@ -1111,7 +1101,7 @@ def test_consume_window_malformed_pagination_is_graphql_error() -> None:
     """A windowed ``_WindowedConnectionRows`` with ``first: -1`` is ``GraphQLError`` (not ``ValueError``)."""
     node = _make_sidecar_node_type("WindowMalformedNode")
     finalize_django_types()
-    conn_type = _connection_type_for(node, node.__django_strawberry_definition__)
+    conn_type = _connection_type_for(node.__django_strawberry_definition__)
     # Create a window marker with one annotated row
 
     row = Category(id=1, name="a")
