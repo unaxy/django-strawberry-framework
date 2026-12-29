@@ -73,6 +73,7 @@ stops holding. ``optional_instance`` is ``require_instance`` for a slot that may
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, MutableMapping
+from operator import attrgetter
 from typing import TYPE_CHECKING, TypeGuard, TypeVar, overload
 
 from django.utils.functional import Promise
@@ -153,14 +154,6 @@ if TYPE_CHECKING:
         """``Mapping.get`` read through the ABC's own method."""
         ...
 
-    def class_namespace(_cls: type[object], /) -> Mapping[str, object]:
-        """Return the namespace ``cls`` defines in its own body (``vars(cls)``)."""
-        ...
-
-    def instance_state(_value: object, /) -> dict[str, object]:
-        """Return the value's own ``__dict__`` (``vars(value)``)."""
-        ...
-
     def is_instance(_value: object, _cls: type[_ValueT], /) -> TypeIs[_ValueT]:
         """Return ``isinstance(value, cls)``, narrowing to ``cls``'s own type arguments."""
         ...
@@ -214,10 +207,6 @@ if TYPE_CHECKING:
     #: ``getattr``, its read typed ``object``.
     read_attr: _AttrReader
 
-    def pk_of(_row: Model, /) -> object:
-        """Return a model row's ``pk``, typed ``object``."""
-        ...
-
     def dict_of(_value: object, /) -> dict[object, object]:
         """Return ``dict(value)``, raising whatever ``dict`` raises for a value it cannot copy."""
         ...
@@ -230,13 +219,9 @@ if TYPE_CHECKING:
         """Return ``list(value)``, raising whatever ``list`` raises for a value it cannot iterate."""
         ...
 
-    def enum_value(_member: Enum, /) -> object:
-        """Return an enum member's ``value``, typed ``object`` (typeshed declares it ``Any``)."""
-        ...
-
 else:
     import inspect
-    from operator import attrgetter, delitem, getitem, setitem
+    from operator import delitem, getitem, setitem
 
     from django.db import models
     from django.db.models.lookups import Lookup
@@ -255,12 +240,8 @@ else:
     list_iter = list.__iter__
     mapping_get = Mapping.get
     is_awaitable = inspect.isawaitable
-    class_namespace = vars
-    instance_state = vars
     is_instance = isinstance
     read_attr = getattr
-    pk_of = attrgetter("pk")
-    enum_value = attrgetter("value")
     dict_of = dict
     list_of = list
     get_item = getitem
@@ -274,6 +255,15 @@ else:
     def call_method(value: object, name: str, /, *args: object) -> object:
         return getattr(value, name)(*args)
 
+
+#: The namespace a class defines in its own body.
+class_namespace: Callable[[type[object]], Mapping[str, object]] = vars
+#: A value's own ``__dict__``.
+instance_state: Callable[[object], dict[str, object]] = vars
+#: A model row's ``pk``, typed ``object``.
+pk_of: Callable[[Model], object] = attrgetter("pk")
+#: An enum member's ``value``, typed ``object`` (typeshed declares it ``Any``).
+enum_value: Callable[[Enum], object] = attrgetter("value")
 
 __all__ = (
     "call_method",

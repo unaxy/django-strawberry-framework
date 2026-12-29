@@ -24,10 +24,9 @@ subclasses, pickle round trip of ``ListArgumentError``,
 synthesis, and wire-name fallback without an executable schema. The consumer
 argument matrix is the live sync suite.
 
-Cleanup protocol: declined sync generator suspension, iterator ``aclose`` counts,
-Future cancellation (the JSON error cannot show ``Future.cancelled()``). Live async
-HTTP covers exotic resolver classification, safe completion, and ``aclose`` on a
-rejected window.
+Cleanup protocol: declined sync generator suspension, Future cancellation (the JSON
+error cannot show ``Future.cancelled()``). Live async HTTP covers exotic resolver
+classification, safe completion, and ``aclose`` on a rejected window.
 
 Live HTTP pins the offset-guard verdicts, including a grouped source, an ``OrderSet``
 override returning a ``QuerySet`` subclass, and list-degrading Managers.
@@ -65,7 +64,7 @@ from strawberry.schema_directive import schema_directive as _schema_directive
 from strawberry.types import Info
 from strawberry.types.arguments import StrawberryArgument
 from strawberry.types.field import StrawberryField
-from typing_extensions import Self, override
+from typing_extensions import override
 
 import django_strawberry_framework.resource_policy as rp
 from django_strawberry_framework import (
@@ -87,7 +86,6 @@ from django_strawberry_framework.list_field import (
     _build_non_queryset_rejection_error,
     _check_nonzero_offset_guard,
     _execute_queryset_pipeline_sync,
-    _handle_non_queryset_rejections_async,
     _ListArguments,
     _normalize_list_arguments,
     _validate_djangotype_target,
@@ -1109,59 +1107,6 @@ def test_omitted_list_arguments_do_not_resolve_policy(monkeypatch: pytest.Monkey
         order_by=None,
         order_by_supplied=False,
     )
-
-
-async def test_list_field_rejected_async_iterator_cleanup() -> None:
-    """Rejected async-only iterator witnesses 0 anext calls and 1 aclose call."""
-
-    class InstrumentedAsyncSource:
-        def __init__(self, *, fail_close: bool = False) -> None:
-            self.fail_close = fail_close
-            self.anext_calls = 0
-            self.aclose_calls = 0
-
-        def __aiter__(self) -> Self:
-            return self
-
-        async def __anext__(self) -> NoReturn:
-            self.anext_calls += 1
-            raise StopAsyncIteration
-
-        async def aclose(self) -> None:
-            self.aclose_calls += 1
-            if self.fail_close:
-                raise RuntimeError("aclose error")
-
-    info = make_info(context={})
-    args_record = _ListArguments(
-        offset=None,
-        limit=None,
-        order_by=[{"name": "ASC"}],
-        order_by_supplied=True,
-    )
-
-    # Clean close
-    src_clean = InstrumentedAsyncSource(fail_close=False)
-    with pytest.raises(ListArgumentError) as exc_clean:
-        await _handle_non_queryset_rejections_async(
-            src_clean,
-            args_record,
-            info,
-        )
-    assert exc_clean.value.reason == "queryset_required"
-    assert src_clean.anext_calls == 0
-    assert src_clean.aclose_calls == 1
-
-    # A cleanup error raises in place of the ListArgumentError
-    src_fail = InstrumentedAsyncSource(fail_close=True)
-    with pytest.raises(RuntimeError, match="aclose error"):
-        await _handle_non_queryset_rejections_async(
-            src_fail,
-            args_record,
-            info,
-        )
-    assert src_fail.anext_calls == 0
-    assert src_fail.aclose_calls == 1
 
 
 def test_list_field_deadline_check_position(

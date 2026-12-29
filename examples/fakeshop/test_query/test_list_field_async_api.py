@@ -26,6 +26,7 @@ import functools
 import inspect
 import json
 import time
+import types
 from collections.abc import Callable
 from functools import wraps
 from typing import TYPE_CHECKING, TypeAlias, TypedDict, TypeGuard
@@ -197,8 +198,9 @@ class _AwaitableChild:
 class _ClosableAsyncIterator:
     """Async iterator that counts calls to __anext__ and aclose for lifecycle assertions."""
 
-    def __init__(self, items: Iterable[object]) -> None:
+    def __init__(self, items: Iterable[object], *, close_error: Exception | None = None) -> None:
         self.items = list(items)
+        self.close_error = close_error
         self.index = 0
         self.next_count = 0
         self.aclose_called = 0
@@ -216,6 +218,8 @@ class _ClosableAsyncIterator:
 
     async def aclose(self) -> None:
         self.aclose_called += 1
+        if self.close_error is not None:
+            raise self.close_error
 
 
 # ---------------------------------------------------------------------------
@@ -933,13 +937,56 @@ class _SyncStaticCallResolver:
         return []
 
 
+class _MethodDecorator:
+    """A class-based method decorator, which binds itself to the instance it is read from."""
+
+    def __init__(self, function: Callable[..., list[library_models.Branch]]) -> None:
+        self.function = function
+
+    def __get__(self, instance: object, owner: type[object] | None = None) -> types.MethodType:
+        # ``MethodType`` refuses the ``None`` a read off the class passes.
+        return types.MethodType(self, instance)
+
+    def __call__(
+        self,
+        instance: object,
+        root: object,
+        info: strawberry.Info[object, object],
+    ) -> list[library_models.Branch]:
+        return self.function(instance, root, info)
+
+
+class _DecoratedCallResolver:
+    @_MethodDecorator
+    def __call__(
+        self,
+        _root: object,
+        _info: strawberry.Info[object, object],
+    ) -> list[library_models.Branch]:
+        return []
+
+
 @pytest.mark.parametrize(
     "resolver",
-    [_StaticCallResolver(), _ClassCallResolver(), _SyncStaticCallResolver()],
-    ids=["async-static", "async-class", "sync-static"],
+    [
+        _StaticCallResolver(),
+        _ClassCallResolver(),
+        _SyncStaticCallResolver(),
+        _DecoratedCallResolver(),
+    ],
+    ids=[
+        "async-static",
+        "async-class",
+        "sync-static",
+        "sync-method-decorator",
+    ],
 )
 async def test_async_http_classifies_a_descriptor_call_method(resolver: ListResolver) -> None:
-    """A ``__call__`` declared ``@staticmethod`` or ``@classmethod`` is classified by its function."""
+    """A descriptor ``__call__`` is classified as the class stores it, never by binding it.
+
+    ``@staticmethod`` and ``@classmethod`` answer by the function they wrap. A method
+    decorator's ``__get__`` raises when it is read off the class, with no instance to bind.
+    """
 
     @strawberry.type
     class _CallableQuery:
@@ -1235,15 +1282,18 @@ _ITERATOR_ORDERING_REFUSAL: JSONObject = {
 async def _closable_branches_payload(
     branches: list[library_models.Branch],
     arguments: str,
+    *,
+    close_error: Exception | None = None,
 ) -> tuple[JSONObject, list[_ClosableAsyncIterator]]:
     """Post ``branches(<arguments>)`` over a fresh closable iterator per request.
 
-    Returns the payload and every source the request constructed.
+    Closing the iterator raises ``close_error`` when one is given. Returns the
+    payload and every source the request constructed.
     """
     created: list[_ClosableAsyncIterator] = []
 
     def _resolver(_root: object, _info: strawberry.Info[object, object]) -> _ClosableAsyncIterator:
-        source = _ClosableAsyncIterator(branches)
+        source = _ClosableAsyncIterator(branches, close_error=close_error)
         created.append(source)
         return source
 
@@ -1295,6 +1345,24 @@ async def test_async_iterator_aclose_witness_on_rejection(
     payload, created = await _closable_branches_payload(branches, arguments)
 
     assert payload == expected, payload
+    assert [(source.aclose_called, source.next_count) for source in created] == [(1, 0)]
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_async_iterator_failed_aclose_replaces_the_rejection() -> None:
+    """A source whose ``aclose`` raises answers that failure, masked, in place of the refusal."""
+    branch = await sync_to_async(library_models.Branch.objects.create)(name="B", city="Boston")
+
+    payload, created = await _closable_branches_payload(
+        [branch],
+        "offset: 1",
+        close_error=RuntimeError("aclose error"),
+    )
+
+    assert payload["data"] is None
+    assert json_at(payload, "errors", 0, "message") == "An unexpected error occurred."
+    assert len(json_list(payload, "errors")) == 1
+    assert "LIST_ARGUMENT_INVALID" not in json.dumps(payload)
     assert [(source.aclose_called, source.next_count) for source in created] == [(1, 0)]
 
 

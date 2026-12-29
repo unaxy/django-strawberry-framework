@@ -59,11 +59,7 @@ from typing_extensions import Format, get_annotations
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.keyset import validate_cursor_field_columns
 from django_strawberry_framework.optimizer import logger
-from django_strawberry_framework.registry import (
-    GLOBALID_SETTING_UNSET,
-    iter_subsystem_clears,
-    registry,
-)
+from django_strawberry_framework.registry import iter_subsystem_clears, registry
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
     class_namespace,
@@ -981,7 +977,7 @@ def finalize_django_types() -> None:
     # ``registry.clear()`` resets the snapshot, so ``override_settings`` +
     # ``registry.clear()`` + rebuild flips the strategy.
     current_globalid_setting = _validated_globalid_setting()
-    if registry._globalid_setting_snapshot is GLOBALID_SETTING_UNSET:
+    if registry._globalid_setting_snapshot is ...:
         registry._globalid_setting_snapshot = current_globalid_setting
 
     _audit_primary_ambiguity(multi_type_models)

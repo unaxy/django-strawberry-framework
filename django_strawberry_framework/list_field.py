@@ -393,26 +393,6 @@ def _build_non_queryset_rejection_error(
     return None
 
 
-async def _handle_non_queryset_rejections_async(
-    source: object,
-    args_record: _ListArguments,
-    info: Info[object, object],
-    *,
-    orderset_class: type[OrderSet] | None = None,
-) -> None:
-    """Raise what a non-queryset source's arguments owe, closing an async-only one first.
-
-    Only a supplied ``orderBy`` or a positive ``offset`` is refused; otherwise this returns.
-    spec-050 Decision 8 promises a rejected async-only source is never advanced and is
-    closed when possible.
-    """
-    err = _build_non_queryset_rejection_error(args_record, info, orderset_class=orderset_class)
-    if err is not None:
-        if is_async_only_iterable(source):
-            await _cleanup_rejected_async_iterable(source)
-        raise err
-
-
 def _check_nonzero_offset_guard(
     queryset: models.QuerySet[models.Model],
     args_record: _ListArguments,
@@ -644,12 +624,16 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
             info: Info[object, object],
             args_record: _ListArguments,
         ) -> object:
-            await _handle_non_queryset_rejections_async(
-                source,
+            rejection = _build_non_queryset_rejection_error(
                 args_record,
                 info,
                 orderset_class=orderset_class,
             )
+            if rejection is not None:
+                # spec-050 Decision 8: a rejected async-only source is closed, never advanced.
+                if is_async_only_iterable(source):
+                    await _cleanup_rejected_async_iterable(source)
+                raise rejection
             return await _windowed_rows_async(
                 source,
                 info,

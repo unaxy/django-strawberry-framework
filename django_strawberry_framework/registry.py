@@ -13,8 +13,7 @@ is via the ``clear()`` helper, typically wired into a ``pytest`` fixture.
 
 from __future__ import annotations
 
-from enum import Enum
-from typing import TYPE_CHECKING, Final, Literal
+from typing import TYPE_CHECKING
 
 from strawberry import relay
 
@@ -24,6 +23,8 @@ from .utils._narrowing import is_class
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from enum import Enum
+    from types import EllipsisType
 
     from django.db import models
 
@@ -32,17 +33,6 @@ if TYPE_CHECKING:
 
 
 _subsystem_clears: dict[str, tuple[Callable[[], None], bool]] = {}
-
-
-class _GlobalIDSettingUnset(Enum):
-    """The one-member type of ``GLOBALID_SETTING_UNSET``, so an ``is`` check narrows it away."""
-
-    UNSET = "unset"
-
-
-# Sentinel for ``TypeRegistry._globalid_setting_snapshot`` before the first
-# successful validation. ``None`` is a valid snapshot with no override configured.
-GLOBALID_SETTING_UNSET: Final = _GlobalIDSettingUnset.UNSET
 
 
 def register_subsystem_clear(
@@ -105,10 +95,9 @@ class TypeRegistry:
         self._finalized: bool = False
         # The finalizer retains the first validated ``RELAY_GLOBALID_STRATEGY``
         # value until ``clear()``. Each retry validates the current setting, and
-        # the Relay loop uses the retained value.
-        self._globalid_setting_snapshot: (
-            GlobalIDStrategy | Literal[_GlobalIDSettingUnset.UNSET] | None
-        ) = GLOBALID_SETTING_UNSET
+        # the Relay loop uses the retained value. ``...`` until the first one: ``None``
+        # is a valid snapshot with no override configured.
+        self._globalid_setting_snapshot: GlobalIDStrategy | EllipsisType | None = ...
 
     def _check_mutable(self) -> None:
         """Refuse mutation after ``mark_finalized``.
@@ -349,7 +338,7 @@ class TypeRegistry:
         self._enums.clear()
         self._definitions.clear()
         self._finalized = False
-        self._globalid_setting_snapshot = GLOBALID_SETTING_UNSET
+        self._globalid_setting_snapshot = ...
 
         # A loaded subsystem with state to reset registered its own callback. This
         # preserves soft-dependency laziness and makes renames fail at the owner

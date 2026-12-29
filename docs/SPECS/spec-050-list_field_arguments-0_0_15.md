@@ -1254,7 +1254,7 @@ field wrapper runs.
 
 If an async-only source is rejected for supplied ordering or nonzero offset before it reaches
 the async raw-list seam, the list pipeline
-(`django_strawberry_framework/list_field.py::_handle_non_queryset_rejections_async`) obtains its
+(`django_strawberry_framework/list_field.py::DjangoListField`) obtains its
 iterator and invokes/awaits `aclose` when that optional method exists, without calling
 `__anext__`. A failure to obtain or close the iterator propagates in place of the
 `ListArgumentError`. This uses the same package-private cleanup utility
@@ -2313,8 +2313,9 @@ sync or async HTTP request cannot isolate:
   `test_async_http_rejects_a_sync_resolver_that_returns_a_custom_awaitable`,
   `test_async_http_rejects_an_async_resolver_that_resolves_to_another_awaitable`);
 - exact rejected-async-iterator no-advance and optional-`aclose` counts, and a cleanup
-  failure raised in place of the rejection
-  (`test_list_field_rejected_async_iterator_cleanup`);
+  failure raised in place of the rejection, are live rows
+  (`test_async_iterator_aclose_witness_on_rejection`,
+  `test_async_iterator_failed_aclose_replaces_the_rejection`);
 - `check_deadline` invoked in pre-fetch position for argument-bearing requests
   (`test_list_field_deadline_check_position`);
 - the asynchronous offset guard's worker: none for an order made only of the model's own

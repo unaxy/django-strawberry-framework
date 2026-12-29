@@ -49,7 +49,8 @@ from typing_extensions import Never
 
 from django_strawberry_framework.exceptions import ConfigurationError
 
-from ._narrowing import class_namespace, optional_instance, read_attr
+from . import introspection
+from ._narrowing import optional_instance, read_attr
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterator, Mapping
@@ -113,24 +114,20 @@ if TYPE_CHECKING:
         | GraphQLList[GraphQLType]
     )
 
-    def graphql_fields(_owner: GraphQLObjectType | GraphQLInterfaceType, /) -> GraphQLFieldMap:
-        """Return an object or interface type's ``fields``, by name.
-
-        graphql-core declares the property ``GraphQLFieldMap`` but builds it in its own
-        ``cached_property``, which the checker reads as ``Any``.
-        """
-        ...
-
-    def graphql_input_fields(_owner: GraphQLInputObjectType, /) -> GraphQLInputFieldMap:
-        """Return an input object type's ``fields``, by name (as ``graphql_fields`` does)."""
-        ...
-
 else:
-    graphql_fields = operator.attrgetter("fields")
-    graphql_input_fields = operator.attrgetter("fields")
     # ``Options`` and ``Field`` have no ``__class_getitem__`` at runtime: each hint stays the class.
     _OptionsAny = Options
     _FieldAny = Field
+
+#: An object or interface type's ``fields``, by name: declared ``GraphQLFieldMap``, but built in
+#: graphql-core's own ``cached_property``, which the checker reads as ``Any``.
+graphql_fields: "Callable[[GraphQLObjectType | GraphQLInterfaceType], GraphQLFieldMap]" = (
+    operator.attrgetter("fields")
+)
+#: An input object type's ``fields``, by name (as ``graphql_fields`` does).
+graphql_input_fields: "Callable[[GraphQLInputObjectType], GraphQLInputFieldMap]" = (
+    operator.attrgetter("fields")
+)
 
 __all__ = (
     "MAX_TYPE_WRAPPER_DEPTH",
@@ -375,14 +372,7 @@ def is_async_callable(
         return True
     # Python selects the special method on the target's type MRO. For a class
     # target that selects its metaclass's call method.
-    call = next(
-        (
-            namespace["__call__"]
-            for namespace in map(class_namespace, type(target).__mro__)
-            if "__call__" in namespace
-        ),
-        None,
-    )
+    call = introspection.class_mro_attr(type(target), "__call__")
     if issubclass(type(call), (staticmethod, classmethod)):
         call = read_attr(call, "__func__")
     return inspect.iscoroutinefunction(call)
