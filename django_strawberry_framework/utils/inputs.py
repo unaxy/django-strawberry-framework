@@ -1230,8 +1230,8 @@ _SHARED_MEMBER_REMEDIES: dict[str, str] = {
 }
 
 
-# The declaration each materialized class was built for, named when another class
-# claims its name.
+# The declaration each materialized class was built for (the first, where a class is pinned
+# under a second name), named when another class claims its name.
 _materialized_owners: WeakKeyDictionary[type[object], str] = WeakKeyDictionary()
 
 
@@ -1278,7 +1278,7 @@ def materialize_generated_input_class(
     module = sys.modules[module_path]
     setattr(module, name, cls)
     ledger[name] = cls
-    _materialized_owners[cls] = label
+    _ = _materialized_owners.setdefault(cls, label)
 
 
 @dataclass(frozen=True)

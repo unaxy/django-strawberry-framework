@@ -611,8 +611,8 @@ class SerializerInputShape:
     type_name: str
 
 
-# Generated input name -> its ``SerializerInputShape``, recorded so ``describe_serializer_input``
-# can explain a deliberately opaque descriptor-derived name.
+# Generated input name -> the first ``SerializerInputShape`` built under it (the one holding the
+# name), recorded so ``describe_serializer_input`` can explain an opaque descriptor-derived name.
 _SERIALIZER_SHAPE_REGISTRY: dict[str, SerializerInputShape] = {}
 
 
@@ -1243,7 +1243,7 @@ def build_serializer_input_class(
         optional_fields=effective_optional,
         type_name=type_name,
     )
-    _SERIALIZER_SHAPE_REGISTRY[type_name] = shape
+    _ = _SERIALIZER_SHAPE_REGISTRY.setdefault(type_name, shape)
     return input_cls, shape
 
 

@@ -94,6 +94,7 @@ from django_strawberry_framework.rest_framework.hook_context import SerializerHo
 from django_strawberry_framework.rest_framework.inputs import (
     SERIALIZER_INPUTS_MODULE_PATH,
     NestedSerializerConfig,
+    describe_serializer_input,
     resolve_effective_serializer_fields,
 )
 from django_strawberry_framework.rest_framework.inputs import (
@@ -602,6 +603,61 @@ def test_bind_is_retry_idempotent_after_fixable_later_phase_failure() -> None:
     assert registry.is_finalized() is True
     assert "ItemSerializerInput" in serializer_materialized_names
     assert CreateItem._input_class is serializer_materialized_names["ItemSerializerInput"]
+
+
+def _finalize_refusal() -> str:
+    """Return the message ``finalize_django_types`` refuses the declarations with."""
+    with pytest.raises(ConfigurationError) as exc:
+        finalize_django_types()
+    return str(exc.value)
+
+
+def test_same_named_serializers_collide_naming_both_mutations_and_the_first_shape() -> None:
+    """Two serializers sharing a class name are refused with both mutations and the first shape.
+
+    The first bound input holds the name, so the message and ``describe_serializer_input`` both
+    describe its serializer, on a retry of the failed finalize too. A rebuild after
+    ``registry.clear()`` describes the serializer it binds.
+    """
+    declare_products_primaries()
+    first_serializer = _item_serializer()
+    second_serializer = _item_serializer_with_required_extra()
+
+    class CreateItem(SerializerMutation):
+        class Meta:
+            serializer_class = first_serializer
+            operation = "create"
+
+    class ConfirmItem(SerializerMutation):
+        class Meta:
+            serializer_class = second_serializer
+            operation = "create"
+
+    message = _finalize_refusal()
+    assert (
+        f"the input of {__name__}.{CreateItem.__qualname__} vs "
+        f"the input of {__name__}.{ConfirmItem.__qualname__}."
+    ) in message
+    description = describe_serializer_input("ItemSerializerInput")
+    assert description is not None
+    assert f"serializer: {__name__}.{first_serializer.__qualname__}\n" in description
+    assert message.endswith(description)
+    assert _finalize_refusal() == message
+
+    registry.clear()
+    assert describe_serializer_input("ItemSerializerInput") is None
+    declare_products_primaries()
+
+    class RebuiltItem(SerializerMutation):
+        class Meta:
+            serializer_class = second_serializer
+            operation = "create"
+
+    finalize_django_types()
+    assert RebuiltItem._input_class is serializer_materialized_names["ItemSerializerInput"]
+    rebuilt = describe_serializer_input("ItemSerializerInput")
+    assert rebuilt is not None
+    assert f"serializer: {__name__}.{second_serializer.__qualname__}\n" in rebuilt
 
 
 # ---------------------------------------------------------------------------
