@@ -196,6 +196,16 @@ def _stands_apart(rows: QuerySet[models.Model, object]) -> bool:
     )
 
 
+def _pinned_elsewhere(rows: QuerySet[models.Model, object], using: str | None) -> bool:
+    """Whether ``rows`` is pinned to an alias other than the outer statement's ``using``.
+
+    Django refuses another database's rows inside the statement, so each caller falls
+    back to its ``pk__in`` form. Unpinned rows (``None``) follow the outer statement
+    wherever it runs. Pure; reads no state beyond the pin.
+    """
+    return queryset_db(rows) not in (None, using)
+
+
 def row_among(rows: QuerySet[models.Model, object], *, using: str | None) -> Q:
     """Return "the outer row is one of ``rows``", rows of its own model, for a test that is negated.
 
@@ -208,7 +218,7 @@ def row_among(rows: QuerySet[models.Model, object], *, using: str | None) -> Q:
     are read wherever the outer statement runs.
     """
     if (
-        queryset_db(rows) not in (None, using)
+        _pinned_elsewhere(rows, using)
         or rows.query.combinator
         or any(whole for _node, whole in _held_nodes(rows.query))
     ):
@@ -219,7 +229,9 @@ def row_among(rows: QuerySet[models.Model, object], *, using: str | None) -> Q:
 def link_among(link: ForeignKeyField, rows: QuerySet[models.Model, object]) -> Q:
     """Return "``link`` names one of ``rows``", for a test that stands under ``OR``.
 
-    ``rows`` are of the link's target model and select its target column. ``EXISTS`` over them by
+    ``rows`` are of the link's target model and select its target column, already reading on
+    the outer statement's alias: the sole consumer seals routing before asking
+    (``permissions.py::_walk``), so no alias fallback is spelled here. ``EXISTS`` over them by
     that column, where PostgreSQL scans an ``IN`` too large to hash in ``work_mem`` once per outer
     row. Rows holding a query of their own (a hook that cascades), which PostgreSQL would price or
     run once per outer row, and ``FOR UPDATE`` rows, of which it would lock only the named ones,
@@ -264,7 +276,7 @@ def row_among_any(
             condition |= Q(pk__in=keys)
             continue
         if (
-            queryset_db(rows) not in (None, using)
+            _pinned_elsewhere(rows, using)
             or query.is_sliced
             or query.distinct_fields
             or query.select_for_update

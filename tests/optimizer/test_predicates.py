@@ -17,6 +17,7 @@ from django.db import connection, models
 from django.db.models import CompositePrimaryKey, Exists, F, Model, Q, QuerySet, Value
 from django.db.models.functions import Upper
 from django.db.models.lookups import Lookup
+from django.db.models.sql.query import Query
 from django.test.utils import isolate_apps
 
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -25,9 +26,16 @@ from django_strawberry_framework.optimizer.predicates import (
     correlated_inner_root,
     correlates_related_rows,
     related_rows_exist,
+    row_among,
+    row_among_any,
     visible_value,
 )
-from django_strawberry_framework.utils._narrowing import list_of, read_attr
+from django_strawberry_framework.utils._narrowing import (
+    is_tuple,
+    list_of,
+    read_attr,
+    require_instance,
+)
 from tests._idioms import saved_pk
 from tests._relation_fixtures import (
     RpCompositeChild,
@@ -73,6 +81,79 @@ def test_condition_reads_annotation_references_in_iterable_operands(condition: Q
 
 def test_database_alias_preserved() -> None:
     assert correlated_inner_root(Book.objects.using("nonexistent")).db == "nonexistent"
+
+
+def test_row_among_pinned_elsewhere_falls_back_to_pk_in() -> None:
+    """Pinned-off-alias rows take ``pk__in``; same-alias and unpinned rows take ``EXISTS``.
+
+    Structural on the ``Q``: compiling against ``shard_b`` needs the sharded
+    layout, and no live query produces cross-pinned arms (the visibility seal
+    refuses them first), so the builder tier is the reachable oracle.
+    """
+    unpinned = Book.objects.filter(title="x")
+    pinned_default = Book.objects.using("default").filter(title="x")
+    pinned_b = Book.objects.using("shard_b").filter(title="x")
+
+    def falls_back(rows: QuerySet[Book], using: str | None) -> bool:
+        (child,) = row_among(rows, using=using).children
+        return isinstance(child, tuple) and child[0] == "pk__in"
+
+    assert falls_back(pinned_b, None)
+    assert falls_back(pinned_b, "default")
+    assert falls_back(pinned_default, None)
+    assert not falls_back(unpinned, None)
+    assert not falls_back(unpinned, "default")
+    assert not falls_back(pinned_default, "default")
+    assert not falls_back(pinned_b, "shard_b")
+
+
+def _union_arm_lookup_names(condition: Q) -> list[list[str]]:
+    """Lookup names of each ``UNION`` arm the condition's ``pk__in`` term wraps."""
+
+    def names(arm: Query) -> list[str]:
+        labels: list[str] = []
+        for node in arm.where.children:
+            label = node.lookup_name if isinstance(node, Lookup) else None
+            labels.append(label if label is not None else type(node).__name__)
+        return labels
+
+    (term,) = list_of(condition.children)
+    assert is_tuple(term)
+    key = term[0]
+    raw = term[1]
+    assert key == "pk__in"
+    values = require_instance(raw, QuerySet[Book])
+    (lookup,) = values.query.where.children
+    assert isinstance(lookup, Lookup)
+    union = require_instance(read_attr(lookup, "rhs"), Query)
+    arms = list_of(read_attr(union, "combined_queries"))
+    return [names(require_instance(arm, Query)) for arm in arms]
+
+
+def test_row_among_any_pinned_elsewhere_reads_one_subquery_down() -> None:
+    """A cross-pinned arm wraps in ``pk__in``; same-alias arms enter the union raw."""
+    outer = Book.objects.all()
+    arm_a = Book.objects.filter(title="a")
+    arm_b = Book.objects.filter(title="b")
+    arm_b_cross = Book.objects.using("shard_b").filter(title="b")
+    assert _union_arm_lookup_names(row_among_any([arm_a, arm_b], outer=outer)) == [
+        ["exact"],
+        ["exact"],
+    ]
+    assert _union_arm_lookup_names(row_among_any([arm_a, arm_b_cross], outer=outer)) == [
+        ["exact"],
+        ["in"],
+    ]
+    assert _union_arm_lookup_names(row_among_any([arm_b_cross, arm_a], outer=outer)) == [
+        ["in"],
+        ["exact"],
+    ]
+    pinned_outer = Book.objects.using("shard_b").all()
+    arm_a_default = Book.objects.using("default").filter(title="a")
+    assert _union_arm_lookup_names(row_among_any([arm_a_default, arm_b], outer=pinned_outer)) == [
+        ["in"],
+        ["exact"],
+    ]
 
 
 def test_evaluated_outer_parity() -> None:
