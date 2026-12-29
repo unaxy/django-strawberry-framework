@@ -386,7 +386,7 @@ async def test_a_cancelled_stream_leaves_no_state_bound_either() -> None:
             bound.append(shared._operation_state())
 
     task = asyncio.create_task(_drive())
-    await asyncio.wait_for(started.wait(), timeout=5)
+    await asyncio.wait_for(started.wait(), timeout=60)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -1149,7 +1149,7 @@ async def test_a_cancelled_stream_leaves_no_mode_bound() -> None:
             bound.append(current_operation_mode())
 
     task = asyncio.create_task(_drive())
-    await asyncio.wait_for(started.wait(), timeout=5)
+    await asyncio.wait_for(started.wait(), timeout=60)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

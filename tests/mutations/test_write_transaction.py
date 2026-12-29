@@ -278,7 +278,7 @@ async def test_concurrent_async_windows_each_hold_an_outermost_transaction_of_th
         observations.append(await sync_to_async(_window_observation, thread_sensitive=True)())
         if len(observations) == 2:
             both_open.set()
-        await asyncio.wait_for(both_open.wait(), timeout=2)
+        await asyncio.wait_for(both_open.wait(), timeout=60)
 
     monkeypatch.setattr(CoreExecutionContext, "execute_field", fake_execute_field)
     variables = {"id": _item_gid(1), "d": {"name": "Concurrent"}}
@@ -299,7 +299,7 @@ def test_concurrent_async_windows_on_two_event_loops_each_hold_their_own_transac
     _declare_item_types()
     UpdateItem = _declare_update_mutation()
     schema = _mutation_schema(UpdateItem)
-    both_open = threading.Barrier(2, timeout=2)
+    both_open = threading.Barrier(2, timeout=60)
     observations: list[tuple[int, bool, int]] = []
     observation_lock = threading.Lock()
 

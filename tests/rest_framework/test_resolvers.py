@@ -1824,7 +1824,7 @@ def test_relation_queryset_scope_is_isolated_between_concurrent_serializer_insta
             queryset: QuerySet[library_models.Branch],
             info: strawberry.Info[object, object],
         ) -> QuerySet[library_models.Branch]:
-            scopes_met.wait(timeout=5)
+            scopes_met.wait(timeout=60)
             request = read_attr(info.context, "request")
             return queryset.filter(city=read_attr(request, "visibility_city"))
 

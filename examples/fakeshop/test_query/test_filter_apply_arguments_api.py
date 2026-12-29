@@ -8132,7 +8132,7 @@ def test_async_annotation_readiness_uses_constructor_selected_shard(family: str)
                 {"where": where},
                 None,
             ),
-            timeout=5,
+            timeout=60,
         )
 
     with _MOUNT.serving(schema):

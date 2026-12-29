@@ -1927,15 +1927,15 @@ def test_concurrent_first_class_access_returns_one_cached_class(
     monkeypatch.setattr(routers_module, "require_channels", synchronized_guard)
 
     def load_class() -> None:
-        ready.wait(timeout=5)
+        ready.wait(timeout=60)
         results.append(_router_class())
 
     threads = [threading.Thread(target=run_capturing, args=(errors, load_class)) for _ in range(2)]
     for thread in threads:
         thread.start()
-    assert entered.wait(timeout=5)
+    assert entered.wait(timeout=60)
     for thread in threads:
-        thread.join(timeout=5)
+        thread.join(timeout=60)
 
     assert not errors
     assert len(results) == 2

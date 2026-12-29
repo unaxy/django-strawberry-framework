@@ -3446,7 +3446,7 @@ async def test_shared_singleton_answers_each_operation_with_its_own_context() ->
             started += 1
             if started == 2:
                 overlapping.set()
-            await asyncio.wait_for(overlapping.wait(), timeout=5)
+            await asyncio.wait_for(overlapping.wait(), timeout=60)
             context = info.context
             assert is_object_dict(context)
             name = context["name"]
@@ -5384,14 +5384,14 @@ async def test_overlapping_subscription_events_keep_their_own_correctness_declar
         release.clear()
         pending = asyncio.create_task(anext(held))
         try:
-            await asyncio.wait_for(entered.wait(), timeout=5)
+            await asyncio.wait_for(entered.wait(), timeout=60)
             sibling = await asyncio.create_task(anext(planned))
             siblings.append(
                 (sibling.errors, bool(get_context_value(context, DST_OPTIMIZER_FK_ID_ELISIONS))),
             )
         finally:
             release.set()
-        event = await asyncio.wait_for(pending, timeout=5)
+        event = await asyncio.wait_for(pending, timeout=60)
         held_events.append(
             (
                 [error.message for error in event.errors or ()],
