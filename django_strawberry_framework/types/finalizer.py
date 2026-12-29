@@ -47,6 +47,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Generic, TypeVar
 
 import strawberry
+from django.db import models
 from strawberry import relay
 from strawberry.types.base import get_object_definition
 from strawberry.types.field import StrawberryField
@@ -74,6 +75,7 @@ from django_strawberry_framework.utils.permissions import set_bound_definition
 from django_strawberry_framework.utils.relations import (
     instance_accessor,
     is_model_class,
+    root_key_column,
 )
 from django_strawberry_framework.utils.typing import object_result, peel_strawberry_containers
 
@@ -92,6 +94,7 @@ from .relay import (
     MODEL_LABEL_STRATEGIES,
     _check_composite_pk_for_relay_node,
     _node_fields_declared,
+    _node_id_slot,
     apply_interfaces,
     implements_relay_node,
     install_globalid_typename_resolver,
@@ -102,8 +105,6 @@ from .resolvers import _attach_generated_resolvers, _await_under_async_extension
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
-
-    from django.db import models
 
     from django_strawberry_framework.filters.sets import FilterSet
     from django_strawberry_framework.orders.sets import OrderSet
@@ -489,6 +490,17 @@ def _model_label_emitters(model: type[models.Model]) -> list[type[DjangoType]]:
     ]
 
 
+def _model_label_id_slot(type_cls: type[DjangoType]) -> tuple[str, object]:
+    """Return the id attribute of ``type_cls`` and its column, the name again where it has none.
+
+    One column has several spellings: a relation's name and ``attname``, and on a multi-table
+    child each ancestor's ``id`` or parent link (``root_key_column``). Read past the memo: after
+    a refusal the ``NodeID`` may change before the rerun.
+    """
+    id_attr, field = _node_id_slot.__wrapped__(type_cls)
+    return id_attr, root_key_column(field) if isinstance(field, models.Field) else id_attr
+
+
 def _audit_model_label_routing(multi_type_models: tuple[type[models.Model], ...]) -> None:
     """Reject multi-type models whose primary cannot decode emitted model-label IDs.
 
@@ -497,7 +509,9 @@ def _audit_model_label_routing(multi_type_models: tuple[type[models.Model], ...]
     (``model`` / ``type+model``), the model's primary's effective strategy must
     also accept model-label decode (``model`` / ``type+model``). A model-label ID
     routes through ``registry.get(model)`` (the primary), so a primary that
-    cannot decode it would reject IDs a secondary emitted.
+    cannot decode it would reject IDs a secondary emitted. Each emitter's ids must
+    also carry the column the primary's do (``_model_label_id_slot``): the primary
+    looks the value up in its own column, where another column's value names another row.
 
     Iterates the pre-materialized multi-type-model list shared with the
     Phase-1 audit: single-type models trivially satisfy the invariant, and
@@ -518,10 +532,22 @@ def _audit_model_label_routing(multi_type_models: tuple[type[models.Model], ...]
             continue
         # ``_audit_primary_ambiguity`` already rejected every multi-type model
         # without a declared primary; a ``None`` primary has no definition either.
-        primary = registry.primary_for(model)
-        primary_strategy = _definition_or_raise(primary).effective_globalid_strategy
+        primary = _definition_or_raise(registry.primary_for(model))
+        primary_strategy = primary.effective_globalid_strategy
         if primary_strategy not in MODEL_LABEL_STRATEGIES:
             offenders.append((model, emitters[0], primary_strategy))
+            continue
+        read_as, column = _model_label_id_slot(primary.origin)
+        for emitter in emitters:
+            carried, emitted_column = _model_label_id_slot(emitter)
+            if emitted_column != column:
+                raise ConfigurationError(
+                    f"{emitter.__name__} emits model-label GlobalIDs carrying {carried!r}, but "
+                    f"{model.__name__}'s primary type {primary.origin.__name__} decodes them as "
+                    f"{read_as!r}, so an id could name another row. Set "
+                    f'globalid_strategy = "type" on {emitter.__name__}.Meta, or declare the same '
+                    "relay.NodeID on both types.",
+                )
     if not offenders:
         return
     offenders.sort(key=lambda entry: entry[0].__name__)

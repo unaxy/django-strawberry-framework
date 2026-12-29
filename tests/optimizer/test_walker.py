@@ -2334,6 +2334,7 @@ def test_relay_id_field_does_not_rewalk_the_mro_per_call(monkeypatch: pytest.Mon
             model = Publisher
             fields = ("id", "name", "house_code")
             interfaces = (relay.Node,)
+            globalid_strategy = "type"
 
     finalize_django_types()
     scans: list[type[object]] = []

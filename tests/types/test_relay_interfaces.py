@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Literal, NoReturn, Protocol
 import pytest
 import pytest_django
 import strawberry
+from apps.library.models import Branch, SelfServeDesk, Shelf
 from apps.products import services
 from apps.products.models import Category, Item
 from asgiref.sync import sync_to_async
@@ -63,6 +64,7 @@ from tests._idioms import (
     saved_pk,
 )
 from tests._info import make_info
+from tests.optimizer._link_models import LnkOwnKey
 
 if TYPE_CHECKING:
     from typing_extensions import TypeIs
@@ -2032,6 +2034,138 @@ def test_model_label_routing_audit_passes_model_primary_with_type_secondary() ->
     """A ``model`` primary + ``type`` secondary finalizes cleanly (secondary stays type-scoped)."""
     _build_multi_type(primary_strategy="model", secondary_strategy="type")
     finalize_django_types()  # no raise
+
+
+def _declare_keyed_types(
+    model: type[Model],
+    *,
+    primary_key: str | None,
+    secondary_key: str | None,
+    secondary_strategy: str = "model",
+) -> None:
+    """Register ``KeyedPrimary`` and ``KeyedSecondary``, each with that ``relay.NodeID`` or none."""
+    for name, key, strategy in (
+        ("KeyedPrimary", primary_key, "model"),
+        ("KeyedSecondary", secondary_key, secondary_strategy),
+    ):
+        meta: dict[str, object] = {
+            "model": model,
+            "fields": (),
+            "interfaces": (relay.Node,),
+            "primary": name == "KeyedPrimary",
+            "globalid_strategy": strategy,
+        }
+        annotations = {} if key is None else {key: relay.NodeID[str]}
+        _ = type(
+            name,
+            (DjangoType,),
+            {"__annotations__": annotations, "Meta": type("Meta", (), meta)},
+        )
+
+
+@pytest.mark.parametrize("strategy", ["model", "type+model"])
+@pytest.mark.parametrize(
+    (
+        "primary_key",
+        "secondary_key",
+        "carried",
+        "read_as",
+    ),
+    [
+        pytest.param(None, "name", "name", "pk", id="secondary-node-id"),
+        pytest.param("name", None, "pk", "name", id="primary-node-id"),
+        pytest.param("name", "city", "city", "name", id="two-node-ids"),
+        pytest.param("id", "name", "name", "id", id="node-id-on-the-key"),
+    ],
+)
+def test_model_label_routing_audit_rejects_an_emitter_of_another_id_column(
+    primary_key: str | None,
+    secondary_key: str | None,
+    carried: str,
+    read_as: str,
+    strategy: str,
+) -> None:
+    """A model-label emitter whose ids carry another column than the primary's is refused.
+
+    The primary would look the emitted value up in its own column and answer another row.
+    """
+    _declare_keyed_types(
+        Branch,
+        primary_key=primary_key,
+        secondary_key=secondary_key,
+        secondary_strategy=strategy,
+    )
+    with pytest.raises(ConfigurationError) as excinfo:
+        finalize_django_types()
+    assert str(excinfo.value) == (
+        f"KeyedSecondary emits model-label GlobalIDs carrying {carried!r}, but Branch's primary "
+        f"type KeyedPrimary decodes them as {read_as!r}, so an id could name another row. Set "
+        'globalid_strategy = "type" on KeyedSecondary.Meta, or declare the same relay.NodeID on '
+        "both types."
+    )
+
+
+@pytest.mark.parametrize("swapped", [False, True], ids=["secondary", "primary"])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "id",
+        "venue_ptr",
+        "venue_ptr_id",
+        "lendingdesk_ptr",
+        "lendingdesk_ptr_id",
+    ],
+)
+def test_model_label_routing_audit_passes_every_spelling_of_a_multi_table_key(
+    key: str,
+    *,
+    swapped: bool,
+) -> None:
+    """A ``NodeID`` on any field holding a multi-table child's key matches a type keyed by ``pk``."""
+    _declare_keyed_types(
+        SelfServeDesk,
+        primary_key=key if swapped else None,
+        secondary_key=None if swapped else key,
+    )
+    finalize_django_types()
+    assert registry.is_finalized()
+
+
+@pytest.mark.parametrize(
+    ("model", "primary_key", "secondary_key"),
+    [
+        pytest.param(Branch, "name", "name", id="same-node-id"),
+        pytest.param(Shelf, "branch", "branch_id", id="relation-name-and-column"),
+        pytest.param(Shelf, "branch_id", "branch", id="relation-column-and-name"),
+        pytest.param(LnkOwnKey, "id", "left_id", id="ancestor-key-and-parent-link"),
+        pytest.param(LnkOwnKey, "left", "id", id="parent-link-and-ancestor-key"),
+        pytest.param(Branch, "a_property", "a_property", id="same-non-column"),
+    ],
+)
+def test_model_label_routing_audit_passes_two_spellings_of_one_column(
+    model: type[Model],
+    primary_key: str,
+    secondary_key: str,
+) -> None:
+    """Two types whose ``NodeID``s name one column share model-label ids, key column or not."""
+    _declare_keyed_types(model, primary_key=primary_key, secondary_key=secondary_key)
+    finalize_django_types()
+    assert registry.is_finalized()
+
+
+def test_model_label_routing_audit_reads_a_node_id_changed_before_the_rerun() -> None:
+    """The refusal's remedy holds in place: the rerun reads the ``NodeID`` declared since."""
+    _declare_keyed_types(Branch, primary_key="name", secondary_key="city")
+    with pytest.raises(ConfigurationError, match="carrying 'city'"):
+        finalize_django_types()
+
+    secondary = next(
+        origin for origin in registry.types_for(Branch) if origin.__name__ == "KeyedSecondary"
+    )
+    secondary.__annotations__["city"] = str
+    secondary.__annotations__["name"] = relay.NodeID[str]
+    finalize_django_types()
+    assert registry.is_finalized()
 
 
 def test_model_label_secondary_collapse_warns_and_routes_to_primary(

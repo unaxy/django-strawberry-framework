@@ -1567,7 +1567,7 @@ def test_each_concrete_type_whose_meta_generates_a_left_out_field_is_named() -> 
             lambda: _extending(
                 (_parent(("id", "title"), meta=_NODE),),
                 ("id", "title"),
-                meta=_NODE,
+                meta={**_NODE, "globalid_strategy": "type"},
                 __annotations__={"title": relay.NodeID[str]},
             ),
             "_id title",

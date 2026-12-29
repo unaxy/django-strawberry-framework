@@ -8,9 +8,10 @@ the id routes a type declaring its own ``is_type_of`` too, and under ``type+mode
 secondary's type-name id runs that type's ``get_queryset`` while the model-label id it
 emits runs the primary's), shared-row consumer overrides, a model whose rows take no
 new attribute, custom NodeID columns, canonical key spellings, iterable override
-returns and deferred-column peer loads. Every valid ordinary id is emitted over HTTP or
-minted with global_id_for; alternate spellings and uncoercible literals are deliberate
-input probes.
+returns and deferred-column peer loads. A ``type`` secondary keyed by another column than
+its primary refetches, updates and deletes the row that emitted its id. Every valid
+ordinary id is emitted over HTTP or minted with global_id_for; alternate spellings and
+uncoercible literals are deliberate input probes.
 Two NodeID limits are pinned as they answer: the id emitted for a blank NodeID column value
 is refused ``GLOBALID_INVALID`` like any empty node id, and a NodeID naming a model property
 is emitted while the default refetch's filter on that name raises Django's ``FieldError``,
@@ -91,6 +92,7 @@ from strawberry.types.cast import get_strawberry_type_cast
 from typing_extensions import override
 
 from django_strawberry_framework import (
+    DjangoListField,
     DjangoMutation,
     DjangoMutationField,
     DjangoNodeField,
@@ -952,6 +954,109 @@ def _shared_key_schema() -> tuple[DjangoSchema, type[DjangoType]]:
         types=[ItemNode],
     )
     return schema, ItemNode
+
+
+def _name_keyed_secondary_schema() -> DjangoSchema:
+    """Serve ``Item`` by a pk-keyed primary and a ``type``-strategy secondary keyed by ``name``."""
+
+    class PrimaryItem(DjangoType):
+        class Meta:
+            model = Item
+            fields = ("id", "description")
+            interfaces = (relay.Node,)
+            primary = True
+
+    class NamedItem(DjangoType):
+        name: relay.NodeID[str]
+
+        class Meta:
+            model = Item
+            fields = ("name", "description")
+            interfaces = (relay.Node,)
+            globalid_strategy = "type"
+
+    class UpdateItem(DjangoMutation):
+        class Meta:
+            model = Item
+            operation = "update"
+            fields = ("description",)
+            permission_classes = []
+
+    class DeleteItem(DjangoMutation):
+        class Meta:
+            model = Item
+            operation = "delete"
+            permission_classes = []
+
+    @strawberry.type
+    class Query:
+        node: relay.Node | None = DjangoNodeField()
+        items: list[NamedItem] = DjangoListField(NamedItem)
+
+    @strawberry.type
+    class Mutation:
+        update_item = DjangoMutationField(UpdateItem)
+        delete_item = DjangoMutationField(DeleteItem)
+
+    finalize_django_types()
+    return DjangoSchema(
+        query=Query,
+        mutation=Mutation,
+        config=strawberry_config(),
+        types=[PrimaryItem],
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("document", "answer", "remaining"),
+    [
+        pytest.param(
+            "query ($id: ID!) { node(id: $id) { ... on NamedItem { description } } }",
+            {"node": {"description": "emitter"}},
+            ["emitter", "bystander"],
+            id="node",
+        ),
+        pytest.param(
+            'mutation ($id: ID!) { updateItem(id: $id, data: { description: "written" }) '
+            "{ node { description } errors { field } } }",
+            {"updateItem": {"node": {"description": "written"}, "errors": []}},
+            ["written", "bystander"],
+            id="update",
+        ),
+        pytest.param(
+            "mutation ($id: ID!) { deleteItem(id: $id) "
+            "{ node { description } errors { field } } }",
+            {"deleteItem": {"node": {"description": "emitter"}, "errors": []}},
+            ["bystander"],
+            id="delete",
+        ),
+    ],
+)
+def test_a_type_strategy_secondary_keyed_by_another_column_names_its_own_row(
+    document: str,
+    answer: JSONObject,
+    remaining: list[str],
+) -> None:
+    """An id a ``type`` secondary emits from its ``NodeID`` column reaches the row it came from.
+
+    The row's name is the text of another row's primary key, so a decode through the pk-keyed
+    primary would read, write or delete the bystander.
+    """
+    services.seed_data(1)
+    emitter, bystander = Item.objects.order_by("pk")[:2]
+    _ = Item.objects.exclude(pk__in=[emitter.pk, bystander.pk]).delete()
+    _ = Item.objects.filter(pk=emitter.pk).update(name=str(bystander.pk), description="emitter")
+    _ = Item.objects.filter(pk=bystander.pk).update(description="bystander")
+    schema = _name_keyed_secondary_schema()
+    listed = _post(schema, "{ items { id description } }")
+    ids = {
+        json_str(json_object(item), "description"): json_str(json_object(item), "id")
+        for item in json_list(listed, "data", "items")
+    }
+
+    assert _post(schema, document, variables={"id": ids["emitter"]}) == {"data": answer}
+    assert list(Item.objects.order_by("pk").values_list("description", flat=True)) == remaining
 
 
 @pytest.mark.django_db

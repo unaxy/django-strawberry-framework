@@ -347,26 +347,27 @@ def test_phase_2_5_rejects_multi_owner_with_diverging_pk_identity() -> None:
 
 @pytest.mark.parametrize("diverging_first", [False, True], ids=["second", "first"])
 @pytest.mark.parametrize(
-    ("strategy", "namespace_extra", "identity"),
+    ("shared", "namespace_extra", "node_id"),
     [
-        pytest.param("type", None, "globalid_strategy='type', node_id='pk'", id="strategy"),
+        pytest.param("type+model", None, "pk", id="strategy"),
         pytest.param(
-            "type+model",
+            "type",
             {"__annotations__": {"name": relay.NodeID[str]}},
-            "globalid_strategy='type+model', node_id='name'",
+            "name",
             id="node-id",
         ),
     ],
 )
 def test_phase_2_5_rejects_multi_owner_reading_one_id_differently(
-    strategy: str,
+    shared: str,
     namespace_extra: Mapping[str, object] | None,
-    identity: str,
+    node_id: str,
     *,
     diverging_first: bool,
 ) -> None:
     """Relay owners sharing a name still diverge on GlobalID strategy or ``NodeID`` attribute.
 
+    The primary's strategy is ``shared``; the diverging secondary's is always ``type``.
     The set decodes by its first binding, so the second owner's own ids would be refused
     (another strategy) or compared with another column and match no row (another ``NodeID``).
     """
@@ -382,14 +383,15 @@ def test_phase_2_5_rejects_multi_owner_reading_one_id_differently(
             Branch,
             ("id", "city"),
             meta_extra={
-                "globalid_strategy": strategy if diverging else "type+model",
+                "globalid_strategy": "type" if diverging else shared,
                 "filterset_class": BranchFilter,
                 "primary": not diverging,
             },
             namespace_extra=namespace_extra if diverging else None,
         )
 
-    plain = "globalid_strategy='type+model', node_id='pk'"
+    identity = f"globalid_strategy='type', node_id='{node_id}'"
+    plain = f"globalid_strategy='{shared}', node_id='pk'"
     first, second = (identity, plain) if diverging_first else (plain, identity)
     with pytest.raises(ConfigurationError) as exc_info:
         finalize_django_types()
