@@ -139,6 +139,7 @@ from django_strawberry_framework.utils.typing import object_result
 from tests._django_private import has_apply_rel_filters
 from tests._execution import make_execution_context
 from tests._idioms import (
+    claiming_class,
     is_object_list,
     pickle_roundtrip,
     saved_pk,
@@ -2629,6 +2630,25 @@ def test_an_explicit_policy_applies_when_the_schema_carries_none() -> None:
     assert extension._resolved_policy().max_depth == 2
 
 
+def test_a_schema_carrying_an_unrecognized_value_falls_through_to_the_explicit_policy() -> None:
+    """A schema attribute that is no ``ResourcePolicy`` is not read as one.
+
+    The bypass attempt: a wrong-type carried value neither becomes the budget
+    nor breaks the ladder - the explicit tier answers.
+    """
+
+    @strawberry.type
+    class _Query:
+        field: str = ""
+
+    class _CarryingSchema(strawberry.Schema):
+        resource_policy: object = "not a policy"
+
+    extension = DjangoResourcePolicyExtension(policy=ResourcePolicy(max_depth=2))
+    extension.execution_context = make_execution_context(schema=_CarryingSchema(query=_Query))
+    assert extension._resolved_policy().max_depth == 2
+
+
 def test_an_operation_with_no_parsed_document_charges_no_document_budget() -> None:
     """The admission hook runs even when the parse produced nothing to walk."""
     extension = DjangoResourcePolicyExtension()
@@ -2969,6 +2989,21 @@ def test_an_extension_policy_that_is_no_resource_policy_is_refused_at_constructi
         match=r"DjangoResourcePolicyExtension\(policy=\.\.\.\) takes a ResourcePolicy; got ",
     ):
         DjangoResourcePolicyExtension(policy=MagicMock())
+
+
+def test_a_policy_whose_class_claims_resource_policy_is_refused_at_construction() -> None:
+    """Declaration-side recognition asks the real class, like resolution's.
+
+    A value whose ``__class__`` claims ``ResourcePolicy`` while its real type
+    is no subclass is refused, even though the enforcement-time carried read
+    accepts the same shape.
+    """
+    lying = claiming_class(MagicMock(), ResourcePolicy)
+    with pytest.raises(
+        ConfigurationError,
+        match=r"DjangoResourcePolicyExtension\(policy=\.\.\.\) takes a ResourcePolicy; got ",
+    ):
+        DjangoResourcePolicyExtension(policy=lying)
 
 
 def test_an_extension_configured_with_no_policy_reads_the_schemas() -> None:

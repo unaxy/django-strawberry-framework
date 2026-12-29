@@ -139,12 +139,14 @@ from django_strawberry_framework.utils._narrowing import (
     is_class,
     is_list_or_tuple,
     is_mapping,
+    is_real_instance,
     is_str,
     mapping_get,
     read_attr,
     require_instance,
 )
 from django_strawberry_framework.utils.inputs import RELATION_MULTI
+from django_strawberry_framework.utils.policies import carried_policy
 from django_strawberry_framework.utils.typing import (
     definition_backref,
     graphql_input_fields,
@@ -1375,11 +1377,13 @@ class DjangoResourcePolicyExtension(_OperationBoundExtension[OperationState]):
         A ``policy`` that is no ``ResourcePolicy`` is refused here, at construction.
         """
         super().__init__()
-        if policy is not None and ResourcePolicy not in type(policy).__mro__:
-            raise ConfigurationError(
-                "DjangoResourcePolicyExtension(policy=...) takes a ResourcePolicy; "
-                f"got {introspection.describe(policy)}.",
-            )
+        if policy is not None:
+            recognized = is_real_instance(policy, ResourcePolicy)
+            if not recognized:
+                raise ConfigurationError(
+                    "DjangoResourcePolicyExtension(policy=...) takes a ResourcePolicy; "
+                    f"got {introspection.describe(policy)}.",
+                )
         self._explicit_policy: ResourcePolicy | None = policy
 
     def _resolved_policy(self) -> ResourcePolicy:
@@ -1389,12 +1393,15 @@ class DjangoResourcePolicyExtension(_OperationBoundExtension[OperationState]):
         it returns; every later charge in that operation reads the armed
         policy instead (:func:`resource_policy.armed_resource_policy`).
         """
-        schema_policy = read_attr(self._hook_context().schema, "resource_policy", None)
-        if isinstance(schema_policy, ResourcePolicy):
-            return schema_policy
-        if self._explicit_policy is not None:
-            return self._explicit_policy
-        return DEFAULT_RESOURCE_POLICY
+        return carried_policy(
+            read_attr(self._hook_context().schema, "resource_policy", None),
+            policy_cls=ResourcePolicy,
+            default=(
+                self._explicit_policy
+                if self._explicit_policy is not None
+                else DEFAULT_RESOURCE_POLICY
+            ),
+        )
 
     @override
     def on_operation(self) -> Iterator[None]:
