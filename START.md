@@ -282,7 +282,7 @@ uv run python scripts/build_glossary_md.py && uv run python scripts/build_tree_m
 
 ## Agentflows
 
-Five standing process docs. The maintainer invokes by name ("run the builder on the active spec", "start a DRY cycle"); none self-starts. All re-read AGENTS.md + this file first, only each one's Worker-0 commits, each closes own scratch.
+Six standing process docs. The maintainer invokes by name ("run the builder on the active spec", "start a DRY cycle"); none self-starts. All re-read AGENTS.md + this file first, only each one's Worker-0 commits, each closes own scratch.
 
 | Flow | Doc | Does | Per-cycle artifacts |
 |---|---|---|---|
@@ -291,6 +291,7 @@ Five standing process docs. The maintainer invokes by name ("run the builder on 
 | **Review** | [docs/review/REVIEW.md][review] + `worker-0..2.md` | `Execute docs/review/REVIEW.md (You are Worker-0)` [`scope: <paths>`]: three axes (Performance, Mechanics, Comments) per package file; W0 coordinates, three W1 review one axis each and record Proof lines before any edit, W2 implements all three axes in order in a `work.py` copy, fresh W1s verify expectation-first in copies of its save; default scope = the release's committed changes (`review_plan.py --changed`); folder + project integration passes; final `workspace.py gate review` | `docs/review/review-<ver>.md` (plan + baselines + ledger + outcomes), `rev-*.md` (main artifact + one record per axis), both in a records copy until closeout; item scratch in its `.work/evidence/` |
 | **DRY** | [docs/dry/DRY.md][dry] + `worker-0..2.md` | `Execute docs/dry/DRY.md (You are Worker-0)`: autonomous three-role consolidation cycle (W0 coordinates, W1 traces + consolidates in a `work.py` copy, fresh W2 verifies expectation-first in a copy of its save) + design principles every builder pass reads; responsibility families over a file-inventory backstop; mandatory probing matrix; change challenge counts authoritative definitions only (consumers, oracles, projections listed, not counted); owner chosen by responsibility; finding record w/ behavioral proof, structural gate + freshness fingerprints; each verified item landed + committed, ledgered; rejections carry contract difference + trigger, recorded at the owner; `docs/dry/export_dry_review.py plan|audit|check` = plan (release from the package) + orientation, never findings | `docs/dry/dry-<ver>.md` (plan + cycle baseline + responsibility index + owned changes + outcomes = durable record), `dry-file|rule|folder-*.md`, `dry-project.md` (all in a records copy until closeout); scratch in its `.work/evidence/` |
 | **Bug hunt** | [docs/bug_hunt/HUNT.md][hunt] + `worker-0..2.md` | `Execute docs/bug_hunt/HUNT.md (You are Worker-0)`: autonomous three-role hunt (W0 coordinates + mechanical evidence checks + lands, W1 hunts in a workspace copy + fixes in a `work.py` copy, fresh W2 verifies expectation-first in a copy of its save); contract row before every probe; file items = inventory, standing + discovered scenario items = cross-file contracts; evidence record per claim; `dicta.md` = maintainer probing questions | `docs/bug_hunt/bug_hunt-<ver>.md` (progress + cycle baseline + owned changes + outcomes = durable record); scratch in the run copy's `.work/evidence/` |
+| **IOC** | [docs/ioc/IOC.md][ioc] | `Execute docs/ioc/IOC.md (You are Worker-0)` [`scope: <paths or dependencies>`]: finds package logic a dependency already owns, tries to disprove each replacement before building it, lands what survives | `docs/ioc/ioc-<ver>.md` (plan + outcomes); scratch in its `.work/evidence/` |
 
 Shared mechanics:
 
@@ -299,13 +300,13 @@ Shared mechanics:
 - **Builder corpus grows by mechanism, never restatement** (BUILD.md "corpus ratchet"): any edit to `BUILD.md`/`ARTIFACT.md`/`worker-*.md` reports `wc -c` before/after + names what it subsumes. Never edit a process doc while a worker is mid-pass. Role files = pointer + role delta, never restated procedure.
 - **Failability aggregates OUTSIDE the guard under test.** Inside, guard absorbs the failures being measured; plausible-wrong count graded by nobody.
 - **Harvesting items from a doc about to be deleted** = enumerate-and-tick over source's own numbering, then grep each item at destination w/ a NAMED owning card. Section sweep looks complete, leaves items unhomed.
-- **Ad hoc agent sweeps (outside the five flows).** Digging report first, the maintainer decides; implementers get DISJOINT file ownership and one shared brief file in the scratchpad. Before an implementer's context dies, SendMessage it for helpful / misleading / missing; fold the answers into the standing doc; have one fresh agent use the doc cold; vet that agent's findings against the code and act only on what is true.
+- **Ad hoc agent sweeps (outside the six flows).** Digging report first, the maintainer decides; implementers get DISJOINT file ownership and one shared brief file in the scratchpad. Before an implementer's context dies, SendMessage it for helpful / misleading / missing; fold the answers into the standing doc; have one fresh agent use the doc cold; vet that agent's findings against the code and act only on what is true.
 - **Per-cycle scratch closes w/ cycle.** `review-*.md`, `rev-*.md`, `dry-*.md`, `bld-*.md`, `build-*.md` (live + `DONE/`), `bug_hunt-*.md`: exempt from `path::Symbol` rule (raw `path:NN` OK), no style cleanup. Include in repo-wide greps for drift; edit only if cycle in flight. `clean_up.py` removes generated ones only.
 - **Closeout consistency.** Shipped card: realign opener + `Status:` (boxes stay unticked; Status = truth); correct wrong Decision/Test-plan/DoD prose. Clean `git status` ≠ finished cycle; read artifact `Status:` chain.
 
 ### Copies in the agentflows
 
-REVIEW, HUNT, DRY and the Builder share one copy procedure ("Private working copies" owns the commands); each flow doc names its copies, roles and when each step runs, and points here.
+REVIEW, HUNT, DRY, IOC and the Builder share one copy procedure ("Private working copies" owns the commands); each flow doc names its copies, roles and when each step runs, and points here.
 
 - **Copies.** A records copy `build-<release id>-<flow>` (Builder: its build copy) holds the run's tracked records, lands at closeout and owns the run's evidence stem; a fix copy per item, named by Worker-0 at dispatch; verify copies made `work.py new <name> --from <pin>`. A name `work.py list` still shows (pins alone included) is taken: pick another slug.
 - **Evidence roots are absolute**, `<shared root>/.work/evidence/<stem>/...`: `work.py run` starts in the copy, where a relative `.work/` lands inside it. Item scratch, probes, manifests, item diffs and worker memory go under the records copy's stem and leave with its `rm --evidence`, never per item by path.
@@ -327,6 +328,7 @@ REVIEW, HUNT, DRY and the Builder share one copy procedure ("Private working cop
 | `docs/builder/` | builder flow: `BUILD.md`, `ARTIFACT.md`, `worker-0..3.md` (tracked standing); active `build-*.md` + `bld-*.md` (tracked, active cycle only); `DONE/` (closed plans) |
 | `docs/review/` | `REVIEW.md`, `worker-0..2.md` + per-release `review-<ver>.md`. Committed truth: never bulk-delete/overwrite; restore `git checkout HEAD -- docs/review/` |
 | `docs/dry/` | `DRY.md`, `worker-0..2.md` (tracked standing); `export_dry_review.py`; `dry-<ver>.md` (tracked plan, the cycle's durable record); `dry-file|rule|folder-*.md`, `dry-project.md` (per-cycle artifacts) |
+| `docs/ioc/` | `IOC.md` (tracked standing); `ioc-<ver>.md` (tracked plan) |
 | `docs/bug_hunt/` | `HUNT.md`, `worker-0..2.md` (tracked standing); maintainer `dicta.md` (stays); generated `bug_hunt-<ver>.md` (the hunt's durable record); `pbugs.md` (leads w/ provenance) |
 | `docs/fleet/` | the fleet: `FLEET.md` (goal + checks), `MACHINES.md` + `machines.json` (the machines), `MUSE.md`; `scripts/` = the fleet scripts (`fleet.py` machine list + ssh, `fleet_sync.py` sync ("Syncing the fleet"), `fleet_stop.py` stop, `fleet_setup.py` new-machine setup ([docs/fleet/SETUP.md][fleet-setup-doc]), `fleet_update.py` pinned tool versions and listed desktop apps (`setup/versions.json`) and OS updates, deferring a family while its agents run, `check`/`apply [--all | --deferred]`, daily timer and hourly retry, sudoers rule (SETUP.md section 7), `load_balancing.py` picker), run from the checkout root as `uv run python docs/fleet/scripts/<name>.py` (`fleet_stop.py`: `python3`) |
 | `docs/shadow/` | regenerable static-analysis output; sibling folders, one owning script each (`current/` ← snapshot; `old|new|diff/` ← diff). Read-only; never commit or cite its line numbers |
@@ -477,6 +479,7 @@ Editing it: dense. No blank lines, no periods, no code blocks.
 [fleet-sync]: docs/fleet/scripts/fleet_sync.py
 [glossary]: docs/GLOSSARY.md
 [hunt]: docs/bug_hunt/HUNT.md
+[ioc]: docs/ioc/IOC.md
 [machines]: docs/fleet/MACHINES.md
 [review]: docs/review/REVIEW.md
 [ruffing]: docs/ruffing.md
