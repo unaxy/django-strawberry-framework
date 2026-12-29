@@ -1,43 +1,14 @@
 """Shared connection contracts for sidecars, fetch modes, offset cursors, windows, and page bounds.
 
-The nested connection planner and the Relay resolver share these rules:
+The nested connection planner and the Relay resolver read a connection's arguments through
+these rules, so the window planned is the window read: the window bounds, the offset page
+validator, the ``first`` + ``last`` guard, the sidecar activity predicates and the window
+``to_attr`` grammar. A ``to_attr`` the two spell differently reads as an unplanned connection
+and silently falls back per parent.
 
-* The slice-window derivation (``derive_connection_window_bounds`` /
-  ``ConnectionWindowBounds``) - the nested planner decides which rows to prefetch into a
-  window; the resolver later decides whether the annotated rows can be consumed
-  and how to compute cursors / page flags. Both derive ``(offset, limit,
-  reverse)`` from the same ``SliceMetadata.from_arguments`` engine and the same
-  reverse / limit rule, so the resolve-time window matches the plan-time window
-  by construction (spec-033 Decision 4 / Decision 5, the cursor-parity
-  invariant's resolve-time half).
-* The offset pagination validator (``offset_engine_arguments``, over
-  ``decode_offset_cursor`` and ``assert_relay_pagination_bound``) - the one
-  validator of an offset page's ``after`` / ``before`` cursors and ``first`` /
-  ``last`` bounds, run with the page-end bound, which the window derivation
-  above and the resolver's non-window slicing tail both call, so the planned
-  window and every ``ListConnection``-sliced source accept and reject the same
-  arguments and slice the same page. Each rejection is a
-  ``PaginationArgumentError`` raised where the argument is validated: the
-  package's own validation constructs the client-facing error, so an exception
-  from a consumer source or from row hydration is never caught and re-raised
-  as one.
-* The ``first`` + ``last`` mutual-exclusivity guard (``guard_first_and_last``) -
-  run by the resolver before any page is built and as the first step of both
-  window derivations, so the planner plans no window for a pair the resolver
-  refuses.
-* The connection sidecar kwarg names and activity predicates - an active sidecar
-  keeps the nested planner from building a window and the resolver from consuming
-  one (spec-033 Decision 6). Both paths read the same coerced Python-name arguments.
-  Callers unpack the fixed ``(filter_input, order_by_input)`` pair.
-* The window ``to_attr`` grammar (``relation_connection_to_attr``) - the
-  planner lands a nested connection's window rows on the attribute it names,
-  and the resolver probes the parent for that same attribute; a spelling the
-  two disagree on reads as an unplanned connection and silently falls back
-  per parent.
-
-The nested planner and resolver import this module without a dependency cycle.
-The resolver reads Strawberry's coerced arguments. The planner reads graphql-core's
-coerced arguments through ``optimizer/selections.py::python_arguments``.
+The nested planner and resolver import this module without a dependency cycle. The resolver
+reads Strawberry's coerced arguments. The planner reads graphql-core's coerced arguments
+through ``optimizer/selections.py::python_arguments``.
 """
 
 from __future__ import annotations
@@ -91,30 +62,19 @@ NEXT_PAGE_PROBE_ROWS = 1
 class PaginationArgumentError(GraphQLError, DjangoStrawberryFrameworkError):  # pyright: ignore[reportUnsafeMultipleInheritance]
     """A connection's pagination argument was invalid.
 
-    Four rejections raise it: an offset ``after`` / ``before`` cursor that
-    ``decode_offset_cursor`` does not accept, a negative or over-cap ``first`` /
-    ``last`` that ``assert_relay_pagination_bound`` refuses on an offset page, a
-    keyset page or a planned window, a keyset (``Meta.cursor_field``) cursor that
-    ``keyset.py::decode_keyset_cursor`` refuses, and ``first`` supplied together
-    with ``last`` (``guard_first_and_last``).
+    Raised for an offset or keyset ``after`` / ``before`` cursor the connection does not
+    accept, a negative or over-cap ``first`` / ``last``, and ``first`` supplied together with
+    ``last``.
 
-    Dual-inherits ``GraphQLError`` (so the rejection travels the wire as the
-    field's own error entry, which the production error policy treats as a
-    deliberate client-facing statement) and ``DjangoStrawberryFrameworkError``
-    (so consumers can catch it alongside any other framework error). The
-    ``ListArgumentError`` precedent: every instance carries
-    ``extensions={"code": "PAGINATION_INVALID"}``
-    (``utils/errors.py::PAGINATION_INVALID_ERROR_CODE``), set here so no raise
-    site spells it, and a client branches on the code rather than the prose. The
-    offset-cursor and page-size messages are Strawberry's own
-    ``SliceMetadata.from_arguments`` wording with the argument named as the
-    executing schema published it (``published_page_argument_name``), so one
-    invalid page size gets one message on every path, and under the default
-    ``NameConverter`` the text is upstream's byte for byte.
+    Dual-inherits ``GraphQLError`` (so the rejection travels the wire as the field's own error
+    entry, which the production error policy treats as a deliberate client-facing statement)
+    and ``DjangoStrawberryFrameworkError`` (so consumers can catch it alongside any other
+    framework error). Every instance carries ``extensions={"code": "PAGINATION_INVALID"}``, set
+    here so no raise site spells it, and a client branches on the code rather than the prose.
 
-    Raised only where the package validates an argument, never by catching an
-    exception and re-raising its text: an exception from a consumer source or
-    from row hydration is not a pagination statement, so the policy masks it.
+    Raised only where the package validates an argument, never by catching an exception and
+    re-raising its text: an exception from a consumer source or from row hydration is not a
+    pagination statement, so the policy masks it.
     """
 
     def __init__(self, message: str) -> None:
@@ -125,23 +85,16 @@ class PaginationArgumentError(GraphQLError, DjangoStrawberryFrameworkError):  # 
 class UnwindowableConnection(Exception):  # noqa: N818 - control-flow signal, not a surfaced error
     """Internal signal: this pagination shape cannot be served by a windowed prefetch.
 
-    Raised by ``derive_connection_window_bounds`` when Strawberry's Python-slice
-    metadata cannot be represented by the SQL row-number window without changing
-    results or page flags, and by ``derive_keyset_window_bounds`` for a keyset page
-    its forward-only window cannot serve. The first includes offset-bearing backward
-    windows (``after`` + ``last``) and inverted ``after`` + ``before`` intervals. Per
-    spec-033 Decision 5 these valid shapes fall back per parent rather than being
-    approximated. An invalid pagination argument (``guard_first_and_last``,
-    ``offset_engine_arguments``) raises ``PaginationArgumentError`` instead,
-    keeping the field-local pagination error.
+    Raised for a page the SQL row-number window cannot reproduce: ``after`` + ``last`` with no
+    ``before``, an inverted ``after`` / ``before`` interval, and a keyset page with ``before``
+    or a ``last``-only shape. It falls back per parent rather than being approximated (spec-033
+    Decision 6).
 
-    A control-flow sentinel, deliberately NOT a ``DjangoStrawberryFrameworkError``
-    and NOT a ``PaginationArgumentError``: the walker catches the pagination
-    *errors* to leave a selection unplanned while
-    still recording the field as accounted-for (it will raise its OWN error), but
-    must treat THIS shape as a fully-unplanned Decision-6 fallback (no
-    ``planned_resolver_keys`` entry) so the per-parent access stays visible to the
-    strictness contract. A distinct type keeps the two paths separable.
+    A control-flow sentinel, deliberately NOT a ``DjangoStrawberryFrameworkError`` and NOT a
+    ``PaginationArgumentError``: the planner catches the pagination *error* to leave a
+    selection unplanned while still recording the field as accounted for (it will raise its OWN
+    error), but must leave THIS shape with no ``planned_resolver_keys`` entry, so the
+    per-parent access stays visible to the strictness contract.
     """
 
 
@@ -150,10 +103,8 @@ def connection_sidecar_inputs_from_kwargs(
 ) -> tuple[object, object]:
     """Extract ``(filter_input, order_by_input)`` from a kwargs/arguments dict.
 
-    The single reader of the sidecar kwarg keys so no caller re-spells
-    ``kwargs.get("filter")`` / ``kwargs.get("order_by")``. Both callers key by
-    Python name: a resolver passes its ``**kwargs``, the planner a selection's
-    ``python_arguments``.
+    Both callers key by Python name: a resolver passes its ``**kwargs``, the planner a
+    selection's ``python_arguments``.
     """
     return kwargs.get(CONNECTION_FILTER_KWARG), kwargs.get(CONNECTION_ORDER_KWARG)
 
@@ -173,9 +124,8 @@ def is_supplied(value: _SuppliedT | UnsetType | None) -> TypeGuard[_SuppliedT]:
 def is_backward_shape(first: object, last: object) -> bool:
     """Return whether the pagination arguments describe a BACKWARD (``last``-only) page.
 
-    The core Relay shape test: ``last`` was given as an ``int`` and ``first``
-    was not. A site that reads ``before`` differently adds that term at its own
-    call site; only this core is shared.
+    ``last`` was given as an ``int`` and ``first`` was not. A site that reads ``before``
+    differently adds that term at its own call site.
     """
     return isinstance(last, int) and not isinstance(first, int)
 
@@ -183,15 +133,10 @@ def is_backward_shape(first: object, last: object) -> bool:
 def guard_first_and_last(first: object, last: object, *, info: EitherInfo | None = None) -> None:
     """Raise ``PaginationArgumentError`` when both ``first`` and ``last`` are supplied.
 
-    The package's own pagination guard (spec-030 Decision 3): Strawberry's
-    ``SliceMetadata.from_arguments`` applies ``first`` then ``last`` without a
-    mutual-exclusivity check, so the package enforces it - a query-runtime error
-    landing in the GraphQL ``errors`` array, NOT a construction-time
-    ``ConfigurationError``. ``connection.py::DjangoConnection.resolve_connection``
-    runs it before any page is built, and ``derive_connection_window_bounds`` /
-    ``derive_keyset_window_bounds`` run it first, so the plan-time walker reads the
-    pair as malformed pagination and plans no window for it. The message names both
-    arguments as ``info``'s schema published them.
+    Strawberry's ``SliceMetadata.from_arguments`` applies ``first`` then ``last`` without a
+    mutual-exclusivity check (spec-030 Decision 3).
+    ``connection.py::DjangoConnection.resolve_connection`` runs this before any page is built,
+    and both window derivations run it first, so the planner plans no window for the pair.
     """
     if is_supplied(first) and is_supplied(last):
         first_name = published_page_argument_name(info, "first")
@@ -242,17 +187,15 @@ def has_connection_sidecar_kwargs(kwargs: Mapping[str, object]) -> bool:
 def relation_connection_to_attr(relation_field_name: str, response_key: str | None = None) -> str:
     """Return the package-reserved ``to_attr`` a relation connection window lands on.
 
-    The one owner of the ``_dst_<field>..._connection`` attribute grammar. The
-    planner names each window with it (``optimizer/plans.py::OptimizationPlan.name_window``,
-    which numbers a name another window holds) and publishes the name, which the
-    resolver reads back. With no ``response_key`` it returns the shared ``_dst_<field>_connection``; with one
-    (a divergent-alias window) it returns ``_dst_<field>$<key>_connection``,
-    escaping the key's underscores to ``$``. ``$`` is the delimiter because
-    Django splits ``prefetch_to`` on ``LOOKUP_SEP``, so a ``__`` in a ``to_attr``
-    would read as a lookup path. In both forms ``<field>`` is the relation name
-    with a leading underscore escaped to ``$``: Django's checks refuse a field or
-    reverse query name that contains ``__`` or ends in ``_``, so the ``_dst_``
-    prefix meeting a leading ``_`` is the one ``__`` the join could spell.
+    The one owner of the attribute grammar (spec-033 Decision 4). The planner names each window
+    with it (``optimizer/plans.py::OptimizationPlan.name_window``, which numbers a name another
+    window holds) and publishes the name, which the resolver reads back.
+
+    The name must never hold ``__``: Django splits ``prefetch_to`` on ``LOOKUP_SEP``. So ``$``
+    delimits the response key, and the key's underscores and a leading underscore of the
+    relation name (which would meet the ``_dst_`` prefix) are escaped to ``$``. Django's checks
+    refuse a field or reverse query name that contains ``__`` or ends in ``_``, so nothing else
+    can spell one.
     """
     field = (
         f"${relation_field_name[1:]}"
@@ -268,34 +211,17 @@ def relation_connection_to_attr(relation_field_name: str, response_key: str | No
 class FetchMode(Enum):
     """The single fetch policy one window shape + its selection observers imply.
 
-    The ONE source of truth for the count/probe decision: the planner
-    (``optimizer/nested_planner.py::plan_connection_relation``) derives
-    ``with_total_count`` / ``next_page_probe`` from the mode. The resolver
-    (``connection.py::_resolve_from_window``) never recomputes it. It asks
-    ``window_range_plan`` for a probe when the returned rows carry no count, which
-    honors it on the planner's own test, ``_is_probe_shape``, and reads the planned
-    mode where a window returned no rows. Four disjoint modes, computed by
-    ``WindowRangePlan.fetch_mode`` from ``(shape, total_selected,
-    has_next_selected)``:
+    The planner derives ``with_total_count`` (``COUNTED``) and ``next_page_probe`` (``PROBED``)
+    from it, so count and probe are mutually exclusive. The resolver never recomputes it
+    (``WindowRangePlan.fetch_mode``).
 
-    * ``COUNTED`` - annotate the per-partition ``Count(1) OVER (PARTITION BY)``.
-      Fires when ``totalCount`` is observed OR on the ``first: 0`` shape
-      (``limit == 0``), which uses a marker to retain the count for an empty page.
-      Maps to ``with_total_count=True``.
-    * ``PROBED`` - serve ``hasNextPage`` from the count-free n+1 overfetch on a
-      probe-eligible shape (plain ``first: N`` OR the bounded forward offset
-      page) when ``hasNextPage`` is observed but ``totalCount`` is not. Maps to
-      ``next_page_probe=True``.
-    * ``CONSTANT_FALSE`` - serve ``hasNextPage`` as a constant ``False`` with no
-      count and no probe: an unbounded forward page ends at the partition tail
-      and a reversed ``last``-only page IS the tail.
-    * ``NONE`` - no count-derived field is observable (an edges-only bounded
-      forward page): neither a count nor a probe is needed.
-
-    Count and probe are mutually exclusive. A window may use neither.
-    ``CONSTANT_FALSE`` and ``NONE`` leave both planner flags off. The resolver
-    serves ``False`` for an observed ``hasNextPage`` in the former shape. The latter
-    mode has no count-derived observer.
+    * ``COUNTED``: annotate the per-partition count. ``totalCount`` is observed, or the page is
+      ``first: 0``, whose marker row carries the count of an empty page.
+    * ``PROBED``: ``hasNextPage`` is observed but ``totalCount`` is not, on a forward page with
+      a positive ``limit``. One overfetched row answers it.
+    * ``CONSTANT_FALSE``: neither. An unbounded forward page ends at the partition tail and a
+      reversed ``last``-only page IS the tail, so an observed ``hasNextPage`` is ``False``.
+    * ``NONE``: neither. A bounded forward page with no count-derived field observed.
     """
 
     COUNTED = "counted"
@@ -315,12 +241,8 @@ class FetchMode(Enum):
 def _is_probe_shape(*, limit: int | None, reverse: bool) -> bool:
     """Whether a window SHAPE can answer ``hasNextPage`` from an n+1 probe.
 
-    The single spelling of the probe-shape predicate - the plain ``first: N``
-    page OR the bounded forward offset page (``offset > 0`` with a positive
-    ``limit``); ``window_range_plan`` refuses a negative offset, so together
-    they are every forward page with a positive ``limit``. Shared by
-    ``window_range_plan`` (deciding whether to honor a ``next_page_probe``
-    request) and ``WindowRangePlan.probe_shape`` (which ``fetch_mode`` reads).
+    Every forward page with a positive ``limit``, at any offset (``window_range_plan`` refuses
+    a negative one).
     """
     return not reverse and limit is not None and limit > 0
 
@@ -329,38 +251,19 @@ def _is_probe_shape(*, limit: int | None, reverse: bool) -> bool:
 class WindowRangePlan:
     """The pure window-range decisions one ``(offset, limit, reverse)`` slice implies.
 
-    Shared by the ORM window renderer and lateral SQL renderer so bounds,
-    marker rows, and count requirements cannot drift. ``limit`` is normalized
-    (Relay's ``sys.maxsize`` sentinel becomes ``None`` = no upper bound);
-    ``lower_bound`` is the exclusive forward-row-number floor; ``upper_bound``
-    is the inclusive ceiling; ``add_marker_rows`` keeps each partition's absolute
-    first row for ambiguous empty-window shapes; ``plain_first_page`` marks the
-    unambiguous ``first: N`` shape a renderer may express as plain
-    ``ORDER BY``/``LIMIT``. The count-vs-probe policy is NOT a stored field: the
-    planner derives it on demand from ``fetch_mode`` (see ``FetchMode``).
+    Shared by the ORM window renderer and lateral SQL renderer so bounds and marker rows cannot
+    drift. ``limit`` is normalized (Relay's ``sys.maxsize`` sentinel becomes ``None`` = no
+    upper bound); ``lower_bound`` is the exclusive forward-row-number floor; ``upper_bound`` is
+    the inclusive ceiling; ``add_marker_rows`` keeps each partition's absolute first row, which
+    tells an empty page from a childless parent; ``plain_first_page`` marks the offset-0
+    ``first: N`` shape a renderer may express as plain ``ORDER BY`` / ``LIMIT``. A counted
+    keyset window has that shape too and is never rendered that way.
 
-    ``next_page_probe`` marks the count-free ``hasNextPage`` overfetch (the
-    n+1 probe): a window that fetches ONE sentinel row past the page so
-    ``hasNextPage`` is answered by the sentinel's presence instead of a
-    ``COUNT(1) OVER (PARTITION BY ...)`` that scans the whole partition. It is
-    honored on the ``plain_first_page`` shape AND on the bounded forward
-    offset page (``offset > 0`` with a positive ``limit``); every OTHER shape
-    leaves the probe off, but that does not imply a count. Under the
-    ``FetchMode`` policy a shape needs the ``COUNT(1) OVER`` only when it
-    is ``COUNTED`` (``totalCount`` observed, or the ``first: 0`` marker shape) -
-    an unbounded forward or reversed ``last``-only page is ``CONSTANT_FALSE``
-    (``hasNextPage`` served as a constant ``False``, no count) and a bounded
-    edges-only page is ``NONE`` (nothing count-derived is observable), both
-    count-free. An offset page can keep both the marker and the probe sentinel.
-    For a counted keyset page, the absolute first row can also be an edge. Its
-    page-relative row number is zero when it falls outside that page.
-    ``assert_window_fetch_mode`` checks the two effective flags at the render
-    boundary: count and probe are mutually exclusive, and both may be off.
-
-    The renderers use ``fetch_upper_bound`` and ``fetch_limit``, which add
-    ``_probe_increment`` to the page bounds used by the splitter and marker
-    predicate. Same-argument aliases share the window planned from their merged
-    selection.
+    ``next_page_probe`` marks a window that fetches ONE sentinel row past the page, whose
+    presence answers ``hasNextPage`` without a count that scans the whole partition. The
+    renderers use ``fetch_upper_bound`` and ``fetch_limit``, which include the sentinel;
+    ``split_window_rows`` reads the page bounds, which do not. The count policy is NOT a stored
+    field: the planner derives it from ``fetch_mode``.
     """
 
     offset: int
@@ -399,11 +302,7 @@ class WindowRangePlan:
     def probe_shape(self) -> bool:
         """Whether this window's SHAPE can answer ``hasNextPage`` from an n+1 probe.
 
-        True for the plain ``first: N`` page (``plain_first_page``) AND the
-        bounded forward offset page (``offset > 0`` with a positive ``limit``) -
-        the shapes whose ``hasNextPage`` a single overfetched sentinel row
-        settles. Observer-free (the SHAPE half of ``FetchMode.PROBED``); the
-        selection observers are layered on in ``fetch_mode``.
+        Observer-free: ``fetch_mode`` layers the selection observers on.
         """
         return _is_probe_shape(limit=self.limit, reverse=self.reverse)
 
@@ -411,30 +310,19 @@ class WindowRangePlan:
     def constant_false_shape(self) -> bool:
         """Whether this window's SHAPE serves ``hasNextPage`` as a constant ``False``.
 
-        True for the unbounded forward page (no ``first`` -> the served page ends
-        at the partition's last row) and the reversed ``last``-only page (which
-        IS the tail). The SHAPE half of ``FetchMode.CONSTANT_FALSE``, which
-        ``fetch_mode`` checks only after ``COUNTED``.
+        True for the unbounded forward page and the reversed ``last``-only page. ``fetch_mode``
+        checks this only after ``COUNTED``.
         """
         return self.limit is None or self.reverse
 
     def fetch_mode(self, *, has_next_selected: bool, total_selected: bool) -> FetchMode:
         """Resolve the ONE ``FetchMode`` this window + selection observers imply.
 
-        The single source of truth the planner consumes for BOTH
-        ``with_total_count`` (``mode is FetchMode.COUNTED``) and
-        ``next_page_probe`` (``mode is FetchMode.PROBED``), so the two cannot
-        be derived independently. Called by
-        ``optimizer/nested_planner.py::plan_connection_relation`` with the
-        ``totalCount`` / ``hasNextPage`` observers from the merged selection
-        (``optimizer/selections.py``). The resolver deliberately does NOT call
-        this: same-argument aliases share one window planned from the MERGED
-        selection, so re-deriving the mode per alias from each response key's
-        ``info`` would drift (see ``FetchMode`` for what it reads instead).
-
-        ``COUNTED`` wins when ``totalCount`` is observed or the page has the
-        ``first: 0`` marker shape. A probe-eligible page with an observed
-        ``hasNextPage`` uses ``PROBED`` only after that check.
+        The planner calls it with the ``totalCount`` / ``hasNextPage`` observers of the merged
+        selection. The resolver deliberately does NOT: same-argument aliases share one window
+        planned from the MERGED selection, so a mode derived again from one response key's
+        ``info`` would drift from the one fetched. It reads the window's rows, or the published
+        plan's mode where there are none (``connection.py::_resolve_from_window``).
         """
         if total_selected or self.limit == 0:
             return FetchMode.COUNTED
@@ -455,39 +343,20 @@ def window_range_plan(
 ) -> WindowRangePlan:
     """Resolve one slice window into its shared ``WindowRangePlan``.
 
-    Pure and renderer-agnostic. Owns the two sentinel rules spelled once for
-    every consumer:
+    ``limit`` of ``None`` or Relay's ``sys.maxsize`` means "no upper bound" (the offset floor
+    still applies). A negative ``limit`` or ``offset`` raises ``OptimizerError``: read as
+    unbounded, or as an absolute SQL row-number floor, it would fetch the wrong rows in both
+    renderers.
 
-    - ``limit is None`` OR Relay's ``sys.maxsize`` means "no upper bound"
-      (the offset floor still applies). Normalized here so no renderer ever
-      sees ``sys.maxsize``.
-    - A negative limit is an invalid internal window specification and raises
-      ``OptimizerError``. Pagination shapes that Strawberry maps to a negative
-      ``expected`` are classified upstream by
-      ``derive_connection_window_bounds`` and fall back per parent; silently
-      treating a negative direct-call limit as unbounded would recreate the same
-      wrong-row failure in both renderers.
-    - A negative offset likewise raises ``OptimizerError``. An offset cursor never
-      derives one (``decode_offset_cursor`` rejects a negative index upstream), but
-      direct request objects must not turn one into an absolute SQL row-number floor.
+    ``next_page_probe`` is honored on a forward page with a positive ``limit`` that is not
+    ``keyset_counted``, and ignored everywhere else, so a caller may pass the raw decision
+    through without re-checking the shape.
 
-    ``next_page_probe`` (the count-free ``hasNextPage`` overfetch) is honored
-    on the ``plain_first_page`` shape AND the bounded forward offset page
-    (``offset > 0`` with a positive ``limit``), and ignored everywhere else, so
-    a caller may pass the raw decision through without re-checking the shape.
-    An offset page can set both ``next_page_probe`` and ``add_marker_rows``.
-    The render boundary enforces that count and probe are mutually exclusive.
-
-    ``keyset_counted`` marks the COUNTED keyset-seek window (a ``cursor_field``
-    connection resolving ``after:`` with an observable count): its row numbers
-    are PAGE-RELATIVE (a filtered running count - pre-seek rows carry 0), so
-    the window keeps an EXCLUSIVE FLOOR at row 0 (``lower_bound = offset``
-    even when the offset is 0) and its empty page is AMBIGUOUS exactly like
-    an overshot ``after:`` offset (a parent whose children all precede the
-    cursor vs a childless parent) - so it plans marker rows, which the
-    renderers express as the partition's ABSOLUTE first row. The count-free
-    keyset shape puts the seek in the base WHERE instead (its rows number
-    1..N natively) and never sets this flag.
+    ``keyset_counted`` marks the COUNTED keyset-seek window. Its row numbers are PAGE-RELATIVE
+    (a filtered running count: pre-seek rows carry 0), so it keeps an EXCLUSIVE FLOOR at row 0
+    even when the offset is 0, and its empty page is AMBIGUOUS exactly like an overshot
+    ``after:`` offset, so it plans marker rows. The count-free keyset window seeks in the base
+    ``WHERE`` instead (its rows number 1..N natively) and never sets this flag.
     """
     if offset < 0:
         raise OptimizerError("A connection window offset cannot be negative.")
@@ -520,25 +389,14 @@ def window_range_plan(
 def assert_window_fetch_mode(range_plan: WindowRangePlan, *, with_total_count: bool) -> None:
     """Enforce the probe/count mutual-exclusion contract on a RESOLVED window plan.
 
-    The count-free ``hasNextPage`` probe (``range_plan.next_page_probe``, already
-    normalized by ``window_range_plan`` to the ``plain_first_page`` OR bounded
-    forward offset-page shape) fetches one sentinel row past the page and answers
-    ``hasNextPage`` from its presence. A window that engages the probe must NOT
-    also annotate the partition count: the resolver infers "no probe" from a
-    present ``_dst_total_count`` and would pass the n+1 sentinel through as a real
-    edge (``connection.py::_resolve_from_window``). The invariant is the
-    EFFECTIVE state, not the raw flags - a ``next_page_probe`` request off a
-    probe-eligible shape is inert (``window_range_plan`` drops it), so it may
-    coexist with the count. Both effective flags may be off, and the probe can
-    run alongside ``add_marker_rows`` on an offset page.
+    A window that engages the ``hasNextPage`` probe must NOT also annotate the partition count:
+    the resolver infers "no probe" from a present ``_dst_total_count`` and would pass the
+    sentinel through as a real edge (``connection.py::_resolve_from_window``). The check reads
+    the EFFECTIVE flag: a request ``window_range_plan`` dropped may coexist with the count.
 
-    The single owner of the boundary check at the window entry point
-    (``plans.py::apply_window_pagination``, which every strategy's windowed
-    floor, the lateral one included, runs through). Raises the loud
-    ``OptimizerError`` - never silently normalizes one flag - so a planner or
-    strategy bug surfaces at its origin instead of corrupting a page. It is not a
-    ``ValueError`` / ``TypeError``, so the planner's leave-unplanned pagination
-    handlers (``optimizer/nested_planner.py``) cannot swallow it.
+    Raises the loud ``OptimizerError`` rather than silently normalizing one flag. It is not a
+    ``ValueError`` / ``TypeError``, so the planner's leave-unplanned pagination handlers
+    (``optimizer/nested_planner.py``) cannot swallow it.
     """
     if with_total_count and range_plan.next_page_probe:
         raise OptimizerError(
@@ -599,9 +457,9 @@ def split_window_rows(
 class ConnectionWindowBounds:
     """The slice window ``(offset, limit, reverse)`` derived from pagination args.
 
-    ``limit is None`` means no upper bound (a forward window with no ``first``);
-    ``reverse`` marks the ``last``-only backward window whose bound is the literal
-    ``last`` rather than the unbounded ``SliceMetadata.expected``.
+    ``limit is None`` means no upper bound, which neither derivation below returns, since
+    ``page_arguments`` bounds every page. ``reverse`` marks the ``last``-only backward window
+    whose bound is the literal ``last`` rather than the unbounded ``SliceMetadata.expected``.
     """
 
     offset: int
@@ -609,13 +467,11 @@ class ConnectionWindowBounds:
     reverse: bool
 
 
-#: The canonical index an offset cursor carries: ASCII digits, no sign, no padding
-#: and no leading zero, matched in full. ``[0-9]`` is the ten ASCII digits only:
-#: ``str.isdigit`` also accepts digits ``int()`` raises on (a superscript such as
-#: ``U+00B2``) and Unicode ``\d`` digits ``int()`` reads as a second spelling of
-#: an index (``U+0661`` for ``1``), neither of which a mint writes. At most as many
-#: digits as ``sys.maxsize``, the exclusive upper bound of an index, so a longer
-#: payload is rejected before ``int()`` converts it.
+#: The canonical index an offset cursor carries, matched in full. ``[0-9]`` is the ten ASCII
+#: digits only: ``str.isdigit`` also accepts digits ``int()`` raises on (a superscript such as
+#: ``U+00B2``), and Unicode ``\d`` digits ``int()`` reads as a second spelling of an index
+#: (``U+0661`` for ``1``). At most as many digits as ``sys.maxsize``, the exclusive upper bound
+#: of an index, so a longer payload is rejected before ``int()`` converts it.
 _OFFSET_CURSOR_INDEX_PATTERN = re.compile(rf"0|[1-9][0-9]{{0,{len(str(sys.maxsize)) - 1}}}")
 
 #: ``SliceMetadata``'s foreign-cursor rejection, worded as Strawberry words it.
@@ -629,14 +485,11 @@ def published_page_argument_name(
 ) -> str:
     """Return the name a client sent connection argument ``argument`` under.
 
-    A rejection names the argument the client sent, which is whatever the
-    executing schema's ``NameConverter`` published for the Python name
-    ``argument`` (``utils/typing.py::published_argument_wire_name``). Read only
-    while a rejection is being built, so an accepted page never pays the lookup.
-    ``default`` (else ``argument``, the default converter's spelling of
-    ``first`` / ``last`` / ``after`` / ``before``) answers where no Strawberry
-    ``Info`` is at hand: the plan-time walker's graphql-core info, whose
-    rejections it discards, and a direct call with no ``info``.
+    The name the executing schema's ``NameConverter`` published for the Python name
+    ``argument`` (``utils/typing.py::published_argument_wire_name``). Read only while a
+    rejection is being built, so an accepted page never pays the lookup. ``default`` (else
+    ``argument``) answers where no Strawberry ``Info`` is at hand: the plan-time walker's
+    graphql-core info, whose rejections it discards, and a direct call with no ``info``.
     """
     fallback = argument if default is None else default
     if not isinstance(info, Info):
@@ -653,34 +506,19 @@ def decode_offset_cursor(
 ) -> int | None:
     """Decode one ``after`` / ``before`` offset cursor into the row index it names.
 
-    The one validator of an offset cursor's position, read by both offset
-    entries: the window derivation (``derive_connection_window_bounds``, at plan
-    and resolve time) and the non-window slicing tail
-    (``connection.py::_consume_fallback``) every other offset source reaches.
-    Before strawberry-graphql 0.343.2 ``SliceMetadata.from_arguments`` checks only
-    the prefix and runs the payload through ``int()``, so a correctly prefixed
-    negative index would reach Python slicing (which wraps), ``islice`` or Django's
-    ``QuerySet`` slicing (each with its own error text) as a position.
+    Returns ``None`` when the cursor is absent by the engine's truthiness (``None``, ``""``, or
+    a falsy sentinel such as ``UNSET``): ``SliceMetadata`` reads ``if after:``, so an empty
+    string sets no bound. Otherwise accepts only the form the package and ``ListConnection``
+    mint: ``prefix`` (the connection's edge-class ``CURSOR_PREFIX``), a colon, and a canonical
+    decimal in ``0 <= index < sys.maxsize``. Before strawberry-graphql 0.343.2 the engine
+    checks only the prefix and runs the payload through ``int()``, so a negative index would
+    reach Python, ``islice`` or ``QuerySet`` slicing as a position (spec-030 Decision 9).
 
-    Returns ``None`` when the cursor is absent by the engine's truthiness (``None``, ``""``, or a
-    falsy sentinel such as ``UNSET``): ``SliceMetadata`` reads ``if after:``, so an empty string
-    sets no bound. Otherwise accepts only the form the package and ``ListConnection`` mint:
-    ``prefix`` (the connection's edge-class ``CURSOR_PREFIX``, the one both mints write under and
-    ``ListConnection`` decodes under), a colon, and a canonical decimal (ASCII digits, no sign, no
-    padding, no leading zero: ``_OFFSET_CURSOR_INDEX_PATTERN``, matched in full) in
-    ``0 <= index < sys.maxsize``. Both mints are non-negative by construction (``ListConnection``
-    mints ``start + i``; the window mints the row number minus one), so a negative or non-canonical
-    payload is never a cursor this API issued. The upper bound is the largest index a row can have:
-    no Python sequence is longer than ``sys.maxsize``, ``SliceMetadata`` reserves ``sys.maxsize``
-    as its unbounded-end sentinel, and ``after`` adds one, so ``sys.maxsize - 1`` is the last index
-    whose start still fits a 64-bit SQL ``OFFSET`` (an ordinary past-the-end page under every page
-    argument: ``offset_engine_arguments`` keeps the cursors and the page's end in the engine's range). The
-    pattern, which bounds the length too, is checked before ``int()`` runs, so ``int()`` is handed only ASCII
-    digits it accepts and an arbitrarily long digit string is never converted: no undecodable
-    payload escapes as ``ValueError``. Any other value raises ``PaginationArgumentError`` with
-    Strawberry's own foreign-prefix wording, naming ``argument`` (its Python name) as ``info``'s
-    schema published it, which the walker reads as malformed pagination and both resolve-time
-    callers let surface as the field's own error.
+    The pattern, which bounds the length too, is checked before ``int()`` runs, so no
+    undecodable payload escapes as ``ValueError`` and an arbitrarily long digit string is never
+    converted. Any other value raises ``PaginationArgumentError`` with Strawberry's own
+    foreign-prefix wording, naming ``argument`` (its Python name) as ``info``'s schema
+    published it.
     """
     if not value:
         return None
@@ -719,59 +557,28 @@ def derive_connection_window_bounds(
 ) -> ConnectionWindowBounds:
     """Derive the window ``(offset, limit, reverse)`` from pagination arguments.
 
-    Owns the ``reverse`` predicate and the ``limit`` rule (the cursor-parity
-    contract), running the arguments through Strawberry's
-    ``SliceMetadata.from_arguments`` - the same engine both the plan-time walker
-    and the resolve-time pipeline use. ``max_results`` is the caller's resolved
-    cap, or ``None`` to read the schema config through ``resolve_relay_max_results``
-    (the walker's graphql-core ``info.schema`` has no ``.config`` for the engine
-    to read); either way it is narrowed through the request policy, so plan-time
-    and resolve-time caps include the same ``max_page_size`` ceiling. The arguments
-    handed to the engine go through ``page_arguments``, so a ``before`` cursor
-    with no page argument is bounded by that same cap and ``last: 0`` is the
-    ``first: 0`` window. ``prefix`` is the connection's edge-class
-    ``CURSOR_PREFIX``: the cursors are validated and handed to the engine under
-    it, the prefix the window mints its cursors under and ``ListConnection``
-    decodes them under.
+    The planner and the resolver both call it. ``max_results`` is the caller's resolved cap, or
+    ``None`` to read the schema config (the planner's graphql-core ``info.schema`` has no
+    ``.config`` for the engine to read); ``resolve_relay_max_results`` narrows either through
+    the request policy. ``prefix`` is the connection's edge-class ``CURSOR_PREFIX``, which the
+    window mints its cursors under.
 
-    ``first`` supplied with ``last`` raises ``PaginationArgumentError`` first
-    (``guard_first_and_last``). The arguments then pass ``offset_engine_arguments``
-    before the engine sees them, so an invalid cursor or a negative / over-cap
-    ``first`` / ``last`` raises ``PaginationArgumentError`` with the engine's own
-    wording and the engine itself never rejects, and a forward page's end stays below
-    ``sys.maxsize``, so the engine's ``end == sys.maxsize`` is the last-only
-    sentinel below and nothing else. The walker catches the error to leave the
-    selection unplanned (spec-033's error shapes); the resolver lets it surface as
-    the field's own pagination error.
+    ``first`` supplied with ``last``, an invalid cursor and a negative / over-cap ``first`` /
+    ``last`` raise ``PaginationArgumentError`` before the engine runs. The planner catches it
+    to leave the selection unplanned; the resolver lets it surface as the field's own error.
 
-    Backward (``last``-only) pagination needs the reversed-row-number window:
-    ``last`` set with no ``first`` and no ``before`` bound (``before`` + ``last``
-    resolves to a forward offset window the forward branch already handles; an
-    empty-string ``before`` is no bound, exactly as in the engine). In
-    that branch ``SliceMetadata`` sets ``end = sys.maxsize`` so ``expected is
-    None``, and the row-count bound is the literal ``last`` (the reversed
-    ``__lte`` row filter) - passing ``expected`` would never apply the bound and
-    the window would over-fetch every child row.
+    ``last`` with no ``first`` and no ``before`` needs the reversed-row-number window, bounded
+    by the literal ``last``: ``SliceMetadata`` sets ``end = sys.maxsize`` there, so
+    ``expected`` is ``None`` and passing it would fetch every child row. ``before`` + ``last``
+    is a forward offset window.
 
-    An ``after``-bearing backward window (``after`` + ``last``, no ``first`` / no
-    ``before``) is NOT reversed: ``SliceMetadata`` resolves a non-zero offset
-    (``start = int(after) + 1``), but the reversed row number partitions over the
-    WHOLE parent partition, not the ``after``-filtered subset, so the forward
-    ``_dst_row_number`` the resolver derives ``hasPreviousPage`` / cursors from
-    would diverge from the per-parent pipeline whenever the after-remainder is
-    ``<= last`` rows. ``SliceMetadata`` cannot express this shape as a clean
-    forward window either (``end == sys.maxsize`` so ``expected is None``, an
-    uncapped tail). Per spec-033 Decision 5 this falls back per-parent rather than
-    approximating, so raise ``UnwindowableConnection`` to leave it unplanned.
-
-    Both cursors go through ``decode_offset_cursor`` before the engine sees them,
-    so a negative or non-canonical index raises ``PaginationArgumentError``
-    (malformed pagination) and ``start`` / ``end`` are never negative. Strawberry's metadata
-    is a Python slice, so only a non-inverted interval can be translated to SQL
-    row numbers. An inverted ``after`` + ``before`` interval means an empty Python
-    slice, not an unbounded SQL tail or a ``first: 0`` page, so it falls back per
-    parent under spec-033 Decision 5. The engine reports it as a negative
-    ``expected``, or from strawberry-graphql 0.345.3 on as the slice ``0:0``.
+    Two valid shapes raise ``UnwindowableConnection`` and are served per parent. ``after`` +
+    ``last`` with no ``before``: the reversed row number partitions over the WHOLE parent
+    partition, not the ``after``-filtered subset, so ``hasPreviousPage`` and the cursors would
+    diverge from the per-parent pipeline whenever the after-remainder is ``<= last`` rows. An
+    inverted ``after`` + ``before`` interval: an empty Python slice, not an unbounded SQL tail
+    or a ``first: 0`` page. The engine reports it as a negative ``expected``, or from
+    strawberry-graphql 0.345.3 on as the slice ``0:0``.
     """
     guard_first_and_last(first, last, info=info)
     effective_max_results = resolve_relay_max_results(info, max_results)
@@ -830,17 +637,10 @@ def assert_relay_pagination_bound(
 ) -> None:
     """Raise ``SliceMetadata``'s ``PaginationArgumentError`` for a negative or over-cap page size.
 
-    The ONE spelling of the Relay ``first`` / ``last`` bound check, on both
-    forks. The keyset fork cannot run ``SliceMetadata.from_arguments`` (a keyset
-    cursor is not an offset), so ``derive_keyset_window_bounds`` (plan/resolve
-    window bounds) and the root / per-parent keyset slicer
-    (``connection.py::_resolve_keyset_connection``) call it directly; the offset
-    fork reaches it through ``offset_engine_arguments``. A connection's
-    consumer-visible pagination errors therefore cannot fork between the two
-    vocabularies or between the windowed and per-parent paths. Non-``int``
-    values are ignored - matching ``SliceMetadata``'s ``isinstance(..., int)``
-    gate that skips the bound. The message names ``argument`` (its Python name)
-    as ``info``'s schema published it.
+    The ONE spelling of the Relay ``first`` / ``last`` bound check. The keyset fork calls it
+    directly, since a keyset cursor is not an offset ``SliceMetadata`` can parse, and the
+    offset fork through ``offset_engine_arguments``, so their errors cannot differ. Non-``int``
+    values are ignored, matching the engine's ``isinstance(..., int)`` gate.
     """
     if not isinstance(value, int):
         return
@@ -875,35 +675,24 @@ def offset_engine_arguments(
 ) -> tuple[str | None, str | None, _FirstT | int]:
     """Validate an offset page and return the ``(before, after, first)`` the engine is handed.
 
-    The one owner of the arguments both offset slicers pass to Strawberry: the
-    window derivation (``derive_connection_window_bounds``, at plan and resolve
-    time) and the non-window slicing tail (``connection.py::_consume_fallback``).
-    ``first`` / ``last`` are the ``page_arguments`` values.
+    The one owner of the arguments both offset slicers pass to Strawberry: the window
+    derivation (``derive_connection_window_bounds``) and the non-window slicing tail
+    (``connection.py::_consume_fallback``). ``first`` / ``last`` are the ``page_arguments``
+    values; their mutual exclusivity is ``guard_first_and_last``'s, run before this. ``cap``
+    and ``prefix`` are the ones the engine is handed.
 
-    First it rejects every invalid argument ``SliceMetadata.from_arguments``
-    rejects, before anything slices, in the engine's check order: ``after``,
-    ``before``, ``first``, ``last``, each with the engine's wording, so the first
-    invalid argument a client sends is the one the engine would have named, under
-    the name the client sent (``info`` names it as its schema published it). The
-    cursors go through ``decode_offset_cursor`` (strictly narrower than the
-    engine: a negative or non-canonical index is refused, never sliced) and the
-    bounds through ``assert_relay_pagination_bound`` against ``cap``, the
-    already-resolved ``max_results`` the engine will be handed; their mutual
-    exclusivity is ``guard_first_and_last``, which the resolver and
-    ``derive_connection_window_bounds`` run before this. ``prefix`` is the connection's
-    edge-class ``CURSOR_PREFIX``, the one the engine is handed. Once validated,
-    the engine rejects none of these arguments, so both slicers call the engine
-    and ``ListConnection`` without a ``try``: anything they still raise comes
-    from the source or the rows, not from the client's arguments.
+    First it rejects every invalid argument ``SliceMetadata.from_arguments`` rejects, in the
+    engine's check order (``after``, ``before``, ``first``, ``last``) and wording. Once
+    validated, the engine rejects none of them, so both slicers call the engine and
+    ``ListConnection`` without a ``try``: anything they still raise comes from the source or
+    the rows, not from the client's arguments.
 
-    Then a cursor past ``_ENGINE_CURSOR_CEILING`` is re-minted at it, and a forward
-    page (an ``int`` ``first`` and no ``before`` bound) whose end ``start + first``
-    passes ``_OFFSET_PAGE_END_CEILING`` keeps only the rows below that end. No node
-    source holds ``sys.maxsize // 2`` rows (a list of nodes is bounded by the
-    address space), so the rows, cursors and page flags are the requested page's,
-    ``hasPreviousPage`` included. With a ``before`` bound the engine ends the page at
-    the smaller of ``before`` and ``start + first``; a ``last``-only page reaches the
-    sentinel by design, with its ``last`` set.
+    Then a cursor past ``_ENGINE_CURSOR_CEILING`` is re-minted at it, and a forward page (an
+    ``int`` ``first`` and no ``before`` bound) whose end ``start + first`` passes
+    ``_OFFSET_PAGE_END_CEILING`` keeps only the rows below that end. No node source holds
+    ``sys.maxsize // 2`` rows, so the rows, cursors and page flags are the requested page's.
+    With a ``before`` bound the engine ends the page at the smaller of ``before`` and ``start +
+    first``; a ``last``-only page reaches the sentinel by design, with its ``last`` set.
     """
     position = decode_offset_cursor(after, argument="after", prefix=prefix, info=info)
     bound = decode_offset_cursor(before, argument="before", prefix=prefix, info=info)
@@ -923,23 +712,17 @@ def offset_engine_arguments(
 def resolve_relay_max_results(info: EitherInfo | None, max_results: int | None) -> int:
     """Resolve the effective ``relay_max_results`` cap of one connection page.
 
-    Precedence mirrors ``SliceMetadata.from_arguments``: an explicit
-    ``max_results`` wins; otherwise the schema config's ``relay_max_results``
-    (``schema_config_from_info``, either ``info`` shape), and finally
-    ``StrawberryConfig``'s own default (the cap a config built with no
-    arguments carries) applies. The dig itself is shared with the planner so
-    the plan-time and resolve-time caps cannot read different attribute paths.
+    An explicit ``max_results`` wins, then the schema config's ``relay_max_results``, then
+    ``StrawberryConfig``'s own default. The request policy's ``max_page_size`` is a CEILING
+    over whichever won, never a replacement for it: a connection can be narrower than the
+    policy and never wider (spec-047 Decision 7). The planner and the resolver both read the
+    cap here, so their windows agree.
     """
     if is_supplied(max_results):
         cap = max_results
     else:
         configured = getattr(schema_config_from_info(info), "relay_max_results", None)
         cap = configured if is_supplied(configured) else StrawberryConfig.relay_max_results
-    # The request policy is a CEILING over whichever cap won above, never a
-    # replacement for it: a connection can be narrower than the policy and can
-    # never be wider (``resource_policy.py::effective_bound``). This is the seam
-    # both the plan-time walker and the resolve-time window read, so clamping
-    # here keeps the two windows in agreement by construction.
     return effective_bound(policy_from_info(info).max_page_size, cap)
 
 
@@ -954,30 +737,16 @@ def derive_keyset_window_bounds(
 ) -> ConnectionWindowBounds:
     """Derive the window bounds for a KEYSET (``cursor_field``) connection.
 
-    The keyset twin of ``derive_connection_window_bounds``: a keyset cursor
-    is not an offset, so ``SliceMetadata`` cannot parse it - the bounds
-    derivation forks BEFORE the offset engine and this helper owns the
-    keyset fork for both halves (the plan-time walker and the resolve-time
-    window consumer), so the two windows agree by construction. Cursor
-    DECODING is deliberately not done here (``keyset.decode_keyset_cursor``
-    owns it); this is pure slice arithmetic:
+    The keyset twin of ``derive_connection_window_bounds``, called by the planner and the
+    resolver alike. Cursor DECODING is not done here (``keyset.py::decode_keyset_cursor`` owns
+    it).
 
-    - A keyset window is FORWARD-ONLY and always starts at offset 0 (the
-      seek predicate, not a row offset, positions the page). ``limit`` is
-      ``first`` when supplied (validated via ``assert_relay_pagination_bound``
-      against the same negative / over-``max_results`` rules ``SliceMetadata``
-      applies, with its exact error text so the consumer-visible errors do not
-      fork), else the effective ``relay_max_results`` cap - matching the root /
-      per-parent keyset slicer.
-    - The arguments go through ``page_arguments`` first, as on the offset
-      fork, so ``last: 0`` is the forward ``first: 0`` window. Backward shapes
-      (``last`` with no ``first``, or any ``before:``) raise
-      ``UnwindowableConnection``: the reversed keyset window is never
-      planned, and the per-parent / root keyset slicer resolves those shapes
-      correctly instead (the spec-033 Decision-5 fallback discipline).
-    - ``first`` supplied with ``last`` raises ``PaginationArgumentError``
-      (``guard_first_and_last``), as on the offset fork, so no window is
-      planned for a pair the resolver refuses.
+    A keyset window is FORWARD-ONLY and always starts at offset 0: the seek predicate, not a
+    row offset, positions the page. ``limit`` is ``first`` when supplied, else the effective
+    cap. ``last`` with no ``first`` (``last: 0`` excepted, the ``first: 0`` page) and any
+    supplied ``before`` raise ``UnwindowableConnection``; the per-parent keyset slicer serves
+    them. ``first`` supplied with ``last`` and a negative / over-cap ``first`` raise
+    ``PaginationArgumentError``.
     """
     del after  # keyword parity with the offset twin; the seek, not the bounds, consumes it
     guard_first_and_last(first, last, info=info)
