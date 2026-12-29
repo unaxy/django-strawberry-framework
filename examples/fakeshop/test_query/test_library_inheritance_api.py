@@ -135,6 +135,7 @@ from graphql_client import (
     json_list,
     json_object,
     json_str,
+    order_free,
     post_lock_reread_shapes,
     response_json,
     select_tables_after_last_delete,
@@ -243,10 +244,10 @@ def test_lending_desk_projects_inherited_columns_through_the_parent_link_join() 
     with CaptureQueriesContext(connection) as captured:
         data = assert_graphql_success("{ allLibraryLendingDesks { name windowCount } }")
 
-    assert data["allLibraryLendingDesks"] == [
+    assert order_free(data["allLibraryLendingDesks"]) == [
+        {"name": "Lobby Kiosk", "windowCount": 0},
         {"name": "North Desk", "windowCount": 2},
         {"name": "South Desk", "windowCount": 3},
-        {"name": "Lobby Kiosk", "windowCount": 0},
     ], data
     sql = captured_sql(captured)
     assert table_reads(sql, "library_lendingdesk", "library_venue", "library_selfservedesk") == {
@@ -349,10 +350,10 @@ def test_parent_link_cascade_hides_a_desk_whose_venue_is_hidden() -> None:
     (desk_sql,) = _sql_from_table(captured, "library_lendingdesk")
     kiosks = assert_graphql_success("{ allLibrarySelfServeDesks { name } }")
 
-    assert [json_at(row, "name") for row in json_list(desks, "allLibraryLendingDesks")] == [
+    assert sorted(json_str(row, "name") for row in json_list(desks, "allLibraryLendingDesks")) == [
+        "Lobby Kiosk",
         "North Desk",
         "South Desk",
-        "Lobby Kiosk",
     ], desks
     assert [json_at(row, "name") for row in json_list(kiosks, "allLibrarySelfServeDesks")] == [
         "Lobby Kiosk",
@@ -399,7 +400,7 @@ def test_venue_reverse_relations_without_related_name_resolve_through_default_ac
             """,
         )
 
-    assert data["allLibraryVenues"] == [
+    assert order_free(data["allLibraryVenues"]) == [
         {
             "name": "Annex",
             "repairticket": [{"code": "T-1"}, {"code": "T-2"}],
@@ -504,7 +505,7 @@ def test_withdrawn_badges_and_sponsors_are_absent_from_every_read_path(
     assert all(marker in str(data) for marker in visible), data
     assert "VOID-RAMP" not in str(data), data
     assert "Withdrawn" not in str(data), data
-    assert data == expected, data
+    assert order_free(data) == order_free(expected), data
 
 
 @pytest.mark.django_db
@@ -566,7 +567,7 @@ def test_open_venues_are_the_proxy_default_manager_rows() -> None:
     assert open_venues["allLibraryOpenVenues"] == [
         {"name": "Annex", "openedOn": "2020-05-01"},
     ], open_venues
-    assert [json_at(row, "name") for row in json_list(all_venues, "allLibraryVenues")] == [
+    assert sorted(json_str(row, "name") for row in json_list(all_venues, "allLibraryVenues")) == [
         "Annex",
         "Planned Wing",
     ], all_venues
@@ -1657,20 +1658,19 @@ def test_circulation_desk_publishes_children_and_profile_under_a_scoped_cascade(
     staff_client.force_login(get_user_model().objects.get(username="staff_1"))
     staff = assert_graphql_success(document, client=staff_client)
 
-    assert anonymous["allLibraryCirculationDesks"] == [
+    assert order_free(anonymous["allLibraryCirculationDesks"]) == [
         {
             "name": "Front",
             "branch": {"name": "Main"},
             "shelf": {"code": "A-1"},
             "genres": [{"name": "Reference"}],
-            "children": [{"name": "Morning"}, {"name": "Evening"}],
+            "children": [{"name": "Evening"}, {"name": "Morning"}],
             "profile": {"code": "LATE-OPENING"},
         },
     ], anonymous
-    assert [json_at(row, "name") for row in json_list(staff, "allLibraryCirculationDesks")] == [
-        "Front",
-        "Vault Desk",
-    ], staff
+    assert sorted(
+        json_str(row, "name") for row in json_list(staff, "allLibraryCirculationDesks")
+    ) == ["Front", "Vault Desk"], staff
 
 
 def _seed_shelf_labels() -> None:
@@ -4106,18 +4106,20 @@ def test_a_relation_published_as_an_interface_answers_the_nearest_type(
         mode,
     )
 
-    assert payload == {
-        "data": {
-            "faults": [
-                {
-                    "note": f"Fault {number}",
-                    "kiosk": {"__typename": "KioskPlace", "name": f"Kiosk {number}"},
-                    "venue": {"__typename": "VenuePlace", "name": f"Kiosk {number}"},
-                }
-                for number in range(size)
-            ],
+    assert order_free(payload) == order_free(
+        {
+            "data": {
+                "faults": [
+                    {
+                        "note": f"Fault {number}",
+                        "kiosk": {"__typename": "KioskPlace", "name": f"Kiosk {number}"},
+                        "venue": {"__typename": "VenuePlace", "name": f"Kiosk {number}"},
+                    }
+                    for number in range(size)
+                ],
+            },
         },
-    }, payload
+    ), payload
     assert len(recorded) == 1, recorded
 
 

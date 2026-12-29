@@ -10812,7 +10812,7 @@ def test_a_consumer_form_editing_its_fields_answers_as_django_filter(
             return edited(super().get_form_class())
 
     native = NativeCriteria(data=dict(where))
-    assert list(native.qs.values_list("label", flat=True)) == labels
+    assert sorted(native.qs.values_list("label", flat=True)) == labels
     schema = _schema(
         Criteria,
         scalar_models.ScalarSpecimen,

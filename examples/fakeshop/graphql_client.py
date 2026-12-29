@@ -121,6 +121,26 @@ def order_free(value: object) -> object:
     return value
 
 
+def lists_order_free(value: object, *fields: str) -> object:
+    """``value`` with the lists ``fields`` answer sorted at every depth, all else as served."""
+    if is_json_object(value):
+        inner = {key: lists_order_free(item, *fields) for key, item in value.items()}
+        return {
+            key: sorted(item, key=lambda row: json.dumps(row, sort_keys=True))
+            if key in fields and is_json_list(item)
+            else item
+            for key, item in inner.items()
+        }
+    if is_json_list(value):
+        return [lists_order_free(item, *fields) for item in value]
+    return value
+
+
+def nested_order_free(data: object) -> JSONObject:
+    """``data`` with every list beneath a root's rows sorted, for roots that order their rows."""
+    return {root: [order_free(row) for row in json_list(data, root)] for root in json_object(data)}
+
+
 def json_object(value: object, *path: str | int) -> JSONObject:
     """Return the JSON object ``json_at(value, *path)`` reaches, failing on any other kind."""
     found = json_at(value, *path)

@@ -56,6 +56,8 @@ from graphql_client import (
     json_list,
     json_object,
     json_str,
+    nested_order_free,
+    order_free,
     post_graphql,
     response_json,
     tables_named,
@@ -3390,6 +3392,7 @@ class _RowsParityOracle(_ParityOracle):
 
 def _legacy_branch_oracle(
     monkeypatch: pytest.MonkeyPatch,
+    source_factory: Callable[[], models.QuerySet[library_models.Branch]],
 ) -> tuple[dict[str, int], DjangoSchema, _RowsParityOracle]:
     """Seed the rows, run the reference pipeline, and hand back its every claim.
 
@@ -3397,7 +3400,7 @@ def _legacy_branch_oracle(
     field name, composed from the shipped primitives the reference pipeline uses, so
     the same request envelope reaches both and the raw response BYTES can be
     compared. Built inside each node: a reference shared across nodes would make
-    one row's failure another row's fixture error.
+    one row's failure another row's fixture error. Both schemas serve ``source_factory``.
 
     Returns ``(counters, current_schema, oracle)``, the oracle carrying the
     reference response, its ``library_branch`` SQL, its visibility-hook count,
@@ -3407,7 +3410,6 @@ def _legacy_branch_oracle(
         library_models.Branch.objects.create(name=name, city="Boston")
     library_models.Branch.objects.create(name="Hidden", city="restricted")
     counters = _install_parity_probes(monkeypatch)
-    source_factory = library_models.Branch.objects.all
     legacy_schema = _build_legacy_parity_schema(source_factory)
     current_schema = _build_current_parity_schema(source_factory)
 
@@ -3415,7 +3417,9 @@ def _legacy_branch_oracle(
     payload = response_json(response)
     assert "errors" not in payload, payload
     rows = json_list(payload, "data", "branches")
-    assert [json_at(row, "name") for row in rows] == ["Alpha", "Bravo", "Charlie"]
+    names = [json_str(row, "name") for row in rows]
+    in_order = names if source_factory().ordered else sorted(names)
+    assert in_order == ["Alpha", "Bravo", "Charlie"]
     assert len(sql) == 1
     assert visibility == 1
     marks = _PARITY_CAPTURE["legacy_marks"]
@@ -3446,9 +3450,13 @@ def test_branches_a_null_spelling_reproduces_the_legacy_reference_bytes(
     The all-null form is compared against the legacy OMITTED response because
     that is precisely the claim: the two spellings are the same request. Behind
     the bytes, ``library_branch`` SQL, the final queryset's ``str(query)`` /
-    ``low_mark`` / ``high_mark``, and the visibility-hook count must match too.
+    ``low_mark`` / ``high_mark``, and the visibility-hook count must match too. The source
+    orders its rows, since two reads of unordered rows need not answer the same bytes.
     """
-    counters, current_schema, oracle = _legacy_branch_oracle(monkeypatch)
+    counters, current_schema, oracle = _legacy_branch_oracle(
+        monkeypatch,
+        lambda: library_models.Branch.objects.order_by("name"),
+    )
 
     _PARITY_CAPTURE.pop("current_marks", None)
     response, sql, visibility = _parity_run(query, counters, schema=current_schema)
@@ -3473,16 +3481,21 @@ def test_branches_the_shipped_field_matches_the_legacy_reference(
 
     A different field name makes the envelopes differ for a reason that has
     nothing to do with the pipeline; every claim behind the rows - SQL, final
-    marks, visibility-hook count - is still held to the same oracle.
+    marks, visibility-hook count - is still held to the same oracle. Nothing orders the
+    rows, and the row bound leaves none of the three out, so they are compared as a set.
     """
-    counters, _current_schema, oracle = _legacy_branch_oracle(monkeypatch)
+    counters, _current_schema, oracle = _legacy_branch_oracle(
+        monkeypatch,
+        library_models.Branch.objects.all,
+    )
 
     _PARITY_CAPTURE.pop("current_marks", None)
     response, sql, visibility = _parity_run(query, counters)
 
     payload = response_json(response)
     assert "errors" not in payload, payload
-    assert json_at(payload, "data", "allLibraryBranchesViaListField") == oracle["rows"]
+    served = json_at(payload, "data", "allLibraryBranchesViaListField")
+    assert order_free(served) == order_free(oracle["rows"])
     assert sql == oracle["sql"]
     assert visibility == oracle["visibility"]
     assert _PARITY_CAPTURE["current_marks"] == oracle["marks"]
@@ -3502,7 +3515,7 @@ def _combined_branch_oracle(
 ) -> tuple[dict[str, int], DjangoSchema, _ParityOracle]:
     """Run the reference pipeline over a union source and hand back its every claim.
 
-    Both schemas publish the same ``branches`` field name over the same source
+    Both schemas publish the same ``branches`` field name over the same ordered source
     factory, so the oracle is the legacy response's RAW BYTES - the two rows,
     with its envelope ordering, locations, path and extensions intact - plus its
     ``library_branch`` SQL, final marks, and visibility-hook count. A semantic
@@ -3514,9 +3527,8 @@ def _combined_branch_oracle(
     counters = _install_parity_probes(monkeypatch)
 
     def _combined_source() -> models.QuerySet[library_models.Branch]:
-        return library_models.Branch.objects.filter(name="A").union(
-            library_models.Branch.objects.filter(name="B"),
-        )
+        branches = library_models.Branch.objects
+        return branches.filter(name="A").union(branches.filter(name="B")).order_by("name")
 
     legacy_schema = _build_legacy_parity_schema(_combined_source)
     current_schema = _build_current_parity_schema(_combined_source)
@@ -3533,10 +3545,7 @@ def _combined_branch_oracle(
     marks = _PARITY_CAPTURE["legacy_marks"]
     assert "UNION" in marks[0].upper()
     assert "errors" not in payload, payload
-    assert sorted(json_str(row, "name") for row in json_list(payload, "data", "branches")) == [
-        "A",
-        "B",
-    ]
+    assert payload["data"] == {"branches": [{"name": "A"}, {"name": "B"}]}
     assert len(sql) == 1
     oracle: _ParityOracle = {
         "response": response,
@@ -4248,7 +4257,7 @@ def test_consumer_prefetched_many_side_stays_silent_under_strictness_raise() -> 
         )
 
     assert payload.get("errors") is None, payload
-    assert payload["data"] == {
+    assert nested_order_free(payload["data"]) == {
         "venues": [
             {
                 "name": "Annex",

@@ -306,6 +306,12 @@ _HINT_PAGE_DATA: dict[str, list[dict[str, str | _HintPage]]] = {
 }
 
 
+def _by_code(data: object) -> JSONObject:
+    """``data`` with its shelves by code: their list declares no order, each page keeps its own."""
+    shelves = json_list(data, "shelves")
+    return {"shelves": sorted(shelves, key=lambda shelf: json_str(shelf, "code"))}
+
+
 @pytest.fixture
 def annotations_optimizer(
     private_registry: None,
@@ -484,7 +490,7 @@ def test_per_field_strategy_hint_windowed_emits_over_when_the_default_refuses(
     with CaptureQueriesContext(connection) as captured:
         response = TestClient().query(_HINT_PAGE_DOCUMENT)
 
-    assert response.data == _HINT_PAGE_DATA
+    assert _by_code(response.data) == _HINT_PAGE_DATA
     book_sql = _book_sql(captured)
     assert any("OVER (" in sql and "PARTITION BY" in sql for sql in book_sql), book_sql
     windowed = [sql for sql in book_sql if "OVER (" in sql]
@@ -504,7 +510,7 @@ def test_per_field_strategy_hint_windowed_under_lateral_default_skips_lateral_ov
     with CaptureQueriesContext(connection) as captured:
         response = TestClient().query(_HINT_PAGE_DOCUMENT)
 
-    assert response.data == _HINT_PAGE_DATA
+    assert _by_code(response.data) == _HINT_PAGE_DATA
     book_sql = _book_sql(captured)
     assert book_sql, captured.captured_queries
     assert any("OVER (" in sql and "PARTITION BY" in sql for sql in book_sql), book_sql
@@ -524,7 +530,7 @@ def test_per_field_strategy_hint_lateral_under_windowed_default_emits_lateral_ov
     with CaptureQueriesContext(connection) as captured:
         response = TestClient().query(_HINT_PAGE_DOCUMENT)
 
-    assert response.data == _HINT_PAGE_DATA
+    assert _by_code(response.data) == _HINT_PAGE_DATA
     book_sql = _book_sql(captured)
     assert book_sql, captured.captured_queries
     assert any("CROSS JOIN LATERAL" in sql for sql in book_sql), book_sql
@@ -589,7 +595,7 @@ def test_distinct_child_queryset_never_windows_over_http() -> None:
     with CaptureQueriesContext(connection) as captured:
         response = TestClient().query(_HINT_PAGE_DOCUMENT)
 
-    assert response.data == _HINT_PAGE_DATA
+    assert _by_code(response.data) == _HINT_PAGE_DATA
     book_sql = _book_sql(captured)
     assert book_sql, captured.captured_queries
     assert not any("OVER (" in sql for sql in book_sql), book_sql

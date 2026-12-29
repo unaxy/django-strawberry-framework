@@ -48,6 +48,7 @@ from graphql_client import (
     captured_sql,
     json_list,
     json_str,
+    order_free,
     post_graphql,
     response_json,
     statement_table,
@@ -747,11 +748,12 @@ def test_a_cascade_keeps_the_rows_whose_published_relation_is_served(
     nested = _read(schema, f"{{ rows: {root} {{ title {selection} }} }}", mode)
 
     assert "errors" not in nested, nested
-    titles = [json_str(row, "title") for row in json_list(nested, "data", "rows")]
-    assert sorted(titles) == sorted(
-        title for title in kept for _copy in range(1 if title == "none" else copies)
-    )
-    assert [json_str(row, "title") for row in json_list(plain, "data", "rows")] == titles
+    titles = sorted(title for title in kept for _ in range(1 if title == "none" else copies))
+    served = [
+        sorted(json_str(row, "title") for row in json_list(answer, "data", "rows"))
+        for answer in (nested, plain)
+    ]
+    assert served == [titles, titles], served
 
 
 @pytest.mark.parametrize("copies", [1, 3])
@@ -1206,14 +1208,16 @@ def test_a_key_only_selection_of_a_proxy_type_reads_no_branch(*, optimizer: bool
     with CaptureQueriesContext(connection) as captured:
         payload = _post(schema, "{ shelves { code branch { id } } }")
 
-    assert payload == {
-        "data": {
-            "shelves": [
-                {"code": shelf.code, "branch": {"id": shelf.branch_id}}
-                for shelf in models.Shelf.objects.order_by("pk")
-            ],
+    assert order_free(payload) == order_free(
+        {
+            "data": {
+                "shelves": [
+                    {"code": shelf.code, "branch": {"id": shelf.branch_id}}
+                    for shelf in models.Shelf.objects.all()
+                ],
+            },
         },
-    }
+    )
     assert len(captured) == (1 if optimizer else 4), captured_sql(captured)
 
 
@@ -1301,14 +1305,15 @@ def test_a_served_row_met_what_its_model_does_to_a_row_it_loads(
     published = _published_over(proxy, hooked=hooked, noted=_noted)
     schema = _listing_schema(optimizer=optimizer, shelves=_shelves_as(published))
 
-    payload = _post(schema, "{ shelves { branch { noted } altBranches { noted } } }")
+    payload = _post(schema, "{ shelves { code branch { noted } altBranches { noted } } }")
 
     assert "errors" not in payload, payload
-    many = [{"noted": True}] * (2 if hooked else 3)
-    keys = [{"noted": True}, {"noted": True}, None if hooked else {"noted": True}]
-    assert json_list(payload, "data", "shelves") == [
-        {"branch": key, "altBranches": many} for key in keys
-    ]
+    noted = {"noted": True}
+    many = [noted] * (2 if hooked else 3)
+    keys = {"archived": noted, "open": noted, "restricted": None if hooked else noted}
+    assert order_free(json_list(payload, "data", "shelves")) == order_free(
+        [{"code": code, "branch": key, "altBranches": many} for code, key in keys.items()],
+    )
 
 
 def _many_side_statements(
@@ -1317,10 +1322,14 @@ def _many_side_statements(
     hooked: bool,
     optimizer: bool,
 ) -> list[str]:
-    """What reading the many side as a type over ``model`` sends to the database."""
+    """What reading the many side of the shelves, by key, as a type over ``model`` sends."""
     registry.clear()
     published = _published_over(model, hooked=hooked)
-    schema = _listing_schema(optimizer=optimizer, shelves=_shelves_as(published))
+    schema = _listing_schema(
+        optimizer=optimizer,
+        resolver=lambda _root, _info: models.Shelf.objects.order_by("pk"),
+        shelves=_shelves_as(published),
+    )
     with CaptureQueriesContext(connection) as captured:
         payload = _post(schema, "{ shelves { altBranches { name } } }")
     assert "errors" not in payload, payload
@@ -1477,10 +1486,12 @@ def test_a_way_back_published_over_a_proxy_costs_what_the_related_models_type_co
     served, served_statements = _patrons_taken_back(_listed(models.Patron), optimizer=optimizer)
 
     ann, bo = ({"patron": {"name": name, "rowClass": "ListedPatron"}} for name in ("Ann", "Bo"))
-    assert served == {
-        "patrons": [
-            {"name": "Ann", "card": ann, "loans": [ann]},
-            {"name": "Bo", "card": bo, "loans": [bo]},
-        ],
-    }
+    assert order_free(served) == order_free(
+        {
+            "patrons": [
+                {"name": "Ann", "card": ann, "loans": [ann]},
+                {"name": "Bo", "card": bo, "loans": [bo]},
+            ],
+        },
+    )
     assert served_statements == statements == (2 if optimizer else 5), related

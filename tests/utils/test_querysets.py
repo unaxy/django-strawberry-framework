@@ -26,6 +26,7 @@ import zoneinfo
 from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Iterable
 from contextlib import AbstractContextManager, contextmanager
 from decimal import Decimal
+from operator import attrgetter
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, ClassVar, NoReturn, TypeVar
 
@@ -105,6 +106,7 @@ from django.test import override_settings
 from django.test.utils import CaptureQueriesContext, isolate_apps
 from django.utils import timezone
 from django.utils.functional import SimpleLazyObject
+from graphql_client import order_free
 from strawberry import relay
 from typing_extensions import Self, override
 
@@ -3936,7 +3938,8 @@ def test_deferred_filter_shallow_nesting_seals() -> None:
     assert defect is None
     assert sealed is not None
     assert str(sealed.query) == str(twin.query)
-    assert list(sealed) == list(twin)
+    by_key = attrgetter("pk")
+    assert sorted(sealed, key=by_key) == sorted(twin, key=by_key)
 
 
 def _item_pks(mode_name: str) -> models.QuerySet[Item, dict[str, object]]:
@@ -3972,9 +3975,10 @@ def test_deferred_filter_queryset_value_seals_with_its_fetch_mode(mode_name: str
     assert defect is None
     assert sealed is not None
     assert str(sealed.query) == str(twin.query)
-    rows = list(sealed)
+    by_key = attrgetter("pk")
+    rows = sorted(sealed, key=by_key)
     assert rows
-    assert rows == list(twin)
+    assert rows == sorted(twin, key=by_key)
 
 
 def test_extra_where_without_params_seals_with_none_params() -> None:
@@ -4649,7 +4653,9 @@ def test_a_manager_whose_get_queryset_reads_the_database_is_coerced_off_the_even
         with CaptureQueriesContext(connection) as queries:
             result = async_to_sync(schema.execute)(f"{{ rows {{ {selection} }} }}")
         assert result.errors is None, result.errors
-        assert result.data == {"rows": rows}
+        # Only a connection orders the manager's rows.
+        served = result.data if surface == "connection" else order_free(result.data)
+        assert served == {"rows": rows}
         table = f'"{_CountedRow._meta.db_table}"'
         statements = [query["sql"] for query in queries]
         assert len([sql for sql in statements if table in sql]) == 2, statements

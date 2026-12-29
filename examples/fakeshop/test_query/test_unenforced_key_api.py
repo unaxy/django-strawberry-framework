@@ -24,6 +24,7 @@ from graphql_client import (
     RecordCompiledSql,
     SchemaMount,
     graphql_payload,
+    order_free,
     response_json,
 )
 from strategy_schemas import make_django_type
@@ -318,5 +319,7 @@ def test_a_cascade_over_a_nullable_unenforced_key_drops_a_key_naming_no_row(
 
         payload = _answer(schema, document, mode)
 
-        assert payload == {"data": {"holders": [{"name": "kept"}, {"name": "unlinked"}]}}
+        assert order_free(payload) == {
+            "data": {"holders": [{"name": "kept"}, {"name": "unlinked"}]},
+        }
         assert len(recorded) == 1, recorded

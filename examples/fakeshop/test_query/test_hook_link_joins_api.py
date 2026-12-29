@@ -189,7 +189,7 @@ def _schema(
     """Genres publishing ``books`` as a list and a connection, books under ``hook``.
 
     ``kept`` is what the resolver of ``kept`` and ``keptConnection`` does to a genre's books, and
-    ``genres`` the rows of the root.
+    ``genres`` the rows of the root, by key.
     """
 
     def kept_books(root: models.Genre, _info: object) -> QuerySet[models.Book]:
@@ -231,7 +231,7 @@ def _schema(
         )
 
     def root_genres(_root: object, _info: object) -> QuerySet[models.Genre]:
-        return genres()
+        return genres().order_by("pk")
 
     @strawberry.type
     class Query:

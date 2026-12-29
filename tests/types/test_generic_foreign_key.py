@@ -223,5 +223,6 @@ def test_a_child_row_meets_the_parents_hook_by_the_parents_key(
     assert result.errors is None
     assert result.data == {"tags": [{"contentObject": {"__typename": "ParentType"}}] * 2}
     key = parent._meta.pk.attname
-    assert shown == [[read_attr(row, key)] for row in rows]
+    # The tags are read in no declared order, and the hook is asked in theirs.
+    assert sorted(shown, key=str) == sorted(([read_attr(row, key)] for row in rows), key=str)
     assert all(read_attr(row, "pk") in hidden for row in rows)

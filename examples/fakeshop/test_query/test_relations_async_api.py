@@ -104,11 +104,11 @@ from graphql_client import (
     SchemaMount,
     app_tables,
     completed_selects,
-    is_json_list,
     json_at,
     json_list,
-    json_object,
     json_str,
+    nested_order_free,
+    order_free,
     response_json,
     statement_table,
     table_reads,
@@ -237,7 +237,7 @@ async def test_async_many_side_lazy_loads_over_http() -> None:
     payload = await _post_async(schema, "{ patrons { name loans { note } } }")
 
     assert payload.get("errors") is None, payload
-    assert payload["data"] == {
+    assert nested_order_free(payload["data"]) == {
         "patrons": [
             {"name": "Async Patron", "loans": [{"note": "first-note"}, {"note": "second-note"}]},
         ],
@@ -362,20 +362,6 @@ _SPONSOR_GRAPH_DATA: dict[str, object] = {
 }
 
 
-def _sponsor_graph(payload: JSONObject) -> JSONObject:
-    """Return ``payload``'s sponsor graph, each row's related rows sorted: they carry no order."""
-    return {
-        root: [
-            {
-                name: sorted(value, key=str) if is_json_list(value) else value
-                for name, value in json_object(row).items()
-            }
-            for row in json_list(payload, "data", root)
-        ]
-        for root in json_object(payload, "data")
-    }
-
-
 @pytest.mark.django_db(transaction=True)
 async def test_async_planned_many_side_prefetches_resolve_over_http(
     record_compiled_sql: RecordCompiledSql,
@@ -413,7 +399,7 @@ async def test_async_planned_many_side_prefetches_resolve_over_http(
     )
 
     assert payload.get("errors") is None, payload
-    assert _sponsor_graph(payload) == _SPONSOR_GRAPH_DATA
+    assert order_free(payload["data"]) == _SPONSOR_GRAPH_DATA
     assert table_reads(
         selects,
         "library_venue",
@@ -492,7 +478,7 @@ async def test_async_consumer_prefetched_many_side_resolves_over_http(strictness
     )
 
     assert payload.get("errors") is None, payload
-    assert _sponsor_graph(payload) == _SPONSOR_GRAPH_DATA
+    assert nested_order_free(payload["data"]) == _SPONSOR_GRAPH_DATA
 
 
 def _seed_withdrawn_badge_and_sponsor() -> bool:
@@ -535,12 +521,13 @@ def _unoptimized_venue_schema() -> strawberry.Schema:
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    "build",
-    [_composed_schema, _unoptimized_venue_schema],
+    ("build", "comparable"),
+    [(_composed_schema, order_free), (_unoptimized_venue_schema, nested_order_free)],
     ids=["optimizer-planned", "lazy-loaded"],
 )
 async def test_async_withdrawn_badges_and_sponsors_are_absent_over_http(
     build: Callable[[], strawberry.Schema],
+    comparable: Callable[[object], object],
 ) -> None:
     """A withdrawn badge or sponsor is absent from the async wire, never an error.
 
@@ -548,6 +535,7 @@ async def test_async_withdrawn_badges_and_sponsors_are_absent_over_http(
     through the targets' hooks; without an optimizer each row lazy-loads them
     through the visibility arms instead. Either way a venue whose only badge is
     withdrawn answers ``null`` and the sponsor list drops the withdrawn sponsor.
+    Only the second schema's root orders its venues.
     """
     assert await sync_to_async(_seed_withdrawn_badge_and_sponsor)()
     schema = await sync_to_async(build)()
@@ -561,7 +549,7 @@ async def test_async_withdrawn_badges_and_sponsors_are_absent_over_http(
     assert "Acme" in str(payload), payload
     assert "VOID-RAMP" not in str(payload), payload
     assert "Withdrawn" not in str(payload), payload
-    assert payload["data"] == {
+    assert comparable(payload["data"]) == {
         "allLibraryVenues": [
             {
                 "name": "Annex",
@@ -1938,7 +1926,7 @@ def test_optimized_root_returning_a_related_manager_over_a_deferred_key_reads_ov
     with completed_selects() as sql:
         payload = post(schema, document)
 
-    assert payload == {"data": {"lent": answer}}
+    assert order_free(payload) == {"data": {"lent": answer}}
     assert [statement_table(statement) for statement in sql] == statements, sql
 
 
@@ -1982,7 +1970,9 @@ def test_list_field_resolver_returning_a_related_manager_reads_its_parent_throug
     with completed_selects() as sql:
         payload = post(schema, "{ lent { title lender { name } } }")
 
-    assert payload == {"data": {"lent": [{"title": t, "lender": None} for t in _LENT_TITLES]}}
+    assert order_free(payload) == {
+        "data": {"lent": [{"title": title, "lender": None} for title in _LENT_TITLES]},
+    }
     assert [statement_table(statement) for statement in sql] == [
         "library_branch",
         "library_interlibraryloan",
@@ -2142,7 +2132,7 @@ def test_get_queryset_returning_a_related_manager_over_a_deferred_key_reads_over
     with completed_selects() as sql:
         payload = post(schema, "{ lent { title } }")
 
-    assert payload == {"data": {"lent": [{"title": title} for title in _LENT_TITLES]}}
+    assert order_free(payload) == {"data": {"lent": [{"title": title} for title in _LENT_TITLES]}}
     assert [statement_table(statement) for statement in sql] == [
         "library_branch",
         "library_branch",

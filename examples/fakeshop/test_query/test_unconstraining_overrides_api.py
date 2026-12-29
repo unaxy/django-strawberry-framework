@@ -425,14 +425,20 @@ def test_an_override_keeping_every_row_it_was_given_keeps_every_parent(
     *,
     direct: bool,
 ) -> None:
-    """Every parent stays, walked as unwalked: a ``NULL`` key, a hidden row and none at all."""
+    """Every parent stays, walked as unwalked: a ``NULL`` key, a hidden row and none at all.
+
+    ``order_by()`` drops the order of the rows the override is given. Those are the root's own,
+    except for a column walked through a relation: then they are the related rows, and the root
+    keeps its order.
+    """
     _world()
     shape = _SHAPES[name]
     schema = _schema(_filterset(shape, body, walk), shape, direct=direct)
     _CALLS.clear()
     with CaptureQueriesContext(connection) as queries:
         names = _names(schema, shape, _where(value))
-    assert names == list(shape.rows)
+    unordered = body == "order-by" and (walk == "unwalked" or shape.choice_of is not None)
+    assert (sorted(names) if unordered else names) == list(shape.rows)
     assert _calls(shape, walk, value) == _CALLS
     sql = captured_sql(queries)
     assert table_reads(sql, *_WORLD_TABLES) == _root_only(shape.model), sql

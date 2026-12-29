@@ -57,6 +57,7 @@ from graphql_client import (
     json_object,
     json_str,
     middleware_without_debug_toolbar,
+    order_free,
     post_graphql,
     read_attr,
     response_json,
@@ -1139,6 +1140,7 @@ def test_the_named_remedy_in_a_default_manager_is_served_below_a_relation(
 ) -> None:
     """A manager that ranks in a ``pk__in`` subquery serves the one book it ranks first."""
     _seed_owners(owners)
+    label, letter = ("code", "S") if relation == "shelves" else ("name", "G")
     schema = _managed_books_schema(
         monkeypatch,
         lambda rows: rows.filter(pk__in=_first_overall(rows, "title").values("pk")),
@@ -1147,9 +1149,15 @@ def test_the_named_remedy_in_a_default_manager_is_served_below_a_relation(
     )
 
     with _MOUNT.serving(schema, **_ERROR_POLICY_PASS_THROUGH):
-        response = post_graphql(f"{{ {relation} {{ {_BOOKS[shape]} }} }}", url="/graphql-test/")
+        response = post_graphql(
+            f"{{ {relation} {{ owner: {label} {_BOOKS[shape]} }} }}",
+            url="/graphql-test/",
+        )
 
-    assert response_json(response) == {"data": {relation: [first, empty][:owners]}}
+    rows = [
+        {"owner": f"{letter}-{owner}", **(empty if owner else first)} for owner in range(owners)
+    ]
+    assert order_free(response_json(response)) == order_free({"data": {relation: rows}})
 
 
 @_OPTIMIZER
@@ -1172,10 +1180,14 @@ def test_a_consumer_prefetch_beside_a_windowed_default_manager_is_served(
     )
 
     with _MOUNT.serving(schema, **_ERROR_POLICY_PASS_THROUGH):
-        response = post_graphql("{ shelves { books { title } } }", url="/graphql-test/")
+        response = post_graphql("{ shelves { code books { title } } }", url="/graphql-test/")
 
-    assert response_json(response) == {
-        "data": {"shelves": [{"books": [{"title": f"Zed-{owner}"}]} for owner in range(2)]},
+    assert order_free(response_json(response)) == {
+        "data": {
+            "shelves": [
+                {"code": f"S-{owner}", "books": [{"title": f"Zed-{owner}"}]} for owner in range(2)
+            ],
+        },
     }
 
 

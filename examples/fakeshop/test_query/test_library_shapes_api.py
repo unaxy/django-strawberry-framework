@@ -152,6 +152,7 @@ from graphql_client import (
     json_object,
     json_str,
     middleware_without_debug_toolbar,
+    order_free,
     read_attr,
     statement_table,
     table_reads,
@@ -509,7 +510,7 @@ def test_edition_digit_boundary_names_project_their_own_django_columns() -> None
             "{ allLibraryEditions { isbn13 isbn10 publisher2 { name } } }",
         )
 
-    assert data["allLibraryEditions"] == [
+    assert order_free(data["allLibraryEditions"]) == [
         {"isbn13": "9780000000001", "isbn10": "0000000001", "publisher2": {"name": "Orbit"}},
         {"isbn13": "9780000000002", "isbn10": "0000000002", "publisher2": None},
     ], data
@@ -665,17 +666,25 @@ def test_edition_publisher_id_still_reads_the_publisher_table_for_its_node_id() 
     carry: the relation keeps its read of ``library_publisher``, and the id
     decodes to the house code rather than to the publisher's primary key.
     """
-    first, _second = _seed_publishing_graph()
+    houses = _seed_publishing_graph()
 
     with CaptureQueriesContext(connection) as captured:
-        data = assert_graphql_success("{ allLibraryEditions { publisher { id } } }")
+        data = assert_graphql_success("{ allLibraryEditions { isbn13 publisher { id } } }")
 
-    ids = [json_at(row, "publisher", "id") for row in json_list(data, "allLibraryEditions")]
-    assert ids[0] == global_id_for(library_schema.PublisherType, first.house_code), ids
-    target_type, node_id = decode_global_id(ids[0])
-    assert target_type is library_schema.PublisherType, target_type
-    assert node_id == first.house_code, node_id
-    assert node_id != str(first.pk), node_id
+    rows = order_free(data["allLibraryEditions"])
+    assert rows == [
+        {
+            "isbn13": isbn,
+            "publisher": {"id": global_id_for(library_schema.PublisherType, house.house_code)},
+        }
+        for isbn, house in zip(("9780000000001", "9780000000002"), houses, strict=True)
+    ], rows
+    codes = [house.house_code for house in houses]
+    decoded = [
+        decode_global_id(json_str(rows, index, "publisher", "id")) for index in range(len(houses))
+    ]
+    assert decoded == [(library_schema.PublisherType, code) for code in codes], decoded
+    assert {str(house.pk) for house in houses}.isdisjoint(codes), codes
     assert _sql_touching(captured, "library_publisher") != [], captured.captured_queries
 
 

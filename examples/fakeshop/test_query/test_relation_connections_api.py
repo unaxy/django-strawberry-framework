@@ -57,7 +57,10 @@ from graphql_client import (
     captured_sql,
     completed_selects,
     json_str,
+    lists_order_free,
     middleware_without_debug_toolbar,
+    nested_order_free,
+    order_free,
 )
 from strategy_schemas import make_django_type
 from strategy_schemas import make_django_type as _make_type
@@ -969,7 +972,7 @@ def test_a_desk_no_path_comes_back_from_leaves_the_tickets_of_two_paths_one_batc
     with CaptureQueriesContext(db_connection) as captured:
         result = _exec(planned, query)
 
-    assert result.data == expected.data
+    assert nested_order_free(result.data) == nested_order_free(expected.data)
     tickets = [entry["sql"] for entry in captured if "library_repairticket" in entry["sql"]]
     assert len(tickets) == 2, tickets
 
@@ -1844,6 +1847,7 @@ def test_a_consumer_prefetch_supplies_the_rows_of_every_connection_on_its_relati
 
     Its rows, order, ``totalCount``, cursors and page flags are the ones the schema
     gives without the optimizer, narrowed once by the loan type's hook where it has one.
+    Only the ``reordered`` prefetch gives the plain list an order.
     """
     _seed_patrons_with_cards()
     query = f"{{ patrons {{ {_LOAN_READS[read]} }} }}"
@@ -1853,7 +1857,11 @@ def test_a_consumer_prefetch_supplies_the_rows_of_every_connection_on_its_relati
 
     result = _exec(_supplied_loans_schema("patrons", shape, target=target), query)
 
-    assert result.data == expected.data
+    unordered = () if supplied == "reordered" else ("loans",)
+    assert lists_order_free(result.data, *unordered) == lists_order_free(
+        expected.data,
+        *unordered,
+    )
 
 
 @pytest.mark.django_db
@@ -1869,7 +1877,7 @@ def test_a_consumer_prefetch_narrows_the_page_the_count_and_the_list_alike() -> 
         query,
     )
 
-    assert json_at(plain.data, "patrons", 1) == {
+    assert order_free(json_at(plain.data, "patrons", 1)) == {
         "loans": [{"note": "p1-0"}, {"note": "p1-2"}],
         "loansConnection": {"totalCount": 2, "edges": [{"node": {"note": "p1-0"}}]},
     }
@@ -2175,7 +2183,7 @@ def test_a_consumer_prefetch_supplies_a_page_reached_back_over_a_planned_prefetc
     )
 
     patron = json_at(result.data, "patrons", 1, "card", "patron")
-    assert json_at(patron, "loans") == [{"note": "p1-0"}, {"note": "p1-2"}]
+    assert order_free(json_at(patron, "loans")) == [{"note": "p1-0"}, {"note": "p1-2"}]
     assert json_at(patron, "loansConnection") == {
         "totalCount": 2,
         "edges": [{"node": {"note": "p1-0"}}, {"node": {"note": "p1-2"}}],
@@ -4745,11 +4753,11 @@ def test_strictness_warn_nested_fallback_keeps_its_list_sibling_planned(
             '{ objs { booksConnection(filter: { title: { exact: "banana" } }) '
             "{ edges { node { title } } } books { title } } }",
         )
-    assert result.data == {
+    assert order_free(result.data) == {
         "objs": [
             {
                 "booksConnection": {"edges": [{"node": {"title": "banana"}}]},
-                "books": [{"title": title} for title in ("apple", "banana", "avocado")],
+                "books": [{"title": title} for title in ("apple", "avocado", "banana")],
             },
         ],
     }

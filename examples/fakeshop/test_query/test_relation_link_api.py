@@ -56,6 +56,7 @@ from graphql_client import (
     assert_graphql_success,
     captured_sql,
     json_str,
+    order_free,
     response_json,
     statement_counts,
 )
@@ -1627,7 +1628,7 @@ def test_a_parent_link_off_a_proxy_loads_the_inherited_columns_with_the_child() 
         )
     with CaptureQueriesContext(connection) as captured:
         data = _post(schema, "{ rows { name lendingdesk { name windowCount } } }")
-    assert data == {
+    assert order_free(data) == {
         "rows": [
             {
                 "name": f"desk {number}",

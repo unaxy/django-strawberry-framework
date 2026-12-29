@@ -131,6 +131,7 @@ from graphql_client import (
     json_loads,
     json_object,
     json_str,
+    order_free,
     response_json,
     schema_view,
     statement_table,
@@ -5065,6 +5066,28 @@ def _seed_hostile_relation() -> None:
 _HOSTILE_RELATION_QUERY = "{ patrons { name loans { note } } }"
 
 
+def _assert_bounded_relation(
+    payload: JSONObject,
+    held: dict[str, set[str]],
+    *,
+    patrons: int,
+    loans: int,
+) -> None:
+    """``payload`` serves ``patrons`` of ``held``'s patrons, each with ``loans`` of its own loans.
+
+    Neither list declares an order, so which rows a bound keeps is the database's choice.
+    """
+    served = {
+        json_str(patron, "name"): [json_str(loan, "note") for loan in json_list(patron, "loans")]
+        for patron in json_list(payload, "data", "patrons")
+    }
+    assert len(json_list(payload, "data", "patrons")) == len(served) == patrons, payload
+    assert [len(notes) for notes in served.values()] == [loans] * patrons, payload
+    assert [len(set(notes) & held[name]) for name, notes in served.items()] == (
+        [loans] * patrons
+    ), payload
+
+
 @pytest.mark.django_db
 def test_a_project_queryset_class_relation_is_bounded_in_sql() -> None:
     """A many-side relation over a project queryset class carries the bound as ``LIMIT``.
@@ -5082,11 +5105,12 @@ def test_a_project_queryset_class_relation_is_bounded_in_sql() -> None:
     ]
     assert loans_sql
     assert all("LIMIT 1" in sql for sql in loans_sql), loans_sql
-    assert payload["data"] == {
-        "patrons": [
-            {"name": "hostile-patron", "loans": [{"note": "loan-0"}]},
-        ],
-    }
+    _assert_bounded_relation(
+        payload,
+        {"hostile-patron": {f"loan-{index}" for index in range(4)}},
+        patrons=1,
+        loans=HOSTILE_RELATION_ROWS,
+    )
 
 
 def _seed_carry_relation(patrons: int, loans_each: int) -> None:
@@ -5142,7 +5166,7 @@ def test_a_project_queryset_class_relation_costs_two_prefetch_queries(patrons: i
         payload = _post("/rp-carry-relation/", _HOSTILE_RELATION_QUERY)
 
     _no_rejection(payload)
-    assert payload["data"] == expected
+    assert order_free(payload["data"]) == expected
     sql = captured_sql(query_ctx)
     assert table_reads(sql, *CARRY_RELATION_READS) == CARRY_RELATION_READS, sql
 
@@ -5166,7 +5190,7 @@ def test_a_project_queryset_class_relation_answers_the_same_rows_when_awaited() 
     )
     payload = response_json(response.response)
     _no_rejection(payload)
-    assert payload["data"] == _carry_relation_payload(2)
+    assert order_free(payload["data"]) == _carry_relation_payload(2)
 
 
 class _AliasChoices(TextChoices):
@@ -5223,17 +5247,17 @@ def test_a_project_manager_routing_through_an_enum_member_alias_is_served(
     payload = _post(url, _HOSTILE_RELATION_QUERY)
 
     _no_rejection(payload)
-    assert payload["data"] == {
-        "patrons": [
-            {
-                "name": f"carry-patron-{patron_index}",
-                "loans": [
-                    {"note": f"loan-{patron_index}-{loan_index}"} for loan_index in range(rows)
-                ],
+    _assert_bounded_relation(
+        payload,
+        {
+            f"carry-patron-{patron_index}": {
+                f"loan-{patron_index}-{loan_index}" for loan_index in range(CARRY_RELATION_LOANS)
             }
-            for patron_index in range(min(rows, 2))
-        ],
-    }
+            for patron_index in range(2)
+        },
+        patrons=min(rows, 2),
+        loans=rows,
+    )
 
 
 @pytest.mark.django_db

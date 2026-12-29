@@ -29,6 +29,7 @@ from graphql_client import (
     json_list,
     json_object,
     json_str,
+    order_free,
     response_json,
     statement_table,
     table_reads,
@@ -1751,9 +1752,10 @@ def _seed_tagged_specimens() -> None:
 
 
 #: Plain ``def`` scalar roots returning a lazy ``QuerySet`` (or the bare ``Manager``), as
-#: (document, response, statements per table). The tag relation's type declares ``get_queryset``,
-#: so the optimizer plans it as a ``Prefetch`` and the first request builds the plan; the
-#: filter and order arguments run the root's ``apply_sync`` calls on the resolver's thread.
+#: (document, response, statements per table, whether the root orders its rows). The tag
+#: relation's type declares ``get_queryset``, so the optimizer plans it as a ``Prefetch`` and
+#: the first request builds the plan; the filter and order arguments run the root's
+#: ``apply_sync`` calls on the resolver's thread.
 _PLAIN_SCALAR_ROOT_CASES = [
     pytest.param(
         "{ allScalarSpecimens { label tag { label } } }",
@@ -1765,18 +1767,21 @@ _PLAIN_SCALAR_ROOT_CASES = [
             ],
         },
         {_SPECIMEN: 1, _TAG: 1},
+        True,
         id="queryset-planned-prefetch",
     ),
     pytest.param(
         '{ allScalarSpecimens(filter: { tag: { label: { exact: "red" } } }) { label } }',
         {"allScalarSpecimens": [{"label": "alpha"}, {"label": "gamma"}]},
         {_SPECIMEN: 1, _TAG: 0},
+        True,
         id="queryset-related-filter",
     ),
     pytest.param(
         "{ allScalarSpecimens(orderBy: [{ label: DESC }]) { label } }",
         {"allScalarSpecimens": [{"label": "gamma"}, {"label": "beta"}, {"label": "alpha"}]},
         {_SPECIMEN: 1, _TAG: 0},
+        True,
         id="queryset-order",
     ),
     pytest.param(
@@ -1789,18 +1794,29 @@ _PLAIN_SCALAR_ROOT_CASES = [
             ],
         },
         {_SPECIMEN: 1, _TAG: 1},
+        False,
         id="manager-planned-prefetch",
     ),
 ]
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(("document", "expected", "statements"), _PLAIN_SCALAR_ROOT_CASES)
+@pytest.mark.parametrize(
+    (
+        "document",
+        "expected",
+        "statements",
+        "ordered",
+    ),
+    _PLAIN_SCALAR_ROOT_CASES,
+)
 async def test_async_plain_scalar_root_answers_as_the_sync_view(
     record_compiled_sql: RecordCompiledSql,
+    *,
     document: str,
     expected: JSONObject,
     statements: dict[str, int],
+    ordered: bool,
 ) -> None:
     """A plain ``def`` root's lazy queryset answers on the async view as on the sync one.
 
@@ -1822,7 +1838,7 @@ async def test_async_plain_scalar_root_answers_as_the_sync_view(
     recorded.clear()
     sync_payload = await sync_to_async(lambda: response_json(_post_graphql(document)))()
     assert result.response.status_code == 200
-    assert response_json(result.response) == {"data": expected}
-    assert sync_payload == {"data": expected}
+    served = [response_json(result.response), sync_payload]
+    assert (served if ordered else order_free(served)) == [{"data": expected}] * 2
     assert table_reads(recorded, _SPECIMEN, _TAG) == statements, recorded
     assert async_sql == recorded

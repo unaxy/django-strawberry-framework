@@ -68,6 +68,7 @@ from graphql import (
     OperationType,
     parse,
 )
+from graphql_client import order_free
 from strawberry import relay
 from strawberry.extensions.base_extension import SchemaExtension
 from typing_extensions import override
@@ -5901,7 +5902,7 @@ def test_a_skipped_generic_foreign_key_loads_its_link_columns_with_the_row(
         result = schema.execute_sync("{ desks { name contentObject } }")
 
     assert result.errors is None
-    assert result.data == {
+    assert order_free(result.data) == {
         "desks": [
             {"name": "Desk 0", "contentObject": "Branch 0:-"},
             {"name": "Desk 1", "contentObject": "Branch 1:-"},
@@ -5929,7 +5930,7 @@ def test_a_hinted_generic_prefetch_beneath_a_join_keeps_its_querysets(
         result = schema.execute_sync("{ shifts { name desk { name contentObject } } }")
 
     assert result.errors is None
-    assert result.data == {
+    assert order_free(result.data) == {
         "shifts": [
             {"name": "Shift 0", "desk": {"name": "Desk 0", "contentObject": "Branch 0:M"}},
             {"name": "Shift 1", "desk": {"name": "Desk 1", "contentObject": "Branch 1:M"}},

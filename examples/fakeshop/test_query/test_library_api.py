@@ -95,6 +95,7 @@ from graphql_client import (
     json_object,
     json_optional_str,
     json_str,
+    lists_order_free,
     middleware_without_debug_toolbar,
     order_free,
     post_lock_reread_shapes,
@@ -1649,8 +1650,9 @@ _LOAN_FETCH_MODE_LOANS = [
 
 #: The sealed surfaces ``LoanType.get_queryset`` hands its loan rows through, as (extra
 #: settings, document, response, path to the first loan's ``patron``, statements before
-#: the first ``patron`` load): the root connection, and the plain-list relation and nested
-#: connection the optimizer plans under ``allLibraryBooks`` as ``Prefetch`` children.
+#: the first ``patron`` load, whether the surface orders its loans): the root connection, and
+#: the plain-list relation and nested connection the optimizer plans under
+#: ``allLibraryBooks`` as ``Prefetch`` children.
 #: ``patron`` is hinted ``skip``, so each loan loads it lazily through Django's fetch mode.
 #: (``allLibraryLoans`` is left out: its resolver calls the hook itself and returns the
 #: hook's queryset, which no seal rebuilds.)
@@ -1677,6 +1679,7 @@ _LOAN_FETCH_MODE_CASES = [
             "patron",
         ],
         1,
+        True,
         id="root-connection",
     ),
     pytest.param(
@@ -1691,6 +1694,7 @@ _LOAN_FETCH_MODE_CASES = [
             "patron",
         ],
         2,
+        False,
         id="list-relation-child",
     ),
     pytest.param(
@@ -1720,6 +1724,7 @@ _LOAN_FETCH_MODE_CASES = [
             "patron",
         ],
         2,
+        True,
         id="prefetch-child",
     ),
 ]
@@ -1739,6 +1744,7 @@ _REQUIRES_FETCH_MODES = pytest.mark.skipif(
         "expected",
         "patron_path",
         "statements",
+        "ordered",
     ),
     _LOAN_FETCH_MODE_CASES,
 )
@@ -1758,6 +1764,8 @@ def test_library_loan_get_queryset_fetch_mode_reaches_the_sealed_rows(
     statements: int,
     fetch_mode: str | None,
     patron_statements: int,
+    *,
+    ordered: bool,
 ) -> None:
     """The fetch mode a ``get_queryset`` hook sets loads the sealed rows' lazy relations.
 
@@ -1774,7 +1782,8 @@ def test_library_loan_get_queryset_fetch_mode_reaches_the_sealed_rows(
         with CaptureQueriesContext(connection) as captured:
             response = _post_graphql(document)
     assert response.status_code == 200
-    assert response_json(response) == {"data": expected}
+    payload = response_json(response)
+    assert (payload if ordered else order_free(payload)) == {"data": expected}
     patron_sql = _sql_from_table(captured, "library_patron")
     assert len(patron_sql) == patron_statements, patron_sql
     sql = captured_sql(captured)
@@ -1794,6 +1803,7 @@ def test_library_loan_get_queryset_fetch_mode_reaches_the_sealed_rows(
         "expected",
         "patron_path",
         "statements",
+        "ordered",
     ),
     _LOAN_FETCH_MODE_CASES,
 )
@@ -1805,6 +1815,8 @@ def test_library_loan_get_queryset_fetch_raise_blocks_the_sealed_rows_lazy_load(
     expected: JSONObject,
     patron_path: list[str | int],
     statements: int,
+    *,
+    ordered: bool,
 ) -> None:
     """A hook's ``FETCH_RAISE`` refuses the sealed rows' lazy relation load.
 
@@ -1813,7 +1825,7 @@ def test_library_loan_get_queryset_fetch_raise_blocks_the_sealed_rows_lazy_load(
     client gets the masked error at that field's path, the server log carries the
     original exception, and no patron statement runs.
     """
-    del expected
+    del expected, ordered
     _seed_loan_patron_graph()
     caplog.set_level(logging.ERROR, logger="django_strawberry_framework")
     with override_settings(**flags, FAKESHOP_TEST_LOAN_FETCH_MODE="FETCH_RAISE"):
@@ -15382,7 +15394,14 @@ def test_plain_list_aliases_nested_same_key_conflict_serves_each_subtree_args() 
         "a": _shared_book_nodes(["Aurora", "Binti", "Circe"], ["G-Alpha"]),
         "b": _shared_book_nodes(["Aurora", "Binti", "Circe"], ["G-Alpha", "G-Beta"]),
     }
-    assert payload == {"data": {"allLibraryGenres": [expected, expected]}}, payload
+    served = [
+        {
+            alias: sorted(json_list(genre, alias), key=lambda book: json_str(book, "title"))
+            for alias in ("a", "b")
+        }
+        for genre in json_list(payload, "data", "allLibraryGenres")
+    ]
+    assert served == [expected, expected], payload
 
 
 @pytest.mark.django_db
@@ -16132,11 +16151,11 @@ def test_list_relation_and_connection_sibling_coexist_live() -> None:
 
     two_reads, two_payload = _run(2)
     genres = json_list(two_payload, "data", "allLibraryGenres")
-    # The list relation returns the FULL related set, while the connection sibling
-    # returns only the windowed page.
+    # The list relation returns the FULL related set, in no promised order, while the
+    # connection sibling returns only the windowed page, in primary-key order.
     assert [
         (
-            [json_at(b, "title") for b in json_list(genre, "books")],
+            sorted(json_str(b, "title") for b in json_list(genre, "books")),
             [json_at(e, "node", "title") for e in json_list(genre, "booksConnection", "edges")],
             json_at(genre, "booksConnection", "pageInfo", "hasNextPage"),
         )
@@ -16190,13 +16209,17 @@ def test_a_genres_list_beside_an_ordered_genres_page_loads_nothing_per_row(books
     for number in range(books):
         models.Book.objects.create(title=f"b{number}", shelf=shelf).genres.add(*genres)
 
-    def run(listed: str) -> tuple[list[object], dict[str, int]]:
+    def run(listed: str) -> tuple[list[list[JSONObject]], dict[str, int]]:
         query = f"{{ allLibraryBooks {{ {listed} {_ORDERED_GENRES_PAGE} }} }}"
         with CaptureQueriesContext(connection) as captured:
             payload = _graphql_payload(query)
         assert "errors" not in payload, payload
+        # The books and each page are ordered; a genre's own books are not.
         pages = [
-            json_at(row, "genresConnection")
+            [
+                {**json_object(edge, "node"), "books": order_free(json_at(edge, "node", "books"))}
+                for edge in json_list(row, "genresConnection", "edges")
+            ]
             for row in json_list(payload, "data", "allLibraryBooks")
         ]
         return pages, table_reads(captured_sql(captured), "library_book", "library_genre")
@@ -16205,10 +16228,7 @@ def test_a_genres_list_beside_an_ordered_genres_page_loads_nothing_per_row(books
     beside, beside_reads = run("genres { books { title } }")
 
     assert beside == alone
-    assert [json_at(edge, "node", "name") for edge in json_list(beside[0], "edges")] == [
-        "g1",
-        "g0",
-    ]
+    assert [genre["name"] for genre in beside[0]] == ["g1", "g0"]
     assert beside_reads == {table: reads + 1 for table, reads in alone_reads.items()}
 
 
@@ -24855,6 +24875,14 @@ def _comparable(payload: JSONObject) -> JSONObject:
     }
 
 
+def _assert_same_answer(payload: JSONObject, reference: JSONObject, *unordered: str) -> None:
+    """The two answers agree, the lists ``unordered`` answers compared in any order."""
+    assert lists_order_free(payload, *unordered) == lists_order_free(reference, *unordered), (
+        payload,
+        reference,
+    )
+
+
 def _seed_owned_join_graph() -> None:
     """Two loans, two cards and three editions, so each forward relation has one row to hide.
 
@@ -26568,7 +26596,8 @@ def test_library_hinted_lookup_back_to_its_parent_leaves_the_parents_relations_t
         lambda: _back_to_parent_schema(hint, hooked=hooked, optimizer=False),
     )
 
-    assert payload == reference, (payload, reference)
+    unordered = ("loans",) if hint == "loans-to-card" and not hooked else ()
+    _assert_same_answer(payload, reference, *unordered)
     assert _table_reads(sql, "library_loan") == 1, sql
 
 
@@ -26595,7 +26624,8 @@ async def test_library_hinted_lookup_back_to_its_parent_keeps_the_hooks_on_async
         lambda: _back_to_parent_schema(hint, hooked=hooked, optimizer=False),
     )
 
-    assert payload == reference, (payload, reference)
+    unordered = ("loans",) if hint == "loans-to-card" and not hooked else ()
+    _assert_same_answer(payload, reference, *unordered)
 
 
 @pytest.mark.django_db
@@ -27106,6 +27136,13 @@ def _filled_first_schema(
     )
 
 
+def _filled_first_unordered(route: str, *, hooked: bool) -> tuple[str, ...]:
+    """``loans``, unless their type's hook or the consumer's own queryset orders them."""
+    case = _FILLED_FIRST[route]
+    in_key_order = case.carrier == "loans" or (hooked and case.target == "loans")
+    return () if in_key_order or route == "nested-wildcard-join" else ("loans",)
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize("route", sorted(_FILLED_FIRST))
 def test_library_relation_a_consumer_lookup_fills_first_is_read_through_its_hook(
@@ -27121,7 +27158,7 @@ def test_library_relation_a_consumer_lookup_fills_first_is_read_through_its_hook
         lambda: _filled_first_schema(route, optimizer=False),
     )
 
-    assert payload == reference, (payload, reference)
+    _assert_same_answer(payload, reference, *_filled_first_unordered(route, hooked=True))
     assert _HIDDEN_ROW[case.target] not in json.dumps(payload), payload
     assert table_reads(sql, *case.reads) == case.reads, sql
 
@@ -27146,7 +27183,7 @@ async def test_library_relation_a_consumer_lookup_fills_first_is_read_through_it
         lambda: _filled_first_schema(route, optimizer=False),
     )
 
-    assert payload == reference, (payload, reference)
+    _assert_same_answer(payload, reference, *_filled_first_unordered(route, hooked=True))
     assert _HIDDEN_ROW[case.target] not in json.dumps(payload), payload
 
 
@@ -27165,7 +27202,7 @@ def test_library_relation_a_consumer_lookup_names_is_not_read_again_without_a_ho
         lambda: _filled_first_schema(route, hooked=False, optimizer=False),
     )
 
-    assert payload == reference, (payload, reference)
+    _assert_same_answer(payload, reference, *_filled_first_unordered(route, hooked=False))
     assert _HIDDEN_ROW[case.target] in json.dumps(payload), payload
     assert table_reads(sql, *case.unhooked_reads) == case.unhooked_reads, sql
 
@@ -27208,7 +27245,8 @@ def test_library_relation_a_later_hook_fills_beneath_a_consumers_rows_is_read_th
     def _build(*, optimizer: bool) -> strawberry.Schema:
         return _owned_prefetch_schema(
             patrons=lambda queryset: queryset.order_by("pk").prefetch_related(
-                "profile__patron__loans",
+                # Ordered: the error's path names the place of the loan whose book is hidden.
+                Prefetch("profile__patron__loans", queryset=models.Loan.objects.order_by("pk")),
             ),
             cards=lambda queryset: queryset.prefetch_related("patron__loans__book"),
             books=_without_hidden("title"),
@@ -27219,7 +27257,13 @@ def test_library_relation_a_later_hook_fills_beneath_a_consumers_rows_is_read_th
     reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
 
     assert payload == reference, (payload, reference)
-    assert payload.get("errors") is not None, payload
+    assert json_at(payload, "errors", 0, "path") == [
+        "allPatrons",
+        0,
+        "loans",
+        1,
+        "book",
+    ], payload
 
 
 @pytest.mark.django_db
@@ -27483,7 +27527,8 @@ class _NestedLoad(NamedTuple):
     """A root queryset, the type that hides rows, and what each request reads.
 
     A ``Prefetch`` on the queryset prefetches, in its own queryset, a relation the document
-    selects beneath it.
+    selects beneath it. ``unordered`` names the lists no queryset of the case orders; the hook
+    that hides the target's rows orders them too.
     """
 
     document: str
@@ -27491,6 +27536,11 @@ class _NestedLoad(NamedTuple):
     queryset: Callable[[], QuerySet[Model]]
     reads: dict[str, int]
     target: str = "loans"
+    unordered: tuple[str, ...] = ()
+
+    def lists_free_of_order(self, *, hooked: bool = False) -> tuple[str, ...]:
+        """The lists a comparison takes in any order."""
+        return tuple(name for name in self.unordered if not (hooked and name == self.target))
 
 
 def _nested_card(*lookups: str | Prefetch[str]) -> Prefetch[str]:
@@ -27546,6 +27596,7 @@ _NESTED_LOADS = {
         "loans",
         _loans_with(_nested_book("loans")),
         {"library_loan": 2, "library_book": 1, "library_patron": 0},
+        unordered=("loans",),
     ),
     "prefetch": _NestedLoad(
         "{ allLoans { note book { title loans { note } } } }",
@@ -27565,6 +27616,7 @@ _NESTED_LOADS = {
         _loans_with(_nested_book("genres")),
         {"library_loan": 1, "library_book": 1, "library_genre": 1},
         target="genres",
+        unordered=("genres",),
     ),
     "many-to-many-beside-joined-keys": _NestedLoad(
         _BOOK_GENRES_DOCUMENT,
@@ -27572,6 +27624,7 @@ _NESTED_LOADS = {
         _loans_with(_nested_book("genres", joined=True)),
         {"library_loan": 1, "library_book": 1, "library_genre": 1},
         target="genres",
+        unordered=("genres",),
     ),
     "under-joined-keys-of-the-root": _NestedLoad(
         _BOOK_LOANS_DOCUMENT,
@@ -27580,12 +27633,14 @@ _NESTED_LOADS = {
             models.Loan.objects.order_by("pk").prefetch_related(_nested_book("loans")),
         ),
         {"library_loan": 2, "library_book": 1, "library_patron": 0},
+        unordered=("loans",),
     ),
     "two-keys-down": _NestedLoad(
         "{ allLoans { note book { shelf { code books { title loans { note } } } } } }",
         "loans",
         _loans_with(_nested_book(_nested_shelf("books"))),
         {"library_loan": 2, "library_book": 2, "library_shelf": 1},
+        unordered=("books", "loans"),
     ),
     "after-loans-with-books-of-their-own": _NestedLoad(
         _BOOK_SHELF_DOCUMENT,
@@ -27595,12 +27650,14 @@ _NESTED_LOADS = {
             _nested_shelf("books"),
         ),
         {"library_shelf": 2},
+        unordered=("books", "loans"),
     ),
     "back-to-the-parent": _NestedLoad(
         _CARD_LOANS_BACK_DOCUMENT,
         "patrons",
         _patrons_with(_nested_card("patron__loans")),
         {"library_patron": 2, "library_membershipcard": 1, "library_loan": 2},
+        unordered=("loans",),
     ),
     "back-to-the-parent-prefetch": _NestedLoad(
         _CARD_LOANS_BACK_DOCUMENT,
@@ -27656,7 +27713,7 @@ def test_library_relation_a_consumer_prefetch_queryset_loads_keeps_its_rows(rout
 
     payload, reference, sql = _nested_load_answers(route, hooked=False)
 
-    assert payload == reference, (payload, reference)
+    _assert_same_answer(payload, reference, *case.lists_free_of_order())
     assert payload.get("errors") is None, payload
     assert _HIDDEN_ROW[case.target] in json.dumps(payload), payload
     assert table_reads(sql, *case.reads) == case.reads, sql
@@ -27673,7 +27730,7 @@ def test_library_relation_a_consumer_prefetch_queryset_loads_meets_the_targets_h
 
     payload, reference, sql = _nested_load_answers(route, hooked=True)
 
-    assert payload == reference, (payload, reference)
+    _assert_same_answer(payload, reference, *case.lists_free_of_order(hooked=True))
     assert payload.get("errors") is None, payload
     assert _HIDDEN_ROW[case.target] not in json.dumps(payload), payload
     assert table_reads(sql, *case.reads) == case.reads, sql
@@ -27702,7 +27759,7 @@ async def test_library_relation_a_consumer_prefetch_queryset_loads_keeps_its_row
         lambda: _nested_load_schema(case, hooked=hooked, optimizer=False),
     )
 
-    assert payload == reference, (payload, reference)
+    _assert_same_answer(payload, reference, *case.lists_free_of_order(hooked=hooked))
     assert payload.get("errors") is None, payload
 
 
@@ -27723,7 +27780,7 @@ def test_library_relation_a_hook_prefetch_queryset_loads_keeps_its_rows() -> Non
     payload, sql = _post_owned(document, lambda: _build(optimizer=True))
     reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
 
-    assert payload == reference, (payload, reference)
+    _assert_same_answer(payload, reference, "loans")
     assert payload.get("errors") is None, payload
     assert _table_reads(sql, "library_genre") == 1, sql
 
@@ -27783,6 +27840,7 @@ _SKIPPED_LOADS = {
             .prefetch_related(_nested_book(_some_loans("loans")))
         ),
         {"library_loan": 2, "library_book": 0, "library_patron": 0},
+        unordered=("loans",),
     ),
     "inner-join": _NestedLoad(
         "{ allLoans { patron { card { patron { loans { note book { title } } } } } } }",
@@ -27796,18 +27854,21 @@ _SKIPPED_LOADS = {
             ),
         ),
         {"library_loan": 2, "library_membershipcard": 0, "library_book": 0},
+        unordered=("loans",),
     ),
     "inner-joined-keys": _NestedLoad(
         _LOAN_SHELF_DOCUMENT,
         "loans",
         _loans_with(_nested_book(_nested_shelf(_some_books()), joined=True)),
         {"library_loan": 1, "library_book": 2, "library_shelf": 0},
+        unordered=("books",),
     ),
     "loaded-on-the-parents-own-row": _NestedLoad(
         _BOOK_SHELF_DOCUMENT,
         "books",
         _books_with("loans__book__shelf", _nested_shelf(_some_books())),
         {"library_book": 2, "library_shelf": 1, "library_loan": 2},
+        unordered=("books", "loans"),
     ),
     "loaded-on-an-attribute": _NestedLoad(
         _LOAN_SHELF_DOCUMENT,
@@ -27822,6 +27883,7 @@ _SKIPPED_LOADS = {
             ),
         ),
         {"library_loan": 1, "library_book": 3, "library_shelf": 0},
+        unordered=("books",),
     ),
 }
 
@@ -27839,7 +27901,7 @@ def test_library_nested_lookup_django_skips_leaves_the_planned_batch(route: str)
         lambda: _nested_load_schema(case, optimizer=False),
     )
 
-    assert payload == reference, (payload, reference)
+    _assert_same_answer(payload, reference, *case.lists_free_of_order())
     assert payload.get("errors") is None, payload
     assert table_reads(sql, *case.reads) == case.reads, sql
 
@@ -28716,7 +28778,7 @@ def test_library_relation_a_hint_skips_is_not_loaded_for_a_selection_beyond_it()
     )
     strict, _strict_sql = _post_owned(document, lambda: _build(strictness="raise"))
 
-    assert payload == reference, (payload, reference)
+    _assert_same_answer(payload, reference, "loans")
     assert json_str(strict, "errors", 0, "path", 2) == "card", strict
 
 
@@ -29039,7 +29101,7 @@ def test_library_rows_a_hint_leaves_out_are_kept_behind_a_way_back(
     payload, _sql = _post_owned(document, lambda: _build(optimizer=True))
     reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
 
-    assert payload == reference, (payload, reference)
+    _assert_same_answer(payload, reference, "loans", "genres")
     assert _HIDDEN_ROW[hinted] in json.dumps(payload), payload
 
 
@@ -29117,7 +29179,7 @@ def test_library_columns_a_resolver_reads_on_the_way_back_come_with_the_row() ->
         lambda: _resolving_patron_schema(optimizer=False),
     )
 
-    assert payload == reference, (payload, reference)
+    _assert_same_answer(payload, reference, "allPatrons")
     assert payload.get("errors") is None, payload
     assert _table_reads(sql, "library_patron") == 1, sql
 
@@ -29649,7 +29711,7 @@ def test_library_way_back_over_a_resolver_of_the_consumers_own_plans_nothing_on_
     payload, sql = _post_owned(document, lambda: _build(optimizer=True))
     reference, reference_sql = _post_owned(document, lambda: _build(optimizer=False))
 
-    assert payload == reference, (payload, reference)
+    _assert_same_answer(payload, reference, "allPatrons", "loans")
     assert payload.get("errors") is None, payload
     loans = models.Patron.objects.count() if "loans" in selected else 0
     assert _table_reads(reference_sql, "library_loan") == loans, reference_sql
@@ -29896,7 +29958,7 @@ def test_library_rows_a_hint_leaves_out_are_kept_beyond_a_key_that_is_a_relation
     payload, _sql = _post_owned(document, lambda: _build(optimizer=True))
     reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
 
-    assert payload == reference, (payload, reference)
+    _assert_same_answer(payload, reference, "loans")
     assert _HIDDEN_ROW["loans"] in json.dumps(payload), payload
 
 
@@ -30071,7 +30133,7 @@ def test_library_loans_a_card_hook_looks_up_stay_off_a_patron_its_profile_reads_
     payload, _sql = _post_owned(document, lambda: _build(optimizer=True))
     reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
 
-    assert payload == reference, (payload, reference)
+    _assert_same_answer(payload, reference, "loans")
     assert _HIDDEN_ROW["loans"] in json.dumps(payload), payload
 
 
@@ -30186,35 +30248,46 @@ def test_library_column_behind_a_consumer_lookup_is_read_with_the_row() -> None:
 
 
 #: A consumer's own loans of the listed patrons.
-_CONSUMER_LOANS: dict[str, tuple[Callable[[], QuerySet[models.Patron]], tuple[int, int]]] = {
-    "the-way-back": (lambda: models.Patron.objects.prefetch_related("loans__patron"), (1, 1)),
+_CONSUMER_LOANS: dict[
+    str,
+    tuple[Callable[[], QuerySet[models.Patron]], tuple[int, int], tuple[str, ...]],
+] = {
+    "the-way-back": (
+        lambda: models.Patron.objects.prefetch_related("loans__patron"),
+        (1, 1),
+        ("loans",),
+    ),
     "loans-of-its-own": (
         lambda: models.Patron.objects.prefetch_related(
             Prefetch("loans", queryset=models.Loan.objects.order_by("pk")),
         ),
         (1, 1),
+        (),
     ),
     "projected-loans": (
         lambda: models.Patron.objects.prefetch_related(
             Prefetch("loans", queryset=models.Loan.objects.only("patron", "note").order_by("pk")),
         ),
         (1, 1),
+        (),
     ),
     "the-way-back-in-a-queryset": (
         lambda: models.Patron.objects.prefetch_related(
             Prefetch("loans__patron", queryset=models.Patron.objects.order_by("pk")),
         ),
         (1, 1),
+        ("loans",),
     ),
     "a-projected-root": (
         lambda: models.Patron.objects.only("email").prefetch_related(
             Prefetch("loans", queryset=models.Loan.objects.order_by("pk")),
         ),
         (1, 1),
+        (),
     ),
 }
 _each_consumers_loans = pytest.mark.parametrize(
-    ("rows", "reads"),
+    ("rows", "reads", "unordered"),
     _CONSUMER_LOANS.values(),
     ids=_CONSUMER_LOANS,
 )
@@ -30243,6 +30316,7 @@ def _consumer_loans_schema(
 def test_library_column_a_consumers_loans_lead_back_to_is_read_with_the_patron(
     rows: Callable[[], QuerySet[models.Patron]],
     reads: tuple[int, int],
+    unordered: tuple[str, ...],
     *,
     twice: bool,
 ) -> None:
@@ -30256,7 +30330,7 @@ def test_library_column_a_consumers_loans_lead_back_to_is_read_with_the_patron(
         lambda: _consumer_loans_schema(rows, optimizer=False),
     )
 
-    assert payload == reference, (payload, reference)
+    _assert_same_answer(payload, reference, *unordered)
     assert payload.get("errors") is None, payload
     assert _table_reads(sql, "library_patron") == 1, sql
     assert _table_reads(sql, "library_loan") == reads[twice], sql
@@ -30267,9 +30341,11 @@ def test_library_column_a_consumers_loans_lead_back_to_is_read_with_the_patron(
 async def test_library_column_a_consumers_loans_lead_back_to_is_read_with_the_patron_on_async(
     rows: Callable[[], QuerySet[models.Patron]],
     reads: tuple[int, int],
+    unordered: tuple[str, ...],
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """The async view, which can load no deferred column, answers in the same statements."""
+    del unordered
     await sync_to_async(_seed_returning)()
 
     payload, sql = await _post_owned_async(
@@ -31993,7 +32069,7 @@ def test_library_consumer_prefetch_keeps_its_link_columns(
     }[projection]
     payload, sql = _post_hooked_holder(document, lambda: build(deferred))
 
-    assert payload["data"] == expected
+    assert order_free(payload["data"]) == order_free(expected)
     assert table_reads(sql, *reads) == reads, sql
     assert [column for column in link_columns if column not in sql[0]] == [], sql[0]
 
@@ -32010,7 +32086,7 @@ def test_library_consumer_prefetch_keeps_unrelated_deferrals() -> None:
         ),
     )
 
-    assert payload["data"] == {
+    assert order_free(payload["data"]) == {
         "loans": [{"note": "first checkout"}, *({"note": f"loan {index}"} for index in range(3))],
     }
     reads = {"library_loan": 1, "library_patron": 1}
@@ -36400,11 +36476,13 @@ async def test_each_subscription_event_reads_what_the_same_query_reads(
         await drain_sse_stream(f"/{_SSE_ROUTE}", f"subscription {selection}", received)
     event_sql = recorded[len(query_sql) :]
 
-    answer = response_json(queried.response)
+    # No query orders the plain ``shelves``; the branches and the page are ordered.
+    answer = lists_order_free(response_json(queried.response), "shelves")
     assert re.findall(r"b\d-\d", json.dumps(answer)) == [
         f"{name}-{index}" for name in ("b0", "b1", "b2") for index in served
     ]
-    assert sse_next_payloads(received.decode()) == [answer, answer]
+    events = [lists_order_free(event, "shelves") for event in sse_next_payloads(received.decode())]
+    assert events == [answer, answer]
     reads = {"library_branch": 1, "library_shelf": 1}
     assert table_reads(query_sql, *reads) == reads, query_sql
     assert len(query_sql) == 2, query_sql
