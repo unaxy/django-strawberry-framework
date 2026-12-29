@@ -172,9 +172,7 @@ def is_source_carried_relation_kind(kind: RelationKind | None) -> bool:
     """Return ``True`` for the single-valued kinds whose link carriers sit on the source row.
 
     A forward single relation, and the reverse ``GenericRel`` of a ``GenericRelation``, whose
-    ``object_id`` carrier is a column of the generic-key row it is read from. Their link targets
-    are the related row's columns; every other kind's link carriers sit on the related row (or
-    on an M2M's through row).
+    ``object_id`` carrier is a column of the generic-key row it is read from (``RelationLink``).
     """
     return kind in ("forward_single", "reverse_generic")
 
@@ -183,15 +181,10 @@ def is_source_carried_relation_kind(kind: RelationKind | None) -> bool:
 class RelationPathHop:
     """One resolved relation segment of a classified model-field path.
 
-    ``kind`` is ``relation_kind(field)`` - the semantic topology of the hop.
-    ``many_side`` is the SQL-cardinality answer read from Django's
-    ``PathInfo`` records (``any(pi.m2m for pi in field.path_infos)``): despite
-    the name, ``PathInfo.m2m`` is ``True`` for an ordinary non-unique reverse
-    FK too, so it, not ``kind``, decides whether the hop multiplies rows.
-    ``target_model`` is ``field.path_infos[-1].to_opts.model`` - the model the
-    walk continues from after one declared segment (which may expand to several
-    ``PathInfo`` records, e.g. an M2M through table, collapsed at the segment
-    boundary). No Django ``PathInfo`` object is retained on the frozen record.
+    ``many_side`` is read from Django's ``PathInfo.m2m``, which is ``True`` for an ordinary
+    non-unique reverse FK too: it, not ``kind``, decides whether the hop multiplies rows.
+    ``target_model`` is the model the walk continues from. A segment Django expands to several
+    ``PathInfo`` records (an M2M's through table) is one hop.
     """
 
     segment: str
@@ -204,14 +197,11 @@ class RelationPathHop:
 class ClassifiedPath:
     """The strict, immutable classification of one model-field path.
 
-    ``hops`` are the ordered relation segments (empty for a local scalar).
-    ``terminal`` is NEVER ``None`` except for a ``pk`` segment on a pk-less
-    abstract model, where it is ``None``: for a path ending on a column it is that
-    concrete Django field; for a relation-terminal path (e.g. ``genres`` used
-    by an ``isnull`` relation filter) it is the terminal relation descriptor
-    itself, which ALSO appears as the last hop. ``first_many_index`` is the
-    index into ``hops`` of the first ``many_side`` hop, or ``None`` when the
-    whole path is row-preserving.
+    ``hops`` are the relation segments in order, empty for a local column. ``terminal`` is the
+    field the last segment names; for a path ending on a relation (``genres`` under an ``isnull``
+    filter) that is the relation, which is the last hop too. It is ``None`` only for a ``pk``
+    segment on an abstract model with no primary key. ``first_many_index`` is the index into
+    ``hops`` of the first ``many_side`` hop, ``None`` when no hop multiplies rows.
     """
 
     model: type[models.Model]
@@ -224,11 +214,9 @@ class ClassifiedPath:
 def _resolve_segment_field(model: type[models.Model], segment: str) -> ModelField:
     """Return the field a path segment names, resolving ``pk`` to the pk field.
 
-    ``pk`` is Django's ORM alias for the model's primary key; a ``pk`` segment
-    anywhere in a path behaves like that pk field. Any other unresolvable
-    segment surfaces as ``FieldDoesNotExist`` for the caller to convert into a
-    typed ``PathResolutionError`` (this includes a hidden reverse relation
-    declared ``related_name="+"``, whose reverse name ``get_field`` rejects).
+    ``pk`` is Django's alias for the model's primary key in any segment. Any other name
+    ``get_field`` rejects raises ``FieldDoesNotExist``, the model name of a reverse relation hidden
+    by ``related_name="+"`` included.
     """
     if segment == "pk":
         return model._meta.pk
@@ -248,11 +236,8 @@ def choice_key_field(model: type[models.Model], key: str | None) -> ConcreteFiel
 def _is_traversable_relation(field: object) -> TypeGuard[_TraversableRelationLike]:
     """Return whether a resolved field is a relation the walk can follow.
 
-    A traversable relation is one exposing usable ``path_infos``. A forward
-    ``GenericForeignKey`` reports ``is_relation=True`` but defines NO
-    ``path_infos`` - reading it before this guard would raise ``AttributeError``
-    instead of the typed error, so ``path_infos`` is touched ONLY after this
-    returns ``True``.
+    A forward ``GenericForeignKey`` reports ``is_relation=True`` but has no ``path_infos``, so read
+    ``path_infos`` only after this returns ``True``.
     """
     if not relation_bool(field, "is_relation"):
         return False
@@ -262,40 +247,22 @@ def _is_traversable_relation(field: object) -> TypeGuard[_TraversableRelationLik
 def classify_path(model: type[models.Model], field_path: str) -> ClassifiedPath:
     """Strictly classify an ORM ``field_path`` into an immutable relation plan.
 
-    Splits on ``LOOKUP_SEP`` and walks each segment through
-    ``Model._meta.get_field`` (with ``pk`` resolved to the pk field). A
-    non-relation field is a valid terminal only as the LAST segment; anywhere
-    earlier the path continues past an untraversable column and raises. A
-    relation segment must expose ``path_infos``; its hop records
-    ``relation_kind(field)`` as ``kind`` and ``any(pi.m2m ...)`` as
-    ``many_side``, and the walk continues from ``path_infos[-1].to_opts.model``.
-    A relation reached at the final segment is preserved as ``terminal`` AND as
-    the last hop. Raises ``PathResolutionError`` (naming model, path, and
-    segment) for a missing, non-traversable (forward ``GenericForeignKey``), or
-    non-relation-mid-path segment.
+    ``_resolve_segment_field`` reads each segment. A column may only come last; a relation that
+    comes last is both ``terminal`` and the last hop. Raises ``PathResolutionError``, naming the
+    model the walk stopped on, the path and the segment, for an unknown name, a column that is not
+    last, a forward ``GenericForeignKey``, and a path whose type is not exactly ``str``.
 
-    ``_classify_path_cached`` layers a bounded ``lru_cache`` over it for the
-    hot ``path_traverses_to_many`` path, keyed on the hashable,
-    definition-time-stable ``(model, field_path)`` pair.
+    ``_classify_path_cached`` is the cached form. What a filter reads on a path this refuses is
+    ``filters/base.py::_filterset_resolved_field``'s to say.
 
-    ``filters/base.py::_filterset_resolved_field`` walks a filter's ``field_name`` with
-    it (cached), so a declared filter over ``pk`` resolves as the ORM resolves it; on a
-    path this classifier refuses that reader keeps django-filter's own walk
-    (``django_filters.utils.get_model_field``), whose answer there (``None``, a forward
-    ``GenericForeignKey``, a lazy-relation ``RuntimeError``) is the one its callers read,
-    unless that walk stayed on a model past a part it cannot cross (a key path into a
-    column, ``payload__flag``), which names no field there.
-
-    Two other ``_meta`` path walkers share the split-and-``get_field``
-    mechanism under different contracts and stay separate:
-    ``optimizer/plans.py::_select_path_missing_connectors`` answers the connectors a
-    ``select_related`` path still needs under a ``.only()`` projection, or
-    ``None`` when the path does not resolve; and
-    ``utils/querysets.py::_prefetch_relation_target_or_none`` answers the
-    terminal model or ``None`` (fail-open, in ``_relation_spelled``'s accessor
-    then query spelling) for the consumer-``Prefetch`` target check. A caller needing
-    another walker's answer, or this classifier gaining an accessor-name
-    fallback or a non-raising mode, reopens the question.
+    The other two path walkers also go segment by segment but answer differently, so they stay
+    separate (spec-055 Decision 8). ``optimizer/plans.py::_select_path_missing_connectors`` returns
+    the connectors a ``select_related`` path still needs under a ``.only()`` projection, or
+    ``None`` for a path Django does not descend;
+    ``utils/querysets.py::_prefetch_relation_target_or_none`` reads each segment as an accessor
+    name, then as a query name, and returns the terminal model or ``None``. A caller needing
+    another walker's answer, or this classifier gaining an accessor-name fallback or a non-raising
+    mode, reopens the question.
     """
     if type(field_path) is not str:
         raise PathResolutionError(model, field_path, field_path) from None
@@ -345,16 +312,12 @@ def lookup_operand(
 ) -> tuple[ConcreteField, type[models.lookups.Lookup], tuple[type[object], ...]]:
     """Return the field ``lookup_expr``'s final lookup compares on ``field``, that lookup, and its nodes.
 
-    The walk is ``_walk_lookup_expr``'s, from ``field.cached_col``, the column Django's
-    ``Query.build_lookup`` starts from, so every transform and lookup is the one Django's
-    query resolves; for a ``GeneratedField`` that is its ``output_field`` instance's
-    registry (``lookup_registry``), never the copy of the output class's lookups the
-    generated field files on itself. The field is the output of the transforms the
-    expression applies (the lookup's left-hand side), the column's own output when it
-    applies none; an output that is a ``GeneratedField``'s ``output_field`` instance
-    answers as the column it computes (``generated_column``), so an identity test
-    against that column holds. The nodes are the classes the predicate holds past the
-    column (``_LookupWalk.node_types``). Raises ``LookupValidationError`` as the walk does.
+    The walk is ``_walk_lookup_expr``'s, so a ``GeneratedField`` resolves on its ``output_field``
+    instance (``lookup_registry``). The field is the output of the transforms the expression
+    applies, or the column's own when it applies none; a ``GeneratedField``'s ``output_field``
+    instance answers as the column it computes (``generated_column``), so an identity test against
+    that column holds. The nodes are ``_LookupWalk.node_types``. Raises ``LookupValidationError``
+    as the walk does.
     """
     walk = _walk_lookup_expr(field, lookup_expr)
     output = require(read_attr(walk.lhs, "output_field"), is_concrete_field)
@@ -366,12 +329,9 @@ def lookup_operand(
 def lookup_transform_parts(terminal: ModelField | Expression, lookup_expr: str) -> tuple[str, ...]:
     """Return the parts of ``lookup_expr`` Django's query applies to ``terminal`` as transforms.
 
-    Every part ahead of the final one, and the final one too when it is a trailing
-    transform with an implicit ``exact`` (``_walk_lookup_expr``'s rule, Django's own
-    ``Query.build_lookup``): ``genre_key__in`` applies ``genre_key``, and so does a bare
-    ``genre_key``. ``terminal`` may be a queryset expression (an annotation), which the
-    walk starts from as itself, as ``Query.build_lookup`` does. Raises
-    ``LookupValidationError`` as the walk does.
+    Every part ahead of the final one, and the final one too when it is a trailing transform with
+    an implicit ``exact``: ``genre_key__in`` applies ``genre_key``, and so does a bare
+    ``genre_key``. Raises ``LookupValidationError`` as ``_walk_lookup_expr`` does.
     """
     return _walk_lookup_expr(terminal, lookup_expr).transforms
 
@@ -393,15 +353,10 @@ class _LookupWalk(NamedTuple):
 def lookup_registry(field: ModelField) -> ModelField:
     """Return the field whose registry Django's query resolves ``field``'s lookups on.
 
-    ``field`` itself, except a ``GeneratedField``: its ``cached_col`` / ``get_col`` hand the
-    query a ``Col`` whose output is the ``output_field`` instance, so every lookup and
-    transform resolves there. The generated field's own ``get_lookup`` / ``get_transform``
-    answer a name from the copy of the output class's lookups
-    ``GeneratedField.contribute_to_class`` files on it, falling back to the
-    ``output_field`` only for a name the copy lacks, so a later registration (on that
-    instance, or on the output class after the model was built) replacing a name the copy
-    holds is answered by the copy's original, and the copy's ``get_lookups()`` lists
-    neither kind of later registration.
+    ``field`` itself, except a ``GeneratedField``, whose column's output is its ``output_field``
+    instance. The generated field's own ``get_lookup`` and ``get_transform`` answer first from a
+    copy of the output class's lookups that Django files on it, which misses later registrations
+    (spec-052 Decision 3).
     """
     if isinstance(field, models.GeneratedField) and field.output_field is not None:
         return field.output_field
@@ -411,43 +366,21 @@ def lookup_registry(field: ModelField) -> ModelField:
 def _walk_lookup_expr(terminal: ModelField | Expression, lookup_expr: str) -> _LookupWalk:
     """Return the expression ``lookup_expr``'s final lookup applies to, that lookup, and its transforms.
 
-    Lookup validation is a contract SEPARATE from path classification. ``terminal`` is a
-    ``ClassifiedPath.terminal`` - a concrete Django field or a relation
-    descriptor (forward relation field / ``ForeignObjectRel``) - or a queryset
-    expression, which starts the walk as itself. ``lookup_expr``
-    is a ``LOOKUP_SEP``-joined chain of zero or more transforms followed by a
-    final lookup (e.g. ``"icontains"``, ``"date__year__gte"``, ``"exact"``,
-    ``"isnull"``).
+    ``terminal`` is a ``ClassifiedPath.terminal`` or a queryset expression, which starts the walk
+    as itself. ``lookup_expr`` is zero or more transforms and a final lookup joined by
+    ``LOOKUP_SEP`` (``"date__year__gte"``, ``"isnull"``).
 
-    The walk advances an EXPRESSION cursor (the terminal's column, then
-    successive transform instances). For each non-final part the cursor's
-    ``get_transform`` must resolve a transform; the cursor advances to that
-    transform bound to the previous cursor, so validation of the next part runs
-    against the transform's own output field - NEVER re-validated against the
-    original terminal. For the final part the cursor's ``get_lookup`` is tried
-    first; if it returns ``None`` the part is treated as a TRAILING TRANSFORM
-    with an implicit ``exact`` (Django's own ORM semantics: a lookup path
-    ending on a transform compiles as ``transform + exact``), accepted only
-    when the transform's output field supports ``exact``.
+    A ``Field`` starts the walk at its column (``Field.cached_col``), where Django's
+    ``Query.build_lookup`` starts, so a transform that declares no ``output_field`` of its own
+    (``Lower``, a ``JSONField`` key) resolves one from it. A reverse ``ForeignObjectRel`` has no
+    column and starts as itself. Each part is validated against the output of the transform before
+    it, never against the original terminal. A final part that is no lookup is a trailing transform
+    with an implicit ``exact``, as Django compiles it, and the lookup answered is then that
+    ``exact``.
 
-    A ``Field`` terminal (scalar or forward relation) starts the walk at its
-    column, ``Field.cached_col``: the ``Col`` whose output field is the
-    terminal itself, which is where Django's own ``Query.build_lookup`` starts.
-    The column answers ``get_lookup`` / ``get_transform`` through that output
-    field, and a transform that declares no ``output_field`` of its own
-    (``Lower``, a ``JSONField`` key) resolves one from the column, so
-    ``lower__icontains`` and ``a__b`` validate exactly as Django compiles them.
-    A reverse ``ForeignObjectRel`` has no column; it starts the walk as itself,
-    answering ``get_lookup`` / ``get_transform`` through its forward field
-    (``RelatedIsNull`` / ``RelatedExact`` / ``RelatedIn``).
-
-    The answer's ``lookup`` is the resolved final lookup CLASS (the
-    trailing-transform case answers the ``exact`` lookup class).
-
-    Raises ``LookupValidationError`` (naming the terminal, the full
-    ``lookup_expr``, and the offending part) for an empty expression, an empty
-    part, an unresolvable mid-chain transform, or a final part that is neither
-    a lookup nor a trailing transform with a supported ``exact``.
+    Raises ``LookupValidationError``, naming the terminal, the expression and the offending part,
+    for an expression that is empty or not exactly a ``str``, an empty part, an unknown transform,
+    and a final part that is neither a lookup nor a transform whose output supports ``exact``.
     """
     if type(lookup_expr) is not str:
         raise LookupValidationError(terminal, lookup_expr, lookup_expr) from None
@@ -567,16 +500,13 @@ def descendant_relation_path(
 ) -> str:
     """Return ``relation_path`` from ``model`` continued down the parent links to ``target_model``.
 
-    A relation reaching a model that ``target_model`` extends by multi-table
-    inheritance (its concrete model a strict subclass of the one reached) reaches a
-    ``target_model`` row only across the reverse parent links Django joins from the
-    ancestor down: ``Options.get_path_from_parent``, one ``PathInfo`` per link, each
-    named by its ``join_field`` as a query spells it (``venue`` reaching ``Venue`` reads
-    ``SelfServeDesk`` rows as ``venue__lendingdesk__selfservedesk``). Any other
-    ``target_model`` (the model reached, a proxy of it, an ancestor of it), a path whose
-    segments are not all relations, and a link whose reverse relation Django hides
-    (``related_name="+"``: ``get_field`` reads every hidden relation of a model under
-    that one name, so no query names the link alone) leave ``relation_path`` as it is.
+    A relation reaching a model that ``target_model`` extends by multi-table inheritance reaches a
+    ``target_model`` row only across the reverse parent links from the ancestor down, each named as
+    a query spells it (``venue`` reaching ``Venue`` reads ``SelfServeDesk`` rows as
+    ``venue__lendingdesk__selfservedesk``). ``relation_path`` is returned as it is for any other
+    ``target_model`` (the model reached, a proxy or an ancestor of it), for a path that is not all
+    relations, and when Django hides a link's reverse relation (``related_name="+"``: every hidden
+    relation of a model shares that one name, so no query names the link alone).
     """
     joined = relation_path_target(model, relation_path)
     if joined is None:
@@ -603,21 +533,16 @@ def _path_traverses_to_many_cached(model: type[models.Model], field_path: str) -
 def path_traverses_to_many(model: type[models.Model], field_path: str) -> bool:
     """Return whether an ORM ``field_path`` traverses a to-many relation.
 
-    True when any relation the path crosses (``leading_relation_hops``) multiplies rows,
-    whatever follows it: a column, a transform (``genres__name__icontains``) or a name that
-    resolves to nothing (``genres__nonexistent``). ``False`` for an unresolvable head, a
-    forward ``GenericForeignKey`` and a value that is no ``str``.
+    True when any relation the path crosses (``leading_relation_hops``) multiplies rows, whatever
+    follows it: a column, a transform (``genres__name__icontains``) or a name that resolves to
+    nothing (``genres__nonexistent``). ``False`` when nothing the path crosses does, an
+    unresolvable head, a ``GenericForeignKey`` head and a hashable value whose type is not exactly
+    ``str`` included.
 
     Each hop answers by ``PathInfo.m2m``, not by ``relation_kind``, which reads every
     ``ManyToOneRel`` as many-side: the reverse side of a ``ForeignKey(unique=True)`` is
-    single-valued, so it neither fans out nor needs the ``distinct`` stamp / order
-    aggregate a ``True`` would trigger.
-
-    Filter generation uses the result to set ``distinct=True`` on plain
-    generated leaf filters; order resolution uses it to replace a fan-out
-    ``order_by`` with a row-preserving aggregate. The answer depends only on
-    model metadata, so the bounded process-lifetime cache safely serves both
-    subsystems.
+    single-valued, so it needs neither the ``distinct`` that filter generation sets nor the
+    row-preserving aggregate that order resolution uses for a ``True`` path.
     """
     return _path_traverses_to_many_cached(model, field_path)
 
@@ -642,28 +567,23 @@ def is_forward_single_relation(field: object) -> bool:
 class RelationLink:
     """A relation link's column pairs, as Django's ``ForeignObject`` declares them.
 
-    ``carriers`` are the columns on the model that STORES the key (the link's
-    ``local_related_fields``); ``targets`` are the columns they reference on the
-    other model (``foreign_related_fields``), index-for-index. Which model each
-    side lives on depends on the hop:
+    ``carriers`` are the columns on the model that STORES the key; ``targets`` are the columns they
+    reference, index-for-index. Which model each side lives on depends on the hop:
 
-    - a forward ``ForeignKey`` / ``OneToOneField`` / ``ForeignObject``: carriers
-      on the source row (``(<name>_id,)``, one per ``from_fields`` entry),
+    - a forward ``ForeignKey`` / ``OneToOneField`` / ``ForeignObject``: carriers on the source row,
       targets on the related model (its pk, a ``to_field``, the ``to_fields``);
-    - a reverse FK / reverse one-to-one / reverse ``ForeignObject``: the forward
-      link read from the other side, so carriers on the child and targets on the
-      source row, except the reverse ``GenericRel`` of a ``GenericRelation``,
-      whose link is that ``GenericRelation``'s: its ``object_id`` carrier on the
-      source row, its target the pk of the model declaring the ``GenericRelation``;
+    - a reverse FK, one-to-one or ``ForeignObject``: carriers on the child, targets on the source
+      row;
     - a ``GenericRelation``: the child's ``object_id`` carrying the source pk;
-    - an M2M hop in either direction: the through table's foreign key onto the
-      SOURCE model (``m2m_through_link_fields``), so carriers on the through row
-      and targets on the source row (the source pk, or a through FK's
+    - its reverse ``GenericRel``, read from the generic-key row: the same pair, so the
+      ``object_id`` carrier is on the source row and its target is the pk of the model that
+      declares the ``GenericRelation``;
+    - an M2M hop in either direction: the through table's foreign key onto the SOURCE model, so
+      carriers on the through row and targets on the source row (its pk, or that key's
       ``to_field``).
 
-    Both tuples are empty for every shape that is not such a link (a
-    ``GenericForeignKey``, a non-relation, an M2M whose through table does not
-    resolve).
+    Both are empty for a shape with no such link: a ``GenericForeignKey``, a non-relation, an M2M
+    whose through table does not resolve.
     """
 
     carriers: tuple[ConcreteField, ...] = ()
@@ -683,19 +603,13 @@ class RelationLink:
 def relation_link(field: object) -> RelationLink:
     """Return the column pairs of the link ``field`` is, or is the reverse of.
 
-    The one reader of "which columns join this relation". A forward
-    ``ForeignObject`` (``ForeignKey``, ``OneToOneField``, ``GenericRelation``
-    included) answers from its own ``local_related_fields`` /
-    ``foreign_related_fields``; an M2M hop (forward ``ManyToManyField`` or
-    reverse ``ManyToManyRel``) answers from its through table's foreign key onto
-    the source model; a reverse descriptor (``ManyToOneRel``, ``OneToOneRel``,
-    ``ForeignObjectRel``) answers from its forward ``.field``.
-    A relation's ``attname`` names its carrier column only for a ``ForeignKey``
-    (``<name>_id``): a plain ``ForeignObject`` has ``attname == name``,
-    ``column`` ``None``, and its columns exist only as these pairs, so a
-    consumer deriving a column from ``attname`` reads a name no table carries.
+    The one reader of "which columns join this relation"; ``RelationLink`` says which side each
+    pair sits on. Never derive a column from a relation's ``attname`` instead: it names the carrier
+    only for a ``ForeignKey`` (``<name>_id``), while a plain ``ForeignObject`` has
+    ``attname == name`` and ``column`` ``None``.
 
-    Shapes that carry no pairs answer the empty ``RelationLink``.
+    Shapes that carry no pairs answer the empty ``RelationLink``. An M2M whose through key is no
+    ``ForeignKey`` raises ``ConfigurationError`` (``m2m_through_link_fields``).
     """
     link = field
     carriers: tuple[ConcreteField, ...] | None = getattr(field, "local_related_fields", None)
@@ -719,18 +633,16 @@ def m2m_through_link_fields(
 ) -> tuple[ForeignKeyField | None, ForeignKeyField | None]:
     """Return the M2M through table's (FK onto the source, FK onto the target) for one M2M hop.
 
-    Read off the hop's own ``path_infos`` (Django's join plan for the relation,
-    which honors ``through_fields`` and so stays exact for a self-referential
-    M2M, where scanning the through model's FKs by target would be ambiguous).
-    ``field`` is the forward ``ManyToManyField`` or the reverse
-    ``ManyToManyRel``; either way the first hop is the reverse of the through
-    FK onto the source and the last hop is the through FK onto the target, with
-    a parent-link hop between them when the two FKs sit on different
-    multi-table-inheritance levels of the through model. ``(None, None)`` for a
-    field that carries no ``path_infos`` (a ``FieldMeta`` snapshot). A through key
-    that is no ``ForeignKey`` (a ``ForeignObject``) raises ``ConfigurationError``, and a
-    ``correlated`` reader (a filter walk correlating the through rows of visible targets)
-    also refuses what :func:`m2m_through_join_path` refuses.
+    ``field`` is the forward ``ManyToManyField`` or the reverse ``ManyToManyRel``. The keys are
+    read off the first and last joins of its ``path_infos``, Django's own plan, which honors
+    ``through_fields`` and so stays exact for a self-referential M2M, where picking the through
+    model's FKs by target would be ambiguous; a parent-link join stands between them when they sit
+    on different multi-table-inheritance levels. ``(None, None)`` for a field that carries no
+    ``path_infos`` (a ``FieldMeta`` snapshot).
+
+    Raises ``ConfigurationError`` for a through key that is no ``ForeignKey`` (a
+    ``ForeignObject``). A ``correlated`` reader (a filter walk correlating the through rows of
+    visible targets) also refuses what :func:`m2m_through_join_path` refuses.
     """
     if not _is_traversable_relation(field):
         return None, None
@@ -787,17 +699,11 @@ def _through_relation(field: object) -> str:
 def is_single_column_foreign_key(field: object) -> TypeGuard[ForeignKeyField]:
     """Return whether ``field`` is a forward FK / OneToOne whose value is one column.
 
-    ``isinstance(field, models.ForeignKey)`` is the forward-concrete test:
-    ``OneToOneField`` subclasses ``ForeignKey`` (MTI ``<parent>_ptr`` parent
-    links included), while reverse relations (``ForeignObjectRel``), M2M
-    (join-table-backed), ``GenericForeignKey`` (virtual, polymorphic),
-    ``GenericRelation`` (a ``ForeignObject`` but not a ``ForeignKey``), and plain
-    ``ForeignObject`` relations of any width are all excluded by construction.
-    The ``column`` check guards the single-column contract against a
-    ``ForeignKey`` shape whose value is not one concrete column. Every consumer
-    that joins, casts, or filters on ``.column`` / ``.attname`` /
-    ``.target_field`` as ONE column (the visibility cascade's edge, the
-    lateral and single-parent fetch link) gates on this predicate.
+    Ask it before reading ``.column``, ``.attname`` or ``.target_field`` as ONE column. A
+    multi-table-inheritance parent link passes. A reverse relation, a many-to-many, a
+    ``GenericForeignKey``, a ``GenericRelation`` and a plain ``ForeignObject`` of any width do not
+    (spec-034 Decision 5); the ``column`` check refuses a ``ForeignKey`` shape whose value is not
+    one concrete column.
     """
     return isinstance(field, models.ForeignKey) and getattr(field, "column", None) is not None
 
@@ -809,19 +715,15 @@ def stored_value_link(field: ModelField) -> tuple[ModelField, tuple[str, ...]]: 
 def stored_value_link(field: ModelField) -> tuple[ModelField, tuple[str, ...]]:
     """Return the column ``field`` stores and the target-field names the walk to it crosses.
 
-    A ``ForeignKey`` / ``OneToOneField`` holds the value of the column it references
-    (``ForeignKey.target_field``: the related pk, or its ``to_field``), and that column
-    may itself be a key: a one-to-one primary key, a multi-table-inheritance parent
-    link (one link per inheritance level), a ``to_field`` naming another key. Each
-    link is followed to its ``target_field``, whose name is recorded, to the first
-    column that is not a key, the walk ``ForeignKey.get_col`` makes to pick a key's
-    output field, so a value typed or range-checked against the column (``[0]``) is
-    held to the column that stores it. Appended to a path ending on ``field``, the names
-    reach the column (``pk`` + ``("id",)`` is ``pk__id``), which Django reads on the
-    key's own column with no join. A field that is not a key (a plain column, a
-    composite primary key, a reverse relation) walks no link: itself and ``()``. A
-    ``GeneratedField`` reached is answered as the column it computes
-    (``generated_column``), whose name is the generated field's own.
+    A ``ForeignKey`` / ``OneToOneField`` holds the value of the column it references, which may
+    itself be a foreign key: a one-to-one primary key, a multi-table-inheritance parent link, a
+    ``to_field`` naming another key. Each link is followed to its ``target_field`` up to the first
+    column that is not a foreign key, as ``ForeignKey.get_col`` does, so a value typed or
+    range-checked against the column (``[0]``) is held to the column that stores it. Appended to a
+    path ending on ``field``, the names reach that column (``pk`` + ``("id",)`` is ``pk__id``),
+    which Django reads on the key's own column with no join. Any other field, a composite primary
+    key and a reverse relation included, answers itself and ``()``. A ``GeneratedField`` reached
+    answers as the column it computes (``generated_column``).
     """
     names: list[str] = []
     while isinstance(field, models.ForeignKey):
@@ -833,15 +735,11 @@ def stored_value_link(field: ModelField) -> tuple[ModelField, tuple[str, ...]]:
 def carrier_backed_link(field: object) -> RelationLink | None:
     """Return the link of a forward relation whose value lives only in separate carrier columns.
 
-    A forward ``ForeignObject`` that is not a ``ForeignKey`` stores nothing in a
-    column of its own (``column`` is ``None``): its link is the pairs of
-    carrier columns on this model and target columns on the related model that
-    :func:`relation_link` reads. ``None`` for every other field, a
-    ``ForeignKey`` / ``OneToOneField`` (one column of its own), a
-    ``GenericRelation`` (many-valued), a ``GenericForeignKey`` (no link
-    pairs) and every reverse descriptor (a ``ForeignObjectRel``, the reverse
-    side of a ``GenericRelation`` included, whose link belongs to the field
-    on the other model) included.
+    That is a forward ``ForeignObject`` that is not a ``ForeignKey``: its own ``column`` is
+    ``None``. ``None`` for every other field: a ``ForeignKey`` / ``OneToOneField`` has a column of
+    its own, a ``GenericRelation`` is many-valued, a ``GenericForeignKey`` has no link pairs, and
+    the link of a reverse descriptor (a ``GenericRel`` included) belongs to the field on the other
+    model.
     """
     if not is_forward_single_relation(field) or is_single_column_foreign_key(field):
         return None
@@ -852,14 +750,13 @@ def carrier_backed_link(field: object) -> RelationLink | None:
 def non_pk_forward_link(field: object) -> RelationLink | None:
     """Return the link of a forward relation keyed by columns other than the related pk.
 
-    A ``ForeignKey`` with a ``to_field`` and a ``ForeignObject`` whose
-    ``to_fields`` are not the related model's primary key: ``<relation>__pk``
-    names a column the source row does not hold, so Django reaches it through
-    a join, and a link whose carriers match no related row (no database
-    constraint holds a ``ForeignObject``, nor a ``db_constraint=False`` key)
-    drops the source row from an inner join. ``None`` for a relation keyed by
-    the related pk (Django trims ``<relation>__pk`` to the carrier column, no
-    join) and for every field that is not a forward single-valued relation.
+    A ``ForeignKey`` whose ``to_field`` is not the pk, or a ``ForeignObject`` whose ``to_fields``
+    are not that one field (the members of a ``CompositePrimaryKey`` are not). Django reaches
+    ``<relation>__pk`` of such a relation through a join, and an inner join drops a source row
+    whose carriers match no related row (no database constraint holds a ``ForeignObject``, nor a
+    ``db_constraint=False`` key). ``None`` for a relation keyed by the related pk, whose
+    ``<relation>__pk`` Django trims to the carrier column, for a ``GenericForeignKey``, which has
+    no link pairs, and for every field that is not a forward single-valued relation.
     """
     if not is_forward_single_relation(field):
         return None
@@ -875,13 +772,13 @@ def non_pk_forward_link(field: object) -> RelationLink | None:
 def non_pk_relation_key_attname(field: object) -> str | None:
     """Return the related column a write through ``field`` stores, when it is not the related pk.
 
-    A forward ``ForeignKey`` / ``OneToOneField`` stores the value of the column it
-    references (``ForeignKey.target_field``: a ``to_field``), and a forward M2M's through
-    row stores the value of the column its target-side foreign key references
-    (:func:`m2m_through_link_fields`), which is also what ``.set()`` reads a non-instance
-    member as. Both read through :func:`non_pk_forward_link`. ``None`` when that column
-    is the related pk (the pk is then the stored key itself) and for every field that is
-    neither shape.
+    A ``ForeignKey`` / ``OneToOneField`` stores the value of the column it references (its
+    ``to_field``). A forward M2M's through row stores the value of the column its target-side
+    foreign key references, which is also what ``.set()`` reads a non-instance member as. ``None``
+    when that column is the related pk, and for a ``GenericForeignKey``, a ``GenericRelation``, a
+    reverse relation or a plain column. A ``ForeignObject`` that is not a ``ForeignKey`` stores
+    nothing itself, so its answer (its first target column, unless it is keyed by the pk) is no key
+    to write.
     """
     if is_forward_many_to_many(field):
         _source_fk, field = m2m_through_link_fields(field)
@@ -892,20 +789,13 @@ def non_pk_relation_key_attname(field: object) -> str | None:
 def order_column_paths(field_path: str, terminal: ModelField | None) -> tuple[str, ...]:
     """Return the column paths an ordering term over ``field_path`` orders by, in order.
 
-    A path ending on a carrier-backed forward relation (:func:`carrier_backed_link`)
-    orders by each carrier column in link order, under the relations the path
-    crosses: ``"fo"`` over ``from_fields=["tenant", "code"]`` is
-    ``("tenant", "code")`` and ``"shelf__fo"`` is ``("shelf__tenant",
-    "shelf__code")``. That is what Django's string ``order_by("fo")`` compiles
-    to (``SQLCompiler.find_ordering_name``: one ``OrderBy`` per local column,
-    no join, the related model's ``Meta.ordering`` never applied), and the
-    only spelling an expression accepts: ``F("fo")`` reads one column, so
-    ``Query.resolve_ref`` raises ``FieldError`` for a link of several. Every
-    other path is returned unchanged: a ``ForeignKey`` / ``OneToOneField``
-    leaf already names its own column. ``terminal`` is the field
-    ``field_path`` ends on, the ``terminal`` of its :func:`classify_path`, which
-    the caller has already classified, or ``None`` past a transform, which no carrier
-    spells.
+    A path ending on a carrier-backed forward relation (:func:`carrier_backed_link`) orders by each
+    carrier column in link order, under the relations the path crosses: ``"shelf__fo"`` over
+    ``from_fields=["tenant", "code"]`` is ``("shelf__tenant", "shelf__code")``, what Django's
+    ``order_by("shelf__fo")`` compiles to and ``F("shelf__fo")`` cannot spell
+    (spec-028 Decision 3). Every other path is returned unchanged. ``terminal`` is the field
+    ``field_path`` ends on, the ``terminal`` of its :func:`classify_path`, or ``None`` past a
+    transform, which no carrier spells.
     """
     link = carrier_backed_link(terminal)
     if link is None:
@@ -918,27 +808,14 @@ def order_column_paths(field_path: str, terminal: ModelField | None) -> tuple[st
 def instance_accessor(field: object) -> str:
     """Return the attribute name relation rows are reached through on an instance.
 
-    Django registers a reverse relation in model metadata under its query name
-    (``ForeignObjectRel.name``). Instance attribute access and Django's
-    ``prefetch_related()`` traversal reach the reverse descriptor through the
-    accessor named by ``get_accessor_name()``. By default a reverse FK or M2M
-    uses the related model name plus ``_set`` for its accessor, and a reverse
-    one-to-one uses the bare model name. An explicit ``related_query_name``
-    sets the query spelling independently of the accessor. Forward fields
-    (``ForeignKey``, ``ManyToManyField``, ``OneToOneField``) use ``name`` as the
-    instance attribute.
-    ``respell_relation_path`` translates a whole lookup path between the two
-    vocabularies.
+    A reverse relation answers its accessor (``get_accessor_name()``), which attribute access and
+    ``prefetch_related()`` read and which can differ from ``field.name``, its query name
+    (spec-032 Decision 6). A forward field answers ``name``. An
+    ``optimizer/field_meta.py::FieldMeta`` answers the accessor its builder took from this helper.
 
-    Three-tier read, matching the two field shapes the package passes
-    around: an ``optimizer/field_meta.py::FieldMeta`` carries the accessor
-    precomputed on its ``accessor_name`` slot (the builders derive it from
-    the raw descriptor via this same helper); a raw Django reverse-relation
-    descriptor answers ``get_accessor_name()``; everything else (forward
-    fields, test doubles) falls back to ``name``.
-
-    ``field.name`` stays the GraphQL-surface and optimizer-key vocabulary.
-    Generated relation reads and optimizer prefetch paths use the instance spelling.
+    ``field.name`` stays the GraphQL-surface and optimizer-key vocabulary; generated relation reads
+    and optimizer prefetch paths use the instance spelling. ``respell_relation_path`` translates a
+    whole lookup path between the two.
     """
     precomputed: str | None = getattr(field, "accessor_name", None)
     if precomputed is not None:
@@ -952,11 +829,8 @@ def instance_accessor(field: object) -> str:
 def reverse_relation_by_accessor(model: type[models.Model], part: str) -> ForeignObjectRel | None:
     """Return the reverse relation of ``model`` whose accessor name is spelled ``part``.
 
-    ``_meta.get_field`` registers a reverse relation under its query name.
-    Django's prefetch traversal uses the descriptor's instance accessor, which
-    may have a different name. The accessor lookup asks each Django
-    ``ForeignObjectRel`` in ``_meta.get_fields()`` for ``get_accessor_name()``.
-    A miss returns ``None``.
+    ``_meta.get_field`` finds a reverse relation by its query name, which may differ from the
+    accessor, so each relation is asked for ``get_accessor_name()``. A miss returns ``None``.
     """
     reverse = (rel for rel in model._meta.get_fields() if isinstance(rel, ForeignObjectRel))
     return next((rel for rel in reverse if rel.get_accessor_name() == part), None)
@@ -1027,14 +901,9 @@ def respell_relation_path(
 ) -> str | None:
     """Return the lookup ``path`` from ``model``, given in ``source`` spelling, in the other one.
 
-    Walks ``path`` one hop at a time through Django's relation metadata
-    (``_relation_spelled``) and spells each hop in the other vocabulary: a
-    reverse relation's ``get_accessor_name()`` for an accessor, its ``name``
-    (``related_query_name()``) for a query name, a forward field's own name for
-    either. ``None`` when a hop names no relation in ``source`` spelling (an
-    unknown name, a column, a ``to_attr``), ends on a model-less relation (a
-    ``GenericForeignKey``), or is a hidden reverse relation without an
-    accessor; a caller compares such a path as written.
+    ``None`` when a hop names no relation in ``source`` spelling (an unknown name, a column, a
+    ``to_attr``), names one without a model (a ``GenericForeignKey``), or is a hidden reverse
+    relation without an accessor; a caller compares such a path as written.
     """
     hops: list[str] = []
     for field in relation_path_fields(model, path, source=source):
@@ -1077,13 +946,11 @@ def relation_path_fields(
 def is_stored_column(field: object) -> TypeGuard[ConcreteField]:
     """Return whether ``field`` is a stored column of the table its model's rows live in.
 
-    Django's own answer: membership of ``Options.concrete_fields`` of the model that holds the
-    field (``field.model``: the declaring parent for a field a multi-table child or a proxy
-    inherits). That list is the forward fields carrying a database column, so it holds no
-    many-to-many field on any supported Django (``Field.concrete`` alone differs: Django 5.2
-    reports a forward ``ManyToManyField`` concrete, 6.0 does not), no reverse descriptor, no
-    ``GenericRelation`` / ``GenericForeignKey`` and no column-less forward ``ForeignObject``;
-    a forward ``ForeignKey`` / ``OneToOneField`` (its ``<name>_id`` column) is in it.
+    Django's own answer: membership of ``Options.concrete_fields`` of ``field.model`` (the
+    declaring parent for a field a multi-table child or a proxy inherits). ``Field.concrete``
+    cannot answer it: Django 5.2 reports a forward ``ManyToManyField`` concrete, 6.0 does not. A
+    ``ForeignKey`` / ``OneToOneField`` is one; a many-to-many field, a ``GenericRelation``, a
+    ``GenericForeignKey``, a column-less ``ForeignObject`` and a reverse descriptor are not.
     """
     return is_concrete_field(field) and field in field.model._meta.concrete_fields
 
@@ -1091,34 +958,16 @@ def is_stored_column(field: object) -> TypeGuard[ConcreteField]:
 def generated_column(field: object) -> ConcreteField | None:
     """Return the column a ``GeneratedField`` computes, or ``None`` for any other field.
 
-    The column is a clone of the field's ``output_field`` bound the way Django binds a
-    real column, the idiom ``GeneratedField.check`` uses to validate the output (an
-    ``output_field.clone()`` given the generated field's model): the generated field's
-    model, ``db_column`` and name (``Field.set_attributes_from_name``, so ``attname`` and
-    ``column`` are the generated field's own, and an ``ArrayField`` output binds its
-    ``base_field`` with it), and the facts Django reads off the outer field, never the
-    output: ``choices``, ``blank`` (forced ``True``), ``help_text``. Its ``null`` is either
-    flag: the schema editor emits the generated clause in place of ``NULL`` / ``NOT
-    NULL``, so the database enforces neither, and either one is the consumer saying the
-    expression can be null. ``empty_strings_allowed`` stays the output class's.
+    A clone of its ``output_field`` bound as the generated field's column. spec-052 Decision 3 says
+    which facts come from which; its ``null`` holds when either flag does. It answers
+    classification reads only (class, nullability, choices, codec). Never hand it to a query, an
+    ordering or a projection, which name the generated field by its path, and never read a lookup
+    off it, whose registry is its class's alone (``lookup_registry``, ``lookup_operand``).
 
-    The column answers classification reads only (its class, nullability, choices, its
-    codec): it is not in ``Options.concrete_fields`` and is never handed to a query, an
-    ordering or a projection, which name the generated field by its path, nor asked for a
-    lookup: its registry is its class's alone, while Django's query resolves the generated
-    column's lookups on the ``output_field`` instance (``lookup_registry``), where a project
-    may register its own (``Field.register_lookup`` on an instance). A lookup is read off
-    that registry, and a walk starts from the generated field's own column
-    (``lookup_operand``; ``generated_column_source`` reads the field back from the clone).
-    One column is filed per field and model, on the field itself (``dict.setdefault``, so a
-    concurrent first read files no second one), and every caller gets the one filed, so an
-    identity test between two reads of it holds; the column lives exactly as long as its
-    field, so a discarded model (a test's isolated app) is collected with it. A copy
-    Django's abstract inheritance takes of a field already read files its own.
-    Type output conversion reads it through ``types/converters.py::generated_output_field``;
-    filter resolution reads it directly, then checks the same output policy in the
-    declaring FilterSet's context before input dispatch. The identity codec reads it
-    through ``stored_value_link``.
+    One clone is filed per field and model, on the field itself, so an identity test between two
+    reads of it holds, a concurrent first read files no second one (``dict.setdefault``), and a
+    discarded model (a test's isolated app) is collected with it. A copy Django's abstract
+    inheritance takes of a field already read files its own.
     """
     if not isinstance(field, models.GeneratedField):
         return None
@@ -1146,12 +995,9 @@ def _computed_column(field: models.GeneratedField) -> ConcreteField:
 def generated_column_source(column: ConcreteField) -> models.GeneratedField | None:
     """Return the ``GeneratedField`` whose computed column ``column`` is, or ``None`` for any other.
 
-    The inverse of ``generated_column`` for a bound column: the field its model names by
-    the column's name, when ``generated_column`` files ``column`` for it. A filter's
-    path resolves to the clone, so its lookups are read through this field
-    (``lookup_registry``, ``lookup_operand``), never through the clone, whose registry is
-    its class's alone. An unbound transform output has no model or column name and
-    answers ``None``; it cannot be a clone filed on a model field.
+    The inverse of ``generated_column``, by identity. A filter's path resolves to the clone, and
+    its lookups are read through this field (``lookup_registry``, ``lookup_operand``). An unbound
+    transform output, which has no model or name, answers ``None``.
     """
     model = getattr(column, "model", None)
     name = getattr(column, "name", None)
@@ -1166,12 +1012,11 @@ def generated_column_source(column: ConcreteField) -> models.GeneratedField | No
 def is_row_key_column(column: ConcreteField) -> bool:
     """Return whether a write to ``column`` lands on the primary key of the table holding it.
 
-    The key itself (``primary_key``: an auto key, a ``OneToOneField(primary_key=True)``, a
-    multi-table child's parent link, the key a child inherits from its parent, and the
-    ``CompositePrimaryKey`` field a ``pk`` alias resolves to) or a member of it (``Options.pk_fields``
-    of the declaring model: each column of a ``CompositePrimaryKey``). A composite member's own
-    ``primary_key`` flag is ``False``, so the flag alone cannot answer this; Django's own unique
-    check reads the same membership (``Model._perform_unique_checks``).
+    The key itself (a multi-table child's parent link, the key a child inherits from its parent and
+    the ``CompositePrimaryKey`` field a ``pk`` alias resolves to included), or a member of a
+    composite key. A member's own ``primary_key`` flag is ``False``, so the flag alone cannot
+    answer this; Django's own unique check reads the same ``pk_fields``
+    (``Model._perform_unique_checks``).
     """
     return column.primary_key or column in column.model._meta.pk_fields
 
@@ -1252,12 +1097,10 @@ def written_model_field(model: type[models.Model], source: str) -> ConcreteField
     """Return the concrete model field a one-segment ``source`` writes, or ``None``.
 
     DRF assigns ``validated_data[source]`` onto the instance by ``setattr`` (update) or as a
-    constructor kwarg (create), so every spelling Django accepts there names the field written:
-    the field's name, a forward relation's ``attname`` (``Options.get_field`` answers to both),
-    and ``pk``, the primary-key alias every model answers to (``Model.pk`` reads and writes
-    ``_meta.pk``, the parent link under multi-table inheritance). A source naming no concrete
-    field (a serializer-only key a custom ``create()`` reads, a reverse accessor) writes
-    nothing on the model and yields ``None``.
+    constructor kwarg (create), so every spelling Django accepts there names the field written: its
+    name, a forward relation's ``attname``, and ``pk``, the primary-key alias every model answers
+    to. A source naming no concrete field (a serializer-only key a custom ``create()`` reads, a
+    reverse accessor) writes nothing on the model and yields ``None``.
     """
     try:
         field = _resolve_segment_field(model, source)

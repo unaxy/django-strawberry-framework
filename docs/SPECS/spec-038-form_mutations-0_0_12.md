@@ -1254,8 +1254,8 @@ request-scoped — so the visibility gate must run before the form, and it must 
 the **non-Relay raw-pk branch** too: a raw-pk target has no `GlobalID` to scope, so a
 decoder that visibility-checks only the Relay branch lets a writer attach a hidden
 related object. The gate is therefore owned by one shared spine,
-[`utils/write_values.py`][utils-write-values]`::decode_visible_relation`, which every
-write flavor rides and which the form flavor only *colors*: the spine (i) skips a
+[`utils/write_values.py`][utils-write-values]`::decode_visible_relation`, which the
+form and serializer flavors ride and which the form flavor only *colors*: the spine (i) skips a
 clear / no-value unchanged, so the bound form's own validation decides required-ness
 (the form's clear is the WHOLE relation value in the field's `empty_values`: a single
 `null` or `""`, or an M2M `null` or empty list; a list element is never a clear, so an

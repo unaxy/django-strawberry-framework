@@ -17654,7 +17654,7 @@ def test_create_shelf_via_form_tier_member_or_omission_writes(
 def test_create_shelf_model_mutation_hidden_branch_is_field_error() -> None:
     """The MODEL pipeline's raw-pk relation decode hides a Branch live.
 
-    The decode is ``utils/write_values.py::decode_visible_relation``.
+    The decode is ``utils/write_values.py::decode_visible_relation_ids`` (``single=True``).
 
     The model-path twin of the form decoder's raw-pk visibility fix: a raw-pk FK to
     the non-Relay ``BranchType`` is visibility-checked through its ``get_queryset``,

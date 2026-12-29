@@ -627,9 +627,10 @@ sweeps (and future maintainer-agents) do not re-flag them:
   (stronger than upstream; replacement would regress).
 - The three `__`-path walkers (`utils/relations.py::classify_path`,
   `optimizer/plans.py::_select_path_missing_connectors`,
-  `utils/querysets.py::_prefetch_relation_target_or_none`): on one
-  path the first raises where the second answers the related model and the
-  third answers `None`, so a shared one would change two of them.
+  `utils/querysets.py::_prefetch_relation_target_or_none`): on an
+  unknown name the first raises where the other two answer `None`, and on a
+  path all three resolve they answer the classified hops, the missing `.only()`
+  connectors and the related model, so a shared one would change two of them.
 - The two choice-enum caches (registry `(model, field)`-keyed vs
   `_SERIALIZER_CHOICE_ENUMS` name-keyed) — documented separate key spaces.
 - `types/base.py`'s per-field loops (`_build_annotations` /
