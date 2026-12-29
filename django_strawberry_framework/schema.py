@@ -703,15 +703,12 @@ class DjangoSchema(strawberry.Schema):
 
         **Masking twice preserves error identity.** Already-masked errors carry
         no ``original_error``, so no second correlation id is minted or logged.
-        The final return snapshots the list after extension result collection,
-        including an all-deliberate or empty list. Later engine appends cannot
-        change what an awaiting HTTP result hook publishes. Debug and disabled
-        policies retain their pass-through behavior.
+        Debug and disabled policies retain their pass-through behavior.
         """
         policy = self._error_policy
         if not masking_is_active(policy) or not is_maskable_result(result):
             return result
-        return mask_execution_result(result, policy, snapshot=True)
+        return mask_execution_result(result, policy)
 
     @override
     def _stream(

@@ -8,10 +8,10 @@ subscription's event frame is read the same way over ``graphql-sse`` and
 
 The cases cover three error classifications (spec-048 Decision 8):
 
-- **Masked failures.** Resolver, value completion and extension hook failures
-  exercise separate masking seams, graphql-core's own refusal of a resolved value
-  is masked at every output type, and a scalar's plain refusal is masked as a
-  literal and as a variable. The response carries the policy message and a
+- **Masked failures.** Resolver, value completion and extension hook failures are
+  masked, graphql-core's own refusal of a resolved value is masked at every output
+  type, and a scalar's plain refusal is masked as a literal, as a variable and as a
+  literal holding a variable. The response carries the policy message and a
   correlation ID.
 - **Errors without an original exception.** Parse and validation errors travel
   unchanged.
@@ -96,7 +96,7 @@ from graphql_client import (
     sse_next_payloads,
 )
 from strawberry import relay
-from strawberry.extensions import DisableValidation
+from strawberry.extensions import DisableValidation, ParserCache
 from strawberry.extensions.base_extension import SchemaExtension
 from strawberry.subscriptions import GRAPHQL_SSE_PROTOCOL, MULTIPART_SUBSCRIPTION_PROTOCOL
 from strawberry.types.scalar import ScalarDefinition
@@ -112,7 +112,7 @@ from django_strawberry_framework.error_policy import DEFAULT_ERROR_POLICY
 from django_strawberry_framework.extensions import DjangoDebugExtension
 from django_strawberry_framework.testing import AsyncTestClient, Response
 from django_strawberry_framework.testing.relay import global_id_for
-from django_strawberry_framework.utils._narrowing import call_method, list_of
+from django_strawberry_framework.utils._narrowing import call_method, is_real_mapping, list_of
 from django_strawberry_framework.views import DjangoGraphQLView
 
 if TYPE_CHECKING:
@@ -173,6 +173,17 @@ def _refuse_plainly(_value: object) -> str:
     raise ValueError(_SENSITIVE)
 
 
+def _refuse_once_filled(value: object) -> object:
+    """Refuse an object literal plainly once its variable has a value.
+
+    Validation parses the literal with ``Undefined`` in the variable's place and accepts
+    it, so the refusal comes from the executing field's argument coercion.
+    """
+    if is_real_mapping(value) and value.get("text"):
+        raise ValueError(_SENSITIVE)
+    return value
+
+
 def _refuse_deliberately(_value: object) -> str:
     """Refuse an input with a message written for the client."""
     raise GraphQLError(_SCALAR_REFUSAL)
@@ -183,16 +194,74 @@ def _coerce_by_engine(value: object) -> object:
     return call_method(GraphQLInt, "coerce_output_value", value)
 
 
+def _reword_the_engine(value: object) -> object:
+    """Coerce through graphql-core's own ``Int`` and put the author's words over its refusal."""
+    try:
+        return _coerce_by_engine(value)
+    except GraphQLError as refusal:
+        raise GraphQLError(_SCALAR_REFUSAL, original_error=refusal) from refusal
+
+
+def _parse_by_engine(value: object) -> object:
+    """Coerce an object literal's ``text`` through graphql-core's own ``Int`` once it is filled."""
+    text = value.get("text") if is_real_mapping(value) else None
+    return call_method(GraphQLInt, "coerce_input_value", text) if text else value
+
+
+#: The operations a probe runs of its own, by what is refused, each with its variable's value.
+_NESTED_OPERATIONS = {
+    "leaf": ("query ($v: Int) { takesInput(count: $v) }", _SENSITIVE),
+    "scalar": ("query ($v: DeliberatelyRefused) { takesInput(deliberate: $v) }", _SENSITIVE),
+    "reworded": ("query ($v: RewordedByScalar) { takesInput(reworded: $v) }", _SENSITIVE),
+    "leafPassedOn": ("query ($v: PassesOn) { takesInput(passedOn: $v) }", "leaf"),
+    "leafPassedOnTwice": ("query ($v: PassesOn) { takesInput(passedOn: $v) }", "leafPassedOn"),
+    "fieldPassedOn": ("query ($v: PassesOn) { takesInput(passedOn: $v) }", "field"),
+    "nullPassedOn": ("query ($v: PassesOn) { takesInput(passedOn: $v) }", "null"),
+    "field": ("{ textAsInt }", None),
+    "null": ("{ nullInt }", None),
+}
+
+
+def _nested_refusal(kind: str) -> GraphQLError:
+    """Return the error of a nested operation.
+
+    Its schema masks where a leaf is refused, which it reports as the client's own, and not
+    for the other kinds, whose error it could mask itself. ``ParserCache`` hands operations
+    with one text one document, so the report of ``leafPassedOnTwice`` points at the same
+    variable definition as the report it holds.
+    """
+    query, value = _NESTED_OPERATIONS[kind]
+    nested = _completion_schema(
+        error_policy={"enabled": kind.startswith("leaf")},
+        extensions=[ParserCache],
+    ).execute_sync(query, variable_values={"v": value})
+    [error] = nested.errors or []
+    return error
+
+
+def _pass_a_refusal_on(kind: str) -> str:
+    """Refuse an input with the error of the nested operation it names."""
+    raise _nested_refusal(kind)
+
+
 _PlainlyRefused = NewType("_PlainlyRefused", str)
+_RefusedOnceFilled = NewType("_RefusedOnceFilled", object)
 _DeliberatelyRefused = NewType("_DeliberatelyRefused", str)
 _RefusedOnOutput = NewType("_RefusedOnOutput", str)
 _CoercedByEngine = NewType("_CoercedByEngine", int)
+_RewordedByScalar = NewType("_RewordedByScalar", int)
+_PassesOn = NewType("_PassesOn", str)
 
 _PROBE_SCALARS: dict[object, ScalarDefinition] = {
     _PlainlyRefused: strawberry.scalar(
         name="PlainlyRefused",
         serialize=str,
         parse_value=_refuse_plainly,
+    ),
+    _RefusedOnceFilled: strawberry.scalar(
+        name="RefusedOnceFilled",
+        serialize=str,
+        parse_value=_refuse_once_filled,
     ),
     _DeliberatelyRefused: strawberry.scalar(
         name="DeliberatelyRefused",
@@ -207,7 +276,17 @@ _PROBE_SCALARS: dict[object, ScalarDefinition] = {
     _CoercedByEngine: strawberry.scalar(
         name="CoercedByEngine",
         serialize=_coerce_by_engine,
-        parse_value=int,
+        parse_value=_parse_by_engine,
+    ),
+    _RewordedByScalar: strawberry.scalar(
+        name="RewordedByScalar",
+        serialize=_reword_the_engine,
+        parse_value=_reword_the_engine,
+    ),
+    _PassesOn: strawberry.scalar(
+        name="PassesOn",
+        serialize=str,
+        parse_value=_pass_a_refusal_on,
     ),
 }
 
@@ -255,6 +334,15 @@ def _resolved_later(value: object, graphql_type: object) -> object:
     return strawberry.field(resolver=resolve, graphql_type=graphql_type)
 
 
+def _resolved_through(coerce: Callable[[object], object]) -> object:
+    """A nullable ``Int`` field whose resolver hands the sensitive text to ``coerce``."""
+
+    def resolve() -> object:
+        return coerce(_SENSITIVE)
+
+    return strawberry.field(resolver=resolve, graphql_type=int | None)
+
+
 @strawberry.interface
 class _Shape:
     """An interface no returned value resolves to an implementing type."""
@@ -298,6 +386,7 @@ class _CompletionQuery:
     """Fields whose resolved value graphql-core, or the consumer's own code, refuses."""
 
     text_as_int: object = _resolved(_SENSITIVE, int)
+    null_int: object = _resolved(None, int)
     big_int: object = _resolved(9_999_999_999, int)
     text_as_float: object = _resolved(_SENSITIVE, float)
     not_a_number: object = _resolved(float("nan"), float | None)
@@ -312,12 +401,15 @@ class _CompletionQuery:
     coerced_by_engine: object = _resolved(_SENSITIVE, _CoercedByEngine)
     later_int: object = _resolved_later(_SENSITIVE, int)
     async_checked: object = _resolved(_SENSITIVE, _AsyncChecked)
+    coerced_by_resolver: object = _resolved_through(_coerce_by_engine)
 
     returned_refusal: object = _resolved(GraphQLError(_SCALAR_REFUSAL), int)
     refused_item: object = _resolved([1, GraphQLError(_SCALAR_REFUSAL)], list[int])
     refusing_items: object = _resolved(_RefusingList(), list[str])
     refusing_scalar: object = _resolved("x", _RefusedOnOutput)
     refusing_text: object = _resolved(_RefusingText(), str)
+    reworded_by_resolver: object = _resolved_through(_reword_the_engine)
+    reworded_by_scalar: object = _resolved(_SENSITIVE, _RewordedByScalar | None)
 
     @strawberry.field
     def refused_object(self, info: strawberry.Info) -> _Holder:
@@ -331,6 +423,33 @@ class _CompletionQuery:
     def takes_count(self, count: int = 1) -> int:
         """Take a non-null argument with a default, which a null variable reaches."""
         return count
+
+    @strawberry.field
+    def takes_input(
+        self,
+        count: int | None = None,
+        deliberate: _DeliberatelyRefused | None = None,
+        reworded: _RewordedByScalar | None = None,
+        passed_on: _PassesOn | None = None,
+    ) -> str:
+        """Take the variable of a nested operation."""
+        return f"{count} {deliberate} {reworded} {passed_on}"
+
+    @strawberry.field
+    def passes_on(self, kind: str) -> int | None:
+        """Raise the error of a nested operation again."""
+        raise _nested_refusal(kind)
+
+    @strawberry.field
+    def rewords_nested(self, kind: str, *, copies_nodes: bool = False) -> int | None:
+        """Put the author's words over a nested operation's error, or the exception it reports."""
+        refusal = _nested_refusal(kind)
+        reported = refusal.original_error
+        raise GraphQLError(
+            _SCALAR_REFUSAL,
+            nodes=refusal.nodes if copies_nodes else None,
+            original_error=refusal if isinstance(reported, GraphQLError) else reported,
+        )
 
 
 def _null_completion_value() -> object:
@@ -389,14 +508,21 @@ def _probe_query_type() -> type:
             value: _PlainlyRefused | None = None,
             values: list[_PlainlyRefused] | None = None,
             nested: _PlainlyRefusedInput | None = None,
+            filled: _RefusedOnceFilled | None = None,
+            filled_list: list[_RefusedOnceFilled] | None = None,
         ) -> str:
             """Accept the plainly refusing scalar at each input position."""
-            return f"{value} {values} {nested}"
+            return f"{value} {values} {nested} {filled} {filled_list}"
 
         @strawberry.field
         def takes_deliberate(self, value: _DeliberatelyRefused) -> str:
             """Accept the deliberately refusing scalar."""
             return value
+
+        @strawberry.field
+        def takes_coerced(self, value: _CoercedByEngine) -> str:
+            """Accept the scalar that asks graphql-core's ``Int``."""
+            return str(value)
 
         @strawberry.field
         def fine(self) -> str:
@@ -1414,6 +1540,139 @@ def test_a_deliberate_error_met_while_completing_keeps_its_message(
     assert "correlationId" not in json.dumps(payload), payload
 
 
+@pytest.mark.parametrize("color", list(COMPLETION_MOUNTS))
+@pytest.mark.parametrize("field", ["rewordedByResolver", "rewordedByScalar"])
+def test_an_authors_words_over_a_graphql_core_refusal_keep_their_message(
+    color: str,
+    field: str,
+) -> None:
+    """A message built over graphql-core's refusal is the author's, and the bare refusal is not.
+
+    Both carry the traceback of the refusal, so only the first may reach the client as worded.
+    """
+    payload = _completion_payload(color, f"{{ {field} coercedByResolver }}")
+    messages = {
+        json_str(error, "path", 0): json_str(error, "message")
+        for error in json_list(payload, "errors")
+    }
+    assert messages == {
+        field: _SCALAR_REFUSAL,
+        "coercedByResolver": DEFAULT_ERROR_POLICY.message,
+    }, payload
+    assert _SENSITIVE not in json.dumps(payload), payload
+
+
+@pytest.mark.parametrize("color", list(COMPLETION_MOUNTS))
+@pytest.mark.parametrize(
+    ("kind", "quoted"),
+    [
+        pytest.param("leaf", _SENSITIVE, id="leaf"),
+        pytest.param("leafPassedOn", _SENSITIVE, id="leaf-passed-on"),
+        pytest.param("leafPassedOnTwice", _SENSITIVE, id="leaf-passed-on-twice"),
+        pytest.param("fieldPassedOn", _SENSITIVE, id="field-passed-on"),
+        pytest.param(
+            "nullPassedOn",
+            "Cannot return null for non-nullable field",
+            id="null-passed-on",
+        ),
+    ],
+)
+def test_a_nested_operations_refused_variable_is_masked(
+    color: str,
+    kind: str,
+    quoted: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A resolver, not the client's document, gives a nested operation its value.
+
+    graphql-core reports the refusal of a leaf, and that of a scalar passing on the error of
+    an operation nested deeper: its refused variable, passed on once or twice, its refused
+    field or its null field.
+    """
+    caplog.set_level(logging.ERROR, logger=_PACKAGE_LOGGER)
+    payload = _completion_payload(color, f'{{ passesOn(kind: "{kind}") }}')
+    assert _masked_error(payload)["path"] == ["passesOn"], payload
+    assert _SENSITIVE not in json.dumps(payload), payload
+    [record] = _package_error_records(caplog)
+    assert record.exc_info is not None
+    assert isinstance(record.exc_info[1], GraphQLError)
+    assert record.exc_info[1].message.startswith("Variable '$v' has invalid value: ")
+    assert quoted in record.exc_info[1].message
+
+
+@pytest.mark.parametrize("color", list(COMPLETION_MOUNTS))
+@pytest.mark.parametrize(
+    ("selection", "message"),
+    [
+        pytest.param(
+            'passesOn(kind: "scalar")',
+            f"Variable '$v' has invalid value: {_SCALAR_REFUSAL}",
+            id="by-scalar",
+        ),
+        pytest.param(
+            'passesOn(kind: "reworded")',
+            f"Variable '$v' has invalid value: {_SCALAR_REFUSAL}",
+            id="by-scalar-over-a-refusal",
+        ),
+        pytest.param(
+            'rewordsNested(kind: "leaf")',
+            _SCALAR_REFUSAL,
+            id="by-resolver-over-a-variable",
+        ),
+        pytest.param(
+            'rewordsNested(kind: "null", copiesNodes: true)',
+            _SCALAR_REFUSAL,
+            id="by-resolver-over-an-exception",
+        ),
+    ],
+)
+def test_an_authors_words_about_a_nested_refusal_keep_their_message(
+    color: str,
+    selection: str,
+    message: str,
+) -> None:
+    """A scalar's own refusal, or a message a resolver builds, was written for the client."""
+    payload = _completion_payload(color, f"{{ {selection} }}")
+    [error] = json_list(payload, "errors")
+    assert json_str(error, "message") == message, payload
+    assert _SENSITIVE not in json.dumps(payload), payload
+
+
+@pytest.mark.parametrize("color", list(COMPLETION_MOUNTS))
+def test_an_authors_error_pointing_at_the_refused_variable_is_masked(color: str) -> None:
+    """An error with the ``nodes`` of graphql-core's report has the shape of the report."""
+    payload = _completion_payload(color, '{ rewordsNested(kind: "leaf", copiesNodes: true) }')
+    assert _masked_error(payload)["path"] == ["rewordsNested"], payload
+    assert _SENSITIVE not in json.dumps(payload), payload
+
+
+@pytest.mark.parametrize("color", list(COMPLETION_MOUNTS))
+@pytest.mark.parametrize(
+    ("query", "variables", "quoted"),
+    [
+        pytest.param(
+            "query ($n: Int!) { takesCount(count: $n) }",
+            {"n": "three"},
+            "'three'",
+            id="variable",
+        ),
+        pytest.param('{ takesCount(count: "three") }', None, '"three"', id="literal"),
+    ],
+)
+def test_the_clients_own_refused_value_keeps_its_message(
+    color: str,
+    query: str,
+    variables: dict[str, object] | None,
+    quoted: str,
+) -> None:
+    """graphql-core quotes the value to the client that sent it."""
+    payload = _completion_payload(color, query, variables)
+    [error] = json_list(payload, "errors")
+    assert json_str(error, "message").endswith(
+        f"Int cannot represent non-integer value: {quoted}",
+    ), payload
+
+
 def test_an_argument_refused_while_executing_keeps_its_message() -> None:
     """With validation disabled, a scalar refuses the client's own literal during execution."""
     _, payload = _post("/ep-completion-unvalidated/", '{ takesCount(count: "three") }')
@@ -1679,12 +1938,16 @@ def test_an_audited_resource_limit_rejection_keeps_its_message_and_its_code() ->
         ("query ($v: PlainlyRefused) { takesPlain(value: $v) }", {"v": "x"}),
         ("query ($v: [PlainlyRefused!]) { takesPlain(values: $v) }", {"v": ["x"]}),
         ("query ($v: PlainlyRefusedInput) { takesPlain(nested: $v) }", {"v": {"value": "x"}}),
+        ("query ($v: String) { takesPlain(filled: {text: $v}) }", {"v": "x"}),
+        ("query ($v: String) { takesPlain(filledList: [{text: $v}]) }", {"v": "x"}),
     ],
     ids=[
         "literal",
         "variable",
         "variable-list-item",
         "variable-input-field",
+        "literal-holding-a-variable",
+        "list-of-literals-holding-a-variable",
     ],
 )
 def test_a_plain_scalar_refusal_is_masked_on_every_input_route(
@@ -1694,8 +1957,9 @@ def test_a_plain_scalar_refusal_is_masked_on_every_input_route(
 ) -> None:
     """A scalar's plain exception is masked and logged whichever way its value arrived.
 
-    graphql-core quotes the exception in a message of its own and, for a variable,
-    wraps that error in a second ``GraphQLError`` nobody raised deliberately.
+    graphql-core quotes the exception in a message of its own. For a variable, and for a
+    literal refused while its field executes, a second ``GraphQLError`` nobody raised
+    deliberately stands around that one.
     """
     caplog.set_level(logging.ERROR, logger=_PACKAGE_LOGGER)
     response, payload = _post("/ep/", query, variables)
@@ -1731,6 +1995,18 @@ def test_a_deliberate_scalar_refusal_keeps_its_message_on_both_routes(
     _, payload = _post("/ep/", query, variables)
     [error] = json_list(payload, "errors")
     assert json_at(error, "message") == message
+    assert "correlationId" not in json.dumps(payload)
+
+
+@pytest.mark.django_db
+def test_a_scalar_refusing_an_argument_through_graphql_core_keeps_the_refusal() -> None:
+    """graphql-core's words about the client's own value travel, whoever asked for them."""
+    query = "query ($v: String) { takesCoerced(value: {text: $v}) }"
+    _, payload = _post("/ep/", query, {"v": "x"})
+    [error] = json_list(payload, "errors")
+    assert json_at(error, "message") == (
+        "Argument 'value' has invalid value: Int cannot represent non-integer value: 'x'"
+    )
     assert "correlationId" not in json.dumps(payload)
 
 
@@ -1968,11 +2244,9 @@ def _assert_masked_and_clean(payload: JSONObject, body: str) -> JSONObject:
 def test_a_nested_operation_does_not_unmask_the_outer_failure(spelling: str, color: str) -> None:
     """A whole inner operation runs mid-resolver, and the outer failure still masks.
 
-    The masking teardown reads the completed result off this operation's engine
-    context. On a shared entry the inner operation assigned its own context over
-    that read's source, and the inner result carries no errors - so the teardown
-    would find nothing to mask and the outer exception's own text would reach the
-    client. No scheduling is involved: one request is enough.
+    The masking teardown reads the completed result off its own operation's engine
+    context, so the inner operation, whose result carries no errors, does not hide the
+    outer one's. No scheduling is involved: one request is enough.
 
     The following request proves the mount was not left in some other state by
     the nesting.

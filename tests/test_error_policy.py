@@ -6,9 +6,9 @@ and how DjangoSchema handles a directly supplied masker. The schema exposes its
 stored policy as a read-only attribute, and the standalone extension uses the
 default when the schema has no policy attribute.
 
-The helper tests check no-op results, identity, a snapshot of the errors list,
-and in-place replacement of errors on a streamed frame. The async validation
-case inspects the error's original exception. The live HTTP acceptance tests
+The helper tests check no-op results, identity, the verdict on an error beside
+others that share its original, and in-place replacement of errors on a streamed
+frame. The async validation case inspects the error's original exception. The live HTTP acceptance tests
 cover client-visible responses, and the router tests cover streamed responses.
 """
 
@@ -17,10 +17,25 @@ from __future__ import annotations
 from collections.abc import Callable
 from types import SimpleNamespace
 
+import graphql
 import pytest
 import pytest_django
 import strawberry
-from graphql import GraphQLError
+from graphql import (
+    GraphQLArgument,
+    GraphQLError,
+    GraphQLField,
+    GraphQLInputField,
+    GraphQLInputObjectType,
+    GraphQLInt,
+    GraphQLObjectType,
+    GraphQLResolveInfo,
+    GraphQLScalarType,
+    GraphQLSchema,
+    GraphQLString,
+    Undefined,
+    located_error,
+)
 from graphql.execution import ExecutionResult as GraphQLExecutionResult
 from graphql.execution import SubsequentIncrementalExecutionResult
 from strawberry.extensions import SchemaExtension
@@ -35,6 +50,7 @@ from django_strawberry_framework.error_policy import (
     resolve_error_policy,
 )
 from django_strawberry_framework.exceptions import ConfigurationError
+from django_strawberry_framework.extensions import error_policy
 from django_strawberry_framework.extensions.error_policy import (
     DjangoErrorPolicyExtension,
     mask_execution_result,
@@ -42,7 +58,9 @@ from django_strawberry_framework.extensions.error_policy import (
 )
 from django_strawberry_framework.extensions.resource_policy import DjangoResourcePolicyExtension
 from django_strawberry_framework.utils._narrowing import (
+    call_method,
     read_attr,
+    require_instance,
 )
 from tests._execution import make_execution_context
 
@@ -480,23 +498,6 @@ def test_masking_returns_the_same_object_when_nothing_needed_masking() -> None:
     )
 
 
-@pytest.mark.parametrize("count", [0, 1], ids=["empty", "populated"])
-def test_snapshot_detaches_lists_preserving_error_identity(count: int) -> None:
-    """A snapshot owns a fresh list of the same error objects, so a later append misses it."""
-    deliberate = GraphQLError("deliberate", extensions={"code": "EXPECTED"})
-    errors = [deliberate][:count]
-    expected = list(errors)
-    result = GraphQLExecutionResult(data={"value": None}, errors=errors)
-    snapshot = mask_execution_result(result, DEFAULT_ERROR_POLICY, snapshot=True)
-    assert snapshot is not result
-    assert snapshot.data is result.data
-    assert snapshot.errors is not errors
-    assert snapshot.errors == errors
-    assert [id(error) for error in snapshot.errors or []] == [id(error) for error in expected]
-    errors.append(GraphQLError("late", original_error=ValueError("late")))
-    assert snapshot.errors == expected
-
-
 def test_masking_leaves_the_original_result_holding_its_originals() -> None:
     """The helper hands back a COPY; each seam decides where the masked list goes.
 
@@ -517,18 +518,146 @@ def test_masking_leaves_the_original_result_holding_its_originals() -> None:
     assert masked.errors[0].message == DEFAULT_ERROR_POLICY.message
 
 
+def test_one_stored_error_is_classified_once_for_every_row_it_fills(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its traceback grows with each raise, so reading it for each row costs rows squared."""
+    classified: list[GraphQLError] = []
+    classify = error_policy._is_unexpected
+
+    def _count(error: GraphQLError) -> bool:
+        classified.append(error)
+        return classify(error)
+
+    monkeypatch.setattr(error_policy, "_is_unexpected", _count)
+    told = GraphQLError("Told.")
+    leaked = ValueError(_SENSITIVE)
+    errors = [
+        located_error(original, None, ["rows", row, field])
+        for row in range(25)
+        for field, original in (("told", told), ("leaked", leaked))
+    ]
+
+    masked = mask_execution_result(
+        GraphQLExecutionResult(data=None, errors=errors),
+        DEFAULT_ERROR_POLICY,
+    )
+
+    assert len(classified) == 2
+    assert masked.errors is not None
+    messages = [error.message for error in masked.errors]
+    assert messages == ["Told.", DEFAULT_ERROR_POLICY.message] * 25
+
+
+@pytest.mark.parametrize("position", [0, 1], ids=["cause-first", "cause-last"])
+def test_an_error_and_the_one_it_caused_keep_their_own_verdicts(position: int) -> None:
+    """An error reported on its own is masked; a field that raised the same one is not.
+
+    The first has the plain exception as its original, the second has the ``GraphQLError``
+    its author wrote.
+    """
+    cause = GraphQLError("Written for the client.", original_error=ValueError(_SENSITIVE))
+    field_error = located_error(cause, None, ["wrapped"])
+    errors = [field_error]
+    errors.insert(position, cause)
+
+    masked = mask_execution_result(
+        GraphQLExecutionResult(data=None, errors=errors),
+        DEFAULT_ERROR_POLICY,
+    )
+
+    assert masked.errors is not None
+    assert masked.errors.pop(position).message == DEFAULT_ERROR_POLICY.message
+    assert masked.errors == [field_error]
+
+
+def _executed(schema: GraphQLSchema, query: str) -> GraphQLExecutionResult:
+    """Run ``query`` on a graphql-core schema, where a test needs a type Strawberry cannot declare."""
+    return require_instance(
+        call_method(graphql, "graphql_sync", schema, query),
+        GraphQLExecutionResult,
+    )
+
+
+def _refuse_in_words(value: object) -> object:
+    """Refuse a filled object literal in the author's own words, over the exception behind them."""
+    if value == {"text": Undefined}:
+        return value
+    raise GraphQLError("Written for the client.", original_error=ValueError(_SENSITIVE))
+
+
+def test_a_scalars_own_refusal_of_an_executing_argument_keeps_its_message() -> None:
+    """The argument wrapper read for its cause is the one graphql-core builds, not the author's."""
+    worded = GraphQLScalarType("Worded", coerce_input_value=_refuse_in_words)
+    schema = GraphQLSchema(
+        GraphQLObjectType(
+            "Query",
+            {"takes": GraphQLField(GraphQLString, args={"value": GraphQLArgument(worded)})},
+        ),
+    )
+    result = _executed(schema, 'query ($v: String = "x") { takes(value: {text: $v}) }')
+
+    assert mask_execution_result(result, DEFAULT_ERROR_POLICY) is result
+    assert result.errors is not None
+    [error] = result.errors
+    assert error.message == "Argument 'value' has invalid value: Written for the client."
+
+
+def _refuse_point(_fields: dict[str, object]) -> object:
+    """Fail where graphql-core converts a coerced input object, outside its own ``except``."""
+    raise ValueError(_SENSITIVE)
+
+
+def test_an_error_built_over_a_nested_operations_coercion_failure_keeps_its_message() -> None:
+    """The author's message stands though its traceback runs through argument coercion.
+
+    A ``GraphQLError`` takes over the traceback of its ``original_error``, here that of an
+    exception a nested operation met while graphql-core coerced an argument.
+    """
+    point = GraphQLInputObjectType(
+        "Point",
+        {"x": GraphQLInputField(GraphQLInt)},
+        out_type=_refuse_point,
+    )
+    nested = GraphQLSchema(
+        GraphQLObjectType(
+            "Nested",
+            {"at": GraphQLField(GraphQLString, args={"point": GraphQLArgument(point)})},
+        ),
+    )
+
+    def _resolve(_root: object, info: GraphQLResolveInfo[object]) -> object:
+        [failure] = _executed(nested, "{ at(point: {x: 1}) }").errors or []
+        assert isinstance(failure.original_error, ValueError)
+        raise GraphQLError(
+            "Written for the client.",
+            info.field_nodes,
+            original_error=failure.original_error,
+        )
+
+    outer = GraphQLSchema(
+        GraphQLObjectType("Query", {"nested": GraphQLField(GraphQLString, resolve=_resolve)}),
+    )
+    result = _executed(outer, "{ nested }")
+
+    assert mask_execution_result(result, DEFAULT_ERROR_POLICY) is result
+    assert result.errors is not None
+    assert [error.message for error in result.errors] == ["Written for the client."]
+
+
 def test_the_stream_hook_masks_a_frame_in_place_and_passes_an_incremental_frame() -> None:
     """``on_stream_result`` adopts the masked errors onto the frame it brackets.
 
     The hook cannot swap the frame ``Schema.stream`` yields, so a maskable frame is
-    rewritten in place, while a raw incremental-delivery frame - no flat error list
-    to classify - passes untouched. Per-frame masking on the wire is pinned at the
+    rewritten in place, while a later incremental-delivery frame, which has no flat
+    error list, passes untouched. Per-frame masking on the wire is pinned at the
     consumer tier in ``tests/test_routers.py``.
     """
     leaked = GraphQLError(_SENSITIVE, original_error=ValueError(_SENSITIVE))
     maskable = StrawberryExecutionResult(data={"leaky": None}, errors=[leaked])
     incremental = SubsequentIncrementalExecutionResult(has_next=False)
     extension = DjangoErrorPolicyExtension()
+    extension.execution_context = make_execution_context()
 
     assert [list(extension.on_stream_result(frame)) for frame in (incremental, maskable)] == [
         [None],
@@ -544,27 +673,6 @@ def test_the_stream_hook_masks_a_frame_in_place_and_passes_an_incremental_frame(
 # ---------------------------------------------------------------------------
 # The schema's return seam, over results no engine hands it
 # ---------------------------------------------------------------------------
-
-
-def test_the_return_seam_snapshots_an_already_masked_result_without_remasking(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Final publication owns its list while keeping the teardown's exact errors."""
-    schema = DjangoSchema(query=_Query)
-    already_masked = GraphQLError(
-        DEFAULT_ERROR_POLICY.message,
-        original_error=None,
-        extensions={DEFAULT_ERROR_POLICY.correlation_extension_key: new_correlation_id()},
-    )
-    result = StrawberryExecutionResult(data=None, errors=[already_masked])
-
-    snapshot = schema._masked_return(result)
-    assert isinstance(snapshot, StrawberryExecutionResult)
-    assert snapshot is not result
-    assert snapshot.errors is not result.errors
-    assert snapshot.errors is not None
-    assert snapshot.errors[0] is already_masked
-    assert not caplog.records
 
 
 def test_the_return_seam_is_a_no_op_when_the_policy_is_disabled() -> None:

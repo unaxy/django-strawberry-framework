@@ -721,12 +721,12 @@ In the extension's `on_operation` teardown, each error on the result is classifi
 
 | Condition | Verdict |
 |---|---|
-| `error.original_error is None` | Nothing is wrapped: a parse or validation error, a request error graphql-core builds itself, or a `GraphQLError` a hook raised. **Untouched.** |
-| `isinstance(error.original_error, GraphQLError)` | A deliberate client-facing error. **Untouched**, unless graphql-core raised it over a resolved value: **Masked** (below). |
+| `error.original_error is None` | Nothing is wrapped: a parse or validation error, a request error graphql-core builds itself, or a `GraphQLError` an extension raised or reported. **Untouched.** |
+| `isinstance(error.original_error, GraphQLError)` | A deliberate client-facing error. **Untouched**, unless it is graphql-core's refusal of a value a field's code gave it: **Masked** (below). |
 | anything else | Unexpected. **Masked.** |
 
 **The rule reads through graphql-core's `located_error` wrapping, which is what makes it
-cover the COMPLETION phase and not merely the resolve phase.** Every exception graphql-core
+cover the COMPLETION phase and not merely the resolve phase.** Every plain exception graphql-core
 surfaces from a field arrives as a `GraphQLError` whose `original_error` is that exception —
 whether it escaped the resolver, escaped an awaited value, or was raised while *completing*
 the resolved value: non-nullable `null` propagation, list-item completion, a custom scalar's
@@ -741,32 +741,52 @@ output type refuses (a stored choice the enum does not declare, an integer past 
 `NaN` for a number, a row of another type, a subscription's return value that is no stream) in a
 `GraphQLError` of its own, and nobody wrote that message for the client. The frame that raised the error tells it from a deliberate one
 (`extensions/error_policy.py::_is_engine_refusal`): graphql-core's enum, built-in scalars and
-execution modules raise refusals, also when a consumer's scalar or resolver called them. The client keeps
-`path` and `locations`, and the value is in the log record alone. Untouched are a `GraphQLError`
-consumer code raised while the value completed (a custom scalar's `serialize`, the resolved
-iterable, an object's `__str__`, a `resolve_type`), one the resolver returned, and an argument or
-directive graphql-core refuses, which describes the client's own document. The rule reads the
+execution modules raise refusals, also when a consumer's scalar or resolver called them. The
+client keeps `path` and `locations`, and the value is in the log record alone. Untouched are a
+`GraphQLError` consumer code raised while the value completed (a custom scalar's `serialize`, the
+resolved iterable, an object's `__str__`, a `resolve_type`), one the resolver returned, one
+consumer code built over a refusal (it carries the refusal as its `original_error`), and an
+argument or directive graphql-core refuses, which describes the client's own
+document, unless the refusal quotes a scalar's plain exception (below). The rule reads the
 error alone, so it costs a request nothing until a field fails, and it holds on a plain
 `strawberry.Schema` with the extension as on `DjangoSchema`, under any execution context.
+
+graphql-core itself builds an error over a refusal in two places, a field's error and the report
+of a refused variable, and quotes the refusal in both. Nobody chose those words either, so the
+rule reads through both (`extensions/error_policy.py::_is_reworded`). The report counts as
+graphql-core's when it points at the variable's definition. When a resolver raises the report of
+an operation it ran, a field's code gave that operation the value, so the error is masked, but for
+the refusals [Decision 13](#decision-13--what-the-masking-rule-does-not-reach) names. Words an
+author put over the report, or a scalar inside it, are kept. An author's error that has the
+report's `nodes`, and the report or the report's own `original_error` as its `original_error`, has
+the report's shape and is masked where the report is; without `nodes=` its words are kept.
 
 Because of that wrapping, a plain exception escaping a field never reaches the
 `original_error is None` row. That row holds parse and validation errors, the request-level
 errors graphql-core builds itself (an exceeded variable-coercion error limit, for example), and
-a `GraphQLError` an extension hook raises. On the async paths a parse or validation failure
+a `GraphQLError` an extension raises or reports, a document over a resource bound included.
+On the async paths a parse or validation failure
 reaches the teardown as a strawberry `PreExecutionError` (which IS an `ExecutionResult`, so the
-shape gate admits it); on the sync path what the teardown sees depends on the Strawberry version.
+shape gate admits it); on the sync path it arrives as a plain strawberry `ExecutionResult`.
 
-**A refused variable is classified by the error inside graphql-core's wrapper.** graphql-core
-reports a variable it cannot coerce as `Variable '$v' has invalid value: ...`, a `GraphQLError`
-whose `original_error` is the `GraphQLError` that value coercion produced. Nobody raised that
-outer error deliberately, so the table reads the inner one
-(`extensions/error_policy.py::_raised_error`). A scalar whose `parse_value` raises a plain
-exception is therefore masked by variable exactly as it is by literal, and the log record
-carries that exception. A scalar that raises `GraphQLError` keeps its message on both routes,
-which is how a scalar speaks to the client; the package's own `BigInt` does so.
+**A refused variable or argument is classified by the error inside graphql-core's wrapper.**
+graphql-core reports a variable it cannot coerce as `Variable '$v' has invalid value: ...`, a
+`GraphQLError` whose `original_error` is the `GraphQLError` that value coercion produced. An
+argument refused only when its field executes, as an object literal holding a variable can be,
+is reported as `Argument 'a' has invalid value: ...`, and the field's error stands around that
+refusal the same way. Nobody raised either outer error deliberately, so the table reads the
+inner one (`extensions/error_policy.py::_raised_error`). A scalar whose `parse_value` raises a plain
+exception is therefore masked on both routes exactly as it is by literal, and the log record
+carries that exception. The refusal of an argument is told from a `GraphQLError` consumer code
+built by the frame of graphql-core's argument coercion that raised it
+(`extensions/error_policy.py::_is_argument_refusal`). A scalar that raises `GraphQLError` keeps
+its message on every route, which is how a scalar speaks to the client; the package's own
+`BigInt` does so. The exception is a `GraphQLError` that carries a plain exception as its
+`original_error`, which may be masked by the third row: raised `from` that exception instead, it
+keeps its message.
 
-The second row is the whole decision. **Every framework rejection in this package is raised
-as a `GraphQLError`** — the GlobalID rejections (`GLOBALID_INVALID`), `ResourceLimitExceeded`
+The second row is the whole decision. **Every framework rejection in this package is
+a `GraphQLError`** — the GlobalID rejections (`GLOBALID_INVALID`), `ResourceLimitExceeded`
 (`RESOURCE_LIMIT_EXCEEDED`, which multiple-inherits `GraphQLError` on the
 [`SyncMisuseError`][glossary-syncmisuseerror] precedent), the connection / keyset pagination
 argument rejections (`PAGINATION_INVALID`), the other connection / keyset / filter rejections,
@@ -775,11 +795,10 @@ consumer who raises a `GraphQLError` from their own resolver is making the ident
 statement: *this message is for the client*. So the rule is not a heuristic about this
 package's internals; it is the GraphQL type system's own way of saying "client-facing".
 
-The rule is structural rather than a curated `extensions.code` allowlist because the two
-fail in opposite directions: an unmaintained allowlist masks the next deliberate rejection
-(fails open), while the structural rule masks every unregistered plain exception by
-default. **It fails CLOSED for exactly the class of thing that is dangerous, and fails open
-only for something a developer explicitly typed as client-facing.** *The full comparison is
+The rule is structural rather than a curated `extensions.code` allowlist because an
+unmaintained allowlist masks the next deliberate rejection, a consumer's own `GraphQLError`
+included. **The structural rule needs no registration step, and it still masks a plain
+exception.** *The full comparison is
 in the [rationale][rationale].*
 
 [`FieldError` envelopes][glossary-fielderror-envelope] need no rule at all: a validation
@@ -891,10 +910,9 @@ The single implementation handles both result shapes it can be handed: graphql-c
 `ExecutionResult` and Strawberry's `ExecutionResult` — the shared shape gate is
 `is_maskable_result`, which every seam asks so none can drift on the question. Both
 admitted shapes expose an `errors` sequence; the masking reads it, replaces the entries it
-must, and the extension assigns the list back. A result that is `None` (what some
-Strawberry releases leave on a sync parse/validation early return), has no error list, or is not
-an admitted shape is a no-op. An empty list is also a
-no-op unless the caller explicitly requests a publication snapshot.
+must, and the extension assigns the list back. A result that is `None` (what a
+subscription with no event leaves), has no error list, or is not
+an admitted shape is a no-op, and so is an empty list.
 
 **One seam is not enough, because a response is not always one result.** A query or a
 mutation answered through `schema.execute` produces exactly one already-torn-down
@@ -960,12 +978,10 @@ An escaping `GraphQLError`, an exception after the first frame or an exception u
 a pass-through policy propagates to the caller and ends the stream without a new error
 entry. A plain `strawberry.Schema` with the exported extension lacks both schema checks.
 
-With the production policy active, `DjangoErrorPolicyExtension` snapshots the error
-list at operation teardown on both `DjangoSchema` and a plain `strawberry.Schema`.
-Errors appended later, during extension result collection or an awaiting HTTP result
-hook, are absent from the published list regardless of the earlier error's class.
-`DjangoSchema` also masks and snapshots at final return to cover hook-failure results.
-Existing error objects, order and correlation identifiers are preserved; debug and
+A resolver error raised after the operation's result was built, during extension result
+collection or an awaiting HTTP result hook, is absent from the published list.
+`DjangoSchema` also masks at final return to cover hook-failure results. Masking keeps the
+order of the errors, and leaves deliberate and already masked ones as they are; debug and
 disabled policies remain pass-through. The standalone extension's documented
 hook-failure limitation still applies.
 
@@ -983,7 +999,7 @@ fold-in only.
 
 ### Decision 13 — What the masking rule does not reach
 
-**Decision.** The four consequences below follow from
+**Decision.** The six consequences below follow from
 [Decision 8](#decision-8--the-classification-rule-is-structural-not-an-allowlist)'s structural
 rule and from where the masking hook is installed. Each is a boundary of the shipped contract
 rather than a gap in it, and a later pass must not read one as an omission.
@@ -991,8 +1007,8 @@ rather than a gap in it, and a later pass must not read one as an omission.
 **An upstream rejection raised as a plain exception is masked; connection pagination is the
 package's own.** The rule is structural rather than an allowlist: an error with no
 `original_error`, or whose `original_error` is a `GraphQLError`, is left untouched, and anything else is masked
-(a refused variable is read through graphql-core's wrapper first, and graphql-core's own refusal of a
-resolved value is masked, Decision 8). A library
+(a refused variable or argument is read through graphql-core's wrapper first, and graphql-core's
+own refusal of a value a field's code gave it is masked, Decision 8). A library
 below the package that rejects an input by raising a plain `ValueError` / `TypeError` therefore
 reaches the client as `policy.message` plus a correlation id. Connection pagination arguments
 do not take that path. The package validates every offset `after` / `before` / `first` /
@@ -1008,6 +1024,24 @@ package's `first` + `last` mutual-exclusivity guard (`utils/connections.py::guar
 What the policy masks on a connection is only what did not come from that validation: an
 exception from a consumer source or from row hydration, which the package never catches and
 re-raises as client-facing text.
+
+**A variable default first refused during execution travels as graphql-core words it.**
+graphql-core coerces a variable's default when execution starts. Its message for a refused one
+quotes the exception the scalar raised, and its error keeps no reference to that exception, so
+the rule reads an error with nothing behind it and leaves it untouched. A default refused while
+the document is validated is masked. Execution is the first to refuse one when the document was
+not validated for this request, or when the scalar accepted the value at validation and refuses it
+afterwards.
+
+**A refusal the rule cannot recognize travels as graphql-core words it.** Decision 8 knows
+graphql-core's refusal of a server value by two marks: it failed a field, so the error has a
+`path`, and a frame of graphql-core raised it over that value. An error raised outside a field, by
+a subscription's source or a hook, lacks the first. The error of an operation that server code ran
+and raises again lacks the second when graphql-core only built the refusal (an input object of the
+wrong shape), refused an argument during execution and quotes no scalar's plain exception in it, or
+quotes such an exception in any other refusal. Each then has the shape of an error an author wrote
+and is left untouched. Code that passes such an error on chooses what the client reads, by raising
+a `GraphQLError` of its own.
 
 **Strawberry's yielded frames use the extension on every transport.** The extension
 masks them in `on_stream_result`, so a hand-built or injected
@@ -1078,10 +1112,10 @@ constants look like they want a setting.
 
 ## Edge cases and constraints
 
-- **Late resolver errors during async result-hook I/O.** An active production policy owns
-  the returned error list even when the initial errors are all deliberate. Managed schemas
-  snapshot after result collection; standalone extensions snapshot at teardown. The same
-  error objects and correlation identifiers survive, and debug/disabled policies pass through.
+- **Late resolver errors during async result-hook I/O.** A resolver error raised after the
+  operation's result was built is not published, whatever the class of the earlier errors: no
+  supported graphql-core release adds an error to a result it has returned. The policy keeps no
+  copy of the list to guard against one.
 - **A `FileField` on a model but not selected by [`Meta.fields`][glossary-metafields]** and
   named in `filesystem_path_fields` is a `ConfigurationError`, not a silent no-op — a
   declaration that does nothing is a bug the consumer wants to hear about.
@@ -1118,7 +1152,7 @@ constants look like they want a setting.
   would exceed the RUNNING total, which only a row with predecessors can do.
 - **An error with `original_error` set to a `GraphQLError` that itself wraps a plain
   exception** is untouched: someone deliberately wrapped it and chose the outer message. The
-  one wrapper nobody chose is graphql-core's own around a refused variable, which
+  wrappers nobody chose are graphql-core's own around a refused variable or argument, which
   [Decision 8](#decision-8--the-classification-rule-is-structural-not-an-allowlist) reads through.
 - **`policy.enabled = False`** leaves the extension in every operation's chain and its
   teardown a no-op, so the opt-out is a recorded decision rather than a missing extension.
@@ -1203,11 +1237,18 @@ surface has one live home, so the rows live there:
   awaited value or type check, inside a generated mutation's payload (the write rolled back), on
   a streamed subscription event, for a subscription that returns no stream and on a plain
   `strawberry.Schema`. A `GraphQLError` the resolver returned, or an item, an iterable, a value's
-  `__str__` or a custom scalar's `serialize` gave, and a refused field or directive argument, keep
-  their messages.
+  `__str__` or a custom scalar's `serialize` gave, one a resolver or a scalar built over
+  graphql-core's refusal, and a refused field or directive argument, keep their messages, as do
+  the client's own refused variable and literal.
+- The refused variable of an operation a resolver ran is masked when the resolver raises the error
+  again, also where a scalar refused it with the error of an operation nested deeper. A scalar's
+  own message inside that error, and an author's over it, are kept; an author's error over it
+  that copies its `nodes` is masked.
 - A scalar whose `parse_value` raises a plain exception is masked, with the exception logged,
-  as a literal, a variable, a list item in a variable and an input field in a variable. A
-  scalar raising `GraphQLError` keeps its message as a literal and as a variable.
+  as a literal, a variable, a list item in a variable, an input field in a variable, and an
+  argument literal or list of literals holding a variable. A scalar raising `GraphQLError`
+  keeps its message as a literal and as a variable, and one that asks graphql-core's `Int`
+  keeps the refusal of an executing argument.
 - Two unexpected failures in one response carry **two different** ids and produce two log
   records.
 - Under `DEBUG=True`, the literal message is returned (the pass-through row).
@@ -1256,11 +1297,13 @@ with the deliberate entry untouched and the masked one carrying `original_error=
 `None`-result and empty-errors no-ops; both `ExecutionResult` shapes; the policy read with the
 attribute absent and with a real `ErrorPolicy` (`tests/utils/test_policies.py` pins that an
 instance override is used as it is);
-`mask_execution_result`'s default copy contract — same object when nothing was masked;
-explicit publication snapshots detach all-deliberate and empty lists too; the streamed-frame
+`mask_execution_result`'s copy contract — same object when nothing was masked; one
+classification for every row that raises one stored exception, and separate verdicts for an
+error and the one it caused; a `GraphQLError` built over a nested operation's coercion failure,
+and a scalar's own refusal of an executing argument, both kept; the streamed-frame
 hook masking a frame in place and passing an incremental-delivery frame untouched. Live
-`test_completion_lifecycle.py` covers managed final-return versus standalone teardown
-timing and supplied query execution contexts. A masked copy leaves the engine result
+`test_completion_lifecycle.py` covers late sibling errors on managed and standalone schemas
+and supplied query execution contexts. A masked copy leaves the engine result
 holding its original errors. The package tier also pins the chain contract
 (`test_the_error_policy_extension_runs_first_in_every_chain`, a consumer extension kept in
 order behind the policy, and a supplied masker declaring rather than duplicating the automatic
@@ -1377,8 +1420,8 @@ Each risk's pre-planned fallback position, should a real consumer need appear, i
       after serialization and before the stash; truncation is marked with one shared literal,
       rows drop from the tail, and both lists are always present.
 - [ ] `ErrorPolicy`, `resolve_error_policy`, `conf.py::error_policy_setting()`, and
-      `DjangoErrorPolicyExtension` exist; active-policy publication snapshots exclude late
-      resolver appends from teardown onward, including during result collection;
+      `DjangoErrorPolicyExtension` exist; a resolver error raised after the operation's
+      result was built is not published;
       `DjangoSchema` also masks hook-failure results at final return and a plain exception a
       stream raises before its first frame, resolves the policy once at
       construction, exposes `schema.error_policy` read-only, and puts the extension FIRST in

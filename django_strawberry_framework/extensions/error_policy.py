@@ -46,9 +46,6 @@ them observes different state than the other two. A plain ``strawberry.Schema``
 that a consumer assembled themselves with ``DjangoErrorPolicyExtension`` in its
 extensions list relies on the extension alone. It cannot mask a result
 built after teardown or create a frame for a failure escaping the stream.
-Teardown snapshots the error list on both schema shapes. Later resolver
-errors cannot append to the published list during result collection.
-Managed schemas also snapshot at final return to cover hook failures.
 
 ``mask_execution_result`` RETURNS a masked value: the teardown and streamed-frame seams
 adopt its error list onto the result they hold, and the schema's return hands the value
@@ -64,9 +61,8 @@ extension that reads ``original_error`` has had its turn - in particular
 ``debug.py::DjangoDebugExtension``, which is documented to be listed after any
 masking extension - so ``schema.py::DjangoSchema.get_extensions`` lists the policy ahead
 of every consumer extension. The resource policy goes behind them for the
-mirror-image reason: it gates BEFORE execution, so it sets up last, with its
-budget armed around every consumer hook; the error policy rewrites AFTER
-execution, so it finishes last.
+mirror-image reason: it gates BEFORE execution, so it sets up last; the error
+policy rewrites AFTER execution, so it finishes last.
 
 Sync and async execution share one implementation. The teardown is a plain
 synchronous generator - the engine enters sync generator hooks on the async
@@ -99,6 +95,7 @@ from .operation_state import OperationState, _OperationBoundExtension
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from types import FrameType
 
     from strawberry.types.execution import StreamExecutionResult
     from typing_extensions import TypeIs
@@ -126,73 +123,122 @@ __all__ = [
 ]
 
 
+def _holds(frame: FrameType, error: GraphQLError) -> bool:
+    """Whether one of ``frame``'s local variables is ``error`` itself."""
+    return id(error) in map(id, frame.f_locals.values())
+
+
+def _is_variable_refusal(error: GraphQLError) -> bool:
+    """Whether ``error`` has the shape of graphql-core's report of a refused variable.
+
+    The report points at the variable's definition.
+    """
+    node = error.nodes[0] if error.nodes else None
+    return isinstance(node, VariableDefinitionNode)
+
+
 def _raised_error(error: GraphQLError) -> GraphQLError:
-    """Return the error the classifier reads: ``error``, or the one a variable wrapper holds.
+    """Return the error the classifier reads: ``error``, or the one a coercion wrapper holds.
 
     graphql-core reports a refused variable as "Variable '$v' has invalid value: ..."
     around the error value coercion produced. Nobody chose that outer message: the
     engine builds it from the inner one, which itself quotes a plain exception a
-    scalar's ``parse_value`` raised. The wrapper has no ``path`` and points at the
-    variable's definition, a shape a resolver's own nested ``GraphQLError`` never has.
+    scalar's ``parse_value`` raised. The wrapper has no ``path``
+    (``_is_variable_refusal``).
+
+    An argument refused while its field executes is reported as "Argument 'a' has
+    invalid value: ...", which quotes that exception too (``_is_argument_refusal``).
     """
     original = error.original_error
-    if (
-        error.path is None
-        and error.nodes
-        and isinstance(error.nodes[0], VariableDefinitionNode)
-        and isinstance(original, GraphQLError)
-    ):
-        return original
-    return error
+    if not isinstance(original, GraphQLError):
+        return error
+    refused = _is_variable_refusal(error) if error.path is None else _is_argument_refusal(original)
+    return original if refused else error
+
+
+def _is_argument_refusal(original: GraphQLError) -> bool:
+    """Whether ``original`` is graphql-core's refusal of an argument over a plain exception.
+
+    graphql-core builds that refusal around the exception, points it at the refused literal
+    and raises it from argument coercion (``values``), so a frame there holds it. Such a
+    frame in the traceback is not enough: a ``GraphQLError`` takes over the traceback of its
+    ``original_error``, so one a resolver builds can carry frames of a coercion that never
+    held it.
+    """
+    if not original.nodes or isinstance(original.original_error, (GraphQLError, type(None))):
+        return False
+    return any(
+        frame.f_globals.get("__name__") == values.__name__ and _holds(frame, original)
+        for frame, _ in walk_tb(original.__traceback__)
+    )
+
+
+def _is_reworded(error: GraphQLError) -> bool:
+    """Whether an author built ``error``, or an error whose message it quotes, over another one.
+
+    graphql-core builds one over a ``GraphQLError`` in two places, and quotes its message in
+    both: a field's error, which has a ``path``, and the report of a refused variable. What
+    those quote may be its own error over a plain exception, so that proves no author.
+    """
+    held = error.original_error
+    if held is None:
+        return False
+    if not isinstance(held, GraphQLError):
+        return True
+    if error.path is None and not _is_variable_refusal(error):
+        return True
+    return isinstance(held.original_error, GraphQLError) and _is_reworded(held)
 
 
 def _is_engine_refusal(error: GraphQLError, original: GraphQLError) -> bool:
-    """Whether ``original`` is graphql-core's own refusal of a value a field resolved.
+    """Whether ``original`` is graphql-core's own refusal of a value a field's code gave it.
 
     graphql-core quotes a value its output type refuses in a ``GraphQLError``, the class a
     consumer types a client message with, so the frame that raised it tells the two apart.
+    An error built over that refusal with ``original_error=`` takes over its traceback, so
+    there the frame says nothing and who built the error decides (``_is_reworded``).
     A refused variable has no ``path`` and a refused argument passed through graphql-core's
     argument coercion (``values``): both describe the client's own document.
     """
-    if error.path is None:
+    if error.path is None or _is_reworded(original):
         return False
-    refused = False
-    for frame, _ in walk_tb(original.__traceback__):
-        module = frame.f_globals.get("__name__")
-        if module == values.__name__:
-            return False
-        # An error the raising frame was handed is one the resolver returned.
-        handed = id(original) in map(id, frame.f_locals.values())
-        refused = module in _REFUSING_MODULES and not handed
-    return refused
+    raised = original.__traceback__
+    while raised is not None and raised.tb_next is not None:
+        raised = raised.tb_next
+    if raised is None or raised.tb_frame.f_globals.get("__name__") not in _REFUSING_MODULES:
+        return False
+    # An error the raising frame was handed is one the resolver returned.
+    if _holds(raised.tb_frame, original):
+        return False
+    modules = (frame.f_globals.get("__name__") for frame, _ in walk_tb(original.__traceback__))
+    return values.__name__ not in modules
 
 
 def _is_unexpected(error: GraphQLError) -> bool:
     """Whether ``error`` reached the wire by accident (spec-048 Decision 8).
 
-    Three cases, in the order graphql-core produces them:
+    Three cases:
 
     - ``original_error is None`` on a ``GraphQLError`` - a parse, syntax, or
       validation error, an error graphql-core constructed itself with nothing
-      behind it, or a ``GraphQLError`` an extension hook raised. It wraps no
-      exception, so there is nothing to hide. Not masked.
+      behind it, or a ``GraphQLError`` an extension raised or reported, as the
+      resource policy does for a document over a bound. It wraps no exception, so
+      there is nothing to hide. Not masked.
     - ``original_error`` IS a ``GraphQLError`` - something raised a GraphQL error
-      deliberately. Every framework rejection does this (the invalid-GlobalID
-      boundary, the resource bounds, the connection / keyset / filter argument
-      rejections, and the mutation pipeline's authorization denial), and a
-      consumer raising ``GraphQLError`` is making the same statement about their
-      own message. Not masked, unless graphql-core raised it over a resolved value
-      (``_is_engine_refusal``): nobody wrote that message for the client.
-    - anything else - a plain Python exception that escaped a resolver, a hook or
-      a scalar's ``parse_value``. Masked.
+      deliberately: a framework rejection, or a consumer making the same statement
+      about their own message. Not masked, unless it is graphql-core's refusal of a
+      value a field's code gave it (``_is_engine_refusal``): nobody wrote that
+      message for the client.
+    - anything else - a plain Python exception, whatever raised it. Masked.
 
-    A refused variable is classified by the error inside graphql-core's variable
-    wrapper (``_raised_error``), so a scalar's refusal gets one verdict whether the
-    value arrived as a variable or as a literal.
+    A refused variable or argument is classified by the error graphql-core wrapped
+    (``_raised_error``), so a plain exception from a scalar's ``parse_value`` is
+    masked as well when the value is a variable, or a literal refused only when its
+    field executes.
 
     **The rule reads through graphql-core's ``located_error`` wrapping, which is
     why it covers the completion phase as well as the resolve phase.** Every
-    exception graphql-core surfaces from a field - whether it escaped the
+    plain exception graphql-core surfaces from a field - whether it escaped the
     resolver, escaped an awaited value, or was raised while COMPLETING the
     resolved value (non-nullable ``null`` propagation, list-item completion, a
     custom scalar's ``serialize``) - arrives as a ``GraphQLError`` whose
@@ -204,9 +250,8 @@ def _is_unexpected(error: GraphQLError) -> bool:
     ``GraphQLError`` travels unchanged.
 
     The rule is structural rather than an allowlist of ``extensions.code``
-    values on purpose: an allowlist must be extended by every future rejection
-    site and fails OPEN when it is not, while this fails CLOSED for every new
-    exception type the package or a consumer ever raises.
+    values on purpose: an allowlist masks every deliberate rejection nobody
+    listed, while this needs no list.
     """
     original = _raised_error(error).original_error
     if original is None:
@@ -245,8 +290,7 @@ def _masked(error: GraphQLError, policy: ErrorPolicy) -> GraphQLError:
 def masking_is_active(policy: ErrorPolicy) -> bool:
     """Whether ``policy`` masks anything for the operation being answered now.
 
-    An enabled policy is off only under a ``DEBUG`` that is exactly ``True``. ``enabled``
-    is an exact ``bool`` field of an exact ``ErrorPolicy`` and is read as stored.
+    An enabled policy is off only under a ``DEBUG`` that is exactly ``True``.
     """
     return policy.enabled and django_setting("DEBUG") is not True
 
@@ -261,12 +305,11 @@ def is_maskable_result(
     through, while a hook exception on a first frame carries an
     ``original_error`` for the classifier to inspect.
 
-    What the gate excludes is what makes it necessary rather than decorative. The
-    operation-teardown seam meets a sync parse or validation early-return, which
-    has nothing masked to begin with. The streaming seam meets a raw graphql-core
-    incremental-delivery frame (``@defer`` / ``@stream``), which is neither class:
-    the initial frame has a flat ``errors`` of its own, a later one nests its errors
-    inside incremental payloads. Both pass untouched, which is one reason
+    What the gate excludes passes untouched. The operation teardown meets ``None``
+    when an operation ends without a result, as a subscription with no event does.
+    With incremental delivery (``@defer`` / ``@stream``) both seams meet graphql-core's
+    incremental result classes: the initial frame has a flat ``errors`` of its own, a
+    later one nests its errors inside incremental payloads. That is one reason
     ``DjangoSchema`` refuses incremental delivery.
     """
     return isinstance(value, (GraphQLExecutionResult, StrawberryExecutionResult))
@@ -285,18 +328,11 @@ def schema_error_policy(schema: object) -> ErrorPolicy:
     return policy if isinstance(policy, ErrorPolicy) else DEFAULT_ERROR_POLICY
 
 
-def mask_execution_result(
-    result: _MaskableResultT,
-    policy: ErrorPolicy,
-    *,
-    snapshot: bool = False,
-) -> _MaskableResultT:
+def mask_execution_result(result: _MaskableResultT, policy: ErrorPolicy) -> _MaskableResultT:
     """Return the client-safe value for one completed or per-event ``result``.
 
-    By default ``result`` itself is returned whenever nothing needed masking,
-    so the caller can test identity to learn whether the policy did anything.
-    ``snapshot=True`` instead owns a fresh list even when every entry is deliberate
-    or the list is empty; error identity and order remain unchanged. A SHALLOW
+    ``result`` itself is returned whenever nothing needed masking, so the caller
+    can test identity to learn whether the policy did anything. Otherwise a SHALLOW
     COPY carries the rewritten error list, and ``result`` itself keeps its originals
     until a seam adopts that list onto it.
 
@@ -307,8 +343,21 @@ def mask_execution_result(
     errors = result.errors
     if errors is None:
         return result
-    replacements = [_masked(error, policy) if _is_unexpected(error) else error for error in errors]
-    if not snapshot and all(new is old for new, old in zip(replacements, errors, strict=True)):
+    # The verdict on a field's error reads its original alone, so rows that raise one stored
+    # exception share it: that exception's traceback grows at each raise. An error with no
+    # ``path`` can itself be another's original; it is read by itself, and shares nothing.
+    verdicts: dict[int, bool] = {}
+    replacements: list[GraphQLError] = []
+    for error in errors:
+        if error.path is None:
+            unexpected = _is_unexpected(error)
+        else:
+            key = id(error.original_error)
+            if key not in verdicts:
+                verdicts[key] = _is_unexpected(error)
+            unexpected = verdicts[key]
+        replacements.append(_masked(error, policy) if unexpected else error)
+    if all(new is old for new, old in zip(replacements, errors, strict=True)):
         return result
     masked = copy.copy(result)
     masked.errors = replacements
@@ -324,21 +373,14 @@ class DjangoErrorPolicyExtension(_OperationBoundExtension[OperationState]):
     entry that IS this class, or an exact instance of it, is read as a
     declaration of the schema's own masker and does not travel into the chain.
 
-    **Which result is masked is per-operation state, not an attribute.** The
-    teardown reads the completed result off the operation's engine context, and
-    that context is bound by the package runner for the operation being answered
-    (``extensions/operation_state.py``). Read from an ordinary attribute on a
-    shared instance it would be whichever operation assigned last - a nested
-    ``info.schema.execute_sync(...)`` is enough - and the teardown would then
-    mask the inner operation's result while the outer one's unexpected exception
-    reached the client with its own message on it. On a plain
-    ``strawberry.Schema`` the supported entry is therefore the class or a fresh
-    factory, never a shared instance.
+    The teardown masks the result of the operation it is answering, which
+    ``extensions/operation_state.py`` keeps apart from any other operation's. On a
+    plain ``strawberry.Schema`` that holds only for an entry built fresh per
+    operation, so the supported entry there is the class or a fresh factory, never
+    a shared instance.
 
-    Active only when the policy is enabled AND the schema is not in debug
-    execution. Under ``settings.DEBUG`` the extension is a pass-through: the
-    unmasked message is the reason a developer set the setting, and a
-    development schema has no untrusted reader to protect the message from.
+    A pass-through while :func:`masking_is_active` is false, so a developer under
+    ``DEBUG = True`` reads the original message.
     """
 
     @override
@@ -350,20 +392,20 @@ class DjangoErrorPolicyExtension(_OperationBoundExtension[OperationState]):
         anything the transport streamed - every subscription, and a query or
         mutation over a streaming transport - it is only the operation's end,
         because each yielded result was already masked by :meth:`on_stream_result`.
-        On ``execute`` and ``execute_sync``, the schema masks a result Strawberry
-        builds from a hook exception after teardown. The module docstring
-        describes how a stream handles a hook exception.
+        On ``execute`` and ``execute_sync``, ``DjangoSchema`` masks a result Strawberry
+        builds from a hook exception after teardown; a plain ``strawberry.Schema`` does
+        not. The module docstring describes how a stream handles a hook exception.
 
         The shape gate is ``is_maskable_result``, which carries what it admits and
         what it excludes.
         """
         yield
-        context = getattr(self, "execution_context", None)
-        policy = schema_error_policy(getattr(context, "schema", None))
-        result = getattr(context, "result", None)
+        context = self._hook_context()
+        policy = schema_error_policy(context.schema)
+        result = context.result
         if masking_is_active(policy) and is_maskable_result(result):
             # Adopt the masked errors onto the value the transport will render.
-            result.errors = mask_execution_result(result, policy, snapshot=True).errors
+            result.errors = mask_execution_result(result, policy).errors
 
     @override
     def on_stream_result(self, result: StreamExecutionResult) -> Iterator[None]:
@@ -378,7 +420,7 @@ class DjangoErrorPolicyExtension(_OperationBoundExtension[OperationState]):
         The hook cannot swap the frame, so the masked error list is adopted onto
         it; the teardown then finds no original left to mask or log a second time.
         """
-        policy = schema_error_policy(getattr(self.execution_context, "schema", None))
+        policy = schema_error_policy(self._hook_context().schema)
         if masking_is_active(policy) and is_maskable_result(result):
             result.errors = mask_execution_result(result, policy).errors
         yield

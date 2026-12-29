@@ -149,10 +149,12 @@ schema = DjangoSchema(
 |---|---|
 | parse / syntax / validation error (no originating exception) | unchanged |
 | a framework-raised `GraphQLError` (`GLOBALID_INVALID`, `FILTER_INVALID`, `RESOURCE_LIMIT_EXCEEDED`, `PAGINATION_INVALID` for a connection pagination rejection ([`PaginationArgumentError`][glossary-paginationargumenterror]: a malformed offset `after` / `before`, a negative or over-cap `first` / `last`, the `first` + `last` guard), the argument rejections, the `Not authorized to ...` denial) | unchanged, with its `extensions.code` where it has one |
-| a `GraphQLError` you raise yourself | unchanged; `extensions.code` is present only if you supplied it |
-| a custom scalar whose `parse_value` raises `GraphQLError` | unchanged, whether the value came as a literal or a variable |
-| any other exception from a resolver, a hook or a scalar's `parse_value` reported in a result | the policy message + a fresh `correlationId` |
-| graphql-core's own refusal of a resolved value: a stored choice the enum does not declare, an integer past 32 bits, text for a number, a row of another type, also where your scalar or resolver called graphql-core for it | the policy message + a fresh `correlationId`; the value is in the server log alone |
+| a `GraphQLError` you raise yourself | unchanged, unless it carries another error as its `original_error`, when it may be masked (below); `extensions.code` is present only if you supplied it |
+| a custom scalar whose `parse_value` raises `GraphQLError` | unchanged, whether the value came as a literal or a variable, unless it carries a plain exception as `original_error` (below) |
+| any other exception from a resolver, a hook or a scalar's `parse_value` reported in a result | the policy message + a fresh `correlationId`, but for a variable default first refused during execution (below) |
+| graphql-core's own refusal of a resolved value: a stored choice the enum does not declare, an integer past 32 bits, text for a number, a row of another type, also where your scalar or a field's resolver called graphql-core for it, or that resolver raised again the refused variable of an operation it ran | the policy message + a fresh `correlationId`; the value is in the server log alone. Two marks identify it (below) |
+
+A `GraphQLError` that a scalar, a hook or a subscription's source raises with a plain exception as its `original_error` may be masked; raise it `from` that exception to keep the message. When a variable's default is first refused during execution, because the document was not validated for this request or your scalar accepted the value at validation and refuses it afterwards, graphql-core's message quotes the scalar's exception and its error keeps no reference to it, so the policy leaves that message as it is. A scalar that raises a `GraphQLError` there chooses the text that is quoted. Two marks identify graphql-core's own refusal: the field it failed and the graphql-core code that raised it. When either is missing, the policy leaves its message too. The first is missing when a subscription's source or a hook raises the refusal outside a field. The second is missing when you raise again the error of an operation you ran, and that operation refused the shape of a value (an input object with a missing or unknown field, for example), refused an argument during execution and quoted no scalar's plain exception in it, or quoted such an exception in any other refusal. Raise a `GraphQLError` of your own in those places. One that has a refused variable's error as its `original_error` and copies that error's `nodes` is read as that error; leave `nodes` out to keep your message.
 
 A validation envelope (`FieldError` rows on a mutation payload) is `data`, not an error, and is untouched. Under `settings.DEBUG` the policy is a pass-through. Configure it with `DjangoSchema(error_policy=...)` or the `DJANGO_STRAWBERRY_FRAMEWORK["ERROR_POLICY"]` setting (the constructor argument wins), and opt out explicitly:
 
@@ -174,16 +176,14 @@ schema = DjangoSchema(query=Query, config=strawberry_config(), error_policy={"en
 
 The extension runs **first** in every operation's chain. Strawberry unwinds teardowns in reverse order, so your extensions can read `GraphQLError.original_error` before masking. On `execute` and `execute_sync`, Strawberry can turn a hook failure into a result after teardown. `DjangoSchema` applies the policy again at final return, leaving already masked errors alone. An extension factory or class that raises a plain exception when an operation calls it is masked too.
 
-**Streams.** On WebSocket, `multipart-subscription` and `graphql-sse` transports, Strawberry calls `on_stream_result` for each frame it yields. The extension masks that frame in place before your frame hooks run. Each masked error has its own correlation ID.
+**Streams.** On WebSocket, `multipart-subscription` and `graphql-sse` transports, Strawberry calls `on_stream_result` for each frame it yields. The extension masks that frame in place before your frame hooks run. Each masked error has its own correlation ID. Strawberry's own refusal of a streamed request, such as an unknown operation name, arrives masked too. Its `strawberry.execution` logger records each error before masking, with any client input the message quotes, so filter that log where such input is sensitive.
 
 When masking is active and an ordinary exception escapes the stream before the first frame, `DjangoSchema` creates one masked error frame. This frame skips the frame hooks. An escaping `GraphQLError`, a failure after the first frame or an exception escaping with masking disabled ends the stream without an additional error entry. A plain `strawberry.Schema` with the exported extension lacks the final-return and first-frame handling that `DjangoSchema` provides.
 
-With the production policy active, `DjangoErrorPolicyExtension` snapshots the error
-list at operation teardown on both `DjangoSchema` and a plain `strawberry.Schema`.
-Errors appended later, during extension result collection or an awaiting HTTP result
-hook, are absent from the published list regardless of the earlier error's class.
-`DjangoSchema` also masks and snapshots at final return to cover hook-failure results.
-Existing error objects, order and correlation identifiers are preserved; debug and
+A resolver error raised after the operation's result was built, during extension result
+collection or an awaiting HTTP result hook, is absent from the published list.
+`DjangoSchema` also masks at final return to cover hook-failure results. Masking keeps the
+order of the errors, and leaves deliberate and already masked ones as they are; debug and
 disabled policies remain pass-through. The standalone extension's documented
 hook-failure limitation still applies.
 

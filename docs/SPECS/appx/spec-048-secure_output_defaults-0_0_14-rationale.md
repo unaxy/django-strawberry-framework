@@ -136,19 +136,18 @@ inverts the goal).
 
 [Spec decision.][spec-048-d8] Why this beats a curated code allowlist: an allowlist of
 `extensions.code` values has to be extended by every future rejection site — every new
-bound, every new validation, every new mutation guard — and when someone forgets, the allowlist
-**fails OPEN**: the new deliberate rejection gets masked, the client sees "An unexpected error
+bound, every new validation, every new mutation guard — and when someone forgets, the
+new deliberate rejection gets masked, the client sees "An unexpected error
 occurred", and the regression is a UX bug nobody attributes to the security card. The
-structural rule has the opposite failure mode: a new plain-Python exception anywhere in the
-package or in consumer code is masked by default, with no registration step. It fails CLOSED
-for exactly the class of thing that is dangerous, and fails open only for something a developer
-explicitly typed as client-facing.
+structural rule has no registration step to forget: a new deliberate rejection keeps its
+message, and a new plain-Python exception anywhere in the package or in consumer code is
+masked by default.
 
-Alternatives rejected: a curated `extensions.code` allowlist (fails open; above); a
+Alternatives rejected: a curated `extensions.code` allowlist (above); a
 module-prefix check on `type(original_error).__module__` (`__module__` is spoofable, and it
 would mask a consumer's deliberate error while permitting a framework accident); an opt-in
-exception base class the consumer must subclass (a registration step, so it fails open the
-same way an allowlist does, and `GraphQLError` already *is* that base class).
+exception base class the consumer must subclass (a registration step, as an
+allowlist entry is, and `GraphQLError` already *is* that base class).
 
 ## Decision 9 — Masking is gated on `DEBUG`; the correlation id is the contract
 
