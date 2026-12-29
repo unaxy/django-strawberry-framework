@@ -174,7 +174,7 @@ consumer_assigned_relation_fields: frozenset[str] = frozenset()
 consumer_assigned_scalar_fields: frozenset[str] = frozenset()
 ```
 
-The field is read by the Slice 1 tests and by the `inspect_django_type` management command, which labels a consumer-authored field's row from the four sets and `relation_options` (`django_strawberry_framework/management/commands/inspect_django_type.py::_consumer_converter_label`). Annotation synthesis routes through the unified `consumer_authored_fields`. Two relation sets are also read on their own: `consumer_assigned_relation_fields` by resolver attachment and the optimizer walker, and `consumer_annotated_relation_fields` by `django_strawberry_framework/types/definition.py::DjangoTypeDefinition.published_relation_target`. The four-corner sets are the introspection surface and a tested contract that the package will not silently change the bucketing.
+The field is read by the Slice 1 tests and by the `inspect_django_type` management command, which labels a consumer-authored field's row from the four sets and `relation_options` (`django_strawberry_framework/management/commands/inspect_django_type.py::_converter_label`). Annotation synthesis routes through the unified `consumer_authored_fields`. Two relation sets are also read on their own: `consumer_assigned_relation_fields` by resolver attachment and the optimizer walker, and `consumer_annotated_relation_fields` by `django_strawberry_framework/types/definition.py::DjangoTypeDefinition.published_relation_target`. The four-corner sets are the introspection surface and a tested contract that the package will not silently change the bucketing.
 
 ### Decision 4 — `_build_annotations` body stays unchanged
 

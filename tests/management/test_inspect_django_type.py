@@ -9,8 +9,7 @@ every SDL name would break the live GraphQL suite); empty-registry unfinalized /
 no-Meta bases; function-local UNRESOLVED forward refs; a cross-module
 ``strawberry.lazy`` relation (no fakeshop type declares one); direct ``relay.Node``
 inheritance; a ``Meta.name`` / ``__name__`` collision; the ``ImageField`` path opt-in
-(no shipped type opts an image column in); helper rendering
-(``_sdl_type_name``, ``_graphql_type``); and the
+(no shipped type opts an image column in); helper rendering (``_graphql_type``); and the
 ``ArrayField`` / ``HStoreField`` converter rows, which only PostgreSQL columns
 reach. A process-wide name converter in fakeshop would change the shipped SDL.
 The relation-pk rows read real library models (the ``PatronProfile.patron``
@@ -29,8 +28,10 @@ from typing import ClassVar, NewType
 import pytest
 import strawberry
 from apps.library.models import (
+    Book,
     Branch,
     Edition,
+    Genre,
     LendingDesk,
     Patron,
     PatronProfile,
@@ -51,12 +52,9 @@ from typing_extensions import override
 
 from django_strawberry_framework import DjangoType, finalize_django_types, strawberry_config
 from django_strawberry_framework.management.commands.inspect_django_type import (
-    _NOT_PUBLISHED,
     Command,
     _graphql_type,
     _scalar_converter,
-    _sdl_type_name,
-    _strawberry_field_type,
 )
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.types import converters
@@ -108,6 +106,19 @@ def test_ambiguous_bare_name_lists_copyable_dotted_paths(monkeypatch: pytest.Mon
     assert f"  - {path_b} (model Item)" in message
     assert import_string(path_a) is duplicate_a
     assert import_string(path_b) is duplicate_b
+
+
+def test_ambiguous_candidates_are_listed_in_path_order() -> None:
+    """The candidates come sorted by path, whatever order their modules were imported in."""
+    for module, model in (("management_order_b", Item), ("management_order_a", Category)):
+        meta = type("Meta", (), {"model": model, "fields": ("id", "name")})
+        _ = type("OrderedType", (DjangoType,), {"__module__": module, "Meta": meta})
+    with pytest.raises(CommandError) as exc_info:
+        call_command("inspect_django_type", "OrderedType")
+    assert str(exc_info.value).splitlines()[2:] == [
+        "  - management_order_a.OrderedType (model Category)",
+        "  - management_order_b.OrderedType (model Item)",
+    ]
 
 
 def test_schema_help_documents_naming_and_registration_requirements() -> None:
@@ -263,23 +274,6 @@ def test_unfinalized_type_raises_command_error(monkeypatch: pytest.MonkeyPatch) 
         call_command("inspect_django_type", "test_module.ConcreteType")
 
 
-def test_strawberry_field_type_refuses_an_unfinalized_type() -> None:
-    """Finalization attaches the Strawberry definition the field read needs; before it, a ``TypeError``.
-
-    ``handle`` refuses an unfinalized type first, so the command never reaches this read.
-    """
-
-    class UnfinalizedType(DjangoType):
-        class Meta:
-            model = Category
-            fields = ("id", "name")
-
-    definition = UnfinalizedType.__django_strawberry_definition__
-    assert definition.finalized is False
-    with pytest.raises(TypeError, match="does not have a StrawberryObjectDefinition"):
-        _strawberry_field_type(definition, "name")
-
-
 def _inspect_text(type_name: str) -> str:
     """Return the ``inspect_django_type`` table printed for the registered ``type_name``."""
     out = StringIO()
@@ -364,8 +358,8 @@ def test_inspect_image_path_opt_in_row_names_the_swapped_output_object() -> None
     assert " ".join(image_cols[4:]) == "convert_field_output -> DjangoImagePathType"
 
 
-def test_sdl_type_name_ignores_inherited_strawberry_definition() -> None:
-    """A partially finalized child uses its own pending GraphQL name."""
+def test_bare_name_of_a_pending_child_reaches_the_unfinalized_refusal() -> None:
+    """A type not finalized yet answers to its own name, never to the parent's it inherits."""
 
     class FinalizedParent(DjangoType):
         class Meta:
@@ -381,8 +375,8 @@ def test_sdl_type_name_ignores_inherited_strawberry_definition() -> None:
 
     assert "__strawberry_definition__" in FinalizedParent.__dict__
     assert "__strawberry_definition__" not in PendingChild.__dict__
-    definition = PendingChild.__django_strawberry_definition__
-    assert _sdl_type_name(PendingChild, definition, NameConverter()) == "PendingAlias"
+    with pytest.raises(CommandError, match=r"finalize_django_types\(\) has not run"):
+        call_command("inspect_django_type", "PendingAlias")
 
 
 def test_inspect_unresolved_forward_ref_relation_raises_command_error() -> None:
@@ -535,6 +529,121 @@ def test_schema_rows_name_each_scalar_as_the_schema_publishes_it(
     sdl = str(schema)
     assert "id: GlobalID!" in sdl
     assert "name: PlainText!" in sdl
+
+
+def test_schema_prints_a_type_sharing_its_name_with_a_published_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A type the ``--schema`` schema does not publish prints, even where a published one has its name.
+
+    The schema's own converter refuses a second type of a name it has filed, so the table is
+    printed through a converter of the command's own.
+    """
+
+    class PublishedCategory(DjangoType):
+        class Meta:
+            model = Category
+            fields = ("id", "name")
+            name = "SharedCategory"
+
+    class RelatedCategory(DjangoType):
+        class Meta:
+            model = Category
+            primary = True
+            fields = ("id", "name")
+            name = "SharedCategory"
+
+    class UnpublishedItem(DjangoType):
+        class Meta:
+            model = Item
+            fields = ("id", "category")
+
+    assert registry.get(Category) is RelatedCategory
+    assert registry.get(Item) is UnpublishedItem
+    finalize_django_types()
+
+    @strawberry.type
+    class Query:
+        @strawberry.field
+        def category(self) -> PublishedCategory:
+            raise NotImplementedError
+
+    _make_test_module(
+        monkeypatch,
+        schema=strawberry.Schema(query=Query, config=strawberry_config()),
+    )
+    out = StringIO()
+    call_command(
+        "inspect_django_type",
+        "UnpublishedItem",
+        "--schema",
+        "test_module:schema",
+        stdout=out,
+    )
+    assert _table(out.getvalue()) == [
+        "UnpublishedItem (model: apps.products.models.Item)",
+        "id BigAutoField Int! no SCALAR_MAP[BigAutoField]",
+        "category ForeignKey SharedCategory! no relation: forward FK",
+    ]
+
+
+def test_inspect_suppressed_pk_wins_over_an_interface_field_of_its_name() -> None:
+    """A suppressed key reads the Node ``id`` row though an interface publishes its name.
+
+    No converter ran for the key column, so its row never names one.
+    """
+
+    @strawberry.interface
+    class HasCode:
+        isbn_13: str
+
+    class InspInterfaceKeyType(DjangoType):
+        class Meta:
+            model = Edition
+            fields = ("isbn_13", "isbn_10")
+            interfaces = (relay.Node, HasCode)
+
+    assert registry.get(Edition) is InspInterfaceKeyType
+    finalize_django_types()
+    assert _table(_inspect_text("InspInterfaceKeyType")) == [
+        "InspInterfaceKeyType (model: apps.library.models.Edition)",
+        "isbn_13 TextField ID! no relay.Node id",
+        "isbn_10 TextField String! no SCALAR_MAP[TextField]",
+    ]
+
+
+def test_inspect_connection_only_relation_wins_over_an_interface_field_of_its_name() -> None:
+    """A connection-only relation reads its connection though an interface publishes its name.
+
+    The interface's resolver answers that name, so the field says nothing about the relation.
+    """
+
+    class InspRelayGenreType(DjangoType):
+        class Meta:
+            model = Genre
+            fields = ("id", "name")
+            interfaces = (relay.Node,)
+
+    @strawberry.interface
+    class HasGenres:
+        @strawberry.field
+        def genres(self) -> str:
+            raise NotImplementedError
+
+    class InspInterfaceRelationType(DjangoType):
+        class Meta:
+            model = Book
+            fields = ("id", "genres")
+            interfaces = (relay.Node, HasGenres)
+
+    assert registry.get(Genre) is InspRelayGenreType
+    assert registry.get(Book) is InspInterfaceRelationType
+    finalize_django_types()
+    assert _table(_inspect_text("InspInterfaceRelationType")) == [
+        "InspInterfaceRelationType (model: apps.library.models.Book)",
+        "id BigAutoField ID! no relay.Node id",
+        "genres ManyToManyField InspRelayGenreTypeConnection! no relation: M2M (connection-only)",
+    ]
 
 
 def test_inspect_one_to_one_pk_on_relay_type_reports_relation_row() -> None:
@@ -931,22 +1040,6 @@ def test_inspect_class_var_column_is_not_a_field() -> None:
     ]
 
 
-def test_strawberry_field_type_answers_not_published_for_a_dropped_name() -> None:
-    """A name Strawberry published no field for reads ``_NOT_PUBLISHED``, a published one its type."""
-
-    class InspDroppedType(DjangoType):
-        house_code: strawberry.Private[str]
-
-        class Meta:
-            model = Publisher
-            fields = ("id", "name", "house_code")
-
-    finalize_django_types()
-    definition = InspDroppedType.__django_strawberry_definition__
-    assert _strawberry_field_type(definition, "house_code") is _NOT_PUBLISHED
-    assert _strawberry_field_type(definition, "name") is str
-
-
 def test_inspect_uses_sdl_names_for_renamed_relation_and_consumer_enum() -> None:
     """Renamed auto-relation and finalized consumer-enum metadata report SDL names."""
 
@@ -1079,12 +1172,14 @@ class _Nameless:
     [
         (type("UnmappedCustomScalar", (), {}), "UnmappedCustomScalar!"),
         (NewType("OpaqueId", str), "OpaqueId!"),
+        (dict[str, int], "dict[str, int]!"),
         (_Nameless(), "nameless-leaf!"),
         (StrawberryOptional(StrawberryList(type("Unmapped", (), {}))), "[Unmapped!]"),
     ],
     ids=[
         "definitionless-class",
         "unregistered-newtype",
+        "generic-alias",
         "non-class",
         "optional-list",
     ],

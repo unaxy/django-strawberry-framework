@@ -133,9 +133,7 @@ from django_strawberry_framework.filters import (
     RangeFilter,
     RelatedFilter,
 )
-from django_strawberry_framework.management.commands.inspect_django_type import (
-    _converter_type_name,
-)
+from django_strawberry_framework.utils._narrowing import call_method, require_instance
 from django_strawberry_framework.views import DjangoGraphQLView
 
 if TYPE_CHECKING:
@@ -319,16 +317,13 @@ class _SuffixedInputNames(NameConverter):
         return f"{super().from_input_object(input_type)}Gql"
 
 
-_DEFAULT_NAMES = NameConverter()
-
-
 class _PrefixedTypeNames(NameConverter):
     """Prefixes every input object's published name through the ``from_type`` dispatcher."""
 
     @override
     def from_type(self, type_: "StrawberryType | StrawberryDirective[object]") -> str:
         assert isinstance(type_, StrawberryType), "no directive reaches this schema"
-        name = _converter_type_name(_DEFAULT_NAMES, type_)
+        name = require_instance(call_method(super(), "from_type", type_), str)
         if isinstance(type_, StrawberryObjectDefinition) and type_.is_input:
             return f"Api{name}"
         return name

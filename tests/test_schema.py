@@ -65,9 +65,6 @@ from django_strawberry_framework.extensions.operation_state import operation_sco
 from django_strawberry_framework.extensions.resource_policy import DjangoResourcePolicyExtension
 from django_strawberry_framework.filters import FilterSet, RangeFilter
 from django_strawberry_framework.filters.inputs import RangeInput
-from django_strawberry_framework.management.commands.inspect_django_type import (
-    _converter_type_name,
-)
 from django_strawberry_framework.optimizer import DjangoOptimizerExtension
 from django_strawberry_framework.orders import OrderSet
 from django_strawberry_framework.resource_policy import ResourcePolicy, bounded_rows
@@ -76,7 +73,7 @@ from django_strawberry_framework.schema import (
     DjangoSchema,
     _consumer_extension_entries,
 )
-from django_strawberry_framework.utils._narrowing import read_attr
+from django_strawberry_framework.utils._narrowing import call_method, read_attr, require_instance
 from tests._idioms import (
     ModelSerializerBase,
     declare_django_type,
@@ -1465,9 +1462,6 @@ class _UnsuffixedInputNames(NameConverter):
         return f"{input_type.name}Gql"
 
 
-_DEFAULT_NAMES = NameConverter()
-
-
 class _AlikeTypeNames(NameConverter):
     """Publishes every generic input specialisation under one name through ``from_type``."""
 
@@ -1476,7 +1470,7 @@ class _AlikeTypeNames(NameConverter):
         assert isinstance(type_, StrawberryType), "no directive reaches this schema"
         if isinstance(type_, StrawberryObjectDefinition) and type_.concrete_of is not None:
             return "AnyRangeInput"
-        return _converter_type_name(_DEFAULT_NAMES, type_)
+        return require_instance(call_method(super(), "from_type", type_), str)
 
 
 def _int_and_decimal_ranges() -> type:

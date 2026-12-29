@@ -27,7 +27,7 @@ The reader sites listed below hold that rule. `django_strawberry_framework/types
 - `django_strawberry_framework/optimizer/extension.py::DjangoOptimizerExtension.check_schema` — reads `definition.field_map` and `definition.optimizer_hints` for every schema-reachable type.
 - `django_strawberry_framework/types/base.py::_validate_relation_shape_targets` — reads `is_many_side` and `relation_kind` from the field map the definition is built with, to refuse a `Meta.relation_shapes` key naming a single-valued relation.
 - `django_strawberry_framework/types/finalizer.py::_synthesize_relation_connections` — reads `definition.field_map[name].is_many_side` to pick the relations that can take a connection sibling.
-- `django_strawberry_framework/management/commands/inspect_django_type.py::Command._resolve_row` — reads `definition.field_map[field.name]` for a generated relation row's kind and nullability.
+- `django_strawberry_framework/management/commands/inspect_django_type.py::_relation_label` — reads `definition.field_map[field.name]` for a generated relation row's kind.
 
 ### Bounded exceptions to the single-source rule
 
