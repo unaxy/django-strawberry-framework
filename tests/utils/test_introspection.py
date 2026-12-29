@@ -15,6 +15,7 @@ import enum
 import functools
 
 import pytest
+from django import forms
 from django.db import models
 from django.utils.functional import SimpleLazyObject, lazy
 from django.utils.safestring import SafeString
@@ -23,14 +24,17 @@ from typing_extensions import override
 from django_strawberry_framework.utils.introspection import (
     class_mro_attr,
     describe,
+    genuinely_defined_in,
     kind,
     mro_attr,
     mro_entry,
+    mro_stores,
     name,
     overrides,
     plain_str,
     text,
 )
+from django_strawberry_framework.utils.typing import object_result
 
 MODULE = __name__
 
@@ -435,3 +439,98 @@ def test_describe_never_evaluates_a_lazy_proxy() -> None:
         raise AssertionError("evaluated")
 
     assert describe(SimpleLazyObject(factory)).startswith("SimpleLazyObject <SimpleLazyObject:")
+
+
+class _DateSub(forms.DateField):
+    pass
+
+
+class _DateWrapped(forms.DateField):
+    @override
+    def clean(self, value: object) -> object:
+        return object_result(super().clean, value)
+
+    clean.__module__ = forms.DateField.clean.__module__
+
+
+class _DateReuse(forms.DateField):
+    clean = forms.DateField.clean
+
+
+def test_genuinely_defined_in_answers_only_the_named_member() -> None:
+    assert genuinely_defined_in(forms.DateField, ("django",))
+    assert genuinely_defined_in(forms.widgets.Media, ("django",))
+    nested_name = "Nested"
+    nested = type(
+        nested_name,
+        (),
+        {"__module__": "django.forms.fields", "__qualname__": f"DateField.{nested_name}"},
+    )
+    setattr(forms.DateField, nested_name, nested)
+    try:
+        assert genuinely_defined_in(nested, ("django",))
+    finally:
+        delattr(forms.DateField, nested_name)
+    assert not genuinely_defined_in(forms.DateField, ("django_filters",))
+    assert not genuinely_defined_in(_DateSub, ("django",))
+    assert not genuinely_defined_in(_plain_func, ("django",))
+    assert not genuinely_defined_in(object(), ("django",))
+
+
+def test_genuinely_defined_in_refuses_a_reassigned_module() -> None:
+    class _Spoof(forms.DateField):
+        pass
+
+    _Spoof.__module__ = "django.forms.fields"
+    _Spoof.__qualname__ = "DateField"
+    assert not genuinely_defined_in(_Spoof, ("django",))
+
+    class _Local(forms.DateField):
+        pass
+
+    _Local.__module__ = "django.forms.fields"
+    assert "<locals>" in _Local.__qualname__
+    assert not genuinely_defined_in(_Local, ("django",))
+
+    class _Unloaded(forms.DateField):
+        pass
+
+    _Unloaded.__module__ = "django.no_such_module_xyz"
+    assert not genuinely_defined_in(_Unloaded, ("django",))
+
+    class _DeepFake(forms.DateField):
+        pass
+
+    _DeepFake.__module__ = "django.forms.fields"
+    _DeepFake.__qualname__ = "DateField.clean.deep"
+    assert not genuinely_defined_in(_DeepFake, ("django",))
+
+    NumericModule = type("NumericModule", (forms.DateField,), {"__module__": 123})
+    assert not genuinely_defined_in(NumericModule, ("django",))
+
+
+def test_mro_stores_reads_the_shipped_function_by_identity() -> None:
+    packages = ("django",)
+    assert mro_stores(_DateSub, "clean", mro_attr(_DateSub, "clean"), packages)
+    assert mro_stores(_DateReuse, "clean", mro_attr(_DateReuse, "clean"), packages)
+    assert mro_stores(_DateSub, "clean", staticmethod(forms.DateField.clean), packages)
+    assert not mro_stores(_DateWrapped, "clean", mro_attr(_DateWrapped, "clean"), packages)
+    assert not mro_stores(
+        forms.DateField,
+        "no_such_method",
+        mro_attr(forms.DateField, "no_such_method"),
+        packages,
+    )
+    assert not mro_stores(object(), "clean", _plain_func, packages)
+
+
+def test_mro_stores_refuses_a_class_module_spoof() -> None:
+    class _Spoof(forms.DateField):
+        @override
+        def clean(self, value: object) -> object:
+            return object_result(super().clean, value)
+
+        clean.__module__ = forms.DateField.clean.__module__
+
+    _Spoof.__module__ = "django.forms.fields"
+    assert not mro_stores(_Spoof, "clean", mro_attr(_Spoof, "clean"), ("django",))

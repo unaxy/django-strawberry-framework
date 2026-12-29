@@ -2082,14 +2082,16 @@ def _django_prepares(lookup: type[models.lookups.Lookup] | None) -> bool:
     """Whether ``lookup`` is one of Django's own and prepares its value through its field.
 
     Django's ``Lookup.prepare_rhs`` (``IExact``, the text patterns, ``Regex`` and
-    ``IsNull`` leave it false and never convert the value), on a class Django itself
-    defines (its ``__module__``): only Django's own comparisons read no more of a
-    number than which side of the column's range it lies on, so a project lookup (one a
-    ``register_lookup`` adds, ``prepare_rhs`` true by default) receives the value its form
-    cleaned, as a ``method=`` filter does.
+    ``IsNull`` leave it false and never convert the value), on the very class Django's
+    module names (``utils/introspection.py::genuinely_defined_in``): only Django's own
+    comparisons read no more of a number than which side of the column's range it lies
+    on, so a project lookup (one a ``register_lookup`` adds, ``prepare_rhs`` true by
+    default) receives the value its form cleaned, as a ``method=`` filter does.
     """
     return (
-        lookup is not None and lookup.prepare_rhs and introspection.defined_in(lookup, ("django",))
+        lookup is not None
+        and lookup.prepare_rhs
+        and introspection.genuinely_defined_in(lookup, ("django",))
     )
 
 
@@ -3375,28 +3377,6 @@ _MULTIPLE_CHOICE_FILTER = class_namespace(MultipleChoiceFilter)["filter"]
 _GLOBALID_MULTIPLE_FILTER = class_namespace(GlobalIDMultipleChoiceFilter)["filter"]
 
 
-def _shipped_mro_method(
-    cls: type[object],
-    name: str,
-    method: object,
-    packages: frozenset[str],
-) -> bool:
-    """Whether ``method`` is the function a shipped class in ``cls``'s MRO stores as ``name``.
-
-    Ownership is read off the class, and the stored functions are compared by identity,
-    unwrapping ``__func__`` as ``utils/introspection.py::overrides`` does. A consumer
-    wrapper can copy a shipped function's module, but remains distinct code; directly
-    reusing that function, including a descriptor re-wrap, still runs shipped code.
-    """
-    function = read_attr(method, "__func__", method)
-    return any(
-        function is read_attr(stored, "__func__", stored)
-        for klass in cls.__mro__
-        if introspection.defined_in(klass, packages)
-        and (stored := class_namespace(klass).get(name)) is not None
-    )
-
-
 def _through_filter_predicate(filter_instance: Filter, method: object) -> bool:
     """Whether the shipped ``method`` builds ``filter_instance``'s predicate through ``get_filter_predicate``.
 
@@ -3417,12 +3397,13 @@ def _builds_consumer_predicate(filter_instance: Filter, method: object) -> bool:
 
     ``method`` reads ``get_filter_predicate`` (``_through_filter_predicate``) and the class
     of ``filter_instance`` resolves it to a function no shipped class in its MRO owns
-    (``_shipped_mro_method``): the predicate, path and value included, is the override's.
+    (``utils/introspection.py::mro_stores``): the predicate, path and value included, is
+    the override's.
     """
     if not _through_filter_predicate(filter_instance, method):
         return False
     stored = introspection.mro_attr(type(filter_instance), "get_filter_predicate")
-    return not _shipped_mro_method(
+    return not introspection.mro_stores(
         type(filter_instance),
         "get_filter_predicate",
         stored,
@@ -3444,8 +3425,9 @@ def _runs_shipped_filter(filter_instance: Filter) -> bool:
     consumer code. Otherwise its class's ``filter`` runs: the function the class's real
     MRO resolves (``utils/introspection.py::mro_attr``, unwrapped from its ``__func__``), read
     by identity against the functions shipped classes in that MRO own
-    (``_shipped_mro_method``), so a consumer subclass that keeps an upstream or package
-    ``filter`` runs shipped code, and one that overrides ``filter`` (a class-level override)
+    (``utils/introspection.py::mro_stores``), so a consumer subclass that keeps an upstream
+    or package ``filter`` runs shipped code, and one that overrides ``filter`` (a
+    class-level override)
     runs its own, even when ``functools.wraps`` copies the native module onto it.
     A shipped ``filter`` that builds its predicate
     through an overridable method (``_through_filter_predicate``: ``MultipleChoiceFilter``'s
@@ -3457,7 +3439,7 @@ def _runs_shipped_filter(filter_instance: Filter) -> bool:
     if _own_filter(filter_instance) is not None:
         return False
     method = _class_filter(filter_instance)
-    return _shipped_mro_method(
+    return introspection.mro_stores(
         type(filter_instance),
         "filter",
         method,
@@ -3850,8 +3832,10 @@ def refuse_identityless_relation(
     )
 
 
-#: The packages whose form-field classes the queryset ask trusts: Django's, django-filter's
-#: and this one's.
+#: The packages whose form-field classes the shipped-code asks trust: Django's,
+#: django-filter's and this one's (this package ships form fields of its own,
+#: ``RangeField`` among them). The one definition; ``filters/inputs.py`` composes it
+#: by name.
 _SHIPPED_FORM_PACKAGES = frozenset({"django", "django_filters", __name__.partition(".")[0]})
 
 
@@ -3864,9 +3848,10 @@ def _field_needs_a_queryset(field_class: object) -> bool:
     keyword arguments it is given (django-filter's ``ChoiceIteratorMixin`` and
     ``BaseCSVField``), so a filter supplying no queryset builds the field without one.
     A consumer ``__init__`` before it can supply one, and is trusted.
-    Its defining class answers ownership: ``functools.wraps`` copies a native constructor's
-    module onto a distinct consumer function. Directly reusing a shipped initializer from
-    the same MRO still forwards the arguments unchanged.
+    Identity answers ownership (``utils/introspection.py::mro_stores``):
+    ``functools.wraps`` copies a native constructor's module onto a distinct consumer
+    function, and a consumer class can copy a shipped module name, but directly reusing a
+    shipped initializer from the same MRO still forwards the arguments unchanged.
     """
     if not is_class(field_class):
         return False
@@ -3875,7 +3860,7 @@ def _field_needs_a_queryset(field_class: object) -> bool:
         return False
     before = takewhile(lambda klass: klass is not ModelChoiceField, field_class.__mro__)
     return all(
-        _shipped_mro_method(owner, "__init__", init, _SHIPPED_FORM_PACKAGES)
+        introspection.mro_stores(owner, "__init__", init, _SHIPPED_FORM_PACKAGES)
         for klass in before
         if (init := class_namespace(klass).get("__init__")) is not None
     )
@@ -4099,8 +4084,8 @@ def refuse_listless_lookup(
     if (
         lookup is None
         or field is None
-        or not introspection.defined_in(lookup, ("django",))
-        or not introspection.defined_in(type(field), ("django",))
+        or not introspection.genuinely_defined_in(lookup, ("django",))
+        or not introspection.genuinely_defined_in(type(field), ("django",))
         or array_element_field(field) is not None
         # Django's own mark first: ``FieldGetDbPrepValueIterableMixin`` (``in``, ``range``, a
         # transform's or a relation's) prepares each member as a value of the field. No seam

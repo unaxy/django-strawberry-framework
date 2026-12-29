@@ -123,6 +123,7 @@ from django_strawberry_framework.utils.widgets import (
 from .base import (
     _PREPARATION_REFUSALS,
     _RANGE_BOUNDS,
+    _SHIPPED_FORM_PACKAGES,
     EMPTY_VALUES,
     ArrayFilter,
     EnumMemberValue,
@@ -791,26 +792,25 @@ def _cleaned_kind(form_field: object) -> object | None:
     return entry[1]
 
 
-#: The packages whose form-field classes the no-value ask runs: Django's and django-filter's
-#: (``_cleans_in_shipped_code``).
-_SHIPPED_FORM_PACKAGES = frozenset(
-    {forms.Field.__module__.partition(".")[0], BaseCSVField.__module__.partition(".")[0]},
-)
-
-
 def _cleans_in_shipped_code(form_field: object) -> bool:
-    """Whether every cleaning ``form_field`` runs is Django's or django-filter's own code.
+    """Whether every cleaning ``form_field`` runs is shipped code.
 
-    Each class of the form field's real MRO whose own namespace defines a cleaning method
-    (``_CLEANING_METHODS``) is read for the module defining it, as
-    ``filters/base.py::_runs_shipped_filter`` reads ``filter``: every class is read, not only
-    the one resolving ``clean``, since django-filter's ``BaseCSVField`` and ``BaseRangeField``
-    clean each member through the classes after them. A ``TypedChoiceField`` /
-    ``TypedMultipleChoiceField`` also runs its ``coerce``: a class (``coerce=int``) or a
-    function shipped code defines (Django's identity default). A consumer class or
-    ``coerce`` function defining its own cleaning is a parser with its own syntax; a
-    ``coerce`` that is a class, a consumer's included (a ``TextChoices``), is asked, so the
-    build calls it with each sample.
+    Each cleaning method (``_CLEANING_METHODS``) a class of the form field's
+    real MRO defines is read by identity against the functions shipped
+    classes in that MRO store (``utils/introspection.py::mro_stores``, as
+    ``filters/base.py::_runs_shipped_filter`` reads ``filter``): every class
+    is read, not only the one resolving ``clean``, since django-filter's
+    ``BaseCSVField`` and ``BaseRangeField`` clean each member through the
+    classes after them; a ``functools.wraps`` copy of a shipped cleaning
+    method is consumer code, as is a class claiming a shipped module it is
+    not a member of. A ``TypedChoiceField`` / ``TypedMultipleChoiceField``
+    also runs its ``coerce``: a class (``coerce=int``) passes, a consumer's
+    included (a ``TextChoices``), since the build calls it with each sample;
+    a function is read by its defining module
+    (``utils/introspection.py::defined_in``), it having no storing class in
+    the MRO to compare by identity: Django's identity default is such a
+    function. A consumer class or ``coerce`` defining its own cleaning is a
+    parser with its own syntax.
     """
     form_class: type[object] = type(form_field)
     if any(issubclass(form_class, base) for base in _COERCING_FORM_FIELDS):
@@ -818,9 +818,15 @@ def _cleans_in_shipped_code(form_field: object) -> bool:
         if not is_class(coerce) and not introspection.defined_in(coerce, _SHIPPED_FORM_PACKAGES):
             return False
     return all(
-        introspection.defined_in(klass, _SHIPPED_FORM_PACKAGES)
+        introspection.mro_stores(
+            form_class,
+            name,
+            class_namespace(klass)[name],
+            _SHIPPED_FORM_PACKAGES,
+        )
         for klass in form_class.__mro__
-        if any(name in class_namespace(klass) for name in _CLEANING_METHODS)
+        for name in _CLEANING_METHODS
+        if name in class_namespace(klass)
     )
 
 
@@ -1105,14 +1111,19 @@ def _django_resolves(
     *names: str,
     packages: Container[str] = ("django",),
 ) -> bool:
-    """Whether every method ``names`` the class ``owner`` resolves is defined in ``packages``.
+    """Whether every method ``names`` the class ``owner`` resolves is shipped code.
 
-    Read as ``filters/base.py::_runs_shipped_filter`` reads ``filter``: the function the
-    class's MRO resolves (``utils/introspection.py::mro_attr``, unwrapped from its
-    ``__func__``), for the module that defines it; Django's by default.
+    Read by identity (``utils/introspection.py::mro_stores``), as
+    ``filters/base.py::_runs_shipped_filter`` reads ``filter``: the function the
+    class's MRO resolves (``utils/introspection.py::mro_attr``) must be the very
+    function a shipped class in that MRO stores, so a ``functools.wraps`` copy
+    of a shipped method is consumer code. Django's packages by default; the
+    form-field asks pass ``_SHIPPED_FORM_PACKAGES``.
     """
-    stored = [introspection.mro_attr(owner, name) for name in names]
-    return all(introspection.defined_in(entry, packages) for entry in stored)
+    return all(
+        introspection.mro_stores(owner, name, introspection.mro_attr(owner, name), packages)
+        for name in names
+    )
 
 
 def _django_converts(column: ModelField) -> bool:

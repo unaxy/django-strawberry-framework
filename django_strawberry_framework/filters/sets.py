@@ -264,7 +264,6 @@ from .base import (
     _RelationView,
     _relay_target_type_for_relation,
     _runs_shipped_filter,
-    _shipped_mro_method,
     _through_filter_predicate,
     comparison_form_field,
     copied_declared_filter,
@@ -466,7 +465,10 @@ def _lookups_for_field(
     registers, ``django_mysql``'s ``case_exact`` and ``sounds_like`` on text columns, a
     project subclass of a Django lookup) is EXCLUDED too, on every set, so the generated
     surface never depends on which apps happen to be installed. Named in ``Meta.fields``
-    it is published and served like any other lookup.
+    it is published and served like any other lookup. This publish grammar reads the
+    module prefix (``django.`` / ``django.contrib.postgres.``); it is not the
+    member-checked shipped reading (``utils/introspection.py::genuinely_defined_in``),
+    which the filter/form asks compose.
 
     The set is read on every call from the registry Django's query resolves the
     column's lookups on (``utils/relations.py::lookup_registry``): ``Field.get_lookups()`` on that
@@ -2606,7 +2608,7 @@ def _shipped_filter_class(filter_instance: Filter) -> type[Filter]:
     """Return the class whose ``filter`` is the nearest shipped one of ``filter_instance``'s class.
 
     The first ``Filter`` class of the real MRO whose own namespace defines a ``filter``
-    a shipped class in that MRO owns (``filters/base.py::_shipped_mro_method``): the
+    a shipped class in that MRO owns (``utils/introspection.py::mro_stores``): the
     comparison a class-level override of ``filter`` replaces, ``Filter`` itself at the
     latest. A consumer wrapper copying a native module is skipped; directly reusing the
     native function keeps it.
@@ -2616,7 +2618,12 @@ def _shipped_filter_class(filter_instance: Filter) -> type[Filter]:
         for klass in type(filter_instance).__mro__
         if issubclass(klass, Filter)
         and (stored := class_namespace(klass).get("filter")) is not None
-        and _shipped_mro_method(type(filter_instance), "filter", stored, _SHIPPED_FILTER_PACKAGES)
+        and introspection.mro_stores(
+            type(filter_instance),
+            "filter",
+            stored,
+            _SHIPPED_FILTER_PACKAGES,
+        )
     )
 
 
