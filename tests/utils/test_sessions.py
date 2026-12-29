@@ -31,8 +31,6 @@ from django_strawberry_framework.utils.sessions import (
     actor_lease,
     actor_transition,
     connection_actor_state,
-    connection_was_authenticated,
-    note_authenticated_actor,
     session_store_class,
 )
 from tests._idioms import ClaimsClass, ClassReadRaises, stub_module
@@ -263,24 +261,6 @@ def test_connection_actor_state_isolated_across_scopes() -> None:
 
 
 # ---------------------------------------------------------------------------
-# note_authenticated_actor & connection_was_authenticated
-# ---------------------------------------------------------------------------
-
-
-def test_note_authenticated_actor_latches_provenance() -> None:
-    """Provenance is initially False, becomes True on note, and remains True."""
-    scope: dict[str, object] = {}
-    assert connection_was_authenticated(scope) is False
-
-    note_authenticated_actor(scope)
-    assert connection_was_authenticated(scope) is True
-
-    # Repeated calls are idempotent
-    note_authenticated_actor(scope)
-    assert connection_was_authenticated(scope) is True
-
-
-# ---------------------------------------------------------------------------
 # actor_lease & actor_transition
 # ---------------------------------------------------------------------------
 
@@ -311,31 +291,31 @@ async def test_actor_transition_latches_provenance_only_when_authenticated(
 ) -> None:
     """actor_transition holds the lease and latches provenance iff ``was_authenticated``."""
     scope: dict[str, object] = {}
-    assert connection_was_authenticated(scope) is False
+    assert connection_actor_state(scope).authenticated_provenance is False
 
     async with actor_transition(scope, was_authenticated=was_authenticated):
-        assert connection_was_authenticated(scope) is was_authenticated
+        assert connection_actor_state(scope).authenticated_provenance is was_authenticated
         assert actor_lease(scope).locked()
 
     assert not actor_lease(scope).locked()
-    assert connection_was_authenticated(scope) is was_authenticated
+    assert connection_actor_state(scope).authenticated_provenance is was_authenticated
 
 
 async def test_actor_transition_failure_still_latches_provenance_and_releases_lease() -> None:
     """Fail closed: an exception inside actor_transition still latches provenance and frees lease."""
     scope: dict[str, object] = {}
-    assert connection_was_authenticated(scope) is False
+    assert connection_actor_state(scope).authenticated_provenance is False
 
     async def body_that_raises() -> NoReturn:
         async with actor_transition(scope, was_authenticated=True):
-            assert connection_was_authenticated(scope) is True
+            assert connection_actor_state(scope).authenticated_provenance is True
             raise RuntimeError("teardown boom")
 
     with pytest.raises(RuntimeError, match="teardown boom"):
         await body_that_raises()
 
     assert not actor_lease(scope).locked()
-    assert connection_was_authenticated(scope) is True
+    assert connection_actor_state(scope).authenticated_provenance is True
 
 
 async def test_actor_transition_and_lease_are_mutually_exclusive() -> None:

@@ -213,13 +213,15 @@ Each top-level item maps to one commit / PR.
         revocation refused, closing its source
         ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
         "How a revoked operation stops").
-  - [ ] `consumers.py::_ConnectionRevocation` on `consumer._revocation`: the five-state
-        revocation / close machine, its synchronous published decision, its connection-owned
-        shielded close attempt bounded by `_MAX_REVOCATION_CLOSE_ATTEMPTS`, the outcome recorded
-        by the attempt itself, the cancelled-attempt ruling, and the consumer's `disconnect`
-        settling it
+  - [ ] `consumers.py::_authorized_or_revoked` and `consumers.py::_close_revoked`: the close's
+        own task, stored on the consumer as `revocation_close`, is the revocation. `None`
+        permits and any task refuses for good; it is stored before anything is awaited, so the
+        decision is published synchronously. The task belongs to the connection, its attempts
+        are bounded by `_MAX_REVOCATION_CLOSE_ATTEMPTS`, its own outcome says whether a retry
+        may follow, a cancelled attempt is final, and the consumer's `disconnect` waits for one
+        in flight
         ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
-        "The close is a state machine").
+        "The close's own task is the revocation").
   - [ ] The derived adapter's delegated arm is conditional: once the revocation is
         **decided** its `send_json` writes no further frame, delegated connection-control frames
         included, so the end-of-operation `complete` upstream emits when a revoked operation's
@@ -731,7 +733,7 @@ DJANGO_STRAWBERRY_FRAMEWORK = {
   past that bound the connection is abandoned with the outbound gate still refusing every
   information-bearing frame — the refusal never depends on the close having reached the wire
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
-  "The close is a state machine"). And once the revocation is decided **no further JSON frame
+  "The close's own task is the revocation"). And once the revocation is decided **no further JSON frame
   is written** — not the pending payload, and not the end-of-operation `complete` upstream
   produces when the revoked operation's result loop ends. Closes are not gated by revocation: a
   close the connection's message handling issues afterwards still passes the adapter's `close`,
@@ -1699,7 +1701,7 @@ semantics and take no actor validation — they carry no operation payload, and 
 would price keep-alives as authorization events.
 
 **Delegation is not unconditional, and the condition is the connection's state rather than the
-frame's type: once revocation is DECIDED the adapter's `send_json` writes no further frame to
+frame's type: once revocation is decided the adapter's `send_json` writes no further frame to
 this socket**, delegated frames included. That arm is not tidiness. A revoked legacy
 `graphql-ws` operation's result loop ends *normally*, so upstream proceeds to its own
 end-of-operation frame (`handle_async_results`' `complete`), and so does an operation of either
@@ -1716,7 +1718,7 @@ between the two the socket is still physically open, so a frame written in that 
 frame written to a connection the package has already refused — and the close is not
 guaranteed to commit at all, since an attempt may raise and a connection whose attempt bound
 is spent stays abandoned, so keying on the commit would leave exactly the connections that
-*could not* be closed still emitting. The close itself is unaffected: the state machine
+*could not* be closed still emitting. The close itself is unaffected: it
 reaches the transport through the adapter's `close`, never through `send_json`. Closes are not
 gated by revocation: a close the connection's message handling issues afterwards still passes
 the adapter's `close`, and what the client observes then depends on the server.
@@ -1780,14 +1782,14 @@ result through and, once it returns on a revoked connection, ends the operation 
 Neither needs a suspension point. The subscription generator's own `finally` runs *at the
 revocation*, in the operation's own task, rather than whenever the interpreter's asyncgen
 finalizer reaches it, and **the suppressed frame's own value is the last one the resolver is ever
-asked for.** The state read takes no lease, because the state is a latch and a stale `False` costs
+asked for.** That read takes no lease, because a refusal is never taken back and a stale `None` costs
 exactly one further value, which the outbound checkpoint then refuses under the lease like any
 other frame.
 
 **An operation revoked before its first step does not start.** Admission creates the operation's
 task and returns, and a sibling checkpoint can decide the revocation before that task runs. Its
 frame would be refused, but a mutation's writes would already be done, so `run_operation` and
-`handle_async_results` read the state first and return without delegating
+`handle_async_results` read the revocation first and return without delegating
 (`tests/test_routers.py::test_an_operation_revoked_between_its_admission_and_its_first_step_never_starts`).
 
 **Why requesting a cancellation cannot do this job**, stated because it is the plausible
@@ -1814,82 +1816,74 @@ outbound gate with no operation to end at all — the protocols' subscription-li
 which both handlers emit from the connection's own message-loop task — and it needs no carve-out,
 because an `error` ends nothing: the close alone is the whole rejection there.
 
-**The close is a state machine, not a flag** (`consumers.py::_ConnectionRevocation`, one
-instance per connection on `consumer._revocation`). Three facts have to stay separable — that
-revocation was **decided**, that a close is **in flight**, and that a close **completed** —
-because one boolean standing for all three records a close that raised, or one that was
-abandoned, as a close that was committed, after which no later checkpoint ever tries again.
-Information-bearing frames stay fail-closed either way, so this is not a disclosure hole; what
-it costs is the *other* half of the promise, since the documented `4403` would silently never
-reach the client — leaving it holding a socket this package has stopped writing to and will
-never explain, while every checkpoint that could have retried the close reads a completed one.
-The five states, and everything that follows from them:
+**The close's own task is the revocation, not a flag** (`consumers.py::_authorized_or_revoked`).
+Three facts have to stay separable — that revocation was **decided**, that a close is **in
+flight**, and that a close **completed** — because one boolean standing for all three records a
+close that raised, or one that was cancelled, as a close that was committed, after which no later
+checkpoint ever tries again. Information-bearing frames stay fail-closed either way, so this is
+not a disclosure hole; what it costs is the *other* half of the promise, since the documented
+`4403` would silently never reach the client — leaving it holding a socket this package has
+stopped writing to and will never explain, while every checkpoint that could have retried the
+close reads a completed one. An `asyncio.Task` already keeps those facts apart, so the consumer
+holds two values per connection:
 
-- `PERMITTED` — the **only** state in which a checkpoint may authorize an operation or a
-  frame. `decide()` moves it to `DECIDED`.
-- `DECIDED` — revocation is published, no attempt is in flight, and one is still permitted.
-  Reached from `PERMITTED` by `decide()`, and from `CLOSING` when an attempt **raised** with
-  the attempt bound not yet spent.
-- `CLOSING` — a connection-owned attempt is in flight; every checkpoint that arrives here
-  awaits *that* attempt rather than starting its own.
-- `CLOSED` — terminal: an attempt's own `await` on the adapter's `close` returned, so a
-  `4403` was committed to the transport.
-- `ABANDONED` — terminal, and reached two ways: the attempt bound is spent and no close ever
-  completed, **or** the attempt was cancelled. An attempt cancelled while its body runs
-  records this state itself, before re-raising, and one cancelled before its body starts is
-  recorded by `settle` or the next `close`, which is what keeps either from resting in `CLOSING` — a state that claims an
-  attempt is still in flight.
+- `revocation_close` — the latest close attempt, or `None`. `None` is the **only** value under
+  which a checkpoint may authorize an operation or a frame. Any task refuses, for good, whatever
+  became of it, so "refused, with no close ever started" cannot be written down.
+- `revocation_closes_left` — the attempts that may still start. It begins at
+  `consumers.py::_MAX_REVOCATION_CLOSE_ATTEMPTS`; an attempt spends one when it starts and all
+  of them when it completes.
 
-`decide()` is **synchronous and runs before any await**, which is what lets every checkpoint —
-and every operation's end — act on the published decision **read-free**, at no
+A checkpoint on a refused connection reads its answer off the task. One in flight is waited for:
+every checkpoint that arrives meanwhile awaits *that* attempt rather than starting its own. One
+that raised, with an attempt left, is followed by the one retry. A completed one, a cancelled one,
+and a second one that raised are final.
+
+The task is created and stored **synchronously, before anything is awaited**, which is what lets
+every checkpoint — and every operation's end — act on the published decision **read-free**, at no
 session-read cost, however many frames a client pipelines behind the close. The close attempt
-is a task the **connection** owns (`asyncio.create_task`), awaited through `asyncio.shield`,
+is a task the **connection** owns (`asyncio.create_task`), waited for through `asyncio.wait`,
 and both halves of that are required: a plain `await` on a task installs it as the awaiter's
 `_fut_waiter`, so cancelling the awaiter cancels the awaited task, and both protocols let a
 client cancel the operation that first observed the revocation (`complete` / `stop`) — the
-close must not die with it. The connection's `disconnect` reaches settlement through `finally`,
-so a task the connection owns cannot outlive the connection even when upstream's teardown
-raises or is cancelled, and settling never *starts* an attempt: teardown is not a security
+close must not die with it. The connection's `disconnect` waits for an attempt in flight from a
+`finally`, so a task the connection owns cannot outlive the connection even when upstream's
+teardown raises or is cancelled, and it never *starts* an attempt: teardown is not a security
 checkpoint.
 
 **The outcome of an awaited close is recorded by the task that awaited it, after its own await returned** —
-never before it, and never by a bystander. An ASGI `send` is asynchronous and unacknowledged,
-so "a close was decided" and "a close reached the transport" are different facts, and a flag
-set before the await records the first as the second. An attempt that **raised** is not a
-success: the state returns to `DECIDED`, the failure is logged once naming the attempt and the
-bound, and the next permitted checkpoint starts exactly one new attempt. The bound is
-`consumers.py::_MAX_REVOCATION_CLOSE_ATTEMPTS` — the first attempt plus exactly **one** retry
-— and it is bounded rather than open because checkpoints are client-driven, so an unbounded
-retry hands a client one attempted close per frame it chooses to provoke, and because the
-realistic raise set is not transient (a disconnected transport, a server state assertion, an
-`OSError`), so a third attempt cannot succeed where the first two did not. Past the bound the
-connection is `ABANDONED`: no further attempt, and the outbound gate stays fail-closed for
+never before it, and never by a bystander (`consumers.py::_close_revoked`). An ASGI `send` is
+asynchronous and unacknowledged, so "a close was decided" and "a close reached the transport" are
+different facts, and a flag set before the await records the first as the second. An attempt that
+**raised** is not a success: it leaves what is left of the bound, the failure is logged once
+naming the attempt and the bound, and the next permitted checkpoint starts exactly one new
+attempt. The bound is `consumers.py::_MAX_REVOCATION_CLOSE_ATTEMPTS` — the first attempt plus
+exactly **one** retry — and it is bounded rather than open because checkpoints are client-driven,
+so an unbounded retry hands a client one attempted close per frame it chooses to provoke, and
+because the realistic raise set is not transient (a disconnected transport, a server state
+assertion, an `OSError`), so a third attempt cannot succeed where the first two did not. Past the
+bound the connection is abandoned: no further attempt, and the outbound gate stays fail-closed for
 every information-bearing frame — the property that does not depend on the close reaching the
 wire at all. Because exactly one attempt is ever in flight and only a *raise* reopens the
 door, the ordinary path can never put two `4403` frames on the socket.
 
-**A CANCELLED close attempt is TERMINAL, and settlement is what makes that true.** ASGI's
-`send` returns `None` and offers no acknowledgement, so a cancellation delivered while the
-close is suspended says nothing about whether the frame was committed: the outcome is
-*unobservable*, and a retry would risk a second `4403` for a close that probably succeeded. So
-no retry is attempted — but the attempt does not rest in `CLOSING` either, because a state
-claiming an attempt is in flight must not outlive the attempt. A task whose body is running records
-`ABANDONED` itself, before re-raising, and it is the task that records it rather than its awaiter
-because the task is the only party that knows whether the cancellation arrived before or after its
-own `await` returned. A task cancelled before its body starts can record nothing, so `settle`, or
-the next `close`, finds it cancelled and records `ABANDONED` for it.
+**A CANCELLED close attempt is TERMINAL.** ASGI's `send` returns `None` and offers no
+acknowledgement, so a cancellation delivered while the close is suspended says nothing about
+whether the frame was committed: the outcome is *unobservable*, and a retry would risk a second
+`4403` for a close that probably succeeded. So no retry is attempted, whatever is left of the
+bound. The task's own `cancelled()` is the record, and it reads the same for a task cancelled
+while its body ran and for one cancelled before its body started.
 
 Only the connection's **final teardown** cancels this task. That premise is what the rest
 rests on: the socket is already going away, so no later attempt could reach a client, which is
-why terminal is the right answer rather than a retry. `settle` is the attempt's terminal owner
-and is reached from `disconnect` through `finally`, so a cancelled or failing upstream teardown
-cannot skip it and no task the connection owns outlives the connection. A cancellation
-delivered to `settle` is answered rather than shielded away: shielding alone would let the
-caller return while the task it was settling stayed suspended on a transport that is going
-away, so `settle` cancels the attempt, awaits it to completion, and re-raises — the caller's
-cancellation is honoured, and nothing retains the connection past it. Under *repeated*
-cancellation the guarantee weakens by exactly one step, stated rather than left to be
-discovered: the attempt is left cancel-requested and terminal rather than awaited to
+why terminal is the right answer rather than a retry. `disconnect` is the attempt's terminal owner
+and waits in a `finally`, so a cancelled or failing upstream teardown cannot skip the wait and no
+task the connection owns outlives the connection. A cancellation delivered to that wait is
+answered rather than ignored: returning at once would leave the task suspended on a
+transport that is going away, so `disconnect` cancels the attempt, awaits it to completion, and
+re-raises — the caller's cancellation is honoured, and nothing retains the connection past it.
+Under *repeated* cancellation the guarantee weakens by exactly one step, stated rather than left
+to be discovered: the attempt is left cancel-requested and terminal rather than awaited to
 completion.
 
 The attempt's guard is `Exception` and not `BaseException` for the matching split: a
@@ -1945,7 +1939,7 @@ measured rather than reasoned about in the budget immediately below.
 
 **The measured budget, and what moves it.** Measured on one machine against
 local SQLite with `db` sessions, driving
-`consumers.py::send_revalidated_operation_frame` directly. Treat the *shape* as the finding
+the outbound checkpoint directly: the lease, the decision and the send. Treat the *shape* as the finding
 and the absolute numbers as one deployment's price, not a portable guarantee:
 
 - **A revalidated frame costs ~1-2 ms**, against ~0.55 us for a frame served inside a positive
@@ -2474,12 +2468,12 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
 - **The WebSocket revalidation is one decision, reached from all three seams.**
   Each protocol handler subclass's admission hook awaits
   `consumers.py::revalidate_operation_actor` and delegates with `super()`; the derived
-  adapter's `send_json` routes every information-bearing frame through
-  `consumers.py::send_revalidated_operation_frame`. Both await
+  adapter's `send_json` checks every information-bearing frame and sends it in one critical
+  section. Both await
   `consumers.py::_authorized_or_revoked` under the lease they hold. It refuses an
   already-revoked connection without a read, asks `consumers.py::_actor_is_current` (window
-  expiry, session reload, actor write-back) otherwise, and answers every refusal through
-  `consumers.py::_revoke_connection`
+  expiry, session reload, actor write-back) otherwise, and answers every refusal with the
+  connection's one close (`consumers.py::_close_revoked`)
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)).
   The two handler subclasses carry three further hooks each: a `handle` that contains a
   message-loop escape through one shared guard
@@ -2487,15 +2481,17 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   revoked operation, one before it starts and one at its refused result
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
   "How a revoked operation stops").
-  The actor lease, the revocation state machine and the last-validated timestamp are all
-  **connection-scoped**, in the two homes a connection already has: the state machine on the
-  one consumer instance Channels creates per connection, the timestamp and the lease on that
-  connection's ASGI `scope` — never three parallel caches keyed by protocol. The lease is on
+  The actor lease, the revocation and the time the last validation stops authorizing are all
+  **connection-scoped**, in the two homes a connection already has: the revocation (the close's
+  task and the attempts it has left) on the
+  one consumer instance Channels creates per connection, the time and the lease on that
+  connection's ASGI `scope`, in one record (`utils/sessions.py::ConnectionActorState`) —
+  never three parallel caches keyed by protocol. The lease is on
   the scope rather than the instance for the reason
   [Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
   gives: it is the one piece of this state the opt-in `auth` layer must also be able to
-  acquire, and neither layer may import the other. The state machine is on the instance for
-  the mirror reason: nothing outside this module transitions it, and the close attempt it owns
+  acquire, and neither layer may import the other. The revocation is on the instance for
+  the mirror reason: nothing outside this module changes it, and the close attempt
   is a connection-lifetime task rather than an operation-lifetime one.
 - **The WebSocket Host boundary calls Django and matches nothing itself.**
   `DjangoWebSocketHostValidator` builds Django's own `ASGIRequest` over the handshake's Host
@@ -2758,19 +2754,19 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   mechanism: one requested from a path that never yields to the event loop is never delivered,
   and while the operation runs on, no disconnect can begin on either protocol.
 - **A close that the transport refuses must not be recorded as a close that happened.** The
-  revocation state machine keeps "decided", "in flight" and "completed" separate, and the
-  outcome is written by the attempt itself after its own `await` returned. A raised attempt
-  returns the connection to `DECIDED` and the next permitted checkpoint retries, once; past
+  close's own task keeps "decided", "in flight" and "completed" separate, and the
+  outcome is written by the attempt itself after its own `await` returned. After a raised attempt
+  the next permitted checkpoint retries, once; past
   `consumers.py::_MAX_REVOCATION_CLOSE_ATTEMPTS` the connection is abandoned and no further
-  attempt is made. Information-bearing frames stay refused in every one of those states, which
+  attempt is made. Information-bearing frames stay refused whatever became of the close, which
   is the property that does not depend on the close reaching the wire
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
-  "The close is a state machine").
+  "The close's own task is the revocation").
 - **A cancelled close attempt is never retried, and that is a ruling.** ASGI's `send` is
   unacknowledged, so a cancellation delivered mid-close leaves the outcome unobservable and a
   retry would risk a second `4403` for a close that probably succeeded. The attempt is the
-  connection's own task, awaited through `asyncio.shield` so cancelling whichever
-  client-cancellable operation started it cannot abandon it, and settled by the consumer's
+  connection's own task, waited for through `asyncio.wait` so cancelling whichever
+  client-cancellable operation started it cannot abandon it, and waited for by the consumer's
   `disconnect` so it never outlives the connection
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)).
 - **The Host projection must not swallow its own bugs.** Only `DisallowedHost` becomes a
@@ -2835,10 +2831,10 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   request or from a stand-in that subclasses the production stream class. The adapter
   gate's delegated path needs a row per ungated frame type it must not validate **and** its
   post-decision twin, where the same types are dropped instead.
-  The revocation state machine and the end of a revoked operation add arms of their own that no
+  The revocation close and the end of a revoked operation add arms of their own that no
   happy-path row reaches: the raised-attempt arm in both of its outcomes (a retry permitted,
   and the bound spent), the second checkpoint that awaits an attempt already in flight rather
-  than starting one, the connection teardown that settles an attempt whose starting checkpoint
+  than starting one, the connection teardown that waits for an attempt whose starting checkpoint
   is gone, and an operation revoked before its first step. Each is reachable
   from a real
   communicator-driven connection with a controlled adapter or a controlled subscription, so
@@ -3092,7 +3088,7 @@ package, communicator-driven, **once per protocol**):
     on `graphql-transport-ws` and a subscription on both protocols record no side effect, and the
     connection closes with the one `4403`. A Strawberry whose handler lacks `run_operation`,
     `send_message`, `handle_async_results` or `send_data_message` builds no consumer class.
-41. The close is a state machine, not a boolean, proven on the failure arms a boolean hid: an
+41. The close's own task is the revocation, not a boolean, proven on the failure arms a boolean hid: an
     adapter `close` that raises **once** leaves the connection revoked with the socket still up
     and information-bearing frames still refused, and the **next** checkpoint retries the close
     and completes it; a `close` that raises on **every** permitted attempt spends
@@ -3104,12 +3100,12 @@ package, communicator-driven, **once per protocol**):
 42. The close attempt is the connection's and survives its starter: park the adapter's `close`,
     then cancel the operation that first observed the revocation (`complete` / `stop`) and
     prove the attempt is neither cancelled nor abandoned — it is still awaited and recorded,
-    settled by the consumer's own `disconnect` if nothing else awaits it. And the cancelled-
-    attempt ruling, asserted positively: an attempt cancelled mid-flight is terminal, recording
-    `ABANDONED` itself rather than resting in `CLOSING`; no second close is attempted and no
-    second `4403` reaches the wire; settlement is reached through `finally`, so a teardown that
-    raises **and** a cancellation delivered inside that teardown both still settle the close;
-    and a cancelled settlement cancels the attempt, awaits it, and re-raises.
+    by the consumer's own `disconnect` if nothing else awaits it. And the cancelled-
+    attempt ruling, asserted positively: an attempt cancelled in flight, or before its body
+    starts, is terminal; no second close is attempted and no
+    second `4403` reaches the wire; `disconnect` waits from a `finally`, so a teardown that
+    raises **and** a cancellation delivered inside that teardown both still wait for the close;
+    and a cancelled wait cancels the attempt, awaits it, and re-raises.
 
 **Multipart control fields**
 ([Decision 17](#decision-17--multipart-control-fields-stay-django-parsed-behind-a-strict-loss-detection-guard);
@@ -3408,19 +3404,19 @@ Every generated doc is regenerated from its source, never hand-edited.
       after the suppressed one. One revoked between its admission and its first step never
       starts, so its mutation does not run. A Strawberry whose handlers lack one of the four
       hooks is refused when the consumer class is built.
-- [ ] The revocation close is a **state machine**, not a boolean
-      (`consumers.py::_ConnectionRevocation`): "decided", "in flight" and "completed" stay
-      separable; the decision is published synchronously so every checkpoint denies read-free;
-      the attempt is a connection-owned task awaited through `asyncio.shield` and settled by
-      the consumer's `disconnect` through `finally`, so a raising or cancelled upstream teardown
-      cannot skip settlement; the outcome is recorded by the attempt after its own await
+- [ ] The revocation is the close's own **task**, not a boolean
+      (`consumers.py::_authorized_or_revoked`): "decided", "in flight" and "completed" stay
+      separable; the task is stored synchronously so every checkpoint denies read-free;
+      the attempt is a connection-owned task waited for through `asyncio.wait`, and by
+      the consumer's `disconnect` from a `finally`, so a raising or cancelled upstream teardown
+      cannot skip the wait; the outcome is recorded by the attempt after its own await
       returns; a raised attempt is retried within
       `consumers.py::_MAX_REVOCATION_CLOSE_ATTEMPTS` and then abandoned; a cancelled attempt is
-      never retried and is terminal, ending `ABANDONED` rather than resting in
-      `CLOSING`; a cancelled settlement cancels the attempt, awaits it and re-raises so the
+      never retried and is terminal, whether its body had started or not; a cancelled wait in
+      `disconnect` cancels the attempt, awaits it and re-raises so the
       caller's cancellation is honoured; exactly one `4403` ever reaches the wire; and
-      information-bearing frames stay refused in every state, so the refusal never depends on
-      the close having been committed.
+      information-bearing frames stay refused whatever became of the close, so the refusal never
+      depends on the close having been committed.
 - [ ] Once revocation is **decided** the adapter's `send_json` puts no further frame on the
       socket, including the connection-control frames it otherwise delegates — proven on the
       end-of-operation `complete` upstream emits when a revoked operation's result loop ends,

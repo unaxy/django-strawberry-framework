@@ -487,7 +487,7 @@ its own send needs no yield on either protocol.
   operation. The handler's own send method runs in the operation's task, where
   `graphql-transport-ws` unwinds through upstream's `aclosing` and legacy `graphql-ws` keeps the
   source in `subscriptions`.
-- **Wrapping the handler's schema so its result generators read the revocation state.** Rejected:
+- **Wrapping the handler's schema so its result generators read the revocation.** Rejected:
   it stops the operation as well, at the cost of a second schema object that must cover every
   schema read upstream makes, where the handlers' own send methods already mark each result.
 - **Relying on the interpreter's asyncgen finalizer.** Rejected: it runs at an unrelated
@@ -495,35 +495,42 @@ its own send needs no yield on either protocol.
   cursor, or a lock — would run after the socket had already gone. Closing it *at the
   revocation* is the property worth owning.
 
-**Why the revocation state is a five-state machine rather than a boolean.** One flag set
+**Why the revocation is the close's own task rather than a boolean.** One flag set
 before the close was awaited conflates three separable facts: that revocation was *decided*,
 that a close is *in flight*, and that a close *completed*. A close that raised, or one
 abandoned mid-flight, would be recorded permanently as committed, so no later checkpoint
 would try again and the documented `4403` could silently never reach the client.
-`consumers.py::_ConnectionRevocation` therefore has five named states, a bounded attempt count,
-a connection-owned shielded attempt, and an outcome written by the attempt after its own
-`await` returns.
+The task the close runs in keeps all three apart: that it exists is the decision, and that it is
+pending, cancelled or finished is asked of it. `consumers.py::_authorized_or_revoked` therefore
+reads the task, a bounded count of the attempts left says whether a finished one may be followed
+by another, and the attempt spends one when it starts and all of them when it completes.
 
+- **Named states beside the task.** Rejected: "in flight" and "cancelled" would then be
+  written twice, once by asyncio and once by hand, and each write of the second record is a place
+  where the two can disagree. A task cancelled before its body starts runs no code that could
+  record it, so a hand-written record needs an arm of its own for it; and a state that claims an
+  attempt in flight could be written with no attempt to wait for.
 - **Moving the boolean's assignment to *after* the `await`.** The minimal edit, and rejected
   because it does not address the failure it appears to fix. An ASGI `send` is unacknowledged:
   a close that commits its frame and is then cancelled — or one whose await never returns
   because the transport is gone — leaves the flag unset, so the *next* checkpoint sends a
   second `4403` for a close that already happened. Two facts cannot be encoded in one bit
   however the assignment is ordered; "in flight" is the third.
-- **`asyncio.shield` alone, without a state machine.** Rejected because shielding buys
-  *survival*, never *observability*. It stops a cancelled awaiter from taking the close down
-  with it — which is why the attempt is shielded — but it says nothing about whether the frame
-  reached the transport, because ASGI's `send` returns `None`. Learning the outcome requires
-  somebody to record what their own `await` returned, which is what the attempt task does.
+- **Keeping the attempt alive through a waiter's cancellation, and nothing else.** Rejected
+  because that buys *survival*, never *observability*. `asyncio.wait` stops a cancelled awaiter
+  from taking the close down with it, as `asyncio.shield` would, but it says nothing about whether
+  the frame reached the transport, because ASGI's `send` returns `None`. Learning the outcome
+  requires somebody to record what their own `await` returned, which is what the attempt task
+  does.
 - **An unbounded retry.** Rejected: checkpoints are client-driven, so "retry on every
   checkpoint" hands a client one attempted close per frame it chooses to provoke, and the
   realistic raise set — a disconnected transport, a server state assertion, an `OSError` — is
   not transient. Hence `_MAX_REVOCATION_CLOSE_ATTEMPTS`: the first attempt
-  plus exactly one retry, and then `ABANDONED`.
+  plus exactly one retry, and then no more.
 - **Retrying a cancelled attempt.** Rejected: the outcome of a cancelled `send` is
   unobservable, so a retry would risk a second `4403` for a close that probably succeeded. Only
   the connection's final teardown cancels the attempt, at which point no retry could reach a
-  client anyway, so a cancelled attempt ends `ABANDONED`.
+  client anyway, so a cancelled attempt is final.
 - **Re-raising the attempt's exception out of the task, so an awaiting checkpoint learns why.**
   Rejected: an awaiting checkpoint's job is to know the attempt finished, not to inherit its
   exception, and an attempt whose awaiter was cancelled would then leave an unretrieved
@@ -533,37 +540,32 @@ a connection-owned shielded attempt, and an outcome written by the attempt after
   operation that first observed the revocation (`complete` / `stop`), so an operation-owned
   close dies with the operation it happened to be started from. Ownership by the connection is
   what makes the attempt's lifetime match the thing being closed, and the consumer's
-  `disconnect` settles it so a task the connection owns cannot outlive the connection.
+  `disconnect` waits for it so a task the connection owns cannot outlive the connection.
 
-**Why settlement is terminal.** Shielding keeps the attempt alive through a waiter's
-cancellation but does not keep the waiter awaiting it, so a settlement that merely shielded
-would let `disconnect` return while the attempt stayed pending, holding the adapter, consumer,
+**Why the disconnect's wait is terminal.** `asyncio.wait` keeps the attempt alive through a
+waiter's cancellation but does not keep the waiter awaiting it, so a `disconnect` that merely
+waited would return while the attempt stayed pending, holding the adapter, consumer,
 scope, session and a stale actor after the ASGI application had returned.
 
-- **Having the awaiter record a running attempt's cancellation.** Rejected: only the task knows
-  whether the cancellation arrived before or after its own `await` returned, so
-  `_ConnectionRevocation._attempt_close` sets `ABANDONED` itself before re-raising. An attempt
-  cancelled before its body starts has no such `await`, so `settle` or the next `close` records
-  it.
-- **Shielding the cancellation away in `settle`.** Rejected: it lets the caller return while
-  the task it was settling stays suspended on a transport that is going away. `settle` instead
-  cancels the attempt, awaits it to completion, and re-raises, so the caller's cancellation is
-  honoured and no task retains the connection past it. The mid-connection shield in `close()`
-  stays: a revocation close racing another caller must still survive that caller's
+- **Ignoring a cancellation delivered to that wait.** Rejected: it lets the caller return while
+  the task it was waiting for stays suspended on a transport that is going away. `disconnect`
+  instead cancels the attempt, awaits it to completion, and re-raises, so the caller's cancellation
+  is honoured and no task retains the connection past it. The checkpoint's own wait
+  leaves the task alone: a revocation close racing another caller must still survive that caller's
   cancellation. Only final teardown ends the task.
-- **A sequential `await super().disconnect(code)` followed by settlement.** Rejected: a
+- **A sequential `await super().disconnect(code)` followed by the wait.** Rejected: a
   `CancelledError` arriving while upstream's teardown is still awaiting would leave
-  `super().disconnect` and never reach a sequential settlement, orphaning a close the transport
-  still has parked. `disconnect` reaches settlement through `finally`.
+  `super().disconnect` and never reach a sequential wait, orphaning a close the transport
+  still has parked. `disconnect` waits from a `finally`.
 - **The residual, accepted.** Under *repeated* cancellation the attempt is left
   cancel-requested and terminal rather than awaited to completion: the second cancellation is
-  the loop taking the connection away while it is already being taken away, and the state is
-  terminal either way.
+  the loop taking the connection away while it is already being taken away, and the attempt is
+  final either way.
 
-`settle`'s correctness rests on one premise: only the connection's final teardown cancels the
-attempt task. A third-party cancellation would propagate a `CancelledError` in place of a
-caller's exception; it is unreachable through any supported seam, because `attempt.cancel()`
-occurs once in the package, inside `settle`.
+The ruling that a cancelled attempt is final rests on one premise: only the connection's final
+teardown cancels the attempt task. A third-party cancellation would end the connection's closes
+without a `4403`; it is unreachable through any supported seam, because the task is cancelled
+once in the package, inside `disconnect`.
 
 **Why no JSON frame is written once revocation is decided.** A revoked operation's result loop ends
 *normally*, so upstream proceeds to its own end-of-operation `complete` — a frame the revocation

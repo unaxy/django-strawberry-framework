@@ -43,7 +43,7 @@ revalidation could interleave freely, including in the one ordering no
 after-the-fact check can repair: a checkpoint that has already authorized a frame
 and whose asynchronous ASGI send has not yet committed the bytes. A generation
 compared after ``send`` is too late, because by then the frame is on the wire.
-``ConnectionActorState`` therefore carries two facts, and the first of them IS
+``ConnectionActorState`` therefore carries three facts, and the first of them IS
 the missing lock:
 
 * ``lock`` - the connection's actor lease, reached through ``actor_lease``. A
@@ -67,6 +67,8 @@ the missing lock:
   (a genuinely anonymous socket still performs zero session reads) while denying
   it to an identity change, and it is what makes the post-transition refusal
   READ-FREE.
+* ``fresh_until`` - the monotonic time before which the last successful revalidation
+  still authorizes (``websocket_revalidation_window``).
 
 The classification that latch records - who counts as an authenticated actor -
 is this subject's too (``is_authenticated_actor``), so both layers read one answer.
@@ -100,6 +102,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 from dataclasses import dataclass, field
 from importlib import import_module
 from typing import TYPE_CHECKING, TypeVar, cast
@@ -124,9 +127,7 @@ __all__ = (
     "actor_lease",
     "actor_transition",
     "connection_actor_state",
-    "connection_was_authenticated",
     "is_authenticated_actor",
-    "note_authenticated_actor",
     "scope_key",
     "scope_singleton",
     "session_store_class",
@@ -204,17 +205,16 @@ def session_store_class() -> type[SessionBase]:
 
 #: The private scope key one connection's ``ConnectionActorState`` is stored
 #: under, namespaced through the shared :func:`scope_key` builder alongside
-#: ``auth/sessions.py::_SCOPE_LOCK_KEY`` and
-#: ``consumers.py::_REVALIDATED_AT_SCOPE_KEY``.
+#: ``auth/sessions.py::_SCOPE_LOCK_KEY``.
 _ACTOR_STATE_SCOPE_KEY = scope_key("connection_actor_state")
 
 
 @dataclass(slots=True, eq=False)
 class ConnectionActorState:
-    """One connection's actor lease and its authentication provenance.
+    """One connection's actor lease, its authentication provenance and its window.
 
-    A tiny mutable record rather than two separate scope keys, so the lease and
-    the fact it protects arrive together in ONE lookup and cannot be created
+    A tiny mutable record rather than separate scope keys, so the lease and
+    the facts it protects arrive together in ONE lookup and cannot be created
     independently - a caller holding a lease from one scope key while reading
     provenance from another is not a synchronization contract. ``__slots__``
     keeps it a fixed shape: an actor-state field is a security contract between
@@ -235,6 +235,7 @@ class ConnectionActorState:
     """
 
     authenticated_provenance: bool = False
+    fresh_until: float = -math.inf
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -259,20 +260,6 @@ def is_authenticated_actor(actor: object) -> bool:
     truthiness test raises propagates.
     """
     return bool(read_attr(actor, "is_authenticated", False))
-
-
-def note_authenticated_actor(scope: MutableChannelsScope) -> None:
-    """Latch that this connection has carried an authenticated actor.
-
-    Write-once in meaning: the flag is only ever set, never cleared, which is
-    what makes it *provenance* instead of a second copy of ``scope["user"]``.
-    """
-    connection_actor_state(scope).authenticated_provenance = True
-
-
-def connection_was_authenticated(scope: MutableChannelsScope) -> bool:
-    """Whether an authenticated actor has ever been observed on this connection."""
-    return connection_actor_state(scope).authenticated_provenance
 
 
 def actor_lease(scope: MutableChannelsScope) -> asyncio.Lock:
@@ -333,7 +320,8 @@ async def actor_transition(
     teardown failed part way - which is the fail-closed direction, and is why the
     latch is not conditional on the body returning.
     """
-    async with actor_lease(scope):
+    state = connection_actor_state(scope)
+    async with state.lock:
         if was_authenticated:
-            note_authenticated_actor(scope)
+            state.authenticated_provenance = True
         yield

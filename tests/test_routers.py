@@ -110,6 +110,7 @@ import asyncio
 import contextlib
 import datetime
 import functools
+import gc
 import importlib
 import inspect
 import json
@@ -139,6 +140,7 @@ from urllib.parse import urlparse
 import channels.auth
 import pytest
 import strawberry
+from asgiref.sync import sync_to_async
 from asgiref.typing import (
     ASGIReceiveCallable,
     ASGIReceiveEvent,
@@ -164,10 +166,14 @@ from django.contrib.auth import (
     logout,
 )
 from django.contrib.auth.base_user import AbstractBaseUser
+from django.contrib.auth.hashers import make_password
 from django.contrib.auth.models import AbstractUser, AnonymousUser, UserManager
 from django.contrib.sessions.backends.base import SessionBase
+from django.contrib.sessions.backends.db import SessionStore as DatabaseSessionStore
+from django.contrib.sessions.models import Session
 from django.core.exceptions import DisallowedHost
 from django.core.handlers.asgi import ASGIRequest
+from django.db import OperationalError
 from django.db.models import TextChoices
 from django.http import HttpRequest, JsonResponse
 from django.http.request import HttpHeaders
@@ -212,14 +218,13 @@ from tests._idioms import (
     receive_json,
     run_capturing,
     saved_pk,
+    stub_module,
     websocket_scope,
 )
 from tests._soft_dependency import blocked_modules, evicted_modules, simulated_absence
 
 if TYPE_CHECKING:
     from channels.consumer import _ChannelScope
-
-    from django_strawberry_framework.consumers import RevalidatingGraphQLWSConsumer, _GatedSocket
 
 # The hint floors are deliberately RE-TYPED literals, matching
 # ``tests/rest_framework/test_soft_dependency.py``'s ``_HINT_SUBSTRING``
@@ -706,10 +711,11 @@ async def _unreachable_application(
 
 
 class _ConsumerState:
-    """The state the revalidation helpers read off a consumer: revocation, scope, window."""
+    """The state the revalidation helpers read off a consumer: its close, scope and window."""
 
     def __init__(self, scope: dict[str, object] | None = None, window: float = 0.0) -> None:
-        self._revocation = consumers_module._ConnectionRevocation()
+        self.revocation_close: asyncio.Task[None] | None = None
+        self.revocation_closes_left = 2
         self.scope: dict[str, object] = {} if scope is None else scope
         self.revalidation_window = window
 
@@ -1299,7 +1305,7 @@ def _instrument_consumer_close(monkeypatch: pytest.MonkeyPatch) -> _CloseProbe:
 
     Patched on Channels' own ``AsyncWebsocketConsumer.close`` rather than on any
     package seam: the package's close path is
-    ``_ConnectionRevocation`` -> the adapter's ``close`` -> ``consumer.close``, so
+    ``_close_revoked`` -> the adapter's ``close`` -> ``consumer.close``, so
     this is the real production chain with only its final ASGI hop replaced. The
     rows that use it are about what the package does when that hop misbehaves,
     which is unobservable from any other vantage point - what a second close does
@@ -1462,9 +1468,9 @@ def _record_outbound_gate(monkeypatch: pytest.MonkeyPatch) -> _OutboundGateProbe
     indistinguishable in-process here, because ``channels.testing``'s ``base_send``
     puts onto an unbounded queue and never suspends, so no sibling can interleave
     into the window that mutation opens (a real ASGI server's socket write does
-    suspend, which is precisely why the design closes the window). The wrapper
-    delegates to the checkpoint's own ``send`` argument, so what is measured is the
-    production lease at the production call site, not a stand-in for either. See
+    suspend, which is precisely why the design closes the window). It is read inside
+    upstream's own ``send_json``, which the package's override calls to write, so what is
+    measured is the production lease at the production call site. See
     ``_actor_lease_held`` for what ``locked()`` can and cannot say.
 
     ``probe.hold_before_send``, when set to an ``Event``, additionally parks the
@@ -1489,34 +1495,41 @@ def _record_outbound_gate(monkeypatch: pytest.MonkeyPatch) -> _OutboundGateProbe
     silent.
     """
     probe = _OutboundGateProbe()
-    original = consumers_module.send_revalidated_operation_frame
+    adapter_class = _mounted_ws_callback(_router()).consumer_class.websocket_adapter_class
+    assert isinstance(adapter_class, type)
+    assert issubclass(adapter_class, ChannelsWebSocketAdapter)
+    checked_send = adapter_class.send_json
+    upstream_send = ChannelsWebSocketAdapter.send_json
+    gated = consumers_module._INFORMATION_BEARING_FRAME_TYPES
 
     async def recording_send(
-        websocket: _GatedSocket,
-        message: dict[str, object],
-        send: Callable[[dict[str, object]], Awaitable[None]],
+        websocket: ChannelsWebSocketAdapter,
+        message: Mapping[str, object],
     ) -> None:
-        assert isinstance(websocket, ChannelsWebSocketAdapter)
-        consumer = websocket.ws_consumer
-        assert isinstance(consumer, GraphQLWSConsumer)
-        probe.entries.append(message["id"])
-        probe.frame_types.append(message.get("type"))
-        probe.from_run_task.append(asyncio.current_task() is _message_loop_task(consumer))
-        operation_task = asyncio.current_task()
-        assert operation_task is not None
-        probe.tasks.append(operation_task)
-        probe.consumers.append(consumer)
+        if message["type"] in gated:
+            consumer = websocket.ws_consumer
+            probe.entries.append(message["id"])
+            probe.frame_types.append(message["type"])
+            operation_task = asyncio.current_task()
+            assert operation_task is not None
+            probe.from_run_task.append(operation_task is _message_loop_task(consumer))
+            probe.tasks.append(operation_task)
+            probe.consumers.append(consumer)
+        await checked_send(websocket, message)
 
-        async def observing_send(payload: dict[str, object]) -> None:
-            probe.sends_under_lease.append(_actor_lease_held(consumer))
+    async def observing_send(
+        websocket: ChannelsWebSocketAdapter,
+        message: Mapping[str, object],
+    ) -> None:
+        if message["type"] in gated:
+            probe.sends_under_lease.append(_actor_lease_held(websocket.ws_consumer))
             probe.reached_send.set()
             if probe.hold_before_send is not None:
                 await probe.hold_before_send.wait()
-            await send(payload)
+        await upstream_send(websocket, message)
 
-        return await original(websocket, message, observing_send)
-
-    monkeypatch.setattr(consumers_module, "send_revalidated_operation_frame", recording_send)
+    monkeypatch.setattr(adapter_class, "send_json", recording_send)
+    monkeypatch.setattr(ChannelsWebSocketAdapter, "send_json", observing_send)
     return probe
 
 
@@ -5616,100 +5629,6 @@ async def test_connection_control_frames_never_reach_the_outbound_checkpoint(
         assert gate.sends_under_lease == [True]
 
 
-async def test_control_frame_send_serializes_with_a_concurrent_revocation() -> None:
-    """A revocation waits for an in-flight delegated frame instead of overtaking it.
-
-    The control-frame branch must hold the connection actor lease through its
-    asynchronous upstream send. Without that lease, the send can suspend after its
-    ``revoked`` check, a concurrent checkpoint can publish the revocation, and the
-    control frame can then commit after the connection-wide cut-off.
-
-    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
-    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
-    """
-    entered = asyncio.Event()
-    release = asyncio.Event()
-    sent: list[object] = []
-
-    class TransportHandler:
-        async def handle(self) -> None:
-            return None
-
-        async def handle_subscribe(self, _message: object) -> None:
-            return None
-
-        async def run_operation(self, _operation: object) -> None:
-            return None
-
-        async def send_message(self, _message: object) -> None:
-            return None
-
-    class LegacyHandler:
-        async def handle(self) -> None:
-            return None
-
-        async def handle_start(self, _message: object) -> None:
-            return None
-
-        async def handle_async_results(self, *_args: object) -> None:
-            return None
-
-        async def send_data_message(self, _result: object, _operation_id: str) -> None:
-            return None
-
-    class Adapter:
-        def __init__(self, ws_consumer: object, *_args: object) -> None:
-            self.ws_consumer = ws_consumer
-
-        async def send_json(self, message: object) -> None:
-            entered.set()
-            await release.wait()
-            sent.append(message)
-
-        async def close(self, _code: int, _reason: str) -> None:
-            return None
-
-    class BaseConsumer:
-        graphql_transport_ws_handler_class = TransportHandler
-        graphql_ws_handler_class = LegacyHandler
-        websocket_adapter_class = Adapter
-
-        @classmethod
-        def as_asgi(cls, **_initkwargs: object) -> object:
-            return cls
-
-        def decode_json(self, data: str) -> object:
-            return data
-
-        async def disconnect(self, _code: int) -> None:
-            return None
-
-    # basedpyright: a plain stand-in class carrying only the hooks the code under test reads;
-    # build_revalidating_consumer_class types the parameter as type[GraphQLWSConsumer]
-    consumer_class = consumers_module.build_revalidating_consumer_class(BaseConsumer)  # pyright: ignore[reportArgumentType]
-    revocation = consumers_module._ConnectionRevocation()
-    scope: dict[str, object] = {}
-    consumer = SimpleNamespace(_revocation=revocation, scope=scope)
-    adapter = consumer_class.websocket_adapter_class(consumer)
-
-    send_task = asyncio.create_task(adapter.send_json({"type": "pong"}))
-    await _reached(entered, "the delegated control frame never reached upstream send")
-
-    async def revoke() -> None:
-        async with session_store_module.actor_lease(scope):
-            revocation.decide()
-
-    revoke_task = asyncio.create_task(revoke())
-    await asyncio.sleep(0)
-    assert not revoke_task.done(), "revocation overtook the delegated frame send"
-
-    release.set()
-    await send_task
-    await revoke_task
-    assert sent == [{"type": "pong"}]
-    assert revocation.revoked
-
-
 #: Upstream's OWN default for ``max_subscriptions_per_connection``
 #: (``strawberry/channels/handlers/ws_handler.py::GraphQLWSConsumer.__init__``, and
 #: the same value on ``AsyncBaseHTTPView``). RE-TYPED, like every other floor
@@ -5907,74 +5826,6 @@ async def test_a_revoked_operation_stops_when_its_every_later_result_is_already_
     # Upstream's own teardown finished the siblings.
     assert sibling.finalized
     assert probe.reads == 3
-
-
-@pytest.mark.parametrize(
-    ("subprotocol", "operation"),
-    [
-        (_TRANSPORT_WS, "mutation { write }"),
-        (_TRANSPORT_WS, "subscription { write }"),
-        (_LEGACY_WS, "subscription { write }"),
-    ],
-)
-@pytest.mark.django_db(transaction=True)
-async def test_an_operation_revoked_between_its_admission_and_its_first_step_never_starts(
-    subprotocol: str,
-    operation: str,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An admitted operation whose task has not run yet does nothing once revoked.
-
-    Admission creates the operation's task and returns; the task runs its first step
-    later, and a sibling checkpoint can decide the revocation in between. The outbound
-    checkpoint would refuse the operation's frame but not its writes, so it must not
-    start. The decision is queued on the loop during admission, which puts it after the
-    task's creation and before the task's first step. The next frame's admission is
-    refused, which commits the one ``4403``.
-
-    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
-    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
-    """
-    ran: list[str] = []
-
-    @strawberry.type
-    class _WriteMutation:
-        @strawberry.mutation
-        def write(self) -> str:
-            ran.append("mutation")
-            return "written"
-
-    @strawberry.type
-    class _WriteSubscription:
-        @strawberry.subscription
-        async def write(self) -> AsyncIterator[str]:
-            ran.append("subscription")
-            yield "written"
-
-    admit = consumers_module.revalidate_operation_actor
-    decided: list[bool] = []
-
-    async def admit_then_revoke(handler: consumers_module._HandlerShape) -> bool:
-        admitted = await admit(handler)
-        if admitted:
-            asyncio.get_running_loop().call_soon(handler.view._revocation.decide)
-        decided.append(admitted)
-        return admitted
-
-    monkeypatch.setattr(consumers_module, "revalidate_operation_actor", admit_then_revoke)
-    _user, cookie, _key = await _make_user_and_session(f"window_{subprotocol[:9]}")
-    schema = strawberry.Schema(Query, _WriteMutation, _WriteSubscription)
-
-    async with _open_ws(_router(schema), cookie=cookie, subprotocol=subprotocol) as communicator:
-        await _send_operation(communicator, operation, op_id="1")
-        await _send_operation(communicator, operation, op_id="2")
-        closed, frames = await _drain_until_close(communicator)
-
-    assert decided == [True, False]
-    assert ran == []
-    assert frames == [], frames
-    _assert_revoked_close(closed)
-    assert [task for task in asyncio.all_tasks() if task is not asyncio.current_task()] == []
 
 
 @pytest.mark.parametrize("subprotocol", [_TRANSPORT_WS, _LEGACY_WS])
@@ -6180,370 +6031,50 @@ async def test_the_revocation_close_retry_is_bounded_and_still_refuses_every_pay
 
 
 # ---------------------------------------------------------------------------
-# Channels-present: the connection's FINAL teardown as the close attempt's last
-# owner.
+# Channels-present: a close attempt cancelled before it began.
 #
-# The rows above all measure a live connection, where a cancelled waiter is a
-# bystander and the shielded attempt rightly survives it. These measure the other
-# end: ``disconnect`` runs once, nobody comes after it, and an ASGI server may
-# cancel it (shutdown, application-close timeout) or upstream's own teardown may
-# raise inside it. An attempt still running past that point would retain the
-# adapter, the consumer, the scope and a stale actor on a transport that is gone,
-# so teardown has to END the attempt rather than shield it and walk away.
-#
-# Upstream's teardown is the controlled input here, patched on upstream's own
-# consumer class so the subject stays the generated consumer's real
-# ``disconnect``. A communicator cannot deliver either input: nothing in
-# ``channels.testing`` cancels the application task, and a raising teardown is a
-# server-level fault rather than anything a client can send.
+# Only the connection's last teardown cancels the attempt, and no checkpoint runs after
+# that, so neither a client nor a server can show what the next checkpoint would do. The
+# teardown itself is measured on real connections in the raw-ASGI section below.
 # ---------------------------------------------------------------------------
 
 
-class _ParkedCloseWebSocket:
-    """An adapter-shaped websocket whose ``close`` parks until it is released.
+class _ClosingSocket:
+    """An adapter-shaped websocket that records the closes it is handed."""
 
-    The transport state the teardown rows need and no in-process queue produces:
-    a ``4403`` handed to a socket that neither commits it nor refuses it. Released
-    only by ``release``, so a row that never releases it is measuring what the
-    package does with a close that can only be ended by cancellation.
-    """
+    def __init__(self, ws_consumer: _ConsumerState) -> None:
+        self.ws_consumer = ws_consumer
+        self.closes: list[tuple[int, str]] = []
 
-    def __init__(self) -> None:
-        self.closes: list[tuple[int | None, str | None]] = []
-        self.entered = asyncio.Event()
-        self.release = asyncio.Event()
-
-    async def close(self, code: int | None = None, reason: str | None = None) -> None:
+    async def close(self, *, code: int, reason: str) -> None:
         self.closes.append((code, reason))
-        self.entered.set()
-        await self.release.wait()
 
 
-async def _revocation_with_a_parked_attempt(
-    revocation: consumers_module._ConnectionRevocation,
-) -> tuple[_ParkedCloseWebSocket, asyncio.Task[None]]:
-    """Drive ``revocation`` to a real in-flight attempt parked at the transport.
+async def test_a_close_cancelled_before_it_starts_is_final() -> None:
+    """A close task cancelled before its body starts is not replaced by a second one.
 
-    Through ``decide()`` and ``close()`` rather than by assigning the fields, so
-    the attempt under test is the connection-owned task production created, with
-    the attempt count and the ``CLOSING`` state it really carries. The starting
-    caller is a task of its own because ``close()`` awaits the attempt it started -
-    which is the mid-connection waiter every row here needs to keep distinct from
-    the terminal owner.
-    """
-    websocket = _ParkedCloseWebSocket()
-    revocation.decide()
-    starter = asyncio.create_task(revocation.close(websocket))
-    await _reached(websocket.entered, "the close attempt never reached the transport")
-    assert revocation.state == consumers_module._REVOCATION_CLOSING
-    return websocket, starter
-
-
-async def _discard(task: asyncio.Task[object]) -> None:
-    """Await a task that is expected to end cancelled, leaving nothing behind."""
-    with contextlib.suppress(asyncio.CancelledError):
-        await task
-
-
-async def test_a_prestart_cancelled_close_task_becomes_abandoned() -> None:
-    """A close task cancelled before its body starts cannot leave CLOSING behind.
+    Only a close that RAISED is retried. The task never ran, so it recorded nothing; its own
+    cancellation is what the next checkpoint reads.
 
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
     """
-    revocation = consumers_module._ConnectionRevocation()
-    revocation.decide()
-    starter = asyncio.create_task(revocation.close(_ParkedCloseWebSocket()))
+    scope: dict[str, object] = {}
+    # A signed-out actor: the checkpoint refuses it without a session read.
+    session_store_module.connection_actor_state(scope).authenticated_provenance = True
+    consumer = _ConsumerState(scope)
+    websocket = _ClosingSocket(consumer)
+    starter = asyncio.create_task(consumers_module._authorized_or_revoked(websocket))
     await asyncio.sleep(0)
-    attempt = revocation.attempt
-    assert attempt is not None
-    attempt.cancel()
-    await asyncio.sleep(0)
+    close = consumer.revocation_close
+    assert close is not None
+    close.cancel()
 
-    await revocation.settle()
-    assert attempt.done()
-    assert attempt.cancelled()
-    assert revocation.state == consumers_module._REVOCATION_ABANDONED
-    await _discard(starter)
-
-
-async def test_close_observes_an_already_cancelled_attempt_as_abandoned() -> None:
-    """A later close finds the cancelled attempt ABANDONED and starts no replacement.
-
-    The attempt is cancelled before its body starts, so it recorded nothing and the
-    state still reads CLOSING. The next ``close`` records ABANDONED for it, which is
-    terminal: only a raised close is retried. The attempt count and the attempt's
-    identity show that no second one started.
-
-    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
-    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
-    """
-    revocation = consumers_module._ConnectionRevocation()
-    revocation.decide()
-    starter = asyncio.create_task(revocation.close(_ParkedCloseWebSocket()))
-    await asyncio.sleep(0)
-    attempt = revocation.attempt
-    assert attempt is not None
-    attempt.cancel()
-    await asyncio.sleep(0)
-
-    await revocation.close(_ParkedCloseWebSocket())
-
-    assert revocation.state == consumers_module._REVOCATION_ABANDONED
-    assert revocation.attempts == 1
-    assert revocation.attempt is attempt
-    await _discard(starter)
-
-
-async def test_close_refuses_a_closing_state_that_holds_no_attempt() -> None:
-    """``CLOSING`` without an attempt task is a defect: ``close`` raises and sends nothing.
-
-    Production enters ``CLOSING`` only together with the attempt it starts, so the
-    state is built by hand here; ``close`` starts no attempt of its own for it.
-
-    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
-    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
-    """
-    revocation = consumers_module._ConnectionRevocation()
-    revocation.state = consumers_module._REVOCATION_CLOSING
-    websocket = _ParkedCloseWebSocket()
-
-    with pytest.raises(TypeError, match="expected the type the source guarantees"):
-        await revocation.close(websocket)
-
+    assert await starter is False
+    assert close.cancelled()
+    assert await consumers_module._authorized_or_revoked(websocket) is False
     assert websocket.closes == []
-    assert revocation.attempt is None
-    assert revocation.attempts == 0
-    assert revocation.state == consumers_module._REVOCATION_CLOSING
-
-
-def _is_revalidating_consumer_class(
-    consumer_class: type[GraphQLWSConsumer],
-) -> TypeGuard[type[RevalidatingGraphQLWSConsumer]]:
-    """Whether ``consumer_class`` takes the ``revalidation_window`` initkwarg the factory adds."""
-    return "revalidation_window" in inspect.signature(consumer_class).parameters
-
-
-def _consumer_with_a_controlled_teardown(
-    monkeypatch: pytest.MonkeyPatch,
-    teardown: Callable[[object, int], Awaitable[None]],
-) -> RevalidatingGraphQLWSConsumer:
-    """Instantiate the generated consumer with ``teardown`` as upstream's ``disconnect``.
-
-    Patched on upstream's own consumer class, which is where the generated
-    ``disconnect``'s ``super()`` call resolves: the row then exercises the real
-    package override - its ``try``/``finally`` and its settlement - against a
-    teardown whose cancellation and failure it controls.
-    """
-    upstream_consumer = GraphQLWSConsumer
-    monkeypatch.setattr(upstream_consumer, "disconnect", teardown, raising=False)
-    consumer_class = _mounted_ws_callback(_router()).consumer_class
-    assert issubclass(consumer_class, upstream_consumer)
-    assert _is_revalidating_consumer_class(consumer_class)
-    return consumer_class(schema=SCHEMA, revalidation_window=0.0)
-
-
-async def test_cancelling_the_teardown_ends_the_close_attempt_instead_of_orphaning_it() -> None:
-    """A cancelled ``settle()`` cancels and awaits the attempt it owns.
-
-    The helper-level statement of the teardown contract, made where the two
-    ownership roles can be held side by side: a mid-connection caller is parked on
-    the same attempt, and the terminal owner is cancelled while the transport still
-    has the ``4403`` uncommitted. ``asyncio.shield`` protects the attempt from the
-    cancellation but does not keep the cancelled caller awaiting it, so shielding
-    alone would return the caller and leave the task running against a transport
-    nobody is going to read again.
-
-    Both halves are asserted, because either one alone is satisfiable by the wrong
-    implementation: the ``CancelledError`` propagates (so the caller's cancellation
-    is honoured rather than absorbed by a teardown hook), and the attempt is
-    finished. A finished attempt cannot be ``CLOSING`` - that state claims one is in
-    flight, and every later checkpoint would await a task that will never complete -
-    so the connection ends ``ABANDONED``, still revoked and still permitting no
-    further attempt.
-
-    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
-    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
-    """
-    revocation = consumers_module._ConnectionRevocation()
-    websocket, starter = await _revocation_with_a_parked_attempt(revocation)
-    attempt = revocation.attempt
-
-    settling = asyncio.create_task(revocation.settle())
-    await asyncio.sleep(0)
-    assert not settling.done()
-
-    settling.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await settling
-
-    assert attempt is not None
-    assert attempt.done()
-    assert attempt.cancelled()
-    assert revocation.state == consumers_module._REVOCATION_ABANDONED
-    assert revocation.revoked
-    # One attempt reached the transport, and the terminal state buys no second one.
-    assert websocket.closes == [(_REVOKED_CLOSE_CODE, _REVOKED_CLOSE_REASON)]
-    await revocation.settle()
-    assert websocket.closes == [(_REVOKED_CLOSE_CODE, _REVOKED_CLOSE_REASON)]
-    assert revocation.state == consumers_module._REVOCATION_ABANDONED
-    # The mid-connection caller was never the owner: it ends with the attempt.
-    await _discard(starter)
-
-
-async def test_a_cancelled_disconnect_leaves_no_task_retaining_the_connection(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``disconnect`` cancelled by the server ends the connection's own close task.
-
-    The same contract through the consumer the router mounts, with the input an
-    ASGI server really delivers: application tasks are cancelled at shutdown and at
-    an application-close timeout, and that cancellation arrives at whatever the
-    consumer's ``disconnect`` is awaiting - here, the settlement of a ``4403`` the
-    transport has parked.
-
-    Afterwards nothing retains this connection. The attempt is done, so the
-    adapter, the consumer, the scope and the actor it captured are released, and no
-    ``send`` can be issued after the ASGI application has returned. The subsequent
-    ``settle()`` is the no-second-close half: a terminal state is not a fresh start,
-    and the transport sees exactly the one ``4403`` it already saw.
-
-    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
-    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
-    """
-    teardown_reached = asyncio.Event()
-
-    async def cancellable_teardown(_consumer: object, _code: int) -> None:
-        teardown_reached.set()
-
-    consumer = _consumer_with_a_controlled_teardown(monkeypatch, cancellable_teardown)
-    websocket, starter = await _revocation_with_a_parked_attempt(consumer._revocation)
-    attempt = consumer._revocation.attempt
-    assert attempt is not None
-
-    disconnecting = asyncio.create_task(consumer.disconnect(1000))
-    await _reached(teardown_reached, "the generated disconnect never delegated to upstream")
-    assert not disconnecting.done(), "the teardown returned without settling the parked close"
-
-    disconnecting.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await disconnecting
-
-    assert attempt.done()
-    assert attempt.cancelled()
-    assert consumer._revocation.state == consumers_module._REVOCATION_ABANDONED
-    assert websocket.closes == [(_REVOKED_CLOSE_CODE, _REVOKED_CLOSE_REASON)]
-    await consumer._revocation.settle()
-    assert websocket.closes == [(_REVOKED_CLOSE_CODE, _REVOKED_CLOSE_REASON)]
-    await _discard(starter)
-
-
-async def test_a_teardown_cancelled_before_it_returns_still_settles_the_close(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A cancellation that lands INSIDE upstream's teardown does not skip settlement.
-
-    The other half of the ``finally`` contract, and the half no other row reaches:
-    the row above lets upstream's teardown return and is then cancelled while
-    settlement itself is awaiting, which a plain sequential
-    ``await super().disconnect(code)`` followed by ``await settle()`` also survives.
-    This one cancels while upstream is still awaiting - an ASGI shutdown arriving
-    while the message-loop task is being torn down - so the ``CancelledError``
-    leaves ``super().disconnect`` and a sequential settlement would never be
-    reached at all, orphaning a close the transport still has parked.
-
-    The ordering is the measurement. While the transport holds the ``4403``
-    uncommitted the cancellation cannot leave ``disconnect``, so releasing the
-    transport is what lets the attempt record its real outcome, ``CLOSED``, with the
-    caller's cancellation then propagating unchanged.
-
-    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
-    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
-    """
-    teardown_reached = asyncio.Event()
-    teardown_cancelled = asyncio.Event()
-
-    async def parked_teardown(_consumer: object, _code: int) -> None:
-        teardown_reached.set()
-        try:
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            teardown_cancelled.set()
-            raise
-
-    consumer = _consumer_with_a_controlled_teardown(monkeypatch, parked_teardown)
-    websocket, starter = await _revocation_with_a_parked_attempt(consumer._revocation)
-    attempt = consumer._revocation.attempt
-    assert attempt is not None
-
-    disconnecting = asyncio.create_task(consumer.disconnect(1000))
-    await _reached(teardown_reached, "the generated disconnect never delegated to upstream")
-
-    disconnecting.cancel()
-    await _reached(teardown_cancelled, "the cancellation never reached upstream's teardown")
-    assert not disconnecting.done(), "the cancellation escaped before the close was settled"
-
-    websocket.release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await disconnecting
-
-    assert attempt.done()
-    assert not attempt.cancelled()
-    assert consumer._revocation.state == consumers_module._REVOCATION_CLOSED
-    assert websocket.closes == [(_REVOKED_CLOSE_CODE, _REVOKED_CLOSE_REASON)]
-    await starter
-
-
-async def test_a_teardown_that_raises_still_settles_the_close_and_propagates(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Upstream's teardown failing does not skip settlement.
-
-    Settlement sequenced after an unguarded ``await super().disconnect(code)`` is
-    skipped by exactly the events that produce an orphan, so it runs from a
-    ``finally``. This row drives the raising half: upstream's teardown fails, and
-    the connection still finishes the close attempt it owns before the failure
-    leaves ``disconnect``.
-
-    The ordering is what is being measured, not merely the outcome. While the
-    transport holds the close parked the teardown cannot complete - a
-    ``finally``-less implementation would have propagated immediately - and
-    releasing the transport lets the attempt record its real outcome, ``CLOSED``,
-    with the upstream failure then propagating unchanged rather than being
-    swallowed by the settlement that ran under it.
-
-    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
-    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
-    """
-    teardown_reached = asyncio.Event()
-
-    async def failing_teardown(_consumer: object, _code: int) -> NoReturn:
-        teardown_reached.set()
-        raise RuntimeError("upstream teardown failed")
-
-    consumer = _consumer_with_a_controlled_teardown(monkeypatch, failing_teardown)
-    websocket, starter = await _revocation_with_a_parked_attempt(consumer._revocation)
-    attempt = consumer._revocation.attempt
-    assert attempt is not None
-
-    disconnecting = asyncio.create_task(consumer.disconnect(1000))
-    await _reached(teardown_reached, "the generated disconnect never delegated to upstream")
-    await _wait_until(
-        lambda: consumer._revocation.attempt is attempt and websocket.entered.is_set(),
-        lambda: "the settlement never reached the parked attempt",
-        tries=5,
-    )
-    assert not disconnecting.done(), "the failure escaped before the close was settled"
-
-    websocket.release.set()
-    with pytest.raises(RuntimeError, match="upstream teardown failed"):
-        await disconnecting
-
-    assert attempt.done()
-    assert not attempt.cancelled()
-    assert consumer._revocation.state == consumers_module._REVOCATION_CLOSED
-    assert websocket.closes == [(_REVOKED_CLOSE_CODE, _REVOKED_CLOSE_REASON)]
-    await starter
+    assert consumer.revocation_close is close
 
 
 # ---------------------------------------------------------------------------
@@ -6895,6 +6426,42 @@ async def test_the_logout_mutations_own_reply_is_suppressed_by_the_connection_cl
 
 
 @pytest.mark.django_db(transaction=True)
+async def test_a_project_resolvers_own_channels_logout_revokes_the_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A resolver that signs out through ``channels.auth.logout`` ends the socket too.
+
+    That call replaces the scope's user without the package's actor transition, so only the
+    checkpoint that admitted the operation recorded that the connection was authenticated.
+
+    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
+    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
+    """
+
+    @strawberry.type
+    class _SignOut:
+        @strawberry.mutation
+        async def sign_out(self, info: strawberry.Info) -> bool:
+            await call_forwarded(channels.auth.logout, (_ws_request(info).scope,), {})
+            return True
+
+    _user, cookie, session_key = await _make_user_and_session("project_logout")
+    probe = _instrument_revalidation(monkeypatch)
+
+    async with _open_ws(
+        _router(strawberry.Schema(Query, _SignOut)),
+        cookie=cookie,
+    ) as communicator:
+        await _send_operation(communicator, "mutation { signOut }", op_id="1")
+        closed, frames = await _drain_until_close(communicator)
+
+    assert frames == [], frames
+    _assert_revoked_close(closed)
+    assert probe.reads == 1
+    assert not await _session_row_still_exists(session_key)
+
+
+@pytest.mark.django_db(transaction=True)
 async def test_an_anonymous_socket_that_logs_out_keeps_the_read_free_carve_out(
     monkeypatch: pytest.MonkeyPatch,
     logout_schema: DjangoSchema,
@@ -7090,10 +6657,9 @@ async def test_a_transition_in_flight_denies_both_checkpoints_inside_a_positive_
         # The three preconditions that make a cache hit genuinely available here.
         assert _actor_lease_held(consumer)
         assert _connection_actor(consumer).is_authenticated
-        revalidated_at = _connection_scope(consumer)[consumers_module._REVALIDATED_AT_SCOPE_KEY]
-        assert isinstance(revalidated_at, float), revalidated_at
-        window_age = time.monotonic() - revalidated_at
-        assert 0.0 <= window_age < 3600.0, window_age
+        state = session_store_module.connection_actor_state(dict(_connection_scope(consumer)))
+        window_left = state.fresh_until - time.monotonic()
+        assert 0.0 < window_left <= 3600.0, window_left
 
         # Admission and the outbound gate, both driven into the open transition.
         await _send_operation(
@@ -7181,97 +6747,6 @@ async def test_actor_without_is_authenticated_attribute_degrades_safely_to_unaut
     assert await consumers_module._actor_is_current(consumer) is True
 
 
-def _count_actor_reads(monkeypatch: pytest.MonkeyPatch) -> list[Mapping[str, object]]:
-    """Replace the session read with an authenticated stub; return the scopes it read.
-
-    No database is involved: the decision under test is whether a read happens at
-    all, so the stub answers an authenticated actor and records each call.
-    """
-    reads: list[Mapping[str, object]] = []
-
-    async def counted_refreshed_actor(scope: Mapping[str, object]) -> SimpleNamespace:
-        reads.append(scope)
-        return SimpleNamespace(is_authenticated=True)
-
-    monkeypatch.setattr(consumers_module, "_refreshed_actor", counted_refreshed_actor)
-    return reads
-
-
-@pytest.mark.parametrize(
-    ("age", "expected_reads", "expected_stamp"),
-    [
-        pytest.param(7.5, 0, 1000.0, id="younger-than-the-window"),
-        pytest.param(8.0, 1, 1008.0, id="exactly-the-window"),
-        pytest.param(8.5, 1, 1008.5, id="older-than-the-window"),
-    ],
-)
-async def test_the_window_authorizes_only_a_revalidation_strictly_younger_than_it(
-    monkeypatch: pytest.MonkeyPatch,
-    age: float,
-    expected_reads: int,
-    expected_stamp: float,
-) -> None:
-    """A cached revalidation is reused only while it is younger than the window.
-
-    The window is the age a successful revalidation may reach and still authorize a
-    checkpoint without a session read; "younger than" is strict, so a timestamp whose
-    age equals the window has expired and the checkpoint reads the session again. A
-    read rewrites the cached timestamp to the current clock. The clock is driven
-    through ``consumers._monotonic``, the module's documented test seam.
-
-    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
-    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
-    """
-    reads = _count_actor_reads(monkeypatch)
-    stamped_at = 1000.0
-    now = stamped_at + age
-    monkeypatch.setattr(consumers_module, "_monotonic", lambda: now)
-    scope: dict[str, object] = {
-        "user": SimpleNamespace(is_authenticated=True),
-        consumers_module._REVALIDATED_AT_SCOPE_KEY: stamped_at,
-    }
-    consumer = _ConsumerState(scope, window=8.0)
-
-    assert await consumers_module._actor_is_current(consumer) is True
-    assert len(reads) == expected_reads
-    assert scope[consumers_module._REVALIDATED_AT_SCOPE_KEY] == expected_stamp
-
-
-@pytest.mark.parametrize(
-    "stamp",
-    [
-        pytest.param("1000.0", id="str"),
-        pytest.param(1000, id="int"),
-        pytest.param(object(), id="object"),
-    ],
-)
-async def test_a_revalidation_stamp_that_is_not_a_float_authorizes_nothing(
-    monkeypatch: pytest.MonkeyPatch,
-    stamp: object,
-) -> None:
-    """Only the monotonic float the package writes can reuse a revalidation.
-
-    Any other value under the private key - one no package write produces - is read
-    as no cached revalidation: the checkpoint reads the session again and the read
-    rewrites the key with the current clock.
-
-    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
-    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
-    """
-    reads = _count_actor_reads(monkeypatch)
-    now = 1000.5
-    monkeypatch.setattr(consumers_module, "_monotonic", lambda: now)
-    scope: dict[str, object] = {
-        "user": SimpleNamespace(is_authenticated=True),
-        consumers_module._REVALIDATED_AT_SCOPE_KEY: stamp,
-    }
-    consumer = _ConsumerState(scope, window=8.0)
-
-    assert await consumers_module._actor_is_current(consumer) is True
-    assert len(reads) == 1
-    assert scope[consumers_module._REVALIDATED_AT_SCOPE_KEY] == now
-
-
 async def test_a_session_key_that_is_not_a_string_fails_the_revalidation_closed(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -7297,27 +6772,6 @@ async def test_a_session_key_that_is_not_a_string_fails_the_revalidation_closed(
     records = _package_logger_records(caplog)
     assert [record.levelname for record in records] == ["ERROR"]
     assert "fail-closed" in records[0].getMessage()
-
-
-async def test_the_default_zero_window_never_writes_a_revalidation_timestamp(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A ``0.0`` window reads the session at every checkpoint and caches nothing.
-
-    With no window there is no cached revalidation to reuse, so a successful read
-    writes nothing to the scope: the revalidated-at key stays absent after the
-    checkpoint authorizes on a fresh read.
-
-    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
-    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
-    """
-    reads = _count_actor_reads(monkeypatch)
-    scope: dict[str, object] = {"user": SimpleNamespace(is_authenticated=True)}
-    consumer = _ConsumerState(scope, window=0.0)
-
-    assert await consumers_module._actor_is_current(consumer) is True
-    assert len(reads) == 1
-    assert consumers_module._REVALIDATED_AT_SCOPE_KEY not in scope
 
 
 # ---------------------------------------------------------------------------
@@ -8069,3 +7523,1134 @@ async def test_overlapping_operations_on_one_socket_each_keep_their_own_deadline
         third = await _finish_held_rows(communicator, "third")
     answered = {"data": {"heldRows": [1, 2]}}
     assert [first, second, third] == [answered, answered, answered]
+
+
+# ---------------------------------------------------------------------------
+# Channels-present: one connection over raw ASGI.
+#
+# The project's own session store acts, waits or fails at a chosen read, and the
+# transport holds or refuses a chosen message. Those two are inputs a deployment really
+# has, so these rows name no part of the revocation, and ``_Wire.written`` is the whole
+# ordered transcript of what the application handed its server.
+#
+# Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
+# sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
+# ---------------------------------------------------------------------------
+
+_SCRIPTED_ENGINE = "scripted_session_engine"
+_OPENED = ["accept", "connection_ack"]
+_CLOSED = f"close {_REVOKED_CLOSE_CODE} {_REVOKED_CLOSE_REASON}"
+_BOTH_PROTOCOLS = pytest.mark.parametrize("subprotocol", [_TRANSPORT_WS, _LEGACY_WS])
+
+
+class _StoreScript:
+    """What the project's session store does next, and how many loads it has served."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+        self.at: dict[int, Callable[[], object]] = {}
+        self.unbuildable = False
+        self.undeletable = False
+
+    def restart(self, at: Mapping[int, Callable[[], object]] | None = None) -> None:
+        """Count loads from zero again; ``at`` runs a callable inside the load it numbers."""
+        self.reads = 0
+        self.at = dict(at or {})
+
+
+@pytest.fixture
+def scripted_store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_StoreScript]:
+    """Configure a database session engine the test scripts, as ``SESSION_ENGINE`` names it."""
+    script = _StoreScript()
+
+    class SessionStore(DatabaseSessionStore):
+        def __init__(self, session_key: str | None = None) -> None:
+            if script.unbuildable:
+                raise RuntimeError("the session store cannot be built")
+            super().__init__(session_key)
+
+        @override
+        def load(self) -> dict[str, object]:
+            script.reads += 1
+            script.at.get(script.reads, lambda: None)()
+            return super().load()
+
+        @override
+        def flush(self) -> None:
+            if script.undeletable:
+                raise RuntimeError("the session cannot be deleted")
+            super().flush()
+
+    engine = stub_module(_SCRIPTED_ENGINE, SessionStore=SessionStore)
+    monkeypatch.setitem(sys.modules, _SCRIPTED_ENGINE, engine)
+    with override_settings(SESSION_ENGINE=_SCRIPTED_ENGINE):
+        yield script
+
+
+class _Wire:
+    """One connection whose transport the test holds (``held``) or breaks (``refusals``).
+
+    Both are keyed by the name of the message: ``accept``, ``close`` or a frame's type.
+    ``written`` records every message in order, a held one when it arrives and again when
+    it goes out. A held send that is cancelled takes ``unwinding`` turns of the loop to end.
+    """
+
+    def __init__(self, application: ProtocolTypeRouter, scope: WebSocketScope) -> None:
+        self.application = application
+        self.scope = scope
+        self.inbox: asyncio.Queue[ASGIReceiveEvent] = asyncio.Queue()
+        self.written: list[str] = []
+        self.held: dict[str, asyncio.Event] = {}
+        self.refusals: dict[str, int] = {}
+        self.unwinding = 0
+        self.orphans: list[asyncio.Task[object]] = []
+        self.task = asyncio.create_task(application(scope, self.inbox.get, self._send))
+
+    async def _send(self, event: ASGISendEvent) -> None:
+        name, line = _wire_line(event)
+        hold = self.held.pop(name, None)
+        if hold is not None:
+            self.written.append(f"{line} (held)")
+            try:
+                await hold.wait()
+            except asyncio.CancelledError:
+                for _ in range(self.unwinding):
+                    await asyncio.sleep(0)
+                self.written.append(f"{line} (cancelled)")
+                raise
+        if self.refusals.get(name, 0):
+            self.refusals[name] -= 1
+            self.written.append(f"{line} (refused)")
+            raise OSError("transport is gone")
+        self.written.append(line)
+
+    def deliver(self, *frames: object) -> None:
+        """Queue client frames and return before the connection has seen them."""
+        for frame in frames:
+            self.inbox.put_nowait(
+                {"type": "websocket.receive", "bytes": None, "text": json.dumps(frame)},
+            )
+
+    async def receive(self, *frames: object) -> None:
+        """Deliver client frames together, then let the connection answer them."""
+        self.deliver(*frames)
+        await _settle()
+
+    async def start(self, op_id: str, query: str) -> None:
+        """Start one operation in the protocol the handshake offered."""
+        await self.receive(self.operation(op_id, query))
+
+    def operation(self, op_id: str, query: str) -> dict[str, object]:
+        """The frame that starts one operation."""
+        operation_frame, _success_frame = _PROTOCOL_FRAMES[self.subprotocol]
+        return {"type": operation_frame, "id": op_id, "payload": {"query": query}}
+
+    @property
+    def subprotocol(self) -> str:
+        """The one subprotocol the handshake offered."""
+        return next(iter(self.scope["subprotocols"]))
+
+    async def leave(self) -> None:
+        """Deliver the client's disconnect."""
+        self.inbox.put_nowait({"type": "websocket.disconnect", "code": 1000, "reason": None})
+        await _settle()
+
+    async def ended(self) -> None:
+        """Wait for the application to end, whatever it ends with."""
+        done, _pending = await asyncio.wait({self.task}, timeout=10)
+        assert done, f"the application never returned: {self.written}"
+
+
+def _wire_line(event: ASGISendEvent) -> tuple[str, str]:
+    """Return the name of one server message and its line in the transcript."""
+    if event["type"] == "websocket.close":
+        return "close", f"close {event.get('code')} {event.get('reason')}"
+    if event["type"] == "websocket.accept":
+        return "accept", "accept"
+    assert event["type"] == "websocket.send", event
+    text = event["text"]
+    assert text is not None, event
+    frame = json_object(json_loads(text))
+    name = str(frame["type"])
+    return name, f"{name} {frame['id']}" if "id" in frame else name
+
+
+def _nothing() -> None:
+    """Occupy the session reads' worker thread for no time."""
+
+
+async def _settle() -> None:
+    """Return once the connection has nothing left to do before its next input.
+
+    Every session read runs on asgiref's one thread-sensitive worker, so a call queued
+    behind a read returns after it. Each round lets the loop go on from the read it waited
+    for; no step here needs as many reads as there are rounds.
+    """
+    for _ in range(12):
+        await sync_to_async(_nothing)()
+        for _ in range(25):
+            await asyncio.sleep(0)
+
+
+@contextlib.asynccontextmanager
+async def _open_wire(
+    subprotocol: str,
+    *,
+    cookie: str | None = None,
+    schema: strawberry.Schema = SCHEMA,
+    window: float = 0.0,
+    refusals: Mapping[str, int] | None = None,
+) -> AsyncGenerator[_Wire, None]:
+    """Open one connection and initialise it; on exit the client leaves and the tasks end.
+
+    ``orphans`` holds the tasks that outlived the application, for a row to judge.
+    """
+    headers = [(b"host", b"testserver"), (b"origin", b"http://testserver")]
+    if cookie is not None:
+        headers.append((b"cookie", cookie.encode()))
+    scope = websocket_scope(headers)
+    scope["path"] = "/graphql"
+    scope["subprotocols"] = [subprotocol]
+    wire = _Wire(_router(schema, websocket_revalidation_window=window), scope)
+    wire.refusals.update(refusals or {})
+    wire.inbox.put_nowait({"type": "websocket.connect"})
+    try:
+        await _settle()
+        await wire.receive({"type": "connection_init"})
+        yield wire
+    finally:
+        await wire.leave()
+        await wire.ended()
+        await _settle()
+        wire.orphans = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
+        for task in wire.orphans:
+            task.cancel()
+        await asyncio.gather(*wire.orphans, return_exceptions=True)
+
+
+def _logged_failures(caplog: pytest.LogCaptureFixture) -> list[type[BaseException] | None]:
+    """The exception types the package logged at ``ERROR``, in order."""
+    return [
+        record.exc_info[0] if record.exc_info else None
+        for record in _package_logger_records(caplog)
+    ]
+
+
+@_BOTH_PROTOCOLS
+@pytest.mark.parametrize(
+    ("refusals", "attempts"),
+    [
+        pytest.param(1, [f"{_CLOSED} (refused)", _CLOSED], id="the-retry-is-sent"),
+        pytest.param(2, [f"{_CLOSED} (refused)"] * 2, id="the-retry-fails-too"),
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+async def test_a_refused_revocation_close_is_retried_once_and_never_again(
+    subprotocol: str,
+    refusals: int,
+    attempts: list[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The next operation retries a close the transport refused; later ones start none."""
+    user, cookie, session_key = await _make_user_and_session("wire_retry")
+    controller = _controller("wire")
+
+    async with _open_wire(subprotocol, cookie=cookie) as wire:
+        await wire.start("1", _controlled_subscription("wire"))
+        await _flush_the_session(user, session_key)
+        wire.refusals["close"] = refusals
+        controller.release(0)
+        await _settle()
+        assert wire.written == [*_OPENED, attempts[0]]
+
+        await wire.start("2", _TICK_SUBSCRIPTION)
+        assert wire.written == [*_OPENED, *attempts]
+        await wire.start("3", _TICK_SUBSCRIPTION)
+        await wire.start("4", _TICK_SUBSCRIPTION)
+
+    assert wire.written == [*_OPENED, *attempts]
+    assert _logged_failures(caplog) == [OSError] * refusals
+    assert controller.emitted == ["wire-1"]
+    assert wire.orphans == []
+
+
+@_BOTH_PROTOCOLS
+@pytest.mark.django_db(transaction=True)
+async def test_a_refused_revocation_close_is_logged_and_never_raised_out_of_its_task(
+    subprotocol: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Each refused attempt is one numbered log record, and asyncio has nothing to add.
+
+    Nobody has to retrieve what the close's task ended with, so an exception left in it
+    would be reported by asyncio as never retrieved.
+    """
+    user, cookie, session_key = await _make_user_and_session("wire_unretrieved")
+    controller = _controller("wire")
+
+    async with _open_wire(subprotocol, cookie=cookie) as wire:
+        await wire.start("1", _controlled_subscription("wire"))
+        await _flush_the_session(user, session_key)
+        wire.refusals["close"] = 2
+        controller.release(0)
+        await _settle()
+        await wire.start("2", _TICK_SUBSCRIPTION)
+    del wire
+    _ = gc.collect()
+
+    messages = [record.getMessage() for record in _package_logger_records(caplog)]
+    attempts = [message.partition("(")[2].partition(")")[0] for message in messages]
+    assert attempts == ["attempt 1 of 2", "attempt 2 of 2"]
+    assert [r.getMessage() for r in caplog.records if r.name == "asyncio"] == []
+
+
+@pytest.mark.parametrize(
+    ("subprotocol", "control"),
+    [(_TRANSPORT_WS, "pong"), (_LEGACY_WS, "complete 2")],
+)
+@pytest.mark.django_db(transaction=True)
+async def test_control_frame_send_serializes_with_a_concurrent_revocation(
+    subprotocol: str,
+    control: str,
+) -> None:
+    """A control frame the transport holds keeps the revocation behind it.
+
+    Both take the connection's one lease, so no close can be written between the decision
+    to send a control frame and the frame itself.
+    """
+    user, cookie, session_key = await _make_user_and_session("wire_control")
+    refused, sibling = _controller("wire-a"), _controller("wire-b")
+    provoking_frame, reply = _PROTOCOL_PROVOKED_CONTROL[subprotocol]
+
+    async with _open_wire(subprotocol, cookie=cookie) as wire:
+        await wire.start("1", _controlled_subscription("wire-a"))
+        await wire.start("2", _controlled_subscription("wire-b"))
+        await _flush_the_session(user, session_key)
+        slow = wire.held[reply] = asyncio.Event()
+        await wire.receive({"type": provoking_frame, "id": "2"})
+        refused.release(0)
+        await _settle()
+        assert refused.emitted == ["wire-a-1"]
+        assert wire.written == [*_OPENED, f"{control} (held)"]
+        slow.set()
+        await _settle()
+
+    assert wire.written == [
+        *_OPENED,
+        f"{control} (held)",
+        control,
+        _CLOSED,
+    ]
+    assert sibling.emitted == []
+
+
+@_BOTH_PROTOCOLS
+@pytest.mark.django_db(transaction=True)
+async def test_a_second_checkpoint_waits_for_the_close_in_flight_before_it_retries(
+    subprotocol: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Two refused operations share the held close; only its failure lets the second one close."""
+    user, cookie, session_key = await _make_user_and_session("wire_shared_close")
+    first, second = _controller("wire-a"), _controller("wire-b")
+
+    async with _open_wire(subprotocol, cookie=cookie) as wire:
+        await wire.start("1", _controlled_subscription("wire-a"))
+        await wire.start("2", _controlled_subscription("wire-b"))
+        await _flush_the_session(user, session_key)
+        slow = wire.held["close"] = asyncio.Event()
+        wire.refusals["close"] = 1
+        first.release(0)
+        await _settle()
+        second.release(0)
+        await _settle()
+        assert second.emitted == ["wire-b-1"]
+        assert wire.written == [*_OPENED, f"{_CLOSED} (held)"]
+        assert _logged_failures(caplog) == []
+
+        slow.set()
+        await _settle()
+
+    assert wire.written == [
+        *_OPENED,
+        f"{_CLOSED} (held)",
+        f"{_CLOSED} (refused)",
+        _CLOSED,
+    ]
+    assert _logged_failures(caplog) == [OSError]
+    assert (first.finalized, second.finalized) == (True, True)
+
+
+@contextlib.asynccontextmanager
+async def _open_wire_with_a_held_close(
+    subprotocol: str,
+) -> AsyncGenerator[tuple[_Wire, asyncio.Event], None]:
+    """Refuse a connection and hold its close in the transport until the event is set."""
+    user, cookie, session_key = await _make_user_and_session("wire_held_close")
+    controller = _controller("wire")
+    async with _open_wire(subprotocol, cookie=cookie) as wire:
+        await wire.start("1", _controlled_subscription("wire"))
+        await _flush_the_session(user, session_key)
+        slow = wire.held["close"] = asyncio.Event()
+        controller.release(0)
+        await _settle()
+        assert wire.written == [*_OPENED, f"{_CLOSED} (held)"]
+        try:
+            yield wire, slow
+        finally:
+            slow.set()
+
+
+@_BOTH_PROTOCOLS
+@pytest.mark.django_db(transaction=True)
+async def test_a_checkpoint_after_a_client_stop_waits_for_the_same_close(subprotocol: str) -> None:
+    """Stopping the operation that found the refusal frees the lease, not a second close."""
+    async with _open_wire_with_a_held_close(subprotocol) as (wire, slow):
+        await wire.receive({"type": _PROTOCOL_CANCEL_FRAMES[subprotocol], "id": "1"})
+        await wire.start("2", _TICK_SUBSCRIPTION)
+        assert wire.written == [*_OPENED, f"{_CLOSED} (held)"]
+        slow.set()
+        await _settle()
+        await wire.start("3", _TICK_SUBSCRIPTION)
+
+    assert wire.written == [*_OPENED, f"{_CLOSED} (held)", _CLOSED]
+
+
+@_BOTH_PROTOCOLS
+@pytest.mark.django_db(transaction=True)
+async def test_a_disconnect_returns_only_after_the_close_in_flight_is_sent(
+    subprotocol: str,
+) -> None:
+    """The application outlives its own close, and a disconnect starts no second one."""
+    async with _open_wire_with_a_held_close(subprotocol) as (wire, slow):
+        await wire.leave()
+        assert not wire.task.done()
+        slow.set()
+        await wire.ended()
+
+    assert wire.task.exception() is None
+    assert wire.written == [*_OPENED, f"{_CLOSED} (held)", _CLOSED]
+    assert wire.orphans == []
+
+
+@_BOTH_PROTOCOLS
+@pytest.mark.parametrize("cancellations", [1, 2])
+@pytest.mark.django_db(transaction=True)
+async def test_a_cancelled_disconnect_leaves_no_task_retaining_the_connection(
+    subprotocol: str,
+    cancellations: int,
+) -> None:
+    """A server that cancels the application while it waits for the close ends the close too.
+
+    ``asyncio.wait_for`` around a protocol handler is the common shape: past its deadline
+    the server cancels, and may cancel again. The close cannot be finished by anybody
+    after that, so it is cancelled with the application, which still ends as cancelled, and
+    not one task is left holding the socket, its scope or its actor.
+    """
+    async with _open_wire_with_a_held_close(subprotocol) as (wire, _slow):
+        await wire.leave()
+        assert not wire.task.done()
+        for _ in range(cancellations):
+            wire.task.cancel()
+            await asyncio.sleep(0)
+        await wire.ended()
+
+    assert wire.task.cancelled()
+    assert wire.written == [*_OPENED, f"{_CLOSED} (held)", f"{_CLOSED} (cancelled)"]
+    assert wire.orphans == []
+
+
+@_BOTH_PROTOCOLS
+@pytest.mark.django_db(transaction=True)
+async def test_a_cancelled_disconnect_returns_only_after_the_close_has_unwound(
+    subprotocol: str,
+) -> None:
+    """A transport that takes its time to end a cancelled send is waited for.
+
+    Read at the moment the application ends: a moment later the close has ended either way.
+    """
+    async with _open_wire_with_a_held_close(subprotocol) as (wire, _slow):
+        wire.unwinding = 20
+        await wire.leave()
+        wire.task.cancel()
+        await wire.ended()
+        assert wire.written[-1] == f"{_CLOSED} (cancelled)"
+
+    assert wire.task.cancelled()
+
+
+@_BOTH_PROTOCOLS
+@pytest.mark.django_db(transaction=True)
+async def test_a_teardown_that_raises_still_settles_the_close_and_propagates(
+    subprotocol: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Upstream's own ``disconnect`` failing neither orphans the close nor is swallowed."""
+    native = GraphQLWSConsumer.disconnect
+
+    async def failing_teardown(consumer: GraphQLWSConsumer, code: int) -> None:
+        await native(consumer, code)
+        raise RuntimeError("upstream teardown failed")
+
+    monkeypatch.setattr(GraphQLWSConsumer, "disconnect", failing_teardown)
+    async with _open_wire_with_a_held_close(subprotocol) as (wire, slow):
+        await wire.leave()
+        assert not wire.task.done()
+        slow.set()
+        await wire.ended()
+
+    assert str(wire.task.exception()) == "upstream teardown failed"
+    assert wire.written == [*_OPENED, f"{_CLOSED} (held)", _CLOSED]
+    assert wire.orphans == []
+
+
+@_BOTH_PROTOCOLS
+@pytest.mark.django_db(transaction=True)
+async def test_a_teardown_cancelled_before_it_returns_still_settles_the_close(
+    subprotocol: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancellation that lands in upstream's ``disconnect`` still waits for the close.
+
+    The server's cancellation arrives before upstream's teardown is over, so the wait for
+    the close has not begun. It runs all the same, and the cancellation goes on after it.
+    """
+    native = GraphQLWSConsumer.disconnect
+    parked = asyncio.Event()
+
+    async def parked_teardown(consumer: GraphQLWSConsumer, code: int) -> None:
+        await native(consumer, code)
+        parked.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(GraphQLWSConsumer, "disconnect", parked_teardown)
+    async with _open_wire_with_a_held_close(subprotocol) as (wire, slow):
+        await wire.leave()
+        await _reached(parked, "the package's disconnect never delegated to upstream")
+        wire.task.cancel()
+        await _settle()
+        assert not wire.task.done()
+        slow.set()
+        await wire.ended()
+
+    assert wire.task.cancelled()
+    assert wire.written == [*_OPENED, f"{_CLOSED} (held)", _CLOSED]
+    assert wire.orphans == []
+
+
+def _delete_session(_user_pk: object, session_key: str) -> None:
+    Session.objects.filter(pk=session_key).delete()
+
+
+def _expire_session(_user_pk: object, session_key: str) -> None:
+    yesterday = timezone.now() - datetime.timedelta(days=1)
+    Session.objects.filter(pk=session_key).update(expire_date=yesterday)
+
+
+def _disable_user(user_pk: object, _session_key: str) -> None:
+    get_user_model().objects.filter(pk=user_pk).update(is_active=False)
+
+
+def _delete_user(user_pk: object, _session_key: str) -> None:
+    get_user_model().objects.filter(pk=user_pk).delete()
+
+
+def _change_password(user_pk: object, _session_key: str) -> None:
+    get_user_model().objects.filter(pk=user_pk).update(password=make_password("pw-other-7q"))
+
+
+def _lose_store(_user_pk: object, _session_key: str) -> None:
+    raise OperationalError("the session store is down")
+
+
+async def _refused_at_read(
+    store: _StoreScript,
+    subprotocol: str,
+    cause: Callable[[object, str], None],
+    read: int,
+) -> list[str]:
+    """Run one fixed script whose session goes inside load ``read``; return the wire from there.
+
+    The script's nine loads are two running operations' admissions and results, a rejected
+    document's admission and ``error`` frame, and an operation started after a stop.
+    """
+    user, cookie, session_key = await _make_user_and_session(f"wire_read_{read}")
+    channel = f"wire-{read}"
+    controller = _controller(channel)
+    before: list[str] = []
+
+    async with _open_wire(subprotocol, cookie=cookie) as wire:
+
+        def revoke() -> None:
+            before.extend(wire.written)
+            cause(saved_pk(user), session_key)
+
+        store.restart({read: revoke})
+        await wire.start("1", _controlled_subscription(channel))
+        await wire.start("2", _TICK_SUBSCRIPTION)
+        controller.release(0)
+        await wire.receive({"type": "ping"})
+        await wire.start("3", _INVALID_SUBSCRIPTION)
+        controller.release(1)
+        await wire.receive({"type": _PROTOCOL_CANCEL_FRAMES[subprotocol], "id": "1"})
+        await wire.start("4", _TICK_SUBSCRIPTION)
+
+    assert before[:2] == _OPENED, f"the script never made load {read}"
+    assert store.reads == read
+    return wire.written[len(before) :]
+
+
+@_BOTH_PROTOCOLS
+@pytest.mark.parametrize(
+    "cause",
+    [
+        _delete_session,
+        _expire_session,
+        _disable_user,
+        _delete_user,
+        _change_password,
+        _lose_store,
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+async def test_a_session_that_ends_inside_any_read_closes_the_socket_and_writes_no_frame(
+    subprotocol: str,
+    cause: Callable[[object, str], None],
+    scripted_store: _StoreScript,
+) -> None:
+    """Whichever checkpoint reads the dead session, the wire is one ``4403`` and nothing else.
+
+    Every read of one script is tried in turn, and no read follows the one that refused.
+    """
+    answers = [
+        await _refused_at_read(scripted_store, subprotocol, cause, read) for read in range(1, 10)
+    ]
+    assert answers == [[_CLOSED]] * 9
+
+
+@pytest.mark.parametrize(
+    ("subprotocol", "revoked", "answers"),
+    [
+        (_TRANSPORT_WS, False, ["next 1", "next 2", "complete 2"]),
+        (
+            _LEGACY_WS,
+            False,
+            [
+                "data 1",
+                "complete 1",
+                "data 2",
+                "complete 2",
+            ],
+        ),
+        (_TRANSPORT_WS, True, [_CLOSED]),
+        (_LEGACY_WS, True, [_CLOSED]),
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+async def test_a_client_stop_during_a_session_read_leaves_a_socket_that_answers(
+    subprotocol: str,
+    *,
+    revoked: bool,
+    answers: list[str],
+    scripted_store: _StoreScript,
+) -> None:
+    """The read's own answer decides: the next operation runs, or the socket is closed.
+
+    Channels takes the stop up once the worker thread that reads the session is free, so a
+    result the read authorized is still sent.
+    """
+    user, cookie, session_key = await _make_user_and_session("wire_stop_in_read")
+    controller = _controller("wire")
+    go_on = threading.Event()
+
+    def held_read() -> None:
+        assert go_on.wait(10)
+        _delete_session(saved_pk(user), session_key if revoked else "another session")
+
+    async with _open_wire(subprotocol, cookie=cookie) as wire:
+        await wire.start("1", _controlled_subscription("wire"))
+        scripted_store.restart({1: held_read})
+        controller.release(0)
+        await _wait_until(lambda: scripted_store.reads, lambda: "the result was never checked")
+        wire.deliver({"type": _PROTOCOL_CANCEL_FRAMES[subprotocol], "id": "1"})
+        go_on.set()
+        await _settle()
+        assert controller.finalized
+        await wire.start("2", _TICK_SUBSCRIPTION)
+
+    assert wire.written == [*_OPENED, *answers]
+    assert wire.orphans == []
+
+
+@_BOTH_PROTOCOLS
+@pytest.mark.django_db(transaction=True)
+async def test_a_client_that_leaves_during_a_session_read_leaves_nothing_behind(
+    subprotocol: str,
+    scripted_store: _StoreScript,
+) -> None:
+    """The disconnect arrives while a dead session is being read: no frame, no task."""
+    user, cookie, session_key = await _make_user_and_session("wire_leave_in_read")
+    controller = _controller("wire")
+    go_on = threading.Event()
+
+    def held_read() -> None:
+        assert go_on.wait(10)
+        _delete_session(saved_pk(user), session_key)
+
+    async with _open_wire(subprotocol, cookie=cookie) as wire:
+        await wire.start("1", _controlled_subscription("wire"))
+        scripted_store.restart({1: held_read})
+        controller.release(0)
+        await _wait_until(lambda: scripted_store.reads, lambda: "the result was never checked")
+        wire.inbox.put_nowait({"type": "websocket.disconnect", "code": 1000, "reason": None})
+        go_on.set()
+        await wire.ended()
+
+    assert wire.written == [*_OPENED, _CLOSED]
+    assert wire.task.exception() is None
+    assert controller.finalized
+    assert wire.orphans == []
+
+
+@_BOTH_PROTOCOLS
+@pytest.mark.parametrize(
+    ("setting", "value", "failures"),
+    [
+        pytest.param("SESSION_ENGINE", None, [ConfigurationError], id="engine-none"),
+        pytest.param("SESSION_ENGINE", "nope", [ConfigurationError], id="engine-missing"),
+        pytest.param("SESSION_ENGINE", "json", [ConfigurationError], id="engine-storeless"),
+        # ``get_user`` answers anonymous for a backend the project no longer lists.
+        pytest.param(
+            "AUTHENTICATION_BACKENDS",
+            ["django.contrib.auth.backends.AllowAllUsersModelBackend"],
+            [],
+            id="backend-removed",
+        ),
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+async def test_a_setting_that_stops_answering_for_the_session_closes_the_open_socket(
+    subprotocol: str,
+    setting: str,
+    value: object,
+    failures: list[type[BaseException]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The engine and the backends are read at each check, and a check that cannot run refuses."""
+    _user, cookie, _session_key = await _make_user_and_session("wire_settings")
+    controller = _controller("wire")
+
+    async with _open_wire(subprotocol, cookie=cookie) as wire:
+        await wire.start("1", _controlled_subscription("wire"))
+        with override_settings(**{setting: value}):
+            controller.release(0)
+            await _settle()
+        await wire.start("2", _TICK_SUBSCRIPTION)
+
+    assert wire.written == [*_OPENED, _CLOSED]
+    assert _logged_failures(caplog) == failures
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_a_logout_whose_store_cannot_delete_still_ends_the_socket(
+    scripted_store: _StoreScript,
+    logout_schema: DjangoSchema,
+) -> None:
+    """The failed logout's own ``error`` is refused too, though its session is still stored."""
+    _user, cookie, session_key = await _make_user_and_session("wire_failed_logout")
+
+    async with _open_wire(_TRANSPORT_WS, cookie=cookie, schema=logout_schema) as wire:
+        scripted_store.undeletable = True
+        await wire.start("1", _LOGOUT_MUTATION)
+
+    assert wire.written == [*_OPENED, _CLOSED]
+    assert await _session_row_still_exists(session_key)
+
+
+@_BOTH_PROTOCOLS
+@pytest.mark.django_db(transaction=True)
+async def test_a_running_subscription_sees_the_changed_user_after_the_next_check(
+    subprotocol: str,
+) -> None:
+    """A rename reaches the resolver with the value after the next check, not the one before."""
+    controller = _controller("wire")
+
+    @strawberry.type
+    class _Names:
+        @strawberry.subscription
+        async def names(self, info: strawberry.Info) -> AsyncIterator[str]:
+            for index in range(3):
+                await controller.gates[index].wait()
+                controller.emitted.append(_scope_actor(_ws_request(info)).username)
+                yield controller.emitted[-1]
+
+    user, cookie, _session_key = await _make_user_and_session("wire_old_name")
+    schema = strawberry.Schema(Query, subscription=_Names)
+    async with _open_wire(subprotocol, cookie=cookie, schema=schema) as wire:
+        await wire.start("1", "subscription { names }")
+        controller.release(0)
+        await _settle()
+        await _rename_and_promote_the_user(user, "wire_new_name")
+        controller.release(1)
+        await _settle()
+        controller.release(2)
+        await _settle()
+
+    _operation_frame, success_frame = _PROTOCOL_FRAMES[subprotocol]
+    assert controller.emitted == ["wire_old_name", "wire_old_name", "wire_new_name"]
+    assert wire.written == [*_OPENED, *[f"{success_frame} 1"] * 3, "complete 1"]
+
+
+@_BOTH_PROTOCOLS
+@pytest.mark.django_db(transaction=True)
+async def test_a_server_cancelling_the_application_writes_no_close(subprotocol: str) -> None:
+    """A cancellation with an operation running passes through; it is no revocation."""
+    _user, cookie, _session_key = await _make_user_and_session("wire_cancelled")
+    controller = _controller("wire")
+
+    async with _open_wire(subprotocol, cookie=cookie) as wire:
+        await wire.start("1", _controlled_subscription("wire"))
+        assert controller.started.is_set()
+        wire.task.cancel()
+        await _settle()
+        assert wire.task.cancelled()
+        assert wire.written == _OPENED
+
+    # The tasks upstream leaves behind end without one either.
+    assert [line for line in wire.written if line.startswith("close")] == []
+
+
+@pytest.mark.parametrize(
+    ("subprotocol", "operation"),
+    [
+        (_TRANSPORT_WS, "mutation { write }"),
+        (_TRANSPORT_WS, "subscription { write }"),
+        (_LEGACY_WS, "subscription { write }"),
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+async def test_an_operation_revoked_between_its_admission_and_its_first_step_never_starts(
+    subprotocol: str,
+    operation: str,
+    scripted_store: _StoreScript,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An admitted operation whose task has not begun does not run once the socket is revoked.
+
+    Its frames would be refused, but a mutation's writes would not. The admission's session
+    read is held in the worker thread while another operation's result waits behind it.
+    When the read goes on, that result is checked first, by a store that can no longer be
+    built: it is refused without a thread hop, after the new task was made and before it runs.
+    """
+    ran: list[str] = []
+
+    @strawberry.type
+    class _WriteMutation:
+        @strawberry.mutation
+        def write(self) -> str:
+            ran.append("mutation")
+            return "written"
+
+    @strawberry.type
+    class _WriteSubscription(Subscription):
+        @strawberry.subscription
+        async def write(self) -> AsyncIterator[str]:
+            ran.append("subscription")
+            yield "written"
+
+    _user, cookie, _key = await _make_user_and_session("wire_first_step")
+    controller = _controller("wire")
+    go_on = threading.Event()
+    schema = strawberry.Schema(Query, _WriteMutation, _WriteSubscription)
+
+    async with _open_wire(subprotocol, cookie=cookie, schema=schema) as wire:
+        await wire.start("1", _controlled_subscription("wire"))
+        scripted_store.restart({1: lambda: go_on.wait(10)})
+        wire.deliver(wire.operation("2", operation))
+        await _wait_until(lambda: scripted_store.reads, lambda: "operation 2 was never checked")
+        controller.release(0)
+        await _wait_until(lambda: controller.emitted, lambda: "operation 1 gave no result")
+        scripted_store.unbuildable = True
+        go_on.set()
+        await _settle()
+
+    assert ran == []
+    assert scripted_store.reads == 1, "operation 2 was not admitted by its own read"
+    assert wire.written == [*_OPENED, _CLOSED]
+    assert _logged_failures(caplog) == [RuntimeError]
+
+
+@_BOTH_PROTOCOLS
+@pytest.mark.parametrize(
+    ("age", "reads"),
+    [
+        pytest.param(9.999, [1, 1, 1], id="younger-than-the-window"),
+        pytest.param(10.0, [1, 2, 2], id="exactly-the-window"),
+        pytest.param(10.001, [1, 2, 2], id="older-than-the-window"),
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+async def test_the_window_authorizes_only_a_revalidation_strictly_younger_than_it(
+    subprotocol: str,
+    age: float,
+    reads: list[int],
+    scripted_store: _StoreScript,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read authorizes strictly less than the window's seconds; the next read starts it anew.
+
+    The connection's first check always reads. The clock is driven through
+    ``consumers._monotonic``, the module's test seam.
+    """
+    clock = [1000.0]
+    monkeypatch.setattr(consumers_module, "_monotonic", lambda: clock[0])
+    _user, cookie, _session_key = await _make_user_and_session("wire_window")
+    controller = _controller("wire")
+    counted: list[int] = []
+
+    async with _open_wire(subprotocol, cookie=cookie, window=10.0) as wire:
+        scripted_store.restart()
+        await wire.start("1", _controlled_subscription("wire"))
+        counted.append(scripted_store.reads)
+        clock[0] += age
+        controller.release(0)
+        await _settle()
+        counted.append(scripted_store.reads)
+        controller.release(1)
+        await _settle()
+        counted.append(scripted_store.reads)
+
+    assert counted == reads
+    assert controller.emitted == ["wire-1", "wire-2"]
+
+
+@_BOTH_PROTOCOLS
+@pytest.mark.parametrize(
+    ("signed_in", "reads"),
+    [
+        pytest.param(
+            True,
+            [
+                1,
+                2,
+                2,
+                3,
+                3,
+            ],
+            id="signed-in",
+        ),
+        pytest.param(
+            False,
+            [
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
+            id="anonymous",
+        ),
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+async def test_the_default_zero_window_reads_once_at_every_checkpoint_and_nowhere_else(
+    subprotocol: str,
+    *,
+    signed_in: bool,
+    reads: list[int],
+    scripted_store: _StoreScript,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One read per admission and per result; none for control frames, anonymous or revoked.
+
+    The clock stands still, so a check that reused a read of the same instant would show.
+    """
+    monkeypatch.setattr(consumers_module, "_monotonic", lambda: 1000.0)
+    user, cookie, session_key = await _make_user_and_session("wire_reads")
+    controller = _controller("wire")
+    counted: list[int] = []
+
+    async with _open_wire(subprotocol, cookie=cookie if signed_in else None) as wire:
+        scripted_store.restart()
+        await wire.start("1", _controlled_subscription("wire"))
+        counted.append(scripted_store.reads)
+        controller.release(0)
+        await _settle()
+        counted.append(scripted_store.reads)
+        await wire.receive({"type": "ping"})
+        counted.append(scripted_store.reads)
+        await _flush_the_session(user, session_key)
+        controller.release(1)
+        await _settle()
+        counted.append(scripted_store.reads)
+        await wire.receive({"type": "ping"}, wire.operation("2", _TICK_SUBSCRIPTION))
+        counted.append(scripted_store.reads)
+
+    assert counted == reads
+    assert wire.written.count(_CLOSED) == signed_in
+
+
+@_BOTH_PROTOCOLS
+@pytest.mark.parametrize(
+    (
+        "refused",
+        "frame",
+        "written",
+        "failures",
+    ),
+    [
+        pytest.param(
+            {"connection_ack": 1},
+            {"type": "ping"},
+            ["accept", "connection_ack (refused)", "close 1011 Internal error"],
+            [OSError],
+            id="the-acknowledgement",
+        ),
+        pytest.param(
+            {"connection_ack": 1, "close": 1},
+            {"type": "ping"},
+            ["accept", "connection_ack (refused)", "close 1011 Internal error (refused)"],
+            [OSError, OSError],
+            id="the-acknowledgement-and-the-close",
+        ),
+        pytest.param(
+            {},
+            5,
+            [*_OPENED, "close 4400 Failed to parse message"],
+            [TypeError],
+            id="nothing-and-the-frame-is-a-scalar",
+        ),
+        pytest.param(
+            {"close": 1},
+            5,
+            [*_OPENED, "close 4400 Failed to parse message (refused)"],
+            [TypeError, OSError],
+            id="the-close-of-a-scalar-frame",
+        ),
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+async def test_a_message_loop_failure_ends_the_connection_whatever_the_transport_refuses(
+    subprotocol: str,
+    refused: dict[str, int],
+    frame: object,
+    written: list[str],
+    failures: list[type[BaseException]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One close is tried, each failure is logged, and nothing answers a later frame."""
+    async with _open_wire(subprotocol, refusals=refused) as wire:
+        await wire.receive(frame)
+        await wire.start("1", _TICK_SUBSCRIPTION)
+
+    assert wire.written == written
+    assert _logged_failures(caplog) == failures
+    assert wire.task.exception() is None
+    assert wire.orphans == []
+
+
+@pytest.mark.parametrize(
+    ("host", "server_answer"),
+    [
+        pytest.param([(b"host", b"testserver")], "accept", id="allowed"),
+        pytest.param([(b"host", b"evil.example")], "close None None", id="refused"),
+        pytest.param([(b"host", b"testserver")] * 2, "close None None", id="given-twice"),
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+async def test_no_other_handshake_field_changes_the_host_verdict(
+    host: list[tuple[bytes, bytes]],
+    server_answer: str,
+) -> None:
+    """A query, a cookie and headers Django's request cannot read leave the verdict alone."""
+    scope = websocket_scope(
+        [
+            *host,
+            (b"origin", b"http://testserver"),
+            (b"cookie", b"\xff\xfe=\xff; sessionid="),
+            (b"content-type", b"multipart/form-data; charset=\xff"),
+            (b"content-length", b"not a number"),
+        ],
+    )
+    scope["path"] = "/graphql"
+    scope["query_string"] = b"\xff\xfe=evil.example"
+    scope["subprotocols"] = [_TRANSPORT_WS]
+    wire = _Wire(_router(), scope)
+    wire.inbox.put_nowait({"type": "websocket.connect"})
+    await _settle()
+    answers = list(wire.written)
+    await wire.leave()
+    await wire.ended()
+
+    assert answers == [server_answer]
+
+
+def test_the_built_router_class_outlives_the_channels_install() -> None:
+    """After the first access the class is returned without asking for channels again."""
+    built = _router_class()
+    with blocked_modules("channels", "strawberry.channels"):
+        assert _router_class() is built
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["channels", "channels.security.websocket", "strawberry.channels"],
+)
+def test_a_failed_first_access_is_retried_by_the_next_one(missing: str) -> None:
+    """One module object fails while a dependency is missing and works once it is there."""
+    with evicted_modules(*_CHANNELS_PREFIXES, parent=django_strawberry_framework, attr="routers"):
+        module = importlib.import_module("django_strawberry_framework.routers")
+        with blocked_modules(missing), pytest.raises(ImportError, match=_HINT_SUBSTRING):
+            read_attr(module, "DjangoGraphQLProtocolRouter")
+        built = read_attr(module, "DjangoGraphQLProtocolRouter")
+        assert isinstance(built, type)
+        assert read_attr(module, "DjangoGraphQLProtocolRouter") is built
+
+
+@pytest.mark.parametrize(
+    ("repaired", "message"),
+    [
+        pytest.param({}, "requires a usable Django ASGI application", id="application"),
+        pytest.param(
+            {"django_application": _unreachable_application},
+            "websocket_url_pattern must be",
+            id="pattern",
+        ),
+        pytest.param(
+            {"django_application": _unreachable_application, "websocket_url_pattern": "^x$"},
+            "websocket_revalidation_window must be",
+            id="window",
+        ),
+        pytest.param(
+            {
+                "django_application": _unreachable_application,
+                "websocket_url_pattern": "^x$",
+                "websocket_revalidation_window": 5.0,
+            },
+            _WINDOW_WITH_CLASS_SUBSTRING,
+            id="window-with-an-injected-consumer",
+        ),
+        pytest.param(
+            {
+                "django_application": _unreachable_application,
+                "websocket_url_pattern": "^x$",
+                "websocket_revalidation_window": 0.0,
+            },
+            "websocket_consumer_class must be either",
+            id="consumer",
+        ),
+    ],
+)
+def test_the_first_unusable_argument_is_the_one_construction_names(
+    repaired: dict[str, object],
+    message: str,
+) -> None:
+    """With every argument unusable, each repair moves the refusal to the next check."""
+    unusable: dict[str, object] = {
+        "django_application": None,
+        "websocket_url_pattern": "(",
+        "websocket_revalidation_window": -1.0,
+        "websocket_consumer_class": object(),
+    }
+    with pytest.raises(ConfigurationError, match=re.escape(message)):
+        _router(SCHEMA, **{**unusable, **repaired})

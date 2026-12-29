@@ -15,7 +15,7 @@ What a live HTTP request cannot express, and what therefore stays here:
   in ``tests/test_routers.py`` via ``WebsocketCommunicator``).
 
 Both revalidation checkpoints, the revocation-gated adapter and
-``_revoke_connection`` are driven end to end through ``WebsocketCommunicator``
+``_close_revoked`` are driven end to end through ``WebsocketCommunicator``
 in ``tests/test_routers.py``. The HTTP transport boundary is earned over
 fakeshop's real ``/graphql/`` in ``examples/fakeshop/test_query/test_transport_api.py``.
 """
