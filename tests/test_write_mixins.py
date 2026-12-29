@@ -397,8 +397,7 @@ def test_bind_write_declarations_stashes_model_less_payload_and_slots() -> None:
     )
     assert BindOutputsProbe._primary_type is None
     assert BindOutputsProbe._input_class is not None
-    assert BindOutputsProbe._payload_type_name == "BindOutputsProbePayload"
-    assert "BindOutputsProbePayload" in _materialized_names
+    assert BindOutputsProbe._payload_cls is _materialized_names["BindOutputsProbePayload"]
 
 
 def test_backing_model_refuses_a_model_less_snapshot() -> None:

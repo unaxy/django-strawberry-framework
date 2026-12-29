@@ -2684,8 +2684,8 @@ held by the identity ratchet where a symbol is shared:
 
 - **By call from [`mutations/resolvers.py`][mutations-resolvers]** (Decision 8):
   `run_write_pipeline_sync`. The `036` locate / authorize /
-  re-fetch / payload helpers (`locate_instance`, `coerce_lookup_id`, `authorize_or_raise`,
-  `refetch_optimized`, `not_found_error`, `payload_cls_for`) are reached
+  re-fetch helpers (`locate_instance`, `coerce_lookup_id`, `authorize_or_raise`,
+  `refetch_optimized`, `not_found_error`) are reached
   **through** that skeleton rather than called directly — which is the point of the shared
   skeleton: the serializer flavor cannot re-order the security preamble because it does
   not own it.

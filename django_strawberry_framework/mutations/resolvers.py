@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import datetime
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, NamedTuple, cast
+from typing import TYPE_CHECKING, NamedTuple
 
 from django.core.exceptions import NON_FIELD_ERRORS, ObjectDoesNotExist, ValidationError
 from django.db import IntegrityError, transaction
@@ -138,7 +138,6 @@ from django_strawberry_framework.utils.write_values import (
     unstorable_text_error,
 )
 
-from . import inputs
 from .inputs import EXCLUDED, payload_object_slot
 from .operations import ID_OPERATIONS
 from .permissions import _require_sync_bool_auth_result
@@ -160,7 +159,7 @@ if TYPE_CHECKING:
     from django_strawberry_framework.utils.typing import ModelField
     from django_strawberry_framework.write_mixins import WriteMutationClass
 
-    from .inputs import ModelFieldIndex
+    from .inputs import ModelFieldIndex, _GeneratedPayload
     from .sets import DjangoMutation
 
     # A class ``authorize_or_raise`` / ``payload_cls_for`` receives: every
@@ -168,15 +167,6 @@ if TYPE_CHECKING:
     # holders (zero-arg-constructible classes carrying ``check_permission`` and the
     # bind outputs, typed as ``_AuthHolderMeta``).
     _AuthorizedClass: TypeAlias = WriteMutationClass | _AuthHolderMeta
-
-    class _GeneratedPayload(Protocol):
-        """An instance of a bind-materialized ``<Name>Payload`` class.
-
-        A Strawberry dataclass built from keyword field values: ``ok`` / ``errors`` for
-        the model-less shape, the object slot / ``errors`` for the model-backed one.
-        """
-
-        def __init__(self, **fields: object) -> None: ...
 
     # The provided M2M replace-sets the model decode hands its write step, in
     # assignment order: ``(m2m field name, decoded key list)``.
@@ -290,7 +280,7 @@ def run_write_pipeline_sync(
     check_deadline(info)
     meta = mutation_cls._mutation_meta
     primary_type = mutation_cls._primary_type
-    payload_cls = payload_cls_for(mutation_cls)
+    payload_cls = mutation_cls._payload_cls
     # ``target`` is ``None`` only for the model-less plain form, which never locates,
     # holds no located row, and returns before the object-slot tail.
     target = (
@@ -1237,9 +1227,8 @@ def _run_delete(
     The tail returns the snapshot because the default re-fetch would find no row. ``data`` is
     ``None``: a delete takes no input for the permission checks to read.
     """
-    primary_type = mutation_cls._primary_type
-    payload_cls = payload_cls_for(mutation_cls)
-    slot = payload_object_slot(primary_type)
+    payload_cls = mutation_cls._payload_cls
+    slot = payload_object_slot(mutation_cls._primary_type)
     return run_write_pipeline_sync(
         mutation_cls,
         info,
@@ -1501,16 +1490,5 @@ def not_found_error() -> FieldError:
 
 
 def payload_cls_for(mutation_cls: _AuthorizedClass) -> type[_GeneratedPayload]:
-    """Look up the bound payload class in the module that owns its lazy name.
-
-    Bind publishes the class in ``mutations.inputs`` and records its name on the
-    mutation. The shared pipeline uses this lookup for the write flavors, and
-    delete also uses it for its snapshot tail.
-    """
-    # An auth permission holder reaching a pipeline is a bound ``login`` / ``logout``
-    # holder, whose payload name the auth bind stashed; the bind materialized that
-    # payload class as a module global of ``mutations.inputs``.
-    return cast(
-        "type[_GeneratedPayload]",
-        getattr(inputs, require_instance(mutation_cls._payload_type_name, str)),
-    )
+    """Return the payload class the bind built, for a ``resolve_sync`` override's own envelope."""
+    return mutation_cls._payload_cls

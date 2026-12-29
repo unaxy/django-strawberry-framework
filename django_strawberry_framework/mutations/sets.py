@@ -77,7 +77,7 @@ if TYPE_CHECKING:
     from django_strawberry_framework.types.base import DjangoType
     from django_strawberry_framework.write_mixins import _BoundDeclaration
 
-    from .inputs import ModelFieldIndex
+    from .inputs import ModelFieldIndex, _GeneratedPayload
 
 
 # The mutation ``Meta``'s own allowed-key set, separate from
@@ -203,14 +203,14 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
     )
 
     # Bind outputs store the resolved primary type, the operation's input
-    # class, and the materialized payload name. Field mounting derives its
+    # class, and the payload class. Field mounting derives its
     # lazy references before bind through the declaration's naming hooks.
     if TYPE_CHECKING:
         _primary_type: ClassVar[type[DjangoType]]
-        _payload_type_name: ClassVar[str]
+        _payload_cls: ClassVar[type[_GeneratedPayload]]
         _model_fields_by_attr: ClassVar[ModelFieldIndex]
     else:
-        _primary_type = _payload_type_name = _model_fields_by_attr = None
+        _primary_type = _payload_cls = _model_fields_by_attr = None
     _input_class: ClassVar[type[object] | None] = None
     # Bind-stashed reverse map the model decode rides
     # (``utils/write_values.py::decode_provided_fields``). Empty until bind (and

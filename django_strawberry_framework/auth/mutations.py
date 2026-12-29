@@ -109,11 +109,8 @@ if TYPE_CHECKING:
     from strawberry.types import Info
     from strawberry.types.base import WithStrawberryObjectDefinition
 
-    from django_strawberry_framework.mutations.resolvers import (
-        StepFailure,
-        _GeneratedPayload,
-        _ModelDecoded,
-    )
+    from django_strawberry_framework.mutations.inputs import _GeneratedPayload
+    from django_strawberry_framework.mutations.resolvers import StepFailure, _ModelDecoded
     from django_strawberry_framework.utils.inputs import InputFieldSpec
     from django_strawberry_framework.write_mixins import _ValidatedMutationMeta
 
@@ -122,7 +119,7 @@ if TYPE_CHECKING:
 
         _auth_surface: str
         _primary_type: type[DjangoType] | None
-        _payload_type_name: str | None
+        _payload_cls: type[_GeneratedPayload]
 
 
 # The one family label the three fixed auth fields resolve their request under
@@ -268,7 +265,7 @@ class _AuthMutationMetaSnapshot:
 
 # The metaclass of a synthesized auth permission holder. At runtime it IS
 # ``DjangoMutationMetaclass``; the type-checking-only subclass declares the attributes
-# the synthesis stashes on every holder (``_primary_type`` / ``_payload_type_name`` are
+# the synthesis stashes on every holder (``_primary_type`` / ``_payload_cls`` are
 # rebound at bind), so the runtime metaclass body records no annotations.
 if TYPE_CHECKING:
 
@@ -278,7 +275,7 @@ if TYPE_CHECKING:
         _mutation_meta: _AuthMutationMetaSnapshot
         _auth_surface: str
         _primary_type: type[DjangoType] | None
-        _payload_type_name: str | None
+        _payload_cls: type[_GeneratedPayload]
 
     # One auth-ledger declaration: a fixed surface's permission holder or the
     # ``register`` rider.
@@ -306,8 +303,8 @@ def _make_permission_holder(
     iteration and the async-hook ``SyncMisuseError`` guard are reused **by call**, as
     ``authorize_or_raise``'s ``GraphQLError`` denial is. For this module it carries
     ``_auth_surface``, the key the ledger lookup and the bind read, and
-    ``_payload_type_name``, which the bind fills for ``login`` / ``logout`` and
-    ``payload_cls_for`` reads. A custom ``has_permission``
+    ``_payload_cls``, which the bind fills for ``login`` / ``logout``. A custom
+    ``has_permission``
     receives the holder itself as its ``mutation`` positional - it carries no
     ``Meta.model`` / ``_resolve_model``, so gates must key on ``info`` /
     ``operation`` / ``data``, never on the mutation object (spec-040 Decision 5).
@@ -323,7 +320,7 @@ def _make_permission_holder(
             "_mutation_meta": _AuthMutationMetaSnapshot(permission_classes),
             "_auth_surface": surface,
             "_primary_type": None,
-            "_payload_type_name": None,
+            "_payload_cls": None,
             "check_permission": DjangoMutation.check_permission,
             "__doc__": (
                 f"Module-internal permission carrier for the auth {surface!r} field "
@@ -512,11 +509,7 @@ def _transport_prologue(
     return request, transport, session
 
 
-def _login_result_payload(
-    payload_cls: type[_GeneratedPayload],
-    slot: str,
-    user: _User | None,
-) -> object:
+def _login_result_payload(holder_cls: _AuthHolderMeta, user: _User | None) -> object:
     """Build the failed-login envelope when ``user`` is ``None``, else the success payload.
 
     The shared two-line payload construction both login bodies (sync + async) open
@@ -532,10 +525,10 @@ def _login_result_payload(
     inactive-under-``ModelBackend`` / unstorable credential collapse to a
     byte-identical payload (the enumeration guard).
     """
-    if user is None:
-        error = field_error("", _INCORRECT_CREDENTIALS_MESSAGE)
-        return payload_cls(errors=[error], **{slot: None})
-    return payload_cls(errors=[], **{slot: user})
+    # The bind set both before any request reaches a login body.
+    slot = payload_object_slot(require_class(holder_cls._primary_type, DjangoType))
+    errors = [] if user is not None else [field_error("", _INCORRECT_CREDENTIALS_MESSAGE)]
+    return holder_cls._payload_cls(errors=errors, **{slot: user})
 
 
 def _login_authenticate(
@@ -543,7 +536,7 @@ def _login_authenticate(
     info: Info[object, object],
     username: str,
     password: str,
-) -> tuple[object, sessions.Transport, SessionBase, type[_GeneratedPayload], str, _User | None]:
+) -> tuple[object, sessions.Transport, SessionBase, _User | None]:
     """Run the all-sync login prologue: classify, capability, gate, preflight, authenticate.
 
     Runs steps 1-5 of the login state machine with NO session mutation:
@@ -567,7 +560,7 @@ def _login_authenticate(
     5. exactly ONE ``authenticate(request, username=, password=)`` call - no local
        user-model query (the actor-not-lookup rule).
 
-    Returns ``(request, transport, session, payload_cls, slot, user)``; ``user`` is
+    Returns ``(request, transport, session, user)``; ``user`` is
     ``None`` for both the unstorable and the failed-authentication cases (the caller
     maps either to ``_login_result_payload``'s failed envelope without touching the session). This is
     sync-only so BOTH the native sync body and the native async body (inside its one
@@ -579,10 +572,6 @@ def _login_authenticate(
         unsupported_message=_WEBSOCKET_LOGIN_UNSUPPORTED,
     )
     resolvers.authorize_or_raise(holder_cls, info, "login", {"username": username}, instance=None)
-    payload_cls = resolvers.payload_cls_for(holder_cls)
-    # The login holder's primary is bound at finalize (``bind_auth_mutations``), before
-    # any request reaches this prologue.
-    slot = payload_object_slot(require_class(holder_cls._primary_type, DjangoType))
     unstorable = (
         unstorable_text_error("username", username) is not None
         or unstorable_text_error("password", password) is not None
@@ -600,7 +589,7 @@ def _login_authenticate(
             password=password,
         )
     )
-    return request, transport, session, payload_cls, slot, user
+    return request, transport, session, user
 
 
 def _set_request_actor(request: HttpRequest, actor: _User | AnonymousUser) -> None:
@@ -765,13 +754,13 @@ def _login_resolve_body(
     snapshot) so nested GraphQL fields resolve after login and observe the
     signal-updated ``last_login``.
     """
-    request, transport, session, payload_cls, slot, user = _login_authenticate(
+    request, transport, session, user = _login_authenticate(
         holder_cls,
         info,
         username,
         password,
     )
-    payload = _login_result_payload(payload_cls, slot, user)
+    payload = _login_result_payload(holder_cls, user)
     if user is None:
         return payload
     # ``sessions.classify_transport`` returns a Channels transport only for a
@@ -828,10 +817,13 @@ async def _login_resolve_body_async(
         except asyncio.CancelledError as primary:
             await _undo_login_in_worker(undo_login, primary)
             raise
-    request, _transport, session, payload_cls, slot, user = await sync_to_async(
-        _login_authenticate,
-    )(holder_cls, info, username, password)
-    payload = _login_result_payload(payload_cls, slot, user)
+    request, _transport, session, user = await sync_to_async(_login_authenticate)(
+        holder_cls,
+        info,
+        username,
+        password,
+    )
+    payload = _login_result_payload(holder_cls, user)
     if user is None:
         return payload
     # The same ``info`` classified as ``CHANNELS_HTTP`` above, and
@@ -847,10 +839,10 @@ async def _login_resolve_body_async(
 def _logout_prologue(
     holder_cls: _AuthHolderMeta,
     info: Info[object, object],
-) -> tuple[object, sessions.Transport, type[_GeneratedPayload]]:
-    """Run the all-sync logout prologue: classify, capability, missing-session, gate, payload class.
+) -> tuple[object, sessions.Transport]:
+    """Run the all-sync logout prologue: classify, capability, missing-session, gate.
 
-    Runs steps 1-3 of the logout state machine with NO session mutation:
+    Runs steps 1-2 of the logout state machine with NO session mutation:
 
     1. resolve + classify the transport (``sessions.classify_transport``), then the
        capability check - a signed-cookie-engine WebSocket logout is rejected here,
@@ -858,10 +850,9 @@ def _logout_prologue(
        middleware is the actionable ``"session"`` configuration error
        (``sessions.require_session``);
     2. the permission gate (the model-less denial target reads the holder
-       ``__name__`` - the pinned ``"Not authorized to logout Session."`` string);
-    3. resolve the ``{ ok, errors }`` payload class without mutating the session.
+       ``__name__`` - the pinned ``"Not authorized to logout Session."`` string).
 
-    Returns ``(request, transport, payload_cls)``. ``require_session`` is called for
+    Returns ``(request, transport)``. ``require_session`` is called for
     its rejection side effect; its return is unused because logout's durability is
     the native flush, not a resolver-side save.
     """
@@ -871,9 +862,7 @@ def _logout_prologue(
         unsupported_message=_WEBSOCKET_LOGOUT_UNSUPPORTED,
     )
     resolvers.authorize_or_raise(holder_cls, info, "logout", None, instance=None)
-    # The logout holder's payload is the bind-materialized model-less ``LogoutPayload``.
-    payload_cls = resolvers.payload_cls_for(holder_cls)
-    return request, transport, payload_cls
+    return request, transport
 
 
 def _logout_observation(
@@ -975,7 +964,8 @@ def _logout_resolve_body(holder_cls: _AuthHolderMeta, info: Info[object, object]
     router's WS consumer is async), but is routed through the same ``async_to_sync``
     bridge as a Channels HTTP scope for completeness.
     """
-    request, transport, payload_cls = _logout_prologue(holder_cls, info)
+    request, transport = _logout_prologue(holder_cls, info)
+    payload_cls = holder_cls._payload_cls
     # ``sessions.classify_transport`` returns ``DJANGO_HTTP`` only for an ``HttpRequest``
     # and a Channels transport only for a ``ChannelsRequestAdapter``.
     if transport is sessions.Transport.DJANGO_HTTP:
@@ -1007,17 +997,20 @@ async def _logout_resolve_body_async(
     """Run the native ASYNC logout body: bridge Django HTTP, await Channels natively.
 
     A classified Channels scope (HTTP, or a server-side-engine WebSocket) runs the
-    all-sync prologue (gate + capability + payload class) inside ONE sync boundary,
+    all-sync prologue (gate + capability) inside ONE sync boundary,
     then awaits the native ``channels.auth.logout`` teardown - no nested
     ``async_to_sync``.
     """
     request = request_from_info(info, family_label=_AUTH_FAMILY_LABEL)
     if sessions.classify_transport(request) is sessions.Transport.DJANGO_HTTP:
         return await sync_to_async(_logout_resolve_body)(holder_cls, info)
-    request, _transport, payload_cls = await sync_to_async(_logout_prologue)(holder_cls, info)
+    request, _transport = await sync_to_async(_logout_prologue)(holder_cls, info)
     # The same ``info`` classified as a Channels transport above, and
     # ``sessions.classify_transport`` returns that only for a ``ChannelsRequestAdapter``.
-    return await _channels_logout(require_instance(request, ChannelsRequestAdapter), payload_cls)
+    return await _channels_logout(
+        require_instance(request, ChannelsRequestAdapter),
+        holder_cls._payload_cls,
+    )
 
 
 def login_mutation(
@@ -1413,7 +1406,7 @@ def bind_auth_mutations() -> None:
             holder._primary_type = object_type
             payload_cls = build_payload_type(name, object_type=object_type)
             materialize_mutation_input_class(payload_cls.__name__, payload_cls)
-            holder._payload_type_name = payload_cls.__name__
+            holder._payload_cls = payload_cls
 
     current_user_holder = by_surface.get(_CURRENT_USER_SURFACE)
     if current_user_holder is not None:

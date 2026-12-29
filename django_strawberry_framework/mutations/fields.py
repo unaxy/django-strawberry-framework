@@ -51,7 +51,7 @@ def _validate_mutation_target(mutation_cls: object) -> None:
     holds now, by identity. Ledger membership is the family test because the plain
     ``DjangoFormMutation`` is not a ``DjangoMutation``. A class that only inherits its snapshot, or
     whose snapshot outlived ``registry.clear()``, is one no finalization will bind. The bind
-    outputs (``_input_class``, ``_payload_type_name``) are not required: the field is built at
+    outputs (``_input_class``, ``_payload_cls``) are not required: the field is built at
     import, before the bind sets them.
 
     Raises ``ConfigurationError``, here rather than at finalize.

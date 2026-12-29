@@ -761,15 +761,15 @@ def test_login_only_bind_emits_no_orphan_logout_payload() -> None:
     assert "LogoutPayload" not in _materialized_names
 
 
-def test_bind_stamps_each_payload_holder_with_its_literal_payload_name() -> None:
-    """Each payload holder's bind stamp spells the payload its lazy ref names."""
+def test_bind_hands_each_payload_holder_the_class_its_lazy_ref_names() -> None:
+    """Each payload holder keeps the class published under the name its lazy ref resolves."""
     _login_logout_schema()
     login_holder = _declared_holder("login")
     logout_holder = _declared_holder("logout")
     assert login_holder._auth_surface == "login"
     assert logout_holder._auth_surface == "logout"
-    assert login_holder._payload_type_name == "LoginPayload"
-    assert logout_holder._payload_type_name == "LogoutPayload"
+    assert login_holder._payload_cls is _materialized_names["LoginPayload"]
+    assert logout_holder._payload_cls is _materialized_names["LogoutPayload"]
 
 
 def test_register_only_surface_keyed_bind_emits_no_login_logout_payloads() -> None:
@@ -1960,10 +1960,7 @@ def test_login_payload_construction_failure_is_execution_error_session_untouched
     def _boom(*_args: object, **_kwargs: object) -> NoReturn:
         raise RuntimeError("payload construction boom")
 
-    def _payload_cls_for(_holder: object) -> Callable[..., NoReturn]:
-        return _boom
-
-    monkeypatch.setattr(mutation_resolvers, "payload_cls_for", _payload_cls_for)
+    monkeypatch.setattr(_declared_holder("login"), "_payload_cls", _boom)
     request = _request_with_store(DBSessionStore())
     res = _login_exec(schema, request)
     assert res.errors is not None

@@ -751,9 +751,9 @@ def test_bind_materializes_input_and_payload_globals() -> None:
     # The materialized class is also a real module global (the lazy-ref contract).
     assert module_binding(inputs_module, "ItemInput") is _materialized_names["ItemInput"]
 
-    # The bind records the input class and payload name for the resolver.
+    # The bind records the input and payload classes for the resolver.
     assert CreateItem._input_class is _materialized_names["ItemInput"]
-    assert CreateItem._payload_type_name == "CreateItemPayload"
+    assert CreateItem._payload_cls is _materialized_names["CreateItemPayload"]
     assert DeleteItem._input_class is None  # delete is id-only
     assert DeleteItem._input_field_specs == ()
     assert UpdateItem._primary_type is not None

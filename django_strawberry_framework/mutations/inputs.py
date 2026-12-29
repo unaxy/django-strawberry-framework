@@ -9,7 +9,7 @@ column mapping, with spec-037 Decision 6 for file columns, and spec-036 Decision
 from __future__ import annotations
 
 from types import GenericAlias
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 import strawberry
 from django.db import models
@@ -53,7 +53,7 @@ from django_strawberry_framework.utils.write_values import relation_takes_global
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable
-    from typing import TypeAlias
+    from typing import Protocol, TypeAlias
 
     from strawberry.types.base import WithStrawberryObjectDefinition
 
@@ -62,6 +62,16 @@ if TYPE_CHECKING:
 
     # The bind-time ``input attr -> Django field`` index the model decode reads.
     ModelFieldIndex: TypeAlias = dict[str, ModelField]
+
+    class _GeneratedPayload(WithStrawberryObjectDefinition, Protocol):
+        """An instance of a bind-materialized ``<Name>Payload`` class.
+
+        A Strawberry dataclass built from keyword field values: ``ok`` / ``errors`` for
+        the model-less shape, the object slot / ``errors`` for the model-backed one.
+        """
+
+        def __init__(self, **fields: object) -> None: ...
+
 
 # Module path the ``strawberry.lazy(...)`` marker references; pinned as a
 # single constant so any forward-ref and ``materialize_mutation_input_class``
@@ -551,7 +561,7 @@ def build_payload_type(
     mutation_name: str,
     *,
     object_type: type[DjangoType] | None,
-) -> type[WithStrawberryObjectDefinition]:
+) -> type[_GeneratedPayload]:
     """Build the shared payload with an explicit published GraphQL name.
 
     A model-backed payload has the nullable ``payload_object_slot``, a model-less one an ``ok``
@@ -577,4 +587,4 @@ def build_payload_type(
     # guard proves the definition the decorator attached.
     if not has_object_definition(payload_cls):
         raise TypeError(f"strawberry.type attached no object definition to {type_name!r}")
-    return payload_cls
+    return cast("type[_GeneratedPayload]", payload_cls)

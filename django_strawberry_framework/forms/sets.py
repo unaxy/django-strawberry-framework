@@ -86,6 +86,7 @@ if TYPE_CHECKING:
     from strawberry.types import Info
     from typing_extensions import TypeIs
 
+    from django_strawberry_framework.mutations.inputs import _GeneratedPayload
     from django_strawberry_framework.types.base import DjangoType
     from django_strawberry_framework.utils.inputs import InputFieldSpec
 
@@ -601,14 +602,14 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetacla
     )
 
     # Bind outputs. ``_primary_type`` is ALWAYS ``None`` (a model-less mutation returns no
-    # ``DjangoType``). The resolver pipeline reads it and the payload name. A type checker
-    # sees the bound payload name, since only a bound mutation is resolved.
+    # ``DjangoType``). The resolver pipeline reads it and the payload class. A type checker
+    # sees the bound payload class, since only a bound mutation is resolved.
     _primary_type: ClassVar[None] = None
     _input_class: ClassVar[type[object] | None] = None
     if TYPE_CHECKING:
-        _payload_type_name: ClassVar[str]
+        _payload_cls: ClassVar[type[_GeneratedPayload]]
     else:
-        _payload_type_name = None
+        _payload_cls = None
 
     # The reverse-map records, stashed at bind for the decode; empty until bind
     # (mirrors ``DjangoMutation._input_field_specs``).

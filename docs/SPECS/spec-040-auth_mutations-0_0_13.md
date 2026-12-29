@@ -903,7 +903,7 @@ the normalized `permission_classes` (produced by the shared
 nothing else, a `_primary_type` (the resolved user primary for `login` /
 `current_user`; `None` for the model-less `logout`), the `_auth_surface` key (the pinned
 operation string) and
-`_payload_type_name` slot the bind reads and fills, and
+`_payload_cls` slot the bind reads and fills, and
 `check_permission = DjangoMutation.check_permission` bound directly (its body,
 [`mutations/permissions.py::run_permission_classes`][mutations-permissions], reads
 only `type(self)._mutation_meta.permission_classes`, so the duck-typed snapshot

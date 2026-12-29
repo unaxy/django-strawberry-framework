@@ -55,8 +55,8 @@
 "django_strawberry_framework/list_field.py::DjangoListField" = { cast = 1 }
 "django_strawberry_framework/list_field.py::ListArgumentError" = { reportUnsafeMultipleInheritance = 1 }
 "django_strawberry_framework/middleware/debug_toolbar.py::_panel_title" = { reportUnknownMemberType = 1, reportUnknownVariableType = 1 }
+"django_strawberry_framework/mutations/inputs.py::build_payload_type" = { cast = 1 }
 "django_strawberry_framework/mutations/permissions.py::DjangoModelPermission.has_permission" = { reportAny = 2, reportExplicitAny = 2 }
-"django_strawberry_framework/mutations/resolvers.py::payload_cls_for" = { cast = 1 }
 "django_strawberry_framework/mutations/sets.py::DjangoMutation.check_permission" = { reportAny = 3, reportExplicitAny = 2 }
 "django_strawberry_framework/optimizer/extension.py::DjangoOptimizerExtension._optimize" = { cast = 1 }
 "django_strawberry_framework/optimizer/extension.py::_raw_resolve_info" = { cast = 1 }

@@ -902,7 +902,7 @@ seam set is the spine of
    `issubclass(mutation_cls, DjangoMutation)`: the model-less plain
    `DjangoFormMutation` is not one. A non-class target is refused first; any other
    class without its own `_mutation_meta` (not a mutation, an abstract base, or a
-   child that only inherits `Meta`) is refused next. It does **not** require `_input_class` / `_payload_type_name`:
+   child that only inherits `Meta`) is refused next. It does **not** require `_input_class` / `_payload_cls`:
    those are **bind** outputs, and the field is constructed at import — when
    `@strawberry.type class Mutation` evaluates — before the bind runs. Concreteness
    is a separate check of the class's **own** `_mutation_meta` snapshot plus current

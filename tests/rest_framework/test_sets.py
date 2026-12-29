@@ -516,7 +516,7 @@ def test_bind_materializes_serializer_input_into_rest_framework_namespace() -> N
 
     # The payload is model-backed (rides the DjangoMutation payload path).
     assert "CreateItemPayload" in mutation_materialized_names
-    assert CreateItem._payload_type_name == "CreateItemPayload"
+    assert CreateItem._payload_cls is mutation_materialized_names["CreateItemPayload"]
     assert CreateItem._primary_type is not None
     payload = mutation_materialized_names["CreateItemPayload"]
     slots = {f.python_name for f in get_object_definition(payload, strict=True).fields}

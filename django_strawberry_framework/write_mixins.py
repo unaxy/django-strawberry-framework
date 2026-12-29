@@ -59,6 +59,7 @@ if TYPE_CHECKING:
 
     from .forms.inputs import FormClass
     from .forms.sets import DjangoFormMutation
+    from .mutations.inputs import _GeneratedPayload
     from .mutations.permissions import WritePermissionClass
     from .mutations.sets import DjangoMutation
     from .rest_framework.inputs import NestedSerializerConfig
@@ -624,7 +625,7 @@ if TYPE_CHECKING:
         __qualname__: str
         _primary_type: _ObjectTypeT
         _input_class: type[object] | None
-        _payload_type_name: str
+        _payload_cls: type[_GeneratedPayload]
         _mutation_meta: _ValidatedMutationMeta
 
         def build_input(
@@ -656,7 +657,7 @@ def bind_write_declarations(
     materialization through the ``build_input`` seam (spec-038 Decision 13 - the
     model flavor builds the model-column input, the form / serializer flavors
     their own), build and materialize the payload, and stash the bind's three
-    outputs: ``_primary_type`` and ``_payload_type_name``, which the resolver
+    outputs: ``_primary_type`` and ``_payload_cls``, which the resolver
     pipeline reads, and ``_input_class``. ``DjangoMutationField`` reads none of them;
     it names its input and payload by lazy reference, from the declaration alone.
     A model-backed payload carries ``payload_object_slot``; a model-less one is the
@@ -688,4 +689,4 @@ def bind_write_declarations(
         )
         mutation_cls._primary_type = object_type
         mutation_cls._input_class = input_cls
-        mutation_cls._payload_type_name = payload_cls.__name__
+        mutation_cls._payload_cls = payload_cls

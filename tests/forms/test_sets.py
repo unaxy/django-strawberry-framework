@@ -920,7 +920,7 @@ def test_modelform_bind_materializes_form_input_into_forms_namespace() -> None:
 
     # The payload is model-backed (rides the DjangoMutation payload path).
     assert "CreateItemPayload" in mutation_materialized_names
-    assert CreateItem._payload_type_name == "CreateItemPayload"
+    assert CreateItem._payload_cls is mutation_materialized_names["CreateItemPayload"]
     assert CreateItem._primary_type is not None
     payload = mutation_materialized_names["CreateItemPayload"]
     slots = {f.python_name for f in get_object_definition(payload, strict=True).fields}
@@ -942,7 +942,7 @@ def test_plain_form_bind_materializes_input_and_ok_errors_payload() -> None:
     assert "ContactFormInput" in form_materialized_names
     assert Submit._input_class is form_materialized_names["ContactFormInput"]
     # The pinned model-less payload has EXACTLY ok + errors, no object slot.
-    assert Submit._payload_type_name == "SubmitPayload"
+    assert Submit._payload_cls is mutation_materialized_names["SubmitPayload"]
     assert Submit._primary_type is None
     payload = mutation_materialized_names["SubmitPayload"]
     slots = {f.python_name for f in get_object_definition(payload, strict=True).fields}
