@@ -94,13 +94,20 @@ class OperationState:
     too. ``__weakref__`` lets a carrier refer to the state weakly.
     """
 
-    __slots__: tuple[str, ...] = ("__weakref__", "_resumed_bindings", "execution_context")
+    __slots__: tuple[str, ...] = (
+        "__weakref__",
+        "_resume_stack",
+        "_resumed_bindings",
+        "execution_context",
+    )
     __weakref__: object
 
     def __init__(self, execution_context: ExecutionContext) -> None:
         """Hold the operation's engine ``execution_context`` and start with no resumed bindings."""
         self.execution_context: ExecutionContext = execution_context
         self._resumed_bindings: list[Callable[[], _Binding]] = []
+        #: The reset stack of the resume driving this operation's stream, while one does.
+        self._resume_stack: contextlib.ExitStack | None = None
 
     def rebind_on_resume(
         self,
@@ -124,10 +131,9 @@ class OperationState:
         outer runner's.
         """
         self._resumed_bindings.append(functools.partial(_bind_resumed, variable, value))
-        registrar = _RESUME_REGISTRARS.get()
-        if registrar is None or all(owner() is not self for owner in registrar.owners):
+        if self._resume_stack is None:
             return False
-        _ = registrar.stack.callback(variable.reset, token)
+        _ = self._resume_stack.callback(variable.reset, token)
         return True
 
     def resumed_bindings(self) -> tuple[Callable[[], _Binding], ...]:
@@ -175,25 +181,6 @@ class _RunnerScope(NamedTuple):
 #: a scope was already bound as its runner opened its first binding.
 _RUNNER_SCOPES: ContextVar[_RunnerScope | None] = ContextVar(
     "django_strawberry_framework_runner_scope",
-    default=None,
-)
-
-
-class _ResumeRegistrar(NamedTuple):
-    """The reset stack of one resume, and the states whose bindings it takes over.
-
-    A child task can outlive the resume with a copy of its context, so the states are weak
-    references, as on the extension carriers.
-    """
-
-    stack: contextlib.ExitStack
-    owners: tuple[ref[OperationState], ...]
-
-
-#: The registrar of the resume running here, or ``None`` when no resume is driving anything
-#: (:meth:`OperationState.rebind_on_resume`).
-_RESUME_REGISTRARS: ContextVar[_ResumeRegistrar | None] = ContextVar(
-    "django_strawberry_framework_resume_registrar",
     default=None,
 )
 
@@ -331,7 +318,7 @@ def _bind(
     scope: _RunnerScope,
     states: _OperationStates,
     *,
-    registrar: bool = False,
+    resuming: bool = False,
 ) -> contextlib.ExitStack:
     """Bind the runner scope and every state; exiting the stack resets them, last first.
 
@@ -339,9 +326,8 @@ def _bind(
     the bindings and the generator's own operation scope enters. That scope can exit in
     another task, which could not reset a token made on entry.
 
-    ``registrar`` is for a resume: it lets one of ``states`` hand over a binding made inside
-    it (:meth:`OperationState.rebind_on_resume`). It is bound last, so a binding handed over
-    is reset first.
+    ``resuming`` lets each of ``states`` hand over a binding made inside the resume
+    (:meth:`OperationState.rebind_on_resume`). A binding handed over is reset first.
 
     When a reset fails, the remaining ones still run and the last failure propagates.
     """
@@ -357,9 +343,10 @@ def _bind(
         _ = stack.callback(_bind_resumed(extension._operation_carrier, ref(state)))
         for rebind in state.resumed_bindings():
             _ = stack.callback(rebind())
-    if registrar:
-        owners = tuple(ref(state) for _, state in states)
-        _ = stack.callback(_bind_resumed(_RESUME_REGISTRARS, _ResumeRegistrar(stack, owners)))
+    for _, state in states if resuming else ():
+        # Two tasks can pull one stream, and the refused pull gives the running one its stack back.
+        _ = stack.callback(setattr, state, "_resume_stack", state._resume_stack)
+        state._resume_stack = stack
     return stack
 
 
@@ -539,7 +526,7 @@ class DjangoExtensionsRunner(SchemaExtensionsRunner):
 
         :class:`_ResumedStream` enters it around every drive of the generator.
         """
-        with _bind(self._scope(), self._operation_states, registrar=True):
+        with _bind(self._scope(), self._operation_states, resuming=True):
             yield
 
     @override

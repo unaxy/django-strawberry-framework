@@ -939,6 +939,68 @@ async def test_two_streams_interleaved_in_one_task_each_keep_their_own_budget() 
 
 
 @pytest.mark.asyncio
+async def test_a_second_task_pulling_a_busy_stream_leaves_the_first_tasks_resume_in_charge() -> (
+    None
+):
+    """The refused pull takes back only what it bound, so the frame's owner still resets it all.
+
+    Python refuses to resume a running async generator. The first task is still producing the
+    frame then: what its hook arms afterwards belongs to its own resume, which takes it back
+    before the frame is handed over and binds it again for the next one.
+    """
+    armed: contextvars.ContextVar[str | None] = contextvars.ContextVar("armed", default=None)
+    entered, release = asyncio.Event(), asyncio.Event()
+    taken_over: list[bool] = []
+    during: list[str | None] = []
+
+    class _ArmingProbe(_OperationBoundExtension[OperationState]):
+        """Arm a variable for the operation once another task has pulled the stream."""
+
+        @override
+        async def on_operation(self) -> AsyncGenerator[None, None]:
+            entered.set()
+            _ = await release.wait()
+            state = self._operation_state()
+            assert state is not None
+            taken_over.append(state.rebind_on_resume(armed, "armed", armed.set("armed")))
+            yield
+
+    @strawberry.type
+    class ArmedSubscription:
+        @strawberry.subscription
+        async def ticks(self) -> AsyncGenerator[str, None]:
+            """Record what is armed while each frame is produced."""
+            for index in range(2):
+                during.append(armed.get())
+                yield f"tick-{index}"
+
+    schema = DjangoSchema(
+        query=_Query,
+        subscription=ArmedSubscription,
+        extensions=[_ArmingProbe],
+    )
+    stream = await schema.subscribe("subscription { ticks }")
+
+    async def _pull() -> tuple[object, str | None]:
+        """Return one frame's data, and what is armed in this task afterwards."""
+        frame = await stream.__anext__()
+        return frame.data, armed.get()
+
+    first = asyncio.ensure_future(_pull())
+    _ = await entered.wait()
+    refused = await _frame_in_its_own_task(stream)
+    release.set()
+
+    assert refused.data is None
+    assert refused.errors is not None
+    assert await first == ({"ticks": "tick-0"}, None)
+    assert taken_over == [True]
+    assert await asyncio.ensure_future(_pull()) == ({"ticks": "tick-1"}, None)
+    assert during == ["armed", "armed"]
+    await stream.aclose()
+
+
+@pytest.mark.asyncio
 async def test_a_stream_driven_inside_an_operation_restores_the_outer_budget() -> None:
     """Between inner frames the caller gets its enclosing operation back, not nothing.
 
