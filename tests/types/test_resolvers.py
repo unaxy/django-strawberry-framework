@@ -61,6 +61,7 @@ from django_strawberry_framework.optimizer._context import (
     DST_OPTIMIZER_STRICTNESS,
     begin_execution_frame,
     end_execution_frame,
+    new_execution_frame,
     publish_scoped_relations,
 )
 from django_strawberry_framework.optimizer.field_meta import FieldMeta
@@ -202,7 +203,9 @@ def test_forward_fk_id_elision_returns_stub_without_accessing_relation() -> None
 @contextmanager
 def _frame_planning(key: str) -> Generator[None]:
     """The execution frame of an optimizer that elided ``key`` and published it as planned."""
-    frame = begin_execution_frame({DST_OPTIMIZER_FK_ID_ELISIONS: {key}}, nested=False)
+    frame = begin_execution_frame(
+        new_execution_frame({DST_OPTIMIZER_FK_ID_ELISIONS: {key}}, nested=False),
+    )
     try:
         publish_scoped_relations({key})
         yield

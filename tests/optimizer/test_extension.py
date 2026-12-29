@@ -75,6 +75,8 @@ from typing_extensions import override
 import django_strawberry_framework.optimizer._context as ctx_mod
 import django_strawberry_framework.optimizer.extension as extension_module
 from django_strawberry_framework import (
+    DjangoConnection,
+    DjangoConnectionField,
     DjangoListField,
     DjangoOptimizerExtension,
     DjangoSchema,
@@ -101,6 +103,7 @@ from django_strawberry_framework.optimizer._context import (
     execution_plan_memo,
     fk_id_elision_keys,
     get_context_value,
+    new_execution_frame,
     planned_resolver_keys,
     planned_window,
     publish_planned_windows,
@@ -755,7 +758,7 @@ def test_builds_plan_is_true_only_when_apply_to_would_run_the_walker(
             Prefetch("properties", queryset=Property.objects.all()),
         )
     frame = (
-        begin_execution_frame({}, nested=False)
+        begin_execution_frame(new_execution_frame({}, nested=False))
         if state.startswith("memoized") or state == "cold-in-execution"
         else None
     )
@@ -3263,6 +3266,7 @@ def test_optimizer_context_all_exports() -> None:
         "active_optimizer",
         "active_strictness",
         "begin_execution_frame",
+        "bound_frame",
         "cache_key_parts_memo",
         "clear_optimizer_context",
         "converted_selections_memo",
@@ -3270,13 +3274,13 @@ def test_optimizer_context_all_exports() -> None:
         "execution_plan_memo",
         "fk_id_elision_keys",
         "get_context_value",
+        "new_execution_frame",
         "operation_publishes_to_context",
         "optimizer_value",
         "planned_resolver_keys",
         "publish_scoped_relations",
         "publish_planned_windows",
         "relation_is_optimizer_scoped",
-        "resolver_read_scope",
         "selection_answers_memo",
         "stash_for_optimizer",
         "stash_on_context",
@@ -3338,7 +3342,7 @@ def test_publish_scoped_relations_handles_empty_and_generator_keys_when_active_a
     publish_scoped_relations(())
 
     # Active: iterables and generators are consumed
-    frame = begin_execution_frame({}, nested=False)
+    frame = begin_execution_frame(new_execution_frame({}, nested=False))
     try:
         publish_scoped_relations(set())
         publish_scoped_relations([])
@@ -3362,7 +3366,7 @@ def test_planned_windows_publish_read_and_clear_with_the_frame() -> None:
     publish_planned_windows({"Root.kids@roots.kids": declared})
     assert planned_window("Root.kids@roots.kids") is None
 
-    scope = begin_execution_frame({}, nested=False)
+    scope = begin_execution_frame(new_execution_frame({}, nested=False))
     frame = scope.frame
     try:
         publish_planned_windows({"Root.kids@roots.kids": declared})
@@ -3379,7 +3383,7 @@ def test_planned_windows_publish_read_and_clear_with_the_frame() -> None:
 def test_relation_is_optimizer_scoped_reads_the_active_frame() -> None:
     """``relation_is_optimizer_scoped`` answers from the active frame, ``False`` with none."""
     assert not relation_is_optimizer_scoped("valid@Type")
-    frame = begin_execution_frame({}, nested=False)
+    frame = begin_execution_frame(new_execution_frame({}, nested=False))
     try:
         publish_scoped_relations({"valid@Type"})
         assert relation_is_optimizer_scoped("valid@Type")
@@ -3390,14 +3394,14 @@ def test_relation_is_optimizer_scoped_reads_the_active_frame() -> None:
 
 def test_strictness_and_scoped_relations_reentrant_isolation() -> None:
     """Re-entrant nested executions isolate strictness and scoped relations and restore cleanly."""
-    outer = begin_execution_frame({}, nested=False, strictness="raise")
+    outer = begin_execution_frame(new_execution_frame({}, nested=False, strictness="raise"))
     try:
         publish_scoped_relations(["outer@Type"])
         assert active_strictness() == "raise"
         assert relation_is_optimizer_scoped("outer@Type")
 
         # Nested execution with different strictness and separate relations
-        inner = begin_execution_frame({}, nested=False, strictness="warn")
+        inner = begin_execution_frame(new_execution_frame({}, nested=False, strictness="warn"))
         try:
             publish_scoped_relations(["inner@Type"])
             assert active_strictness() == "warn"
@@ -5012,8 +5016,8 @@ async def test_strictness_raise_refuses_an_unplanned_relation_in_every_subscript
 ) -> None:
     """An armed ``"raise"`` guard refuses an unplanned relation in each subscription event.
 
-    Event resolvers retain operation-owned correctness state after the executing
-    hook closes, without requiring a writable request context or a plannable root.
+    Each event has an execution frame of its own after the executing hook closes,
+    without requiring a writable request context or a plannable root.
     Each event is resumed in its own task and leaves no guard bound to its caller.
     """
     await sync_to_async(services.seed_data)(1)
@@ -5043,9 +5047,9 @@ async def test_strictness_warn_logs_an_unplanned_relation_in_every_subscription_
 ) -> None:
     """An armed ``"warn"`` guard logs an unplanned relation in each event and serves it.
 
-    The same operation-owned state reaches every event, so each one logs its
-    own N+1 warning and answers without the refusal; no guard stays bound to
-    the caller of a resumed event.
+    Every event has its own execution frame, so each one logs its own N+1 warning
+    and answers without the refusal; no guard stays bound to the caller of a
+    resumed event.
     """
     await sync_to_async(services.seed_data)(1)
 
@@ -5330,8 +5334,8 @@ async def test_overlapping_subscription_events_keep_their_own_correctness_declar
                 entered.set()
                 await release.wait()
                 assert active_strictness() == "raise"
-                assert _active_optimizer() is None
-                assert execution_plan_memo() is None
+                assert _active_optimizer() is optimizer
+                assert execution_plan_memo() == {}
                 mirrored = _published_optimizer_keys(info.context)
                 outer_budget = _active_budget.get()
                 assert outer_budget is not None
@@ -5418,6 +5422,320 @@ async def test_overlapping_subscription_events_keep_their_own_correctness_declar
         await asyncio.create_task(anext(held))
     with pytest.raises(StopAsyncIteration):
         await asyncio.create_task(anext(planned))
+
+
+def _first_item_names(count: int) -> list[list[str]]:
+    """Each category's first ``count`` item names, the categories by id."""
+    return [
+        list(category.items.order_by("id").values_list("name", flat=True)[:count])
+        for category in Category.objects.order_by("id")
+    ]
+
+
+def _item_pages(data: object) -> list[list[object]]:
+    """The item names on each category's ``itemsConnection`` page in ``data``."""
+    return [
+        [_at(edge, "node", "name") for edge in _list_at(category, "itemsConnection", "edges")]
+        for category in _list_at(data, "categories")
+    ]
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_overlapping_subscription_events_each_serve_their_own_planned_page() -> None:
+    """Two events of one shared optimizer load their pages in one batch each, also interleaved.
+
+    The first event is held between its plan and its rows while the second one runs. Package
+    tier: one HTTP request drives one stream, so no wire test can hold one event inside another.
+    """
+    await sync_to_async(services.seed_data)(3)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    hooked: list[str] = []
+
+    class ItemType(DjangoType):
+        class Meta:
+            model = Item
+            fields = ("name",)
+            interfaces = (relay.Node,)
+
+        @classmethod
+        @override
+        def get_queryset(cls, queryset: QuerySet[Item], info: strawberry.Info) -> QuerySet[Item]:
+            hooked.append(info.field_name)
+            return queryset
+
+    assert registry.get(Item) is ItemType
+
+    class CategoryType(DjangoType):
+        class Meta:
+            model = Category
+            fields = ("name", "items")
+            interfaces = (relay.Node,)
+
+    @strawberry.type
+    class Query:
+        ping: int = 1
+
+    async def _categories(*, hold: bool) -> AsyncGenerator[QuerySet[Category], None]:
+        yield Category.objects.order_by("id" if hold else "-id")
+
+    @strawberry.type
+    class Subscription:
+        categories: AsyncGenerator[QuerySet[Category], None] = strawberry.subscription(
+            resolver=_categories,
+            graphql_type=list[CategoryType],
+        )
+
+    class _HoldPlannedRoot(SchemaExtension):
+        @override
+        def resolve(
+            self,
+            _next: Callable[..., object],
+            root: object,
+            info: GraphQLResolveInfo[object],
+            *args: object,
+            **kwargs: object,
+        ) -> object:
+            result = _next(root, info, *args, **kwargs)
+            if info.path.prev is not None or not kwargs.get("hold"):
+                return result
+
+            async def _await_release() -> object:
+                assert isinstance(result, Awaitable)
+                planned: object = await result
+                entered.set()
+                await release.wait()
+                return planned
+
+            return _await_release()
+
+    finalize_django_types()
+    optimizer = DjangoOptimizerExtension(strictness="raise")
+    schema = DjangoSchema(
+        query=Query,
+        subscription=Subscription,
+        extensions=[lambda: optimizer, _HoldPlannedRoot],
+        error_policy={"enabled": False},
+    )
+    document = (
+        "subscription($hold: Boolean!, $first: Int!) { categories(hold: $hold) { "
+        "itemsConnection(first: $first) { edges { node { name } } } } }"
+    )
+    held = await schema.subscribe(document, variable_values={"hold": True, "first": 1})
+    free = await schema.subscribe(document, variable_values={"hold": False, "first": 3})
+    assert isinstance(held, AsyncGenerator)
+    assert isinstance(free, AsyncGenerator)
+    async with contextlib.aclosing(held), contextlib.aclosing(free):
+        pending = asyncio.create_task(anext(held))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=60)
+            free_event = await asyncio.create_task(anext(free))
+        finally:
+            release.set()
+        held_event = await asyncio.wait_for(pending, timeout=60)
+
+    assert (held_event.errors, free_event.errors) == (None, None)
+    first_rows = await sync_to_async(_first_item_names)(1)
+    first_pages = await sync_to_async(_first_item_names)(3)
+    assert _item_pages(held_event.data) == first_rows
+    assert _item_pages(free_event.data) == first_pages[::-1]
+    assert hooked == ["categories", "categories"]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "outer_schema",
+    [strawberry.Schema, DjangoSchema],
+    ids=["plain", "django"],
+)
+@pytest.mark.parametrize(
+    "inner_schema",
+    [strawberry.Schema, DjangoSchema],
+    ids=["plain", "django"],
+)
+async def test_a_query_keeps_its_published_plan_from_the_operations_started_in_it(
+    outer_schema: type[strawberry.Schema],
+    inner_schema: type[strawberry.Schema],
+) -> None:
+    """A nested query, a nested event and a query from a surviving task all leave its plan.
+
+    Package tier: the plan is read off the context object, which no wire response carries.
+    """
+    await sync_to_async(services.seed_data)(1)
+    ended = asyncio.Event()
+    late: list[asyncio.Task[object]] = []
+    during: list[bool] = []
+
+    @strawberry.type
+    class Ping:
+        @strawberry.field
+        def ping(self) -> str:
+            return "pong"
+
+    inner_optimizer = DjangoOptimizerExtension()
+
+    async def _pings() -> AsyncGenerator[str, None]:
+        yield "pong"
+
+    @strawberry.type
+    class Subscription:
+        ping: AsyncGenerator[str, None] = strawberry.subscription(resolver=_pings)
+
+    inner = inner_schema(
+        query=Ping,
+        subscription=Subscription,
+        extensions=[lambda: inner_optimizer],
+    )
+
+    async def _run_nested(info: strawberry.Info[dict[str, object], None]) -> str:
+        published = info.context.get(DST_OPTIMIZER_PLAN)
+        result = await inner.execute("{ ping }", context_value=info.context)
+        assert result.errors is None
+        stream = await inner.subscribe("subscription { ping }", context_value=info.context)
+        assert isinstance(stream, AsyncGenerator)
+        assert [event.errors async for event in stream] == [None]
+        during.append(
+            published is not None and info.context.get(DST_OPTIMIZER_PLAN) is published,
+        )
+
+        async def _after_the_query() -> object:
+            await ended.wait()
+            return (await inner.execute("{ ping }", context_value=info.context)).errors
+
+        late.append(asyncio.create_task(_after_the_query()))
+        return "pong"
+
+    class ItemType(DjangoType):
+        nested = strawberry.field(resolver=_run_nested)
+
+        class Meta:
+            model = Item
+            fields = ("name",)
+
+    @strawberry.type
+    class Query:
+        def _items(self) -> QuerySet[Item]:
+            return Item.objects.order_by("id")[:1]
+
+        items: QuerySet[Item] = strawberry.field(resolver=_items, graphql_type=list[ItemType])
+
+    finalize_django_types()
+    outer_optimizer = DjangoOptimizerExtension()
+    outer = outer_schema(query=Query, extensions=[lambda: outer_optimizer])
+    context: dict[str, object] = {}
+    result = await outer.execute("{ items { name nested } }", context_value=context)
+    assert result.errors is None, result.errors
+    published = context[DST_OPTIMIZER_PLAN]
+    ended.set()
+
+    assert await asyncio.gather(*late) == [None]
+    assert during == [True]
+    assert context[DST_OPTIMIZER_PLAN] is published
+
+
+def _feed_item_names(data: object) -> list[object]:
+    """The name of every item an event's ``feed`` lists, across its categories."""
+    return [
+        _at(item, "name")
+        for edge in _list_at(data, "event", "feed", "categories", "edges")
+        for item in _list_at(edge, "node", "items")
+    ]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "schema_class",
+    [strawberry.Schema, DjangoSchema],
+    ids=["plain", "django"],
+)
+async def test_overlapping_events_of_two_users_never_share_a_visibility_plan(
+    schema_class: type[strawberry.Schema],
+) -> None:
+    """A plan built through one user's ``get_queryset`` never answers another user's event.
+
+    The first user's event is held below its root while the second user's plans the same
+    connection field on the same optimizer. Package tier: one HTTP request drives one stream.
+    """
+    await sync_to_async(services.seed_data)(1)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class ItemType(DjangoType):
+        class Meta:
+            model = Item
+            fields = ("name",)
+
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[Item],
+            info: strawberry.Info[object, object],
+        ) -> QuerySet[Item]:
+            return queryset.filter(name=_at(info.context, "sees"))
+
+    assert registry.get(Item) is ItemType
+
+    class CategoryType(DjangoType):
+        class Meta:
+            model = Category
+            fields = ("name", "items")
+            interfaces = (relay.Node,)
+
+    @strawberry.type
+    class Feed:
+        categories: DjangoConnection[CategoryType] = DjangoConnectionField(CategoryType)
+
+    @strawberry.type
+    class Event:
+        @strawberry.field
+        async def feed(self, info: strawberry.Info[object, object]) -> Feed:
+            if _at(info.context, "hold"):
+                entered.set()
+                await release.wait()
+            return Feed()
+
+    @strawberry.type
+    class Query:
+        ping: int = 1
+
+    async def _events() -> AsyncGenerator[Event, None]:
+        yield Event()
+
+    @strawberry.type
+    class Subscription:
+        event: AsyncGenerator[Event, None] = strawberry.subscription(resolver=_events)
+
+    finalize_django_types()
+    optimizer = DjangoOptimizerExtension()
+    schema = schema_class(
+        query=Query,
+        subscription=Subscription,
+        config=strawberry_config(),
+        extensions=[lambda: optimizer],
+    )
+    document = (
+        "subscription { event { feed { categories { edges { node { items { name } } } } } } }"
+    )
+    names: list[str] = await sync_to_async(
+        lambda: list(Item.objects.order_by("id").values_list("name", flat=True)[:2]),
+    )()
+    ann, bob = names
+    held = await schema.subscribe(document, context_value={"sees": ann, "hold": True})
+    free = await schema.subscribe(document, context_value={"sees": bob, "hold": False})
+    assert isinstance(held, AsyncGenerator)
+    assert isinstance(free, AsyncGenerator)
+    async with contextlib.aclosing(held), contextlib.aclosing(free):
+        pending = asyncio.create_task(anext(held))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=60)
+            bobs = await anext(free)
+        finally:
+            release.set()
+        anns = await asyncio.wait_for(pending, timeout=60)
+
+    assert (anns.errors, bobs.errors) == (None, None)
+    assert (_feed_item_names(anns.data), _feed_item_names(bobs.data)) == ([ann], [bob])
 
 
 def test_optimizer_non_queryset_passthrough() -> None:

@@ -63,6 +63,7 @@ from django_strawberry_framework.optimizer import logger
 from django_strawberry_framework.optimizer._context import (
     begin_execution_frame,
     end_execution_frame,
+    new_execution_frame,
 )
 from django_strawberry_framework.optimizer.extension import mutation_payload_child_selections
 from django_strawberry_framework.optimizer.field_meta import FieldMeta
@@ -5262,7 +5263,7 @@ def test_refusing_nested_fetch_strategy_leaves_selection_unplanned() -> None:
         return False
 
     refusing = _HookStrategy(name="refuse-all", hook=decline_after_mutation)
-    frame = begin_execution_frame({}, nested=False, strategy=refusing)
+    frame = begin_execution_frame(new_execution_frame({}, nested=False, strategy=refusing))
     try:
         types = _connection_relay_types()
         genre_model, genre_type = types["Genre"]
@@ -5296,7 +5297,7 @@ def test_accepting_nested_fetch_strategy_merges_candidate_exactly_once() -> None
         return True
 
     accepting = _HookStrategy(name="accept-all", hook=accept_after_mutation)
-    frame = begin_execution_frame({}, nested=False, strategy=accepting)
+    frame = begin_execution_frame(new_execution_frame({}, nested=False, strategy=accepting))
     try:
         types = _connection_relay_types()
         genre_model, genre_type = types["Genre"]
@@ -5333,7 +5334,7 @@ def test_raising_nested_fetch_strategy_leaves_parent_byte_identical() -> None:
         raise RuntimeError("strategy exploded")
 
     raising = _HookStrategy(name="raise-all", hook=raise_after_mutation)
-    frame = begin_execution_frame({}, nested=False, strategy=raising)
+    frame = begin_execution_frame(new_execution_frame({}, nested=False, strategy=raising))
     try:
         types = _connection_relay_types()
         genre_type = types["Genre"][1]
@@ -5479,7 +5480,7 @@ def test_lateral_strategy_plans_a_lateral_queryset_through_the_walker() -> None:
     lateral backend attaches its spec-carrying queryset and the plan records
     the resolver identities exactly as the windowed default would.
     """
-    frame = begin_execution_frame({}, nested=False, strategy=LATERAL_STRATEGY)
+    frame = begin_execution_frame(new_execution_frame({}, nested=False, strategy=LATERAL_STRATEGY))
     try:
         types = _connection_relay_types()
         genre_model, genre_type = types["Genre"]
@@ -5532,7 +5533,8 @@ def test_unsafe_child_queryset_left_unplanned_under_both_strategies(
     fully-unplanned fallback - no prefetch, no resolver keys, strictness
     sees the per-parent access - identically under both built-in strategies.
     """
-    frame = begin_execution_frame({}, nested=False, strategy=resolve_strategy(strategy_name))
+    strategy = resolve_strategy(strategy_name)
+    frame = begin_execution_frame(new_execution_frame({}, nested=False, strategy=strategy))
     try:
 
         class BookType(DjangoType):
@@ -5584,7 +5586,8 @@ def test_combined_child_queryset_is_planned_as_its_primary_key_set(strategy_name
     combinator cannot, so the nested connection is planned under both built-in
     strategies instead of being left to the per-parent fallback.
     """
-    frame = begin_execution_frame({}, nested=False, strategy=resolve_strategy(strategy_name))
+    strategy = resolve_strategy(strategy_name)
+    frame = begin_execution_frame(new_execution_frame({}, nested=False, strategy=strategy))
     try:
 
         class BookType(DjangoType):

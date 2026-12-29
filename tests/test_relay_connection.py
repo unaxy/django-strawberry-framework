@@ -51,6 +51,7 @@ from django_strawberry_framework.optimizer._context import (
     DST_OPTIMIZER_STRICTNESS,
     begin_execution_frame,
     end_execution_frame,
+    new_execution_frame,
     publish_planned_windows,
 )
 from django_strawberry_framework.optimizer.plans import (
@@ -756,7 +757,7 @@ def test_a_connection_reads_only_the_attributes_its_window_names() -> None:
     schema = strawberry.Schema(query=query_cls, config=strawberry_config())
     # The window a plan would publish for the alias's ``first: 2``; no optimizer
     # runs here, so the test publishes it into its own execution frame.
-    scope = begin_execution_frame({}, nested=False)
+    scope = begin_execution_frame(new_execution_frame({}, nested=False))
     try:
         publish_planned_windows(
             {
@@ -835,7 +836,7 @@ def test_a_published_window_serves_only_a_page_without_a_sidecar(
         ),
     )
     schema = strawberry.Schema(query=query_cls, config=strawberry_config())
-    scope = begin_execution_frame({}, nested=False)
+    scope = begin_execution_frame(new_execution_frame({}, nested=False))
     try:
         publish_planned_windows(
             {resolver_key(genre_type, "books", ("objs", "booksConnection")): make_window(limit=2)},

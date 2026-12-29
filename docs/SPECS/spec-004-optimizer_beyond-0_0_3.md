@@ -64,19 +64,21 @@ The stub cannot be built when a consumer projection has deferred the FK column o
 
 What this slice buys, and why each guard exists, are in the [rationale file][spec-004-rationale].
 
-**Depends on.** O5 (`only()` projection) for the `<fk_name>_id` inclusion in the column set. O6 (visibility downgrade) for the `has_custom_get_queryset` guard. B5 (plan introspection via context) for the elision-flag stashing mechanism — the resolver reads the elision flag through `django_strawberry_framework/optimizer/_context.py::optimizer_value`. A direct call without an active runner or optimizer scope can read the flag from `info.context`.
+**Depends on.** O5 (`only()` projection) for the `<fk_name>_id` inclusion in the column set. O6 (visibility downgrade) for the `has_custom_get_queryset` guard. B5 (plan introspection via context) for the elision-flag stashing mechanism — the resolver reads the elision flag through `django_strawberry_framework/optimizer/_context.py::optimizer_value`. A direct call without an active runner or optimizer frame can read the flag from `info.context`.
 
 ### B3 — N+1 detection in dev mode
 
 **Mechanism.** A `DjangoOptimizerExtension(strictness="warn")` flag emits a loud warning every time a resolver's read of a relation runs a query for its own row. The O1 relation resolvers (in `types/resolvers.py`) run that read through `types/resolvers.py::RelationRead`, which watches it with Django's public `connection.execute_wrapper` on every configured alias: its first statement is the report, naming the field, plus an optional reason the calling site supplies for an access it can characterise further. When `strictness != "off"`, a sentinel listing the planned resolver keys is stashed under the key `dst_optimizer_planned` through B5's mechanism when the plan is published. In dev mode the warning surfaces immediately in the console; in production it is a standard Python `logging.warning` that monitoring can alert on.
 
 Strictness is armed before planning, including materialized roots and executions without a
-writable context. Queries and mutations read their execution frame; subscription event
-resolvers read a lightweight scope bound by the optimizer's resolver middleware around both
-synchronous work and awaited continuations. This scope carries only the mode, operation-owned
-stashes and context-publication ownership, without execution or graph memos. Each subscription
-event root clears the operation's correctness declarations before it resolves, so a planned
-event cannot authorize a later unplanned event at the same response path. The native runner's
+writable context. Every execution has one frame, holding its strictness, nested-connection
+strategy, stashes, planned relations and windows, and memos. A query's or a mutation's is
+bound while it executes. Each subscription event has a frame of its own, which the optimizer's
+resolver middleware binds around both synchronous work and awaited continuations, so an event
+loads its relations as the same query does, and a planned event cannot authorize a later
+unplanned event at the same response path. On a plain `strawberry.Schema`, a resolver that
+finds another event's frame on a shared optimizer instance gets an empty one of its own, so
+its relations load per row, or are refused under `strictness="raise"`. The native runner's
 identity masks enclosing optimizer state during an inner operation without an optimizer.
 Context stashes remain diagnostic mirrors; direct callers outside a managed operation retain
 the context fallback.

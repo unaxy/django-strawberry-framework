@@ -585,7 +585,7 @@ def resolve_strategy(value: object) -> NestedConnectionStrategy:
 def active_strategy() -> NestedConnectionStrategy:
     """Return the strategy the current execution planned with; windowed by default.
 
-    Published on the execution frame by ``DjangoOptimizerExtension.on_execute``
+    Published on the execution frame by ``DjangoOptimizerExtension``
     for the walker, which cannot import the extension module (the dependency
     points the other way). Outside a managed execution there is no strategy to
     read and the default answers, which is what an unmanaged caller gets.

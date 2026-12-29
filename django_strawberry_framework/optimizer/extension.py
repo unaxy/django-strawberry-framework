@@ -12,8 +12,8 @@ Opt-in at schema construction::
 The extension hooks Strawberry's ``resolve`` middleware. It plans the merged
 child selections of each eligible root queryset and applies the plan's
 ``select_related`` and ``prefetch_related`` paths. Non-root fields skip this
-planning step. Subscription resolvers enter their operation scope before
-dispatch, including while awaiting an asynchronous result.
+planning step. Subscription resolvers run in their event's own execution
+frame, including while awaiting an asynchronous result.
 
 Load-bearing rule: when a related field's target ``DjangoType``
 defines a non-default ``get_queryset``, generate a
@@ -111,15 +111,16 @@ from ._context import (
     DST_OPTIMIZER_STRICTNESS,
     active_optimizer,
     begin_execution_frame,
+    bound_frame,
     cache_key_parts_memo,
     clear_optimizer_context,
     end_execution_frame,
     execution_plan_memo,
+    new_execution_frame,
     operation_publishes_to_context,
     optimizer_value,
     publish_planned_windows,
     publish_scoped_relations,
-    resolver_read_scope,
     stash_for_optimizer,
 )
 from .hints import hint_is_skip
@@ -162,7 +163,7 @@ if TYPE_CHECKING:
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
     from django_strawberry_framework.utils.typing import EitherInfo
 
-    from ._context import FrozenVariableValue, PlanCacheKey
+    from ._context import FrozenVariableValue, PlanCacheKey, _ExecutionFrame
     from .plans import OptimizationPlan
     from .selections import ConvertedSelection
 
@@ -646,14 +647,16 @@ class _OptimizerOperationState(OperationState):
     lookup-path / strictness store. The request context object is shared - a
     resolver may hand its own ``info.context`` to an inner execution - and the
     inner operation's start-of-execution clear would otherwise erase values the
-    outer one is still resolving against.
+    outer one is still resolving against. ``event`` is the root path and the
+    execution frame of the last subscription event to start, over a store new with it.
     """
 
-    __slots__: tuple[str, ...] = ("stashes",)
+    __slots__: tuple[str, ...] = ("event", "stashes")
 
     def __init__(self, execution_context: "ExecutionContext") -> None:
         super().__init__(execution_context)
         self.stashes: dict[str, object] = {}
+        self.event: tuple[Path, _ExecutionFrame] | None = None
 
 
 class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState]):
@@ -681,8 +684,8 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
 
     - ``on_execute`` - opens the execution frame that marks the optimizer
       as active for the operation's lifetime, and closes it at the end.
-    - ``resolve`` - dispatches the resolver, entering the operation scope
-      for subscription fields. It plans the merged child selections for each
+    - ``resolve`` - dispatches the resolver, in the event's own execution
+      frame for subscription fields. It plans the merged child selections for each
       eligible root queryset using the model from the graphql-core return type.
 
     Resolver-shape contract: a root resolver that returns a Django
@@ -784,6 +787,42 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         self._cache_hits = 0
         self._cache_misses = 0
 
+    def _new_frame(self, state: _OptimizerOperationState | None) -> "_ExecutionFrame":
+        """Build a frame of this instance's configuration over the operation's stashes."""
+        return new_execution_frame(
+            {} if state is None else state.stashes,
+            nested=operation_is_nested(),
+            optimizer=self,
+            strategy=self.nested_connection_strategy,
+            strictness=self.strictness,
+        )
+
+    def _event_frame(self, info: "GraphQLResolveInfo[object]") -> "_ExecutionFrame":
+        """Return the frame of the subscription event ``info`` resolves in, new at its root.
+
+        graphql-core calls the source subscriber directly; middleware sees the root only when
+        executing an emitted event. Each event must declare its own planned keys, even when
+        its root is materialized.
+
+        graphql-core builds one root path per event, and every path below links to it. A
+        resolver whose own event is not the one kept gets an empty frame: the kept one is a
+        later event's or, on a plain schema, another user's, whose plans must not answer.
+        """
+        root = info.path
+        while root.prev is not None:
+            root = root.prev
+        state = self._operation_state()
+        if state is not None and state.event is not None and state.event[0] is root:
+            return state.event[1]
+        if state is None or root is not info.path:
+            return self._new_frame(None)
+        state.stashes = {}
+        frame = self._new_frame(state)
+        if frame.publishes_to_context:
+            clear_optimizer_context(info.context)
+        state.event = (root, frame)
+        return frame
+
     @override
     def on_execute(self) -> Iterator[None]:
         """Open this execution's frame, and close it however the operation ends.
@@ -807,13 +846,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         # where in the hook order the store is opened - an operation started
         # from a consumer extension's teardown begins after the outer
         # optimizer's frame was closed and is still inside the outer request.
-        frame = begin_execution_frame(
-            {} if state is None else state.stashes,
-            nested=operation_is_nested(),
-            optimizer=self,
-            strategy=self.nested_connection_strategy,
-            strictness=self.strictness,
-        )
+        frame = begin_execution_frame(self._new_frame(state))
         # Drop any optimizer stashes left on a reused ``context_value`` before
         # this operation publishes, and only for the operation that object
         # describes. Without it, sequential ``execute_sync`` calls sharing one
@@ -840,7 +873,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
 
         Only root-level resolvers enter ordinary planning. Each eligible
         root queryset gets one plan for its merged selections. Subscription
-        fields enter their operation scope for resolver dispatch and for any
+        fields bind their event's frame for resolver dispatch and for any
         await of the result.
 
         Under either synchronous or asynchronous resolvers, the async
@@ -852,22 +885,13 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         """
         if info.operation.operation is not OperationType.SUBSCRIPTION:
             return self._resolve(_next, root, info, *args, **kwargs)
-        state = self._operation_state()
-        stashes = {} if state is None else state.stashes
-        nested = operation_is_nested()
-        with resolver_read_scope(stashes, self.strictness, nested=nested):
-            # graphql-core calls the source subscriber directly; middleware sees
-            # the root only when executing an emitted event. Each event must
-            # declare its own planned keys, even when its root is materialized.
-            if read_attr(info.path, "prev") is None:
-                stashes.clear()
-                if operation_publishes_to_context():
-                    clear_optimizer_context(info.context)
+        frame = self._event_frame(info)
+        with bound_frame(frame):
             result = self._resolve(_next, root, info, *args, **kwargs)
         if is_awaitable(result):
 
             async def _await_scoped() -> object:
-                with resolver_read_scope(stashes, self.strictness, nested=nested):
+                with bound_frame(frame):
                     return await result
 
             return _await_scoped()
@@ -881,7 +905,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         *args: object,
         **kwargs: object,
     ) -> object:
-        """Resolve a field and optimize a root queryset, in its read scope.
+        """Resolve a field and optimize a root queryset, in its execution's frame.
 
         Under the asynchronous executor a root ``Manager``, returned or awaited, is
         coerced in a worker (``utils/querysets.py::manager_queryset_async``) before

@@ -173,7 +173,7 @@ def _build_fk_id_stub(root: object, field_meta: "FieldMeta", proxy: type | None 
 def _strictness(info: object) -> str:
     """Return the strictness in force where ``info`` resolves.
 
-    Read from the execution frame or subscription resolver scope, so it stays armed without
+    Read from the execution frame, so it stays armed without
     a writable ``context_value`` or a plannable root. Outside a managed operation, the
     ``DST_OPTIMIZER_STRICTNESS`` context stash remains the channel for direct resolver callers.
     """
@@ -238,8 +238,8 @@ def relation_is_planned(info: object, parent_type: "type[DjangoType]", field_nam
     """Return whether a published plan names the relation ``info`` resolves on ``parent_type``.
 
     EITHER publish channel answers: the per-execution scoped-relation set, or the
-    ``DST_OPTIMIZER_PLANNED`` stash, which alone answers for a subscription's resolver
-    scope and for a direct caller's context. It says nothing of what the row holds.
+    ``DST_OPTIMIZER_PLANNED`` stash, which alone answers for a direct caller's context.
+    It says nothing of what the row holds.
     """
     key = resolver_key(parent_type, field_name, runtime_path_from_info(info))
     planned = planned_resolver_keys(getattr(info, "context", None))

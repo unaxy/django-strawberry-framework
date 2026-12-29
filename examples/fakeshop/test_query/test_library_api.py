@@ -146,6 +146,11 @@ from django_strawberry_framework.filters import (
     ListFilter,
     RelatedFilter,
 )
+from django_strawberry_framework.optimizer.nested_fetch import (
+    WINDOWED_STRATEGY,
+    NestedConnectionRequest,
+)
+from django_strawberry_framework.optimizer.plans import OptimizationPlan
 from django_strawberry_framework.orders import OrderSet, RelatedOrder
 from django_strawberry_framework.permissions import apply_cascade_permissions
 from django_strawberry_framework.registry import registry
@@ -36195,8 +36200,8 @@ def test_a_required_child_leaf_is_required_on_the_nested_form(
 async def test_a_subscription_events_lookup_back_to_its_rows_meets_the_targets_hook() -> None:
     """``card__patron__loans`` loads the loans of the event's own patrons before the plan does.
 
-    An event resolves after its execution frame closes, where no relation counts as already
-    scoped, so Ada's loan the lookup loaded and the loan type hides stays out of the answer.
+    The event's own plan names the loans, yet Django keeps the ones the lookup loaded, which
+    never met the hook, so Ada's hidden loan stays out of the answer.
     """
     await sync_to_async(_seed_back_to_parent)()
 
@@ -36261,6 +36266,187 @@ async def test_a_subscription_events_lookup_back_to_its_rows_meets_the_targets_h
             },
         },
     ]
+
+
+def _branch_events_schema(optimizer: DjangoOptimizerExtension) -> DjangoSchema:
+    """Every branch, as a query's root and as each of a subscription's two events.
+
+    ``catalog`` serves them through a connection field below the root.
+    """
+
+    class ShelfType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.Shelf],
+            info: strawberry.Info,
+        ) -> QuerySet[models.Shelf]:
+            return queryset.exclude(topic="hidden")
+
+        class Meta:
+            model = models.Shelf
+            fields = ("code",)
+            interfaces = (relay.Node,)
+
+    assert registry.get(models.Shelf) is ShelfType
+
+    class BranchType(DjangoType):
+        class Meta:
+            model = models.Branch
+            fields = ("name", "shelves")
+            interfaces = (relay.Node,)
+            relation_shapes = {"shelves": "both"}
+
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.Branch],
+            info: strawberry.Info,
+        ) -> QuerySet[models.Branch]:
+            return queryset.order_by("name")
+
+    @strawberry.type
+    class Catalog:
+        branches: DjangoConnection[BranchType] = DjangoConnectionField(BranchType)
+
+    def all_branches() -> QuerySet[models.Branch]:
+        return models.Branch.objects.order_by("name")
+
+    @strawberry.type
+    class Query:
+        branches: QuerySet[models.Branch] = strawberry.field(
+            resolver=all_branches,
+            graphql_type=list[BranchType],
+        )
+
+        @strawberry.field
+        def catalog(self) -> Catalog:
+            return Catalog()
+
+    async def branch_events() -> AsyncGenerator[QuerySet[models.Branch], None]:
+        yield all_branches()
+        yield all_branches()
+
+    async def catalog_events() -> AsyncGenerator[Catalog, None]:
+        yield Catalog()
+        yield Catalog()
+
+    @strawberry.type
+    class Subscription:
+        branches: AsyncGenerator[QuerySet[models.Branch], None] = strawberry.subscription(
+            resolver=branch_events,
+            graphql_type=list[BranchType],
+        )
+        catalog: AsyncGenerator[Catalog, None] = strawberry.subscription(resolver=catalog_events)
+
+    finalize_django_types()
+    return DjangoSchema(
+        query=Query,
+        subscription=Subscription,
+        config=strawberry_config(),
+        extensions=[lambda: optimizer],
+    )
+
+
+def _seed_branches_with_a_hidden_shelf() -> None:
+    """Three branches, each with three visible shelves and a hidden one between them."""
+    for name in ("b0", "b1", "b2"):
+        branch = models.Branch.objects.create(name=name)
+        for index, topic in enumerate(
+            (
+                "maps",
+                "hidden",
+                "maps",
+                "maps",
+            ),
+        ):
+            _ = models.Shelf.objects.create(code=f"{name}-{index}", topic=topic, branch=branch)
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("strictness", ["off", "raise"])
+@pytest.mark.parametrize(
+    ("shelves", "served"),
+    [
+        ("shelvesConnection(first: 2) { edges { node { code } } }", "02"),
+        ("shelves { code }", "023"),
+    ],
+    ids=["windowed-connection", "hooked-list"],
+)
+@pytest.mark.parametrize(
+    "document",
+    ["{ branches { %s } }", "{ catalog { branches { edges { node { %s } } } } }"],
+    ids=["list-root", "connection-field"],
+)
+async def test_each_subscription_event_reads_what_the_same_query_reads(
+    document: str,
+    shelves: str,
+    served: str,
+    strictness: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """An event answers as the query does, in two statements too, not one per branch."""
+    await sync_to_async(_seed_branches_with_a_hidden_shelf)()
+    schema = _branch_events_schema(DjangoOptimizerExtension(strictness=strictness))
+    selection = document % shelves
+    recorded = record_compiled_sql()
+    received = bytearray()
+    with _MOUNT.serving(schema):
+        queried = await AsyncTestClient().query(selection, url="/graphql-async-test/")
+        query_sql = list(recorded)
+        await drain_sse_stream(f"/{_SSE_ROUTE}", f"subscription {selection}", received)
+    event_sql = recorded[len(query_sql) :]
+
+    answer = response_json(queried.response)
+    assert re.findall(r"b\d-\d", json.dumps(answer)) == [
+        f"{name}-{index}" for name in ("b0", "b1", "b2") for index in served
+    ]
+    assert sse_next_payloads(received.decode()) == [answer, answer]
+    reads = {"library_branch": 1, "library_shelf": 1}
+    assert table_reads(query_sql, *reads) == reads, query_sql
+    assert len(query_sql) == 2, query_sql
+    assert table_reads(event_sql, *reads) == dict.fromkeys(reads, 2), event_sql
+    assert len(event_sql) == 4, event_sql
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+async def test_a_subscription_event_plans_with_the_configured_strategy() -> None:
+    """The strategy object given to the optimizer plans the connections of an event too."""
+    await sync_to_async(_seed_branches_with_a_hidden_shelf)()
+    asked: list[str] = []
+
+    class RecordingStrategy:
+        name = "recording"
+
+        def plan(self, request: NestedConnectionRequest, plan: OptimizationPlan) -> bool:
+            asked.append(request.to_attr)
+            return WINDOWED_STRATEGY.plan(request, plan)
+
+    schema = _branch_events_schema(
+        DjangoOptimizerExtension(nested_connection_strategy=RecordingStrategy()),
+    )
+    received = bytearray()
+    with _MOUNT.serving(schema):
+        await drain_sse_stream(
+            f"/{_SSE_ROUTE}",
+            "subscription { branches { shelvesConnection(first: 1) { edges { node { code } } } } }",
+            received,
+        )
+
+    event = {
+        "data": {
+            "branches": [
+                {"shelvesConnection": {"edges": [{"node": {"code": f"{name}-0"}}]}}
+                for name in ("b0", "b1", "b2")
+            ],
+        },
+    }
+    assert sse_next_payloads(received.decode()) == [event, event]
+    assert asked
 
 
 @pytest.mark.django_db

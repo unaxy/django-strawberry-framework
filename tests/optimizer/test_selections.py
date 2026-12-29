@@ -28,6 +28,7 @@ from typing_extensions import override
 from django_strawberry_framework.optimizer._context import (
     begin_execution_frame,
     end_execution_frame,
+    new_execution_frame,
 )
 from django_strawberry_framework.optimizer.selections import (
     PYTHON_NAME_ATTR,
@@ -362,7 +363,7 @@ def test_ast_to_converted_selections_memoized_per_execution() -> None:
     info = raw_info_of(make_info())
     single = field_nodes[:1]
 
-    frame = begin_execution_frame({}, nested=False)
+    frame = begin_execution_frame(new_execution_frame({}, nested=False))
     try:
         first = ast_to_converted_selections(info, single)
         assert ast_to_converted_selections(info, single) is first  # single-node id key
@@ -672,7 +673,7 @@ def test_kept_answers_are_apart_by_question_and_field_nodes() -> None:
     count = page._replace(field_nodes=count.field_nodes)
     merged = page._replace(field_nodes=[*page.field_nodes, *count.field_nodes])
 
-    scope = begin_execution_frame({}, nested=False)
+    scope = begin_execution_frame(new_execution_frame({}, nested=False))
     try:
         assert [
             (connection_page_requested(info), connection_total_count_requested(info))
@@ -700,7 +701,7 @@ def test_one_field_node_on_two_return_types_is_read_on_each() -> None:
     on_connection = raw_info_of(make_info(field_name="connectionField", selections="{ edges }"))
     on_linked = on_connection._replace(return_type=linked)
 
-    scope = begin_execution_frame({}, nested=False)
+    scope = begin_execution_frame(new_execution_frame({}, nested=False))
     try:
         assert connection_page_requested(on_connection) is True
         assert connection_page_requested(on_linked) is False

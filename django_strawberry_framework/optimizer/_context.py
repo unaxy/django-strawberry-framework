@@ -8,18 +8,16 @@ subpackage reads its own scratch out of. ``get_context_value`` and
 ``stash_on_context`` are re-exported so the whole hand-off is addressable from
 this module.
 
-Subscription resolvers also bind a lightweight correctness scope after the
-execution frame closes. It carries strictness and operation-owned stashes only;
-execution and graph memo lifetimes stay with their executing hooks. Both scopes
-are tied to the current native runner so nested operations without an optimizer
-cannot inherit an enclosing operation's declarations.
+A subscription's events execute after ``on_execute`` closed the operation's frame, so
+each has a frame of its own, bound around every resolver of the event
+(:func:`bound_frame`). A frame is tied to the current native runner so nested
+operations without an optimizer cannot inherit an enclosing operation's declarations.
 
 The frame is here rather than in ``extension.py`` because its readers cannot
 import that module: the walker, the selection adapter and the nested-fetch
 strategy are all below the extension in the dependency order, and none owns a
 ``ContextVar`` of its own for state whose lifetime is the extension's to
-decide. One frame, opened and closed at ``on_execute``, is that lifetime written
-once.
+decide.
 """
 
 from __future__ import annotations
@@ -97,6 +95,7 @@ __all__ = (
     "active_optimizer",
     "active_strictness",
     "begin_execution_frame",
+    "bound_frame",
     "cache_key_parts_memo",
     "clear_optimizer_context",
     "converted_selections_memo",
@@ -104,6 +103,7 @@ __all__ = (
     "execution_plan_memo",
     "fk_id_elision_keys",
     "get_context_value",
+    "new_execution_frame",
     "operation_publishes_to_context",
     "optimizer_value",
     "planned_resolver_keys",
@@ -111,7 +111,6 @@ __all__ = (
     "publish_planned_windows",
     "publish_scoped_relations",
     "relation_is_optimizer_scoped",
-    "resolver_read_scope",
     "selection_answers_memo",
     "stash_for_optimizer",
     "stash_on_context",
@@ -127,8 +126,9 @@ DST_OPTIMIZER_STRICTNESS = "dst_optimizer_strictness"
 #: The key set an absent or non-set elision stash reads as.
 _NO_KEYS: frozenset[object] = frozenset()
 
-#: One managed execution's scratch, bound in one ``ContextVar`` for the
-#: execution's lifetime and cleared at its end.
+#: One managed execution's scratch, bound in one ``ContextVar``: a query's or a
+#: mutation's for the execution's lifetime, and cleared at its end; a subscription
+#: event's around each of its resolvers.
 #:
 #: The frame carries what one execution publishes to itself:
 #:
@@ -204,9 +204,11 @@ _NO_KEYS: frozenset[object] = frozenset()
 #: optimizer hook happens to be running: an operation started from a consumer
 #: extension's teardown or from result collection begins after the outer
 #: optimizer's own executing hook has closed its frame, and is still inside the
-#: outer operation. A live matching execution frame covers plain Strawberry
-#: nesting. A live subscription resolver scope can also enclose a nested call
-#: after the subscription's execution frame has closed.
+#: outer operation. An enclosing frame with ``holders`` covers plain Strawberry
+#: nesting. A query's frame keeps its holder when it closes, so an operation started by
+#: a task that outlives the query is nested in it too, as ``operation_is_nested``
+#: answers. An event's has one only while a resolver or an awaited result has it bound,
+#: since the next event publishes a plan of its own.
 
 
 @dataclass(slots=True, kw_only=True)
@@ -223,6 +225,7 @@ class _ExecutionFrame:
     optimizer: DjangoOptimizerExtension | None
     strategy: NestedConnectionStrategy | None
     strictness: str | None
+    holders: int = 0
     scoped_relations: set[object] = field(default_factory=set)
     planned_windows: dict[str, PlannedWindow] = field(default_factory=dict)
     plans: dict[PlanCacheKey, OptimizationPlan] = field(default_factory=dict)
@@ -267,34 +270,34 @@ def _active_frame() -> _ExecutionFrame | None:
     return frame if frame is not None and frame.runner is operation_scope() else None
 
 
-def begin_execution_frame(
+def new_execution_frame(
     stashes: dict[str, object],
     *,
     nested: bool,
     optimizer: DjangoOptimizerExtension | None = None,
     strategy: NestedConnectionStrategy | None = None,
     strictness: str | None = None,
-) -> _FrameScope:
-    """Open this execution's frame; returns the scope :func:`end_execution_frame` closes.
+) -> _ExecutionFrame:
+    """Build the frame of an execution that starts here, bound by none yet.
 
-    The runner can mark the operation nested. A matching execution frame
-    also covers plain Strawberry nesting. A live enclosing subscription
-    resolver keeps ownership of the mirror even when the inner runner is
-    already bound. The new frame always uses its own operation's stashes.
+    The runner can mark the operation nested. An enclosing frame that has holders covers
+    plain Strawberry nesting, and keeps ownership of the mirror also when the inner
+    runner is already bound.
     """
-    enclosing_resolver = _resolver_reads.get()
-    frame = _ExecutionFrame(
+    enclosing = _execution_frames.get()
+    return _ExecutionFrame(
         stashes=stashes,
         runner=operation_scope(),
-        publishes_to_context=not (
-            nested
-            or _active_frame() is not None
-            or (enclosing_resolver is not None and enclosing_resolver.live)
-        ),
+        publishes_to_context=not (nested or (enclosing is not None and enclosing.holders > 0)),
         optimizer=optimizer,
         strategy=strategy,
         strictness=strictness,
     )
+
+
+def begin_execution_frame(frame: _ExecutionFrame) -> _FrameScope:
+    """Bind ``frame`` for its execution; returns the scope :func:`end_execution_frame` closes."""
+    frame.holders += 1
     return _FrameScope(frame, _execution_frames.set(frame))
 
 
@@ -311,61 +314,20 @@ def end_execution_frame(scope: _FrameScope) -> None:
         _execution_frames.reset(scope.token)
 
 
-@dataclass(slots=True)
-class _ResolverReadScope:
-    """Resolver correctness declarations, without execution or graph memos."""
-
-    stashes: dict[str, object]
-    strictness: str
-    publishes_to_context: bool
-    runner: object | None
-    live: bool = True
-
-
-_resolver_reads: ContextVar[_ResolverReadScope | None] = ContextVar(
-    "django_strawberry_framework_optimizer_resolver_reads",
-    default=None,
-)
-
-
-def _active_resolver_reads() -> _ResolverReadScope | None:
-    """Read only the resolver scope belonging to the runner active here."""
-    scope = _resolver_reads.get()
-    return scope if scope is not None and scope.runner is operation_scope() else None
-
-
 @contextlib.contextmanager
-def resolver_read_scope(
-    stashes: dict[str, object],
-    strictness: str,
-    *,
-    nested: bool,
-) -> Generator[None]:
-    """Bind operation-owned correctness state around one resolver continuation.
+def bound_frame(frame: _ExecutionFrame) -> Generator[None]:
+    """Bind a subscription event's ``frame`` around one resolver, or one await of its result.
 
-    Subscription event execution runs after ``on_execute`` closes its frame.
-    Middleware still brackets each resolver, including its awaited continuation,
-    so it can provide strictness and stashes without extending memo lifetimes.
+    Resolver middleware is the only bracket an event's execution has.
     """
-    enclosing = _active_resolver_reads()
-    scope = _ResolverReadScope(
-        stashes,
-        strictness,
-        not (nested or (enclosing is not None and enclosing.stashes is not stashes)),
-        operation_scope(),
-    )
-    token = _resolver_reads.set(scope)
+    frame.holders += 1
+    token = _execution_frames.set(frame)
     try:
         yield
     finally:
         # A task can retain a copy of the context after the resolver returns.
-        scope.live = False
-        _resolver_reads.reset(token)
-
-
-def _active_read_scope() -> _ExecutionFrame | _ResolverReadScope | None:
-    """Prefer the execution frame, then the subscription resolver's declarations."""
-    return _active_frame() or _active_resolver_reads()
+        frame.holders -= 1
+        _execution_frames.reset(token)
 
 
 def active_optimizer() -> DjangoOptimizerExtension | None:
@@ -382,8 +344,8 @@ def active_nested_strategy() -> NestedConnectionStrategy | None:
 
 def active_strictness() -> str | None:
     """Return the strictness in force this execution, or ``None`` if no optimizer runs."""
-    scope = _active_read_scope()
-    return None if scope is None else scope.strictness
+    frame = _active_frame()
+    return None if frame is None else frame.strictness
 
 
 def execution_plan_memo() -> dict[PlanCacheKey, OptimizationPlan] | None:
@@ -442,14 +404,14 @@ def relation_is_optimizer_scoped(key: str) -> bool:
 
 
 def operation_publishes_to_context() -> bool:
-    """Return whether the active frame or resolver scope publishes to context.
+    """Return whether the active frame publishes to context.
 
-    A direct caller with neither a runner nor a scope uses the context through
+    A direct caller with neither a runner nor a frame uses the context through
     :func:`optimizer_value` and :func:`stash_for_optimizer`. A runner without
-    an optimizer scope reads defaults and makes no optimizer mirror write.
+    an optimizer frame reads defaults and makes no optimizer mirror write.
     """
-    scope = _active_read_scope()
-    return scope is not None and scope.publishes_to_context
+    frame = _active_frame()
+    return frame is not None and frame.publishes_to_context
 
 
 def optimizer_value(context: object, key: str, default: object = None) -> object:
@@ -463,9 +425,9 @@ def optimizer_value(context: object, key: str, default: object = None) -> object
     without an optimizer reads only the default, even if a request context
     mirrors another operation's plan.
     """
-    scope = _active_read_scope()
-    if scope is not None:
-        return scope.stashes.get(key, default)
+    frame = _active_frame()
+    if frame is not None:
+        return frame.stashes.get(key, default)
     if operation_scope() is not None:
         return default
     return get_context_value(context, key, default)
@@ -513,7 +475,7 @@ def stash_for_optimizer(context: object, key: str, value: object) -> None:
     nothing, exactly as ``stash_on_context`` documents, and the operation still
     has its own copy.
     """
-    owner = _active_read_scope()
+    owner = _active_frame()
     if owner is not None:
         owner.stashes[key] = value
         if owner.publishes_to_context:
@@ -536,13 +498,12 @@ def clear_optimizer_context(context: object) -> None:
     """Remove the optimizer keys from the request context mirror.
 
     The owning ordinary operation resets the mirror on execution entry. An
-    owning subscription also resets it at each event root, where the optimizer
-    separately clears the operation stash. Nested executions preserve what
-    the enclosing operation published.
+    owning subscription also resets it at each event root. Nested executions
+    preserve what the enclosing operation published.
 
-    During execution and subscription resolution, ``optimizer_value`` reads
-    the active operation's stashes. A direct call without a runner or scope
-    can read the context mirror. This reset affects only that mirror.
+    During execution, ``optimizer_value`` reads the active frame's stashes. A
+    direct call without a runner or frame can read the context mirror. This
+    reset affects only that mirror.
 
     ``utils/context.py::clear_context_key`` handles each deletion and skips
     missing keys and read-only contexts.

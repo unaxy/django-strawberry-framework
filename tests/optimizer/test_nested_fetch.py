@@ -24,6 +24,7 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.optimizer._context import (
     begin_execution_frame,
     end_execution_frame,
+    new_execution_frame,
 )
 from django_strawberry_framework.optimizer.hints import OptimizerHint
 from django_strawberry_framework.optimizer.lateral_fetch import LATERAL_STRATEGY
@@ -351,7 +352,7 @@ def test_active_strategy_defaults_windowed_and_reads_the_execution_frame() -> No
     """Direct ``plan_optimizations`` callers get windowed; executions get the published one."""
     assert active_strategy() is WINDOWED_STRATEGY
     custom = _ConsumerStrategy(name="custom", verdict=True)
-    frame = begin_execution_frame({}, nested=False, strategy=custom)
+    frame = begin_execution_frame(new_execution_frame({}, nested=False, strategy=custom))
     try:
         assert active_strategy() is custom
     finally:
@@ -372,7 +373,7 @@ def test_active_strategy_preserves_falsey_consumer_strategy() -> None:
             return True
 
     custom = FalseyStrategy()
-    frame = begin_execution_frame({}, nested=False, strategy=custom)
+    frame = begin_execution_frame(new_execution_frame({}, nested=False, strategy=custom))
     try:
         assert active_strategy() is custom
     finally:
