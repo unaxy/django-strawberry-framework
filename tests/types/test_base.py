@@ -383,6 +383,18 @@ def test_meta_model_that_is_a_lazy_proxy_of_a_model_is_the_typed_rejection() -> 
         type("T", (DjangoType,), {"Meta": meta})
 
 
+def test_meta_model_must_be_a_model_subclass_not_any_class() -> None:
+    """A class that is no ``Model`` subclass is not a model class, so ``Meta.model`` refuses it."""
+    meta = type(
+        "Meta",
+        (),
+        {"model": int, "fields": CATEGORY_SCALAR_FIELDS},
+    )
+
+    with pytest.raises(ConfigurationError, match=r"^Meta\.model must be a Django model class$"):
+        type("T", (DjangoType,), {"Meta": meta})
+
+
 @pytest.mark.parametrize(
     "attr",
     [

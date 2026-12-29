@@ -81,6 +81,9 @@ from django_strawberry_framework.utils._narrowing import (
     is_dict,
     is_list,
     is_queryset,
+    is_real_instance,
+    is_real_mapping,
+    is_real_sequence,
     is_str,
     is_text_atom,
     is_tuple,
@@ -93,6 +96,7 @@ from django_strawberry_framework.utils.querysets import (
 )
 from django_strawberry_framework.utils.relations import (
     holds_row_primary_key,
+    is_model_class,
     is_single_column_foreign_key,
     relation_kind,
 )
@@ -269,7 +273,7 @@ def _validate_cursor_field(
     if value is None:
         return None
     owner = f"{model.__name__}.Meta.cursor_field"
-    is_sequence = not is_text_atom(value) and issubclass(type(value), Sequence)
+    is_sequence: bool = not is_text_atom(value) and is_real_sequence(value)
     # ``is_sequence`` read the value's real class as a ``Sequence``.
     entries = tuple(list_of(value)) if is_sequence else ()
     if not entries or not _is_str_tuple(entries):
@@ -959,7 +963,8 @@ def _normalize_fields_spec(value: object) -> tuple[str, ...] | Literal["__all__"
         return value
     if is_str(value) and introspection.text(value) == "__all__":
         return "__all__"
-    if is_text_atom(value) or not issubclass(type(value), Sequence):
+    is_sequence: bool = is_real_sequence(value)
+    if is_text_atom(value) or not is_sequence:
         raise ConfigurationError(
             "Meta.fields must be '__all__' or a non-string sequence of field names",
         )
@@ -996,7 +1001,7 @@ def _normalize_sequence_spec(meta: object, key: str) -> tuple[str, ...] | None:
     value = read_attr(meta, key, None)
     if value is None:
         return None
-    if is_text_atom(value) or not issubclass(type(value), (Sequence, AbstractSet)):
+    if is_text_atom(value) or not is_real_instance(value, (Sequence, AbstractSet)):
         raise ConfigurationError(f"Meta.{key} must be a non-string sequence or set of field names")
     # The real-class check above proved a ``Sequence`` or ``AbstractSet``.
     return _field_name_entries(value, key)
@@ -1117,7 +1122,7 @@ def _meta_optimizer_hints(meta: object, model: type[models.Model]) -> dict[str, 
     value = read_attr(meta, "optimizer_hints", None)
     if value is None:
         return {}
-    if not issubclass(type(value), Mapping):
+    if not is_real_mapping(value):
         raise ConfigurationError(
             f"{model.__name__}.Meta.optimizer_hints must be a mapping of field names to OptimizerHint "
             f"instances, got {introspection.kind(value)}.",
@@ -1319,7 +1324,7 @@ def _validate_meta(cls: type[DjangoType], meta: object) -> _ValidatedMeta:
     model = read_attr(meta, "model", None)
     if model is None:
         raise ConfigurationError("Meta.model is required")
-    if not (is_class(model) and issubclass(model, models.Model)):
+    if not is_model_class(model):
         raise ConfigurationError("Meta.model must be a Django model class")
     model_name = model.__name__
 

@@ -18,15 +18,17 @@ from django.utils.translation import gettext_lazy
 from django_strawberry_framework import DjangoType
 from django_strawberry_framework.utils._narrowing import (
     is_exact_pair,
+    is_real_collection,
     is_real_instance,
     is_real_mapping,
+    is_real_sequence,
     is_str,
     is_text_atom,
     require,
     require_class,
     require_instance,
 )
-from tests._idioms import ClaimsClassBase
+from tests._idioms import ClaimsClassBase, ClassReadRaisesBase
 
 
 def test_require_instance_returns_an_instance_of_the_class_unchanged() -> None:
@@ -173,6 +175,25 @@ class _ClaimsMapping(ClaimsClassBase):
     claimed: type = Mapping
 
 
+class _ClaimsList(ClaimsClassBase):
+    """A value whose ``__class__`` claims ``list``; its real class is not one."""
+
+    __slots__ = ()
+    claimed: type = list
+
+
+class _ListSubclass(list[object]):
+    """A ``list`` subclass, which is still a list."""
+
+    __slots__ = ()
+
+
+class _RaisingClass(ClassReadRaisesBase):
+    """A value whose ``__class__`` read raises; its real class is neither list nor tuple."""
+
+    __slots__ = ()
+
+
 class _NamedPair(NamedTuple):
     """A ``tuple`` subclass of two members."""
 
@@ -215,6 +236,17 @@ def test_is_real_mapping_asks_the_real_class() -> None:
     assert is_real_mapping(_ClaimsMapping()) is False
 
 
+def test_is_real_sequence_and_collection_ask_the_real_class() -> None:
+    """A real ``Sequence``/``Collection`` passes; a ``__class__`` claim of one does not."""
+    assert is_real_sequence([1, 2]) is True
+    assert is_real_sequence(1) is False
+    assert is_real_sequence(_ClaimsStr()) is False
+    assert is_real_collection([1, 2]) is True
+    assert is_real_collection((1, 2)) is True
+    assert is_real_collection(1) is False
+    assert is_real_collection(_ClaimsStr()) is False
+
+
 def test_is_real_instance_asks_the_real_class_and_never_evaluates_a_lazy_proxy() -> None:
     """A subclass instance passes; a lazy proxy of one is judged as itself, its factory unrun."""
 
@@ -225,3 +257,19 @@ def test_is_real_instance_asks_the_real_class_and_never_evaluates_a_lazy_proxy()
     assert is_real_instance("x", int) is False
     assert is_real_instance(SimpleLazyObject(setup), str) is False
     assert is_real_instance(SimpleLazyObject(setup), SimpleLazyObject) is True
+
+
+def test_is_real_instance_accepts_a_class_tuple_asked_of_the_real_class() -> None:
+    """A tuple of classes answers their disjunction by the real class, lazy proxies included."""
+
+    def setup() -> object:
+        pytest.fail("the lazy proxy was evaluated")
+
+    classes: tuple[type[object], ...] = (list, tuple)
+    assert is_real_instance(["x"], classes) is True
+    assert is_real_instance(("x",), classes) is True
+    assert is_real_instance(_ListSubclass(), classes) is True
+    assert is_real_instance("x", classes) is False
+    assert is_real_instance(_ClaimsList(), (list, tuple)) is False
+    assert is_real_instance(_RaisingClass(), (list, tuple)) is False
+    assert is_real_instance(SimpleLazyObject(setup), (list, tuple)) is False

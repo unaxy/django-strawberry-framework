@@ -62,6 +62,7 @@ from typing_extensions import override
 from django_strawberry_framework import logger
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils import introspection
+from django_strawberry_framework.utils._narrowing import is_real_instance
 from django_strawberry_framework.utils.execution_mode import OperationMode, bind_operation_mode
 from django_strawberry_framework.utils.typing import call_forwarded
 
@@ -223,7 +224,7 @@ def _is_operation_bound(extension: object) -> TypeIs[_OperationBoundExtension[Op
     The class test reads the real ``type()``, since this predicate decides whose
     state the runner binds.
     """
-    return issubclass(type(extension), _OperationBoundExtension)
+    return is_real_instance(extension, _OperationBoundExtension)
 
 
 class _OperationBoundExtension(SchemaExtension, Generic[_StateT_co]):
@@ -283,7 +284,7 @@ class _OperationBoundExtension(SchemaExtension, Generic[_StateT_co]):
         from django_strawberry_framework.schema import DjangoSchema  # noqa: PLC0415 - import cycle
 
         schema = getattr(value, "schema", None)
-        if issubclass(type(schema), DjangoSchema):
+        if is_real_instance(schema, DjangoSchema):
             return
         namespace = self.__dict__
         namespace["_compatibility_state"] = (

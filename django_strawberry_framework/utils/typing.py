@@ -50,7 +50,7 @@ from typing_extensions import Never
 from django_strawberry_framework.exceptions import ConfigurationError
 
 from . import introspection
-from ._narrowing import optional_instance, read_attr
+from ._narrowing import is_real_instance, optional_instance, read_attr
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterator, Mapping
@@ -373,7 +373,7 @@ def is_async_callable(
     # Python selects the special method on the target's type MRO. For a class
     # target that selects its metaclass's call method.
     call = introspection.class_mro_attr(type(target), "__call__")
-    if issubclass(type(call), (staticmethod, classmethod)):
+    if is_real_instance(call, (staticmethod, classmethod)):
         call = read_attr(call, "__func__")
     return inspect.iscoroutinefunction(call)
 

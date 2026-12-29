@@ -42,7 +42,7 @@ from .consumers import (
 )
 from .exceptions import ConfigurationError
 from .utils import introspection
-from .utils._narrowing import is_class, is_str
+from .utils._narrowing import is_class, is_real_instance, is_str
 from .utils.imports import (
     CHANNELS_FLOOR,
     STRAWBERRY_FLOOR,
@@ -297,7 +297,7 @@ def _factory_application(
 
     received = introspection.describe(application)
     addendum = ""
-    if issubclass(type(application), types.CoroutineType):
+    if is_real_instance(application, types.CoroutineType):
         # Closed: a coroutine dropped un-awaited warns "never awaited" at some later moment.
         _dispose_sync_awaitable(application)
         addendum = _ASYNC_FACTORY_HINT

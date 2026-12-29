@@ -704,7 +704,7 @@ def require_lookup_names(set_cls: type[object], field_name: str, lookups: object
     ``str`` lookup names; ``utils/inputs.py::plain_set_meta_fields`` has already
     read every ``str`` subclass member (a ``StrEnum`` lookup) as its text.
     """
-    if type(lookups) is str or issubclass(type(lookups), Promise):
+    if type(lookups) is str or is_real_instance(lookups, Promise):
         if lookups == "__all__":
             return
     elif is_re_readable_field_declaration(lookups):

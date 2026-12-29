@@ -395,7 +395,7 @@ class _ValueBudget:
                     ),
                 )
                 continue
-            if issubclass(type(node_value), File):
+            if is_real_instance(node_value, File):
                 # Told by what it is: the scalar its position is typed as may not be
                 # the one the schema binds ``Upload`` to.
                 self._charge_file(node_value)

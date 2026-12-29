@@ -119,6 +119,7 @@ from django_strawberry_framework.utils._narrowing import (
     is_concrete_field,
     is_dict,
     is_list_or_tuple,
+    is_real_instance,
     optional_instance,
     read_attr,
     require,
@@ -1202,8 +1203,8 @@ def defers_choices(filter_instance: Filter) -> bool:
     ``SimpleLazyObject``.
     """
     choices = dict_of(filter_instance.extra).get("choices")
-    return issubclass(
-        type(choices),
+    return is_real_instance(
+        choices,
         (
             BaseChoiceIterator,
             Promise,
@@ -1261,7 +1262,7 @@ def copied_filter(filter_instance: Filter) -> Filter:
     """
     probe = copy.deepcopy(filter_instance)
     choices = dict_of(probe.extra).get("choices")
-    if issubclass(type(choices), (LazyObject, models.QuerySet)):
+    if is_real_instance(choices, (LazyObject, models.QuerySet)):
         probe.extra["choices"] = object_result(_UnreadChoices, lambda: choices)
     return probe
 

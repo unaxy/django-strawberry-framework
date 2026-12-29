@@ -255,7 +255,7 @@ def name(obj: object) -> str:
     a non-empty ``str``.
     """
     fallback = type(obj).__name__ or "object"
-    if callable(obj) or issubclass(type(obj), _NON_CALLABLE_C_TYPES):
+    if callable(obj) or is_real_instance(obj, _NON_CALLABLE_C_TYPES):
         declared: object = getattr(obj, "__name__", None)
         if isinstance(declared, str) and declared:
             return declared

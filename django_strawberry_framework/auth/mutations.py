@@ -70,6 +70,7 @@ from django_strawberry_framework.types.base import DjangoType
 from django_strawberry_framework.utils._narrowing import (
     is_concrete_field,
     is_mutable_mapping,
+    is_real_instance,
     is_str,
     iter_of,
     read_attr,
@@ -1109,7 +1110,7 @@ def derive_register_fields(user_model: type[AbstractBaseUser]) -> tuple[str, ...
     username_field = str(read_attr(user_model, "USERNAME_FIELD"))
     required_fields = read_attr(user_model, "REQUIRED_FIELDS")
     # The real class: a lazy proxy is no list or tuple.
-    if not issubclass(type(required_fields), (list, tuple)):
+    if not is_real_instance(required_fields, (list, tuple)):
         raise ConfigurationError(
             f"register_mutation() needs {model_name}.REQUIRED_FIELDS to be a list or "
             f"tuple; got {required_fields!r}.",

@@ -17,7 +17,6 @@ from __future__ import annotations
 import keyword
 import sys
 from collections import Counter
-from collections.abc import Collection, Mapping
 from dataclasses import MISSING, dataclass, replace
 from typing import TYPE_CHECKING, Annotated, ClassVar, Generic, TypeGuard, TypeVar, cast
 from weakref import WeakKeyDictionary
@@ -44,6 +43,7 @@ from ._narrowing import (
     is_class,
     is_dict,
     is_mapping,
+    is_real_collection,
     is_set_or_frozenset,
     is_str,
     is_text_atom,
@@ -74,7 +74,7 @@ _FactorySetT = TypeVar("_FactorySetT", bound="ClassBasedTypeNameMixin")
 _SpecT = TypeVar("_SpecT", bound="_NamedInputSpec")
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Sequence
+    from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
     from typing import Protocol, TypeAlias
 
     from django.db import models as django_models
@@ -665,7 +665,7 @@ def is_re_readable_field_declaration(value: object) -> TypeGuard[Collection[obje
     The check is structural and asks the value's real class: ``__iter__`` is never entered, a lazy
     string never evaluated, an instance-level ``__class__`` never consulted.
     """
-    return issubclass(type(value), Collection) and not is_text_atom(value)
+    return is_real_collection(value) and not is_text_atom(value)
 
 
 def plain_set_meta_fields(fields: object) -> object:

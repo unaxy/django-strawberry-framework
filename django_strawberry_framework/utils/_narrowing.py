@@ -26,7 +26,8 @@ the real type can do neither, so these are the predicates for a value whose answ
 gates an operation that itself checks the real type (``str.__eq__`` refuses a value
 that is not really a ``str``).
 
-``is_class`` asks the same of ``type``, and ``is_real_instance`` of any class handed to it: a
+``is_class`` asks the same of ``type``, and ``is_real_instance`` of any class handed to it
+(one class, or a tuple of classes answered as the disjunction): a
 Django lazy proxy forwards ``__class__`` and passes ``isinstance(proxy, type)``, yet
 ``issubclass(type(proxy), type)`` refuses it. ``class_namespace`` and
 ``instance_state`` are ``vars``, typed ``Mapping[str, object]`` for a class's own namespace
@@ -55,8 +56,8 @@ whose claim is only what the check proves: a model ``Field`` (never a reverse
 ``ForeignObjectRel``), a ``QuerySet`` whose rows are ``object`` (a ``.values()`` queryset
 passes the same check, so no model-row claim is made), a Django ``Lookup`` whose output
 is ``object``.
-``is_real_mapping`` stands with ``is_str``: the ``issubclass(type(value), Mapping)``
-check asked of the real type.
+``is_real_mapping``, ``is_real_collection`` and ``is_real_sequence`` stand with ``is_str``:
+the ``issubclass(type(value), C)`` check asked of the real type for a fixed ABC ``C``.
 
 ``optional_annotation``, ``get_item`` / ``set_item`` / ``del_item`` and ``iter_of`` are typed
 slots over ``annotation | None``, ``operator.getitem`` / ``setitem`` / ``delitem`` and
@@ -72,7 +73,7 @@ stops holding. ``optional_instance`` is ``require_instance`` for a slot that may
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, MutableMapping
+from collections.abc import Collection, Iterable, Mapping, MutableMapping, Sequence
 from operator import attrgetter
 from typing import TYPE_CHECKING, TypeGuard, TypeVar, overload
 
@@ -81,8 +82,10 @@ from django.utils.functional import Promise
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, ItemsView, Iterator
     from enum import Enum
+    from types import CoroutineType
     from typing import Protocol, TypeAlias
 
+    from django.core.files import File
     from django.db.models import Model, QuerySet
     from django.db.models.lookups import Lookup
     from typing_extensions import TypeIs
@@ -92,6 +95,9 @@ if TYPE_CHECKING:
     _KeyT = TypeVar("_KeyT")
     _ValueT = TypeVar("_ValueT")
     _LookupAny: TypeAlias = Lookup[object]
+    _CoroutineObject: TypeAlias = CoroutineType[object, object, object]
+    _FileStrObject: TypeAlias = File[str]
+    _FileBytesObject: TypeAlias = File[bytes]
 
     def is_dict(_value: object, /) -> TypeIs[dict[object, object]]:
         """Return whether the value is a ``dict`` (subclasses included)."""
@@ -280,8 +286,10 @@ __all__ = (
     "is_mapping",
     "is_mutable_mapping",
     "is_queryset",
+    "is_real_collection",
     "is_real_instance",
     "is_real_mapping",
+    "is_real_sequence",
     "is_set_or_frozenset",
     "is_str",
     "is_text_atom",
@@ -316,6 +324,24 @@ def is_real_mapping(value: object) -> TypeIs[Mapping[object, object]]:
     property on the value can neither claim ``Mapping`` nor raise.
     """
     return issubclass(type(value), Mapping)
+
+
+def is_real_collection(value: object) -> TypeIs[Collection[object]]:
+    """Return whether ``value`` IS a ``Collection`` (virtual subclasses included), asked of its real type.
+
+    ``issubclass(type(value), Collection)`` rather than ``isinstance``: a ``__class__``
+    property on the value can neither claim ``Collection`` nor raise.
+    """
+    return issubclass(type(value), Collection)
+
+
+def is_real_sequence(value: object) -> TypeIs[Sequence[object]]:
+    """Return whether ``value`` IS a ``Sequence`` (virtual subclasses included), asked of its real type.
+
+    ``issubclass(type(value), Sequence)`` rather than ``isinstance``: a ``__class__``
+    property on the value can neither claim ``Sequence`` nor raise.
+    """
+    return issubclass(type(value), Sequence)
 
 
 _InstanceT = TypeVar("_InstanceT")
@@ -379,9 +405,10 @@ def is_class(value: object) -> TypeIs[type[object]]:
     return issubclass(type(value), type)
 
 
-# The builtin containers narrow through their own overloads to a container of ``object``
+# The builtin containers narrow through their own overload to a container of ``object``
 # (a bare ``type[_InstanceT]`` solves a generic class with ``Unknown`` arguments), which
-# the caller then checks member by member.
+# the caller then checks member by member. A coroutine narrows to object-typed
+# parameters, and a ``File`` to its ``str``/``bytes`` content union.
 @overload
 def is_real_instance(
     value: object,
@@ -391,13 +418,29 @@ def is_real_instance(
 @overload
 def is_real_instance(value: object, cls: type[list[object]], /) -> TypeIs[list[object]]: ...
 @overload
+def is_real_instance(
+    value: object,
+    cls: type[_CoroutineObject],
+    /,
+) -> TypeIs[_CoroutineObject]: ...
+@overload
+def is_real_instance(
+    value: object,
+    cls: type[_FileStrObject | _FileBytesObject],
+    /,
+) -> TypeIs[_FileStrObject | _FileBytesObject]: ...
+@overload
 def is_real_instance(value: object, cls: type[_InstanceT], /) -> TypeIs[_InstanceT]: ...
-def is_real_instance(value: object, cls: type[object], /) -> bool:
+@overload
+def is_real_instance(value: object, cls: tuple[type[object], ...], /) -> bool: ...
+def is_real_instance(value: object, cls: type[object] | tuple[type[object], ...], /) -> bool:
     """Return whether ``value`` is an instance of ``cls`` (subclasses included), asked of its real type.
 
     A Django lazy proxy forwards ``__class__``, so ``isinstance`` would run its factory
     and answer for the wrapped value; the real type answers for the proxy itself, which
-    the base slots (``dict_items``, ``dict_get``, ...) refuse.
+    the base slots (``dict_items``, ``dict_get``, ...) refuse. ``cls`` may be one class
+    or a tuple of classes (the ``issubclass`` tuple form); the tuple form answers the
+    disjunction only, narrowing to no single class.
     """
     return issubclass(type(value), cls)
 
