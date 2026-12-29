@@ -254,6 +254,20 @@ def _parent_in_values(node: object, *, column: str, table: str) -> list[object] 
     return list(rhs)
 
 
+def is_plain_queryset(queryset: models.QuerySet[models.Model, object]) -> bool:
+    """Return whether ``queryset`` is exactly a plain Django ``QuerySet``.
+
+    The one rebind gate: ``RecognizedFetchQuerySet.rebind`` swaps ``__class__``
+    on a fresh clone, which would erase a subclass's ``_clone``-carried state
+    and iterator behavior, so only an exact ``QuerySet`` may be rebound. A
+    subclass - a manager's or a ``get_queryset`` hook's own class - is refused
+    here and keeps its class under the windowed strategy. Pure identity
+    derivation, not cached; the caller decides the downgrade (a ``None``
+    spec), never this gate.
+    """
+    return type(queryset) is QuerySet
+
+
 class RecognizedFetchQuerySet(QuerySet[models.Model, models.Model]):
     """Shared skeleton for a windowed-prefetch queryset with a recognized fast path.
 
@@ -290,7 +304,9 @@ class RecognizedFetchQuerySet(QuerySet[models.Model, models.Model]):
 
         A chain-then-reclass: a subclass adds no construction-time state beyond
         the spec attribute ``_dst_spec_attr`` names, so the class swap on a
-        fresh clone is safe and keeps the windowed body verbatim. The planned
+        fresh clone is safe and keeps the windowed body verbatim. Callers gate
+        on ``is_plain_queryset`` so a subclass is downgraded, never rebound.
+        The planned
         window state is captured here, off the windowed body whose WHERE nodes the
         clone copies, so a later change to the clone's query cannot reach it.
         """

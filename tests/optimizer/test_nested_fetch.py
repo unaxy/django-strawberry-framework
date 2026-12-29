@@ -14,7 +14,7 @@ from typing import NoReturn
 import pytest
 import pytest_django
 from apps.library.models import Book, Genre
-from django.db.models import Prefetch
+from django.db.models import Prefetch, QuerySet
 from django.db.models.query import ModelIterable
 from django.utils.functional import SimpleLazyObject
 from typing_extensions import override
@@ -34,6 +34,7 @@ from django_strawberry_framework.optimizer.nested_fetch import (
     WindowedPrefetchStrategy,
     _builtin_strategies,
     active_strategy,
+    is_plain_queryset,
     resolve_strategy,
     unwindowable_child_queryset_reason,
 )
@@ -429,3 +430,13 @@ def test_unwindowable_child_queryset_reason_matrix() -> None:
 
     assert unwindowable_child_queryset_reason(Book.objects.only("id", "title")) is None
     assert unwindowable_child_queryset_reason(Book.objects.order_by("title")) is None
+
+
+def test_is_plain_queryset_admits_only_the_exact_type() -> None:
+    """Only an exact ``QuerySet`` passes the rebind gate; a subclass is refused."""
+
+    class _CustomQuerySet(QuerySet[Book]):
+        pass
+
+    assert is_plain_queryset(QuerySet(model=Book)) is True
+    assert is_plain_queryset(_CustomQuerySet(model=Book)) is False

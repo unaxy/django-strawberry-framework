@@ -33,7 +33,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar
 
-from django.db.models import QuerySet
 from typing_extensions import override
 
 from django_strawberry_framework.conf import SINGLE_PARENT_FAST_PATH_KEY, settings
@@ -44,6 +43,7 @@ from .join_taxonomy import LateralJoinShape
 from .nested_fetch import (
     NestedConnectionRequest,
     RecognizedFetchQuerySet,
+    is_plain_queryset,
     unwindowable_child_queryset_reason,
 )
 from .plans import WINDOW_ROW_NUMBER
@@ -84,7 +84,7 @@ def single_parent_spec(request: NestedConnectionRequest) -> SingleParentWindowSp
     single-column child ``ForeignKey`` for the plain filter.
     """
     counted_or_seeking = request.keyset_seek is not None or request.with_total_count
-    if counted_or_seeking or type(request.child_queryset) is not QuerySet:
+    if counted_or_seeking or not is_plain_queryset(request.child_queryset):
         return None
     join = request.join
     if join.lateral_shape is not LateralJoinShape.DIRECT_FK or join.parent_link_field is None:
