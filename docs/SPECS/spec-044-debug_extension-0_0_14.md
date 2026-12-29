@@ -1871,9 +1871,9 @@ down (D-N2–D-N8).
   serialize.
 - **Introspection is not special-cased.** An `IntrospectionQuery` on an
   admitted schema carries `{"sql": [], "exceptions": []}` — harmless, and a
-  skip rule (the toolbar's `IntrospectionQuery` guard exists to protect its
-  request *history*, a concern with no analogue here) would add a branch
-  with no payer.
+  skip rule (the toolbar's, [spec-042][spec-042] Decision 8, is for the open
+  page's panels, which have no analogue here) would add a branch with no
+  payer.
 - **Masking extensions and exposure order.** The `exceptions` rows carry
   unmasked type / message / stack by design; a schema combining a masking
   extension with this one exposes to the client what masking hid in

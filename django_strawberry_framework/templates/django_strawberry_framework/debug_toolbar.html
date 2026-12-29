@@ -17,13 +17,9 @@ Adapted from strawberry-graphql-django's templates/strawberry_django/debug_toolb
       return document.getElementById("djDebug");
     }
 
-    // The one question every read below depends on: can keys be read from this
-    // value without a TypeError? Defined once and applied at every read site,
-    // so the guards answer that question rather than enumerating spellings of
-    // bad input (a null payload, a scalar, a missing "panels", a panel entry
-    // that is not an object) - an enumeration always misses one, and a miss
-    // throws out of the globally patched JSON.parse / Response.prototype.json
-    // and breaks the caller's parse.
+    // Whether keys can be read from the value. Every read below asks this first,
+    // because an error thrown in update() would escape the patched JSON.parse /
+    // Response.prototype.json and break the caller's parse.
     function isRecord(value) {
       return value !== null && typeof value === "object";
     }
@@ -37,12 +33,8 @@ Adapted from strawberry-graphql-django's templates/strawberry_django/debug_toolb
         return data;
       }
 
-      // Payload scrubbing is mandatory; DOM updates are best-effort. Capture the
-      // debug payload and strip the server-only "debugToolbar" key BEFORE any
-      // DOM-dependent work, so a missing toolbar handle - a payload shape the
-      // DOM update cannot read - or a panel present in the payload whose
-      // content/nav node is absent from the current toolbar DOM can never leak
-      // the key back into the GraphiQL response.
+      // Remove the key before anything that can stop early: the IDE must not see
+      // it even when the page has no toolbar or the payload cannot be read.
       const toolbar = data.debugToolbar;
       delete data.debugToolbar;
 
@@ -51,14 +43,8 @@ Adapted from strawberry-graphql-django's templates/strawberry_django/debug_toolb
 
       Object.entries(toolbar.panels).forEach(([panelId, panel]) => {
         if (!isRecord(panel)) return;
-        // A panel key is arbitrary payload text, so it reaches querySelector
-        // only through CSS.escape - the one form the selector parser accepts
-        // for every key, rather than an enumeration of the spellings it
-        // rejects (an unescaped key that is not a valid CSS identifier throws
-        // a SyntaxError out of the globally patched JSON.parse /
-        // Response.prototype.json and breaks the caller's parse). The escape
-        // of an empty key is the empty identifier, which can name no node, so
-        // that panel is skipped exactly as one whose content node is absent is.
+        // A key that is no CSS identifier can make querySelector throw, so the key
+        // is escaped. An empty key stays empty, and a bare "#" throws: skip that panel.
         const id = CSS.escape(panelId);
         if (id === "") return;
         if (panel.title) {
@@ -98,9 +84,11 @@ Adapted from strawberry-graphql-django's templates/strawberry_django/debug_toolb
           }
         }
       });
-      // setAttribute coerces a non-string value and never throws for one, so a
-      // missing requestId degrades to the stock toolbar's own panel-miss
-      // fallback rather than a broken parse - upstream's write, kept.
+      // The stock click handler fetches a cleared panel from this URL, which the
+      // stock markup omits under RENDER_PANELS=True.
+      djDebug.dataset.renderPanelUrl ??= "{% url 'djdt:render_panel' %}";
+      // Upstream's write, kept: a missing requestId becomes the text "undefined",
+      // which names no stored request, and does not break the parse.
       djDebug.setAttribute("data-request-id", toolbar.requestId);
 
       return data;

@@ -1,22 +1,11 @@
 """Package tests for ``DebugToolbarMiddleware`` guards, bails, and the GraphiQL bridge source.
 
-Covers the import guards, the unreachable postprocess bails, and the bridge template source.
-
-Happy-path GraphiQL HTML, named JSON panel payloads (including ``has_content``-false
-``title: null`` on RedirectsPanel, callable panel title/subtitle, and the
-TemplatesPanel skip), Content-Length refresh after CommonMiddleware, introspection
-skip, panel-route JSON leak guard, ``Content-Encoding`` early-out, the
-``_get_payload`` bails for a batched JSON-array body and a consumer view's
-non-JSON or undecodable declared-JSON body, and ``_postprocess``'s pass-through of
-a body nested deeper than its thread decodes or re-encodes (``RecursionError``), live in
-``examples/fakeshop/test_query/test_debug_toolbar_api.py``. What stays here has no
-wire shape: the soft-dependency absence matrix (a missing ``debug_toolbar`` is
-never a live path); the ``_get_payload`` bail the real toolbar never takes (no
-``request_id``); streaming
-responses (fakeshop's GraphQL view never streams); the non-class ``view_class``
-guard (stock RequestPanel still ``AttributeError``s on a string ``view_class``
-before a 200 can land); and the copied bridge template's source forms, which no
-JS runtime in this suite executes.
+Tested here are a ``debug_toolbar`` that is missing, broken or not in ``INSTALLED_APPS``,
+and the floor its install hint names; a streamed response; a toolbar without a
+``request_id``; the exact entries of stand-in panels; a ``view_class`` that is no class;
+and the source of the bridge template, which no JavaScript runtime in this suite executes.
+The middleware's other tests are in
+``examples/fakeshop/test_query/test_debug_toolbar_api.py``.
 """
 
 from __future__ import annotations
@@ -38,10 +27,7 @@ from django.test import RequestFactory, modify_settings
 from django.urls import include, path
 
 import django_strawberry_framework
-from django_strawberry_framework.middleware.debug_toolbar import (
-    _IS_GRAPHIQL,
-    _is_graphiql_request,
-)
+from django_strawberry_framework.middleware.debug_toolbar import _IS_GRAPHIQL
 from django_strawberry_framework.utils._narrowing import call_method, read_attr, require_instance
 from tests._idioms import json_at, json_object
 from tests._soft_dependency import blocked_modules, evicted_modules, simulated_absence
@@ -245,8 +231,8 @@ def test_install_hint_floor_matches_the_pyproject_dev_group_row(toolbar_leaf: Mo
 
 
 # ---------------------------------------------------------------------------
-# Coverage-only targeted units: branches the real toolbar
-# lifecycle does not naturally expose. Unmarked, no database.
+# Targeted units: branches no request to fakeshop reaches, and the exact
+# entries of stand-in panels. Unmarked, no database.
 # ---------------------------------------------------------------------------
 
 
@@ -327,10 +313,10 @@ def test_get_payload_bails_without_request_id(toolbar_leaf: ModuleType) -> None:
 
 
 def test_get_payload_panel_title_only_when_has_content(toolbar_leaf: ModuleType) -> None:
-    """Stock panels expose properties, so the callable arm is package-only.
+    """Only a panel with content gets its title; callables are called, ``TemplatesPanel`` skipped.
 
-    Sibling of the missing-``request_id`` row: ``has_content``-false -> ``title``
-    None; callables are called.
+    Stock panels take each of these arms on a live request, ``SettingsPanel.title`` and
+    ``TimerPanel.nav_subtitle`` being methods; stand-ins pin the exact entries.
     """
     request = RequestFactory().post("/graphql/")
     response = HttpResponse(b"{}", content_type="application/json")
@@ -360,13 +346,14 @@ def test_process_view_tolerates_non_class_view_class(middleware: DebugToolbarMid
 
     Live HTML negatives in
     ``examples/fakeshop/test_query/test_debug_toolbar_api.py`` drive real class
-    and function views. A string ``view_class`` still 500s later inside stock
-    ``RequestPanel.generate_stats`` (``get_name_from_obj`` assumes a class), and
-    with every panel disabled it 500s inside Django itself: the toolbar renders
-    and stores every processed response, that render reverses ``djdt`` URLs, and
-    populating the resolver reads ``URLPattern.lookup_str``, which takes
-    ``view_class.__module__`` off any callback carrying one. So the
-    ``is_class(view)`` short-circuit has no independent 200 on the wire.
+    and function views; no fakeshop view has a ``view_class`` that is no class.
+    While the toolbar is not shown, a view with a string there can answer, where
+    a bare ``issubclass`` raises. While it is shown, that view fails either way:
+    inside stock ``RequestPanel.generate_stats`` (``get_name_from_obj`` assumes a
+    class), or, with every panel disabled, inside Django itself, because the
+    toolbar's render reverses ``djdt`` URLs and populating the resolver reads
+    ``URLPattern.lookup_str``, which takes ``view_class.__module__`` off any
+    callback carrying one.
     """
     request = RequestFactory().get("/")
 
@@ -378,8 +365,7 @@ def test_process_view_tolerates_non_class_view_class(middleware: DebugToolbarMid
     vars(view_func).update(view_class="not-a-class")
     middleware.process_view(request, view_func)
 
-    assert _IS_GRAPHIQL in vars(request)
-    assert _is_graphiql_request(request) is False
+    assert vars(request)[_IS_GRAPHIQL] is False
 
 
 # ---------------------------------------------------------------------------
@@ -501,14 +487,14 @@ _SCRUB = "delete data.debugToolbar"
 _SCRUB_STATEMENT = f"{_SCRUB};"
 
 
-# The template-port contract as data: one row per predicate, one predicate per
-# load-bearing form, so dropping a single guard fails that guard's own rows and
-# only those. A ``for`` loop or a list of asserts inside one test would collapse
+# The template-port contract as data: one row per predicate, so dropping a
+# single guard fails the rows that name it and only those. A ``for`` loop or a
+# list of asserts inside one test would collapse
 # the whole contract into one node id - removing every guard would then score
 # exactly the same one failing row as removing none but the last.
 #
 # The failure this table exists to catch is a silent revert to upstream's
-# verbatim form, so every diverged form carries BOTH halves of its divergence:
+# verbatim form, so a form that respells upstream carries BOTH halves of its divergence:
 # a row pinning the port's spelling, and a row pinning that the upstream
 # spelling it replaced is ABSENT. A presence row alone cannot see a revert that
 # restores upstream's shape alongside the port's. Where the contract is a
@@ -518,15 +504,16 @@ _SCRUB_STATEMENT = f"{_SCRUB};"
 # the contract is that a statement runs on every path, they count the returns
 # in the span, the only one of those instruments that sees a bail hoisted above
 # the statement rather than wrapped around it. A preserved invariant carries
-# the row pinning the upstream write the port keeps.
+# the row pinning the upstream write the port keeps, and a statement the port
+# only adds, which replaces no upstream spelling, carries its presence row.
 # An absence needle must occur in the borrow, contain no sibling absence
 # needle, and be typed as a literal: a needle the borrow never spells can never
 # fail, one containing another row's needle can never fail without that row,
 # and one derived from ``_SCRUB`` / ``_SCRUB_STATEMENT`` rather than typed goes
 # silently inert the moment the constant drifts, where a presence row reading
 # the same constant goes red instead - all three read exactly like a working
-# row. What falsifies this: a diverged form whose rows are all presence checks,
-# a post-scrub site no ordering row names, or a guard pinned by an enumeration
+# row. What falsifies this: a form that replaces an upstream spelling and has
+# only presence rows, a post-scrub site no ordering row names, or a guard pinned by an enumeration
 # of the spellings that weaken it where the answer it holds can be measured
 # directly. The same containment rule is deliberately NOT imposed on presence
 # rows. Several plainly state an invariant a stricter sibling already pins - an
@@ -539,7 +526,7 @@ _SCRUB_STATEMENT = f"{_SCRUB};"
 # The names are the pytest ids, so a node-id set stays readable and comparable
 # across runs (an integer index names nothing once the table is reordered).
 _TEMPLATE_CONTRACT = (
-    # Preserved upstream invariants: both patched globals, the scrub statement,
+    # Preserved upstream invariants: the Response wrapper, the scrub statement,
     # the handle's data-request-id write, and the per-panel title/subtitle writes.
     ("response-json-wrapper", _present("Response.prototype.json = function")),
     ("scrub-key-deleted", _present(_SCRUB)),
@@ -607,6 +594,7 @@ _TEMPLATE_CONTRACT = (
         ),
     ),
     ("scrub-before-panel-loop", _ordered(_SCRUB, "Object.entries(toolbar.panels)")),
+    ("scrub-before-panel-url-write", _ordered(_SCRUB, "djDebug.dataset.renderPanelUrl")),
     ("scrub-before-request-id-write", _ordered(_SCRUB, 'djDebug.setAttribute("data-request-id"')),
     # Best-effort per-panel DOM: a side-effect-only forEach that skips a panel
     # whose content node is absent.
@@ -712,6 +700,12 @@ _TEMPLATE_CONTRACT = (
     ),
     ("no-post-scrub-read-of-panels", _absent("data.debugToolbar.panels")),
     ("no-post-scrub-read-of-request-id", _absent("data.debugToolbar.requestId")),
+    # Panel URL: the stock page leaves it out under RENDER_PANELS=True, and upstream does
+    # not supply it.
+    (
+        "render-panel-url-write",
+        _present("djDebug.dataset.renderPanelUrl ??= \"{% url 'djdt:render_panel' %}\";"),
+    ),
 )
 
 
@@ -724,15 +718,14 @@ def test_template_port_invariants_and_robustness_divergence(
     name: str,
     predicate: Callable[[str], bool],
 ) -> None:
-    """One row per form the copied asset must keep, invariants and divergences alike.
+    """The copied asset keeps every form in the table, invariants and divergences alike.
 
     The suite has no JS runtime, so this does not prove the script WORKS - it
     turns the template-port checklist's by-eye diff into a mechanical guard.
     What the parametrization buys is failability: a test row is one failing node
     id, so a monolithic body would score exactly one row whether a future edit
-    dropped one guard or every guard. Here each form fails its own rows - a
-    silent revert to upstream's unsafe verbatim shape fails the reverted form's
-    presence rows AND the row asserting upstream's spelling is gone, which is the
-    half a presence check cannot supply.
+    dropped one guard or every guard. Here each form fails its own rows, and a
+    respelled form that goes back to upstream's text also fails the row asserting
+    that this text is gone, which is the half a presence check cannot supply.
     """
     assert predicate(_template_text()), name

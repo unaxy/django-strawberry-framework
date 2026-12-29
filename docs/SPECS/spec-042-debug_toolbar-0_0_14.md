@@ -5,7 +5,7 @@ package's **`django-debug-toolbar` integration**: the
 `django_strawberry_framework/middleware/debug_toolbar.py` module exposing
 `DebugToolbarMiddleware` — a subclass of `debug_toolbar.middleware.DebugToolbarMiddleware`
 that overrides `process_view` (to tag Strawberry-Django-view requests) and `_postprocess` (to
-inject the toolbar payload into the two GraphQL response shapes) — plus its
+add a script to the GraphiQL page and the toolbar payload to an operation's JSON) — plus its
 template asset at
 `django_strawberry_framework/templates/django_strawberry_framework/debug_toolbar.html`.
 It is a Required 🍓 `strawberry-graphql-django` parity item (the card's own tag):
@@ -110,9 +110,8 @@ used throughout the spec:
   test-placement rule
   [Decision 9](#decision-9--test-strategy-live-tier-tests-through-fakeshops-shipped-toolbar-package-tests-for-the-paths-no-live-request-reaches-eviction-simulated-absence)
   answers: the example's shipped settings wire the toolbar, so the toolbar-present
-  tests drive **real fakeshop `/graphql/` requests** from the live tier, and only
-  the paths no live request can reach — the soft-dependency absence matrix and the
-  coverage-only branch units — stay in `tests/middleware/`.
+  tests drive **real fakeshop `/graphql/` requests** from the live tier, and what
+  the live tier does not reach stays in `tests/middleware/`.
 - [Schema reload discipline][glossary-schema-reload-discipline] — the
   order-independence obligation the toolbar-present tests inherit from the live
   acceptance suites: a test executing real GraphQL through the aggregate fakeshop
@@ -236,11 +235,10 @@ request tests.
         / [Decision 8](#decision-8--the-introspection-query-skip-is-preserved-verbatim)).
   - [ ] `django_strawberry_framework/templates/django_strawberry_framework/debug_toolbar.html`
         — the toolbar-frontend JS asset, ported from
-        [upstream's template][upstream-template] carrying the documented guard
+        [upstream's template][upstream-template] carrying the documented
         divergences of the [template-port checklist](#borrowing-posture) (the
         `JSON.parse` / `Response.prototype.json` patch consuming the injected
-        `debugToolbar` key and updating the panel titles / subtitles /
-        `data-request-id`); rendered by the middleware via
+        `debugToolbar` key and updating the panels); rendered by the middleware via
         `render_to_string("django_strawberry_framework/debug_toolbar.html")`
         and resolved through Django's app-dirs template loader against the
         package's shipped [`AppConfig`][glossary-django-appconfig]
@@ -260,23 +258,10 @@ request tests.
         `RedirectsPanel` enabled, and the `show_toolbar_func_or_path` cache
         clear plus the `DebugToolbar._panel_classes`/`_urlpatterns`
         save/clear/restore — each product-query test starting with
-        [`seed_data(1)`][glossary-seed-data]; covering the GraphiQL HTML path,
-        the JSON operation path (a **named** operation when `operationName` is
-        non-null), the introspection skip, the deterministic JSON-`Accept` GET
-        branch, the **panel-content route fetch using the injected
-        `requestId`** (asserting `render_panel`'s JSON `content`/`scripts`
-        shape), the HTML passthroughs for both Django dispatch shapes, the
-        unrelated-JSON-view leak guard, the `Content-Encoding` early-out at both
-        mutation sites, the `Content-Length` match after each mutation, the
-        `_get_payload` bails for a batched JSON-array body and a consumer view's
-        non-JSON or undecodable body, the pass-through of a body nested deeper
-        than the running thread decodes or re-encodes, and the
-        inert-under-shipped-settings baseline.
-        **Package-tier — `tests/middleware/test_debug_toolbar.py`**: the paths no
-        live request reaches — the coverage-only targeted units (streaming
-        early-out, no-`request_id` bail / `has_content` false and callable
-        title / subtitle, the non-class `view_class` guard), the template-port
-        guard, and **toolbar-absent**:
+        [`seed_data(1)`][glossary-seed-data]; the live tests of the
+        [Test plan](#test-plan) (Tests 1–8a, and those Tests 14 and 14b name).
+        **Package-tier — `tests/middleware/test_debug_toolbar.py`**: the targeted
+        units, the template-port guard, and **toolbar-absent**:
         the shared `tests/_soft_dependency.py` eviction + two-sided
         parent-attribute restore with an importlib-compatible
         `sys.modules["debug_toolbar"] = None` sentinel —
@@ -295,7 +280,7 @@ request tests.
         carries the contract (the dotted settings path, the
         replace-the-stock-entry wiring, the required `debug_toolbar_urls()`
         URLconf step with its true failure mode — omitting it is a
-        `NoReverseMatch` on every toolbar-processed request, not a
+        `NoReverseMatch` on toolbar-processed requests, not a
         panel-click 404 — the `BaseView` detection, the view-scoped (not
         IDE-scoped) injection contract, the introspection skip, the
         soft-dependency behavior matrix, the show-toolbar gating note, the
@@ -499,27 +484,25 @@ The package adapts these parts of [`middlewares/debug_toolbar.py`][upstream-midd
   `payload["debugToolbar"] = {"panels": {...}, "requestId": toolbar.request_id}`,
   and fill `panels` from `reversed(toolbar.enabled_panels)` with each panel's
   `title` (only when `panel.has_content`, called if callable) and
-  `nav_subtitle` (called if callable), **skipping `TemplatesPanel`** (its
-  content churns per request and floods the payload). The response-shape bails
-  are the module's second deliberate divergence from upstream, which decodes and
+  `nav_subtitle` (called if callable), **skipping `TemplatesPanel`**. The
+  response-shape bails are the module's
+  second deliberate divergence from upstream, which decodes and
   subscript-assigns unconditionally: a valid single GraphQL response is always
-  decodable JSON and always an object, but a malformed view, a mislabelled
-  charset, or a future batch-response shape is none of those, and upstream's form
+  decodable JSON and always an object, but a malformed view or a mislabelled
+  charset can break the first and a batched response breaks the second, and upstream's form
   then raises and turns this dev-only tool into a 500. Guarding the **answer**
   rather than one spelling of the bad input is why the bail covers the decode,
   the parse and the type together instead of only the non-object case.
 - **`DebugToolbarMiddleware(debug_toolbar.middleware.DebugToolbarMiddleware)`**
   with exactly two methods:
-  - `process_view` — read the resolved callable's `view_class` statically with
-    `django_strawberry_framework/utils/introspection.py::mro_attr`. Use
-    `django_strawberry_framework/utils/_narrowing.py::is_class` to check its real
-    type before `issubclass(view, BaseView)`. The target is
-    `strawberry.django.views.BaseView`
+  - `process_view` — read the resolved callable's `view_class` and check that it
+    is a class before `issubclass(view, strawberry.django.views.BaseView)`
     ([Decision 7](#decision-7--strawberry-view-detection-issubclass-against-strawberrydjangoviewsbaseview-engine-owned)).
   - `_postprocess` (decorated `@override`) — call `super()._postprocess(...)`
     first (the stock toolbar does its own work: handle insertion into the
     GraphiQL HTML page, history tracking); return early for
-    streaming or encoded responses. Sniff the first segment of `Content-Type`.
+    untagged, streaming or encoded responses. Sniff the first segment of
+    `Content-Type`.
     **HTML path**: render and append the bridge to tagged 200 responses.
     **JSON path**: for a tagged `application/json` response, read
     `operationName` from the request JSON envelope (any exception → `None`).
@@ -542,7 +525,7 @@ The mechanism is borrowed as-is
 the deltas are the module path, the template's render path
 (`django_strawberry_framework/debug_toolbar.html`), the soft-dependency guard
 upstream does not need, plain `dict`s where upstream uses `OrderedDict`, and the documented robustness divergences — **three**
-Python-middleware ones plus the template-side guard family, all enumerated
+Python-middleware ones plus the template-side family, all enumerated
 below.
 
 **Template-port checklist.** Because the asset is JavaScript and the package
@@ -567,7 +550,7 @@ dev-only tool that patches a global must neither corrupt nor crash unrelated pag
 code" class the middleware's three Python divergences address. Once `update` is
 wired into the page-wide `JSON.parse` / `Response.prototype.json`, the guiding
 rule is **payload scrubbing is mandatory and DOM updates are best-effort**. The
-port diverges from the borrow in seven spots, every one of them serving that rule:
+port diverges from the borrow in the forms below; all but the last serve that rule:
 
 - **Reviver preservation.** Upstream's `JSON.parse = function (text) {
   return update(origParse(text)); }` drops the standard second `reviver`
@@ -631,14 +614,18 @@ port diverges from the borrow in seven spots, every one of them serving that rul
   payload is malformed. The guard is written against that answer, never against
   an enumeration of bad-input spellings, and never as a `try` / `catch` around
   the DOM work (a swallowed exception would hide a real toolbar-DOM bug behind a
-  silent no-op). The `data-request-id` write stays upstream's: `setAttribute`
-  coerces a non-string value and never throws for one, so a missing `requestId`
-  degrades to the stock toolbar's own panel-miss fallback.
+  silent no-op). The `data-request-id` write stays upstream's: a missing
+  `requestId` becomes the text `undefined`, which names no stored request, and
+  does not break the parse.
+- **Panel URL.** The update empties a panel, and the stock click handler then
+  fetches it from the handle's `data-render-panel-url`. Under the toolbar's
+  `RENDER_PANELS=True` the stock page has no such attribute and the click asks for
+  a page named `undefined`, so the port sets the attribute when it is absent.
 
 The DOM-update body is otherwise upstream's: the asset is a single `<script>`
 IIFE under a `{% comment %}` block that names the adapted projects and their licenses.
-That block is its only Django template tag: no `{% load %}`, no `{% static %}`,
-no `{% url %}`. The only renamed
+Its only other Django template tag is the panel URL's
+`{% url 'djdt:render_panel' %}`. The only renamed
 path in this card is the `render_to_string(...)` argument in the middleware,
 which is not in the asset. Test 15 pins both the preserved invariants and the
 diverged forms — the scrub-before-bail ordering, the shadow-DOM resolution, the
@@ -670,7 +657,7 @@ middleware, URLconf (the shape of the toolbar's own
 **replaces** the stock `debug_toolbar.middleware.DebugToolbarMiddleware` entry,
 exactly as upstream's does — it subclasses it, so listing both would run the
 toolbar twice). All three pieces are load-bearing, and omitting the URLconf
-fails **loudly, on every toolbar-processed request** — not quietly at
+fails **loudly, by default on every toolbar-processed request** — not quietly at
 panel-click time: the stock `_postprocess` renders the toolbar
 **unconditionally** for every response it processes, HTML and JSON alike
 (7.0.0's "Always render the toolbar for the history panel" line), and that
@@ -678,7 +665,10 @@ render reverses `djdt:` routes inside `debug_toolbar/base.html`
 (`{% url 'djdt:render_panel' %}`). `render_toolbar`'s `except` catches only
 `TemplateSyntaxError`, so with the `djdt` namespace unregistered the very
 first GraphiQL GET or tagged JSON POST dies with `NoReverseMatch` (under
-`DEBUG=True`, the Django error page). The toolbar surfaces a missing URLconf
+`DEBUG=True`, the Django error page). Under the toolbar's `RENDER_PANELS=True`
+the stock template does not reverse that route, and a response fails only when
+the content of one of its panels names another; the bridge does reverse it, so
+the GraphiQL page always fails. The toolbar surfaces a missing URLconf
 at **request time**, not via a startup system check: no general system check
 fires for a `DEBUG=True` dev who omits `debug_toolbar_urls()` (the one check
 keyed on `show_toolbar_changed and not toolbar_urls_installed`, `apps.py`'s
@@ -817,9 +807,10 @@ Consumer-visible behavior:
   top-level package imports), but the `debug_toolbar.middleware` import below
   reaches `debug_toolbar.models.HistoryEntry` (via `debug_toolbar.store`), and
   **defining a Django model whose app is not installed** raises Django's
-  `RuntimeError` naming `HistoryEntry` — never the missing app, so it is *not*
-  self-actionable (unlike the broken-install `ImportError` above, which names the
-  real module). The leaf therefore adds a **second wiring gate** immediately
+  `RuntimeError` about the `app_label` of the model `HistoryEntry`, which is
+  *not* self-actionable (unlike the broken-install `ImportError` above, which
+  names the real module): it does not name the entry to add.
+  The leaf therefore adds a **second wiring gate** immediately
   after the package guard: `apps.is_installed("debug_toolbar")` (the app registry
   is ready by the time Django's `MIDDLEWARE` resolution imports the leaf), which
   raises the single `ImproperlyConfigured` carried in `_DEBUG_TOOLBAR_APP_HINT`
@@ -831,7 +822,8 @@ Consumer-visible behavior:
   shape (toolbar importable, app omitted, `ImproperlyConfigured` asserted).
 - **Middleware listed but the view never matches** (a consumer whose GraphQL
   view is not a Strawberry Django view — a hand-rolled view, or an
-  ASGI-consumer-only deployment) — not an error: `_is_graphiql` stays `False`,
+  ASGI-consumer-only deployment — or sits behind a wrapper that hides
+  `view_class`) — not an error: `_is_graphiql` stays `False`,
   the overrides pass everything through, and the stock toolbar behavior is all
   that remains. The GLOSSARY body documents the detection contract so this
   reads as designed behavior, not silence.
@@ -845,19 +837,18 @@ Consumer-visible behavior:
   sniff to a `{"application/json", "application/graphql-response+json"}` set is a
   clean follow-up compatibility card if/when Strawberry emits the newer type;
   pinning the decision here keeps the gap explicit rather than a silent future
-  regression. (Contrast the divergences the card *does* take — the `isinstance`
-  guard, the response-shape and `Content-Encoding` bails, and the template
-  hook's guard family — which prevent crashes rather than add a speculative
-  feature.)
+  regression. (Contrast the robustness divergences the card *does* take, listed
+  in [Borrowing posture](#borrowing-posture): each repairs a failure of
+  upstream's form, and none adds a speculative feature.)
 - **A strict Content Security Policy on the GraphiQL page** — the HTML path
   appends an inline `<script>` (the ported bridge asset) to the GraphiQL
   response, matching upstream and its `django-graphiql-debug-toolbar` lineage. A
   strict CSP without an `unsafe-inline` / matching hash for that script will
   **block it**: the server-side toolbar history still records, but the GraphiQL
   page will not consume or strip the `debugToolbar` key from JSON responses, so
-  a non-IDE client watching that endpoint could observe the extra top-level
-  `debugToolbar` key. Dev-only, but real: a CSP consumer has to allow the
-  toolbar script or accept that the GraphiQL DOM updates will not run.
+  the panels stay as they were and GraphiQL sees the extra top-level key, as
+  every other client does. Dev-only, but real: a CSP consumer has to allow the
+  bridge script or accept that the GraphiQL DOM updates will not run.
 
 ## Architectural decisions
 
@@ -967,7 +958,7 @@ The tests split across two trees. `tests/middleware/test_debug_toolbar.py` — a
 `tests/` package mirroring the source subpackage, the same shape `tests/auth/` /
 `tests/rest_framework/` use for their subpackages (the top-level
 `tests/test_routers.py` shape applies to top-level modules, which this is not) —
-owns the paths no live `/graphql/` request can reach. The toolbar-present tests
+owns what the live tier does not reach. The toolbar-present tests
 that drive a real request live in the live tier at
 `examples/fakeshop/test_query/test_debug_toolbar_api.py`, because the example's
 shipped settings wire the toolbar ([Decision 9](#decision-9--test-strategy-live-tier-tests-through-fakeshops-shipped-toolbar-package-tests-for-the-paths-no-live-request-reaches-eviction-simulated-absence)).
@@ -992,12 +983,12 @@ lazy-symbol][glossary-pep-562-lazy-export] variant:
    the guard after eviction, the [`rest_framework/`][rf-init] guard's /
    `require_channels()` contract.
 2. **The guard runs at module import time, and the class is a plain module
-   global.** The module body is: the always-installed Django and Strawberry
+   global.** The module body runs the always-installed Django and Strawberry
    imports (`strawberry.django.views` among them), then the import guard,
    then the `apps.is_installed("debug_toolbar")` wiring gate
    ([Error shapes](#error-shapes)), then the `debug_toolbar.middleware`
-   import (`DebugToolbar` and `Panel` are `TYPE_CHECKING`-only imports), then
-   `_HTML_TYPES`, `_get_payload`, and the `DebugToolbarMiddleware` class. This is the card's own DoD wording ("the
+   import, and only then defines `_get_payload` and the `DebugToolbarMiddleware`
+   class. (`DebugToolbar` is a `TYPE_CHECKING`-only import.) This is the card's own DoD wording ("the
    middleware module raises `ImportError` with an install hint when actually
    imported") and the `rest_framework/` precedent. The rule the two shapes
    divide on: a top-level module innocent whole-package walkers must traverse
@@ -1043,34 +1034,31 @@ panel rendering and storage to the stock toolbar. The package's response
 guards and native dictionary handling are described in
 [Borrowing posture](#borrowing-posture).
 
-- **`process_view(request, view_func, *args, **kwargs)`** — read the attribute
-  Django's `View.as_view()` sets on the callable via
-  `django_strawberry_framework/utils/introspection.py::mro_attr`. Tag the
-  request when `django_strawberry_framework/utils/_narrowing.py::is_class`
-  confirms a class and `issubclass(view, BaseView)` confirms a Strawberry
-  view ([Decision 7](#decision-7--strawberry-view-detection-issubclass-against-strawberrydjangoviewsbaseview-engine-owned)).
+- **`process_view(request, view_func, *args, **kwargs)`** — read `view_class`,
+  the attribute Django's `View.as_view()` sets on the callable, and tag the
+  request when it is a `BaseView` subclass ([Decision 7](#decision-7--strawberry-view-detection-issubclass-against-strawberrydjangoviewsbaseview-engine-owned)).
   The stock toolbar defines no `process_view` hook to chain to.
 - **`_postprocess(request, response, toolbar)`** — chain to
   `super()._postprocess(...)` **first**. What the stock method does at 7.0.0,
-  in order: generates stats and server timing for **every** enabled panel;
-  **renders and stores the toolbar for every processed response** — JSON
-  included ("Always render the toolbar for the history panel"); adds panel
+  in order: generates stats and server timing for **every** enabled panel, which
+  stores each panel's data; **renders the toolbar for every processed response** —
+  JSON included ("Always render the toolbar for the history panel"); adds panel
   headers; and only then, conditionally, inserts the handle into processable
-  HTML. The unconditional render/store is the mechanism this whole card rides:
-  it is why a JSON operation gets a history row and stored panel content that
-  `render_panel` can later serve (Test 6), why a missing URLconf's
+  HTML. That storing and rendering are unconditional is what this whole card rides:
+  it is why a JSON operation gets a history row and stored panel data that
+  `render_panel` can later render (Test 6), why a missing URLconf's
   `NoReverseMatch` fires on JSON requests too — the render reverses `djdt:`
   routes ([User-facing API](#user-facing-api)) — and why every tagged JSON
   operation pays a full server-side toolbar render in dev (expected
   upstream-parity behavior, stated so it isn't a surprise). The package must
   not re-implement or skip any of it. Then:
-  - **streaming responses return immediately** (no body to inspect or mutate);
+  - **the response to an untagged request returns immediately**, and so does a
+    streaming one (no body to inspect or mutate);
   - **an encoded body returns immediately** — a response carrying a
     `Content-Encoding` header is left untouched, the module's third deliberate
     divergence from upstream. The stock postprocess refuses encoded bodies for
-    the same reason its own HTML handle insertion operates on decoded bytes:
-    appending the bridge script to a gzipped body, or re-encoding one as JSON,
-    corrupts the response. The middleware's documented ordering guidance —
+    the same reason: text inserted into a gzipped body corrupts the response.
+    The middleware's documented ordering guidance —
     place it after any response-encoding middleware — is what keeps this an
     edge case rather than the normal path;
   - **HTML path** — `Content-Type`'s first segment in `_HTML_TYPES`, request
@@ -1109,9 +1097,8 @@ guards and native dictionary handling are described in
   toolbar.request_id}` from `reversed(toolbar.enabled_panels)` — per panel,
   `title` only when `panel.has_content` (else `None`, which the frontend
   treats as "don't touch this panel's content area") and `nav_subtitle`, both
-  called when callable — and **skip `TemplatesPanel`** (upstream's comment-free
-  but deliberate exclusion: the panel's nav content churns per request and the
-  lazy re-fetch handles it poorly).
+  called when callable — and **skip `TemplatesPanel`**, as upstream does without
+  giving a reason.
 - **`DjangoJSONEncoder`** for the re-encode — the payload embeds panel
   subtitle values that can be lazy translation proxies / datetimes; Django's
   encoder is the one that serializes them.
@@ -1123,8 +1110,8 @@ Alternatives rejected: [rationale][rationale-d6].
 The detection target is the **engine-owned** `strawberry.django.views.BaseView`,
 exactly as upstream's is — never a package-owned class. `BaseView` holds the
 shared constructor and both `GraphQLView` and `AsyncGraphQLView` subclass it, so
-the check is engine-shaped rather than package-shaped and covers every consumer
-who wires a Strawberry Django view, subclassed or not. This is the "keeps Strawberry
+the check is engine-shaped rather than package-shaped and covers every
+Strawberry Django view class, subclassed or not. This is the "keeps Strawberry
 as the engine" line ([`README.md`][readme]) applied to view identity, the
 same way [`spec-041`][spec-041] Decision 7 applied it to the Channels consumers.
 
@@ -1154,15 +1141,15 @@ Three mechanical notes the implementation carries:
   (`ensure_csrf_cookie`, which fakeshop's URLconf actually applies) copy
   function `__dict__` via `functools.wraps` — so the mounted view is detected
   through its decorator, and the test plan pins exactly that path (the tests
-  drive fakeshop's real decorated URL).
-- **Static lookup and real-type check.**
-  `django_strawberry_framework/utils/introspection.py::mro_attr` reads
-  `view_class` via `inspect.getattr_static`.
-  `django_strawberry_framework/utils/_narrowing.py::is_class` checks the
-  returned object's real type before `issubclass`. A missing or non-class
-  attribute therefore leaves the request untagged, while a Strawberry class
-  is detected through the same `BaseView` target. Test 14a pins the non-class
-  case separately from the real decorated URL coverage.
+  drive fakeshop's real decorated URL). A wrapper object that forwards attribute
+  reads, such as a `wrapt` proxy, is detected too. A wrapper that neither copies
+  nor forwards the attribute, such as a lambda or a bare `functools.partial`,
+  hides the view, here as upstream.
+- **The class check** is the module's first deliberate divergence from upstream.
+  The middleware sees every view of the site, and a `view_class` that is not a
+  class can make upstream's `issubclass` raise.
+  `django_strawberry_framework/utils/_narrowing.py::is_class` runs first, so such
+  a request stays untagged. Test 14a pins it.
 
 Alternatives rejected: [rationale][rationale-d7].
 
@@ -1178,17 +1165,20 @@ GraphQL POST envelope field and falls back to `None` if the name cannot be read.
 An introspection document with a different name can receive an eligible
 payload. A data document named `IntrospectionQuery` skips it. These outcomes
 preserve the upstream exact name check for the one-settings-string migration
-([Goal 3](#goals)). The reason is upstream's, kept as
-the module comment: IDEs such as Apollo Sandbox poll introspection constantly and
-would otherwise drop older results from their own history.
+([Goal 3](#goals)). The skip is for the open page: an IDE asks for the schema
+under this name, on load and whenever it polls, and a payload would put that
+request on the panels in place of the last operation. Upstream's comment gives
+another reason, that introspection would push older results out of the history;
+it does so with the skip too, since the stock method has stored the request by then.
 
 Alternatives rejected: [rationale][rationale-d8].
 
 ### Decision 9 — Test strategy: live-tier tests through fakeshop's shipped toolbar; package tests for the paths no live request reaches; eviction-simulated absence
 
 Test placement follows the [live-first mandate][glossary-live-first-coverage-mandate]:
-a package line covered by a real fakeshop GraphQL request **through the example's
-shipped configuration** belongs in `examples/fakeshop/test_query/`, and everything
+a package line covered by a real fakeshop GraphQL request, through the example's
+shipped configuration or a holder mount beside it, belongs in
+`examples/fakeshop/test_query/`, and everything
 else stays package-internal. `middleware/debug_toolbar.py` falls on both sides of
 that line, so the tests split across two trees:
 
@@ -1201,11 +1191,10 @@ that line, so the tests split across two trees:
   (through the real `ensure_csrf_cookie` decorator, proving the `view_class`
   detection survives decoration), and a real products query emitting real SQL
   through the real optimizer.
-- **`tests/middleware/test_debug_toolbar.py` — the paths no live request can
+- **`tests/middleware/test_debug_toolbar.py` — what the live tier does not
   reach.** The soft-dependency absence matrix (a missing dependency is never a live
-  path) and the coverage-only `_postprocess` / `_get_payload` branch units the real
-  toolbar lifecycle does not naturally expose, driven directly against
-  `RequestFactory` requests and fake toolbar objects.
+  path), the targeted units, driven directly against `RequestFactory` requests and
+  fake toolbar objects, and the template-port guard.
 
 **The live-tier fixture overrides two settings, `DEBUG` and `DEBUG_TOOLBAR_CONFIG`,
 and the `DEBUG` override is load-bearing.** The checked-in fakeshop [`config/settings.py`][config-settings]
@@ -1349,8 +1338,8 @@ specified in the decisions cited; **no slice bumps the version** — the joint
 | [`pyproject.toml`][pyproject] + `uv.lock` | `django-debug-toolbar>=7.0.0` in `[dependency-groups].dev`, locked | 1 |
 | `django_strawberry_framework/middleware/__init__.py` | Subpackage marker, docstring only; imports nothing optional ([Decision 4](#decision-4--module-template-and-test-locations-a-middleware-subpackage-an-in-package-template-asset-testsmiddleware)) | 1 |
 | `django_strawberry_framework/middleware/debug_toolbar.py` | `_DEBUG_TOOLBAR_INSTALL_HINT` / [`require_optional_module`][glossary-require-optional-module] guard executed at import; `_HTML_TYPES`; `_get_payload`; `DebugToolbarMiddleware` with `process_view` + `_postprocess` overrides ([Decision 3](#decision-3--the-symbol-is-debugtoolbarmiddleware--same-class-name-distinctly-ours-dotted-path) / [5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_optional_module-guard-the-rest_framework-shape) / [6](#decision-6--subclass-and-override-borrowed-as-is-process_view--_postprocess-_get_payload-_html_types) / [7](#decision-7--strawberry-view-detection-issubclass-against-strawberrydjangoviewsbaseview-engine-owned) / [8](#decision-8--the-introspection-query-skip-is-preserved-verbatim)) | 1 |
-| `django_strawberry_framework/templates/django_strawberry_framework/debug_toolbar.html` | The GraphiQL-side JS asset, ported from [upstream][upstream-template] with the render path renamed ([Decision 4](#decision-4--module-template-and-test-locations-a-middleware-subpackage-an-in-package-template-asset-testsmiddleware)) | 1 |
-| `tests/middleware/__init__.py` + `tests/middleware/test_debug_toolbar.py` | The package tier of the [Test plan](#test-plan): the soft-dependency absence matrix, the coverage-only targeted units, and the template-port guard — the paths no live `/graphql/` request reaches ([Decision 9](#decision-9--test-strategy-live-tier-tests-through-fakeshops-shipped-toolbar-package-tests-for-the-paths-no-live-request-reaches-eviction-simulated-absence)) | 1 |
+| `django_strawberry_framework/templates/django_strawberry_framework/debug_toolbar.html` | The GraphiQL-side JS asset, ported from [upstream][upstream-template] with the divergences of the [template-port checklist](#borrowing-posture) ([Decision 4](#decision-4--module-template-and-test-locations-a-middleware-subpackage-an-in-package-template-asset-testsmiddleware)) | 1 |
+| `tests/middleware/__init__.py` + `tests/middleware/test_debug_toolbar.py` | The package tier of the [Test plan](#test-plan): the soft-dependency absence matrix, the targeted units, and the template-port guard ([Decision 9](#decision-9--test-strategy-live-tier-tests-through-fakeshops-shipped-toolbar-package-tests-for-the-paths-no-live-request-reaches-eviction-simulated-absence)) | 1 |
 | `examples/fakeshop/test_query/test_debug_toolbar_api.py` | The live tier of the [Test plan](#test-plan): real fakeshop `/graphql/` traffic through the example's shipped toolbar wiring, incl. the panel-route fetch, the unrelated-JSON leak guard, the `Content-Encoding` rows, and the fixture's `DEBUG=True` + `config.urls` reload + cache save/clear/restore contract ([Decision 9](#decision-9--test-strategy-live-tier-tests-through-fakeshops-shipped-toolbar-package-tests-for-the-paths-no-live-request-reaches-eviction-simulated-absence)) | 1 |
 | [`examples/fakeshop/config/settings.py`][config-settings] + [`config/urls.py`][config-urls] | The example opts into the toolbar: `"debug_toolbar"` in `INSTALLED_APPS`, the package middleware near the front of `MIDDLEWARE`, `INTERNAL_IPS`, and `debug_toolbar_urls()` appended to `urlpatterns` — what puts the toolbar-present tests in the live tier | 1 |
 | [`docs/GLOSSARY.md`][glossary] | [Debug-toolbar middleware][glossary-debug-toolbar-middleware] entry body carries the contract | 2 |
@@ -1390,7 +1379,7 @@ deliberate *non*-reuse carries its reason (the [`spec-040`][spec-040] /
 - [ ] **D-N1** (non-reuse) — no re-implementation of anything
   `django-debug-toolbar` owns: no panel logic, no request-id assignment, no
   handle rendering, no history storage. The subclass calls
-  `super()._postprocess(...)` before its own work and overrides nothing else
+  `super()._postprocess(...)` before its own work, and adds only `process_view`
   ([Decision 6](#decision-6--subclass-and-override-borrowed-as-is-process_view--_postprocess-_get_payload-_html_types)).
 - [ ] **D-N2** (non-reuse) — the middleware does **not** route through
   [`request_from_info`][glossary-request-from-info]: it is a Django HTTP
@@ -1455,10 +1444,8 @@ deliberate *non*-reuse carries its reason (the [`spec-040`][spec-040] /
   The async view can stream both `multipart-subscription` and `graphql-sse`
   responses. The guard applies to both.
 - **Encoded response bodies are skipped.** A response carrying a
-  `Content-Encoding` header returns untouched, before either mutation path: the
-  bridge script cannot be appended to a gzipped body and a re-encoded JSON body
-  would no longer match its declared encoding. This is why the documented
-  ordering guidance places the toolbar middleware **after** any
+  `Content-Encoding` header returns untouched, before either mutation path. This
+  is why the documented ordering guidance places the toolbar middleware **after** any
   response-encoding middleware — in that position the middleware sees decoded
   bodies and the skip is the rare case rather than the normal one
   ([Decision 6](#decision-6--subclass-and-override-borrowed-as-is-process_view--_postprocess-_get_payload-_html_types)).
@@ -1466,9 +1453,9 @@ deliberate *non*-reuse carries its reason (the [`spec-040`][spec-040] /
   do not decode under the response's own charset, or the decoded text is not
   JSON the interpreter decodes (an integer past its digit limit included), or
   it parses to something other than an object, `_get_payload`
-  returns `None` and the response is passed through unmodified. A GraphQL
-  response is none of those things, so this is the guard against a mislabelled
-  or hand-rolled response. When the package decodes or re-encodes a deeply
+  returns `None` and the response is passed through unmodified. A valid single
+  GraphQL response is none of those things, so this is the guard against a batched,
+  mislabelled or hand-rolled one. When the package decodes or re-encodes a deeply
   nested response, a `RecursionError` leaves the body unchanged. This guard
   covers only the package's own JSON processing. The stock `HistoryPanel`
   can still fail while parsing or storing a deeply nested request body
@@ -1500,13 +1487,9 @@ deliberate *non*-reuse carries its reason (the [`spec-040`][spec-040] /
   GET body raises → `operationName` is `None` → payload injected. Consistent
   with upstream; noted so the GET path in the tests is understood as covered
   by design rather than accident.
-- **`_is_graphiql` is set on every request the middleware sees** (the
-  attribute is written unconditionally in `process_view`), so `_postprocess`
-  never needs a `hasattr` dance; requests that bypass `process_view`
-  (short-circuited by an earlier middleware) read as untagged:
-  `django_strawberry_framework/middleware/debug_toolbar.py::_is_graphiql_request`
-  is upstream's `getattr(request, "_is_graphiql", False)`, counting only the
-  `True` that `process_view` writes as tagged.
+- **`process_view` always sets `_is_graphiql`**, and a request it never runs for
+  (no URL matched, or another middleware answered first) reads as untagged, since
+  the read defaults to `False` as upstream's does.
 - **Non-Strawberry GraphQL views are not tagged.** A consumer serving GraphQL
   through something that is not a `strawberry.django.views.BaseView` subclass
   gets stock toolbar behavior only (no injection). Documented as the
@@ -1554,8 +1537,8 @@ raw `HttpResponse` inspected for the content-type, header and injected-payload
 assertions. **Tests 9–15 are the package tier**,
 except Test 14b and the batched-array half of Test 14, which are live tests in the
 same `TestToolbarPresent` class. The package tier,
-`tests/middleware/test_debug_toolbar.py`, holds only what no live request can
-reach.
+`tests/middleware/test_debug_toolbar.py`, holds what the live tier does not
+reach, and Test 14's stub panels.
 
 The toolbar-present group shares the one fixture (`toolbar_client`) Decision 9
 specifies — `DEBUG=True` with `config.urls` reloaded **inside** the override so its
@@ -1570,7 +1553,7 @@ seed-helper rule; the panel payload does not depend on row counts, but the query
 hit real rows to emit SQL. The absence / guard tests import **no** fakeshop catalog
 helper.
 
-`Content-Length` is checked on every mutating live row: fakeshop's `CommonMiddleware`
+`Content-Length` is checked after both kinds of mutation: fakeshop's `CommonMiddleware`
 sets the header before the toolbar's response pass, so the package's header-present
 refresh branches run on real traffic, and each of Tests 1, 3, 5 and 6 asserts the
 header is present and equals `len(response.content)` after the mutation.
@@ -1614,13 +1597,17 @@ header is present and equals `len(response.content)` after the mutation.
    introspection result
    ([Decision 8](#decision-8--the-introspection-query-skip-is-preserved-verbatim))
    (`test_introspection_query_is_skipped`).
-5. **GET `/graphql/?query=...` requesting JSON deterministically** — send
-   `HTTP_ACCEPT="application/json"` so Strawberry's Django view returns the JSON
-   result, not the GraphiQL HTML page. **Assert `Content-Type` is
-   `application/json` before** inspecting the body, then assert the payload is
-   injected: this exercises the broad-except `operationName` sniff branch (the GET
-   body is empty, `json.loads` raises → `operationName` is `None` → inject)
-   (`test_get_with_json_accept_hits_the_operation_name_except_branch`).
+5. **GET `/graphql/?query=...`** with `HTTP_ACCEPT="application/json"`. **Assert
+   `Content-Type` is `application/json` before** inspecting the body, then assert
+   the payload is injected: this exercises the broad-except `operationName` sniff
+   branch (the GET body is empty, `json.loads` raises → `operationName` is `None`
+   → inject)
+   (`test_get_with_json_accept_hits_the_operation_name_except_branch`). A GET that
+   names `IntrospectionQuery` in its query string gets the payload too, because the
+   skip reads the request body alone
+   (`test_get_introspection_query_param_still_gets_panel_payload`). A GET without a
+   query that asks for JSON keeps Strawberry's plain-text 400
+   (`test_a_plain_text_graphql_error_is_left_unchanged`).
 
 **Toolbar-present — the panel-content route (the actual user story):**
 
@@ -1632,7 +1619,7 @@ header is present and equals `len(response.content)` after the mutation.
    `panel_id=SQLPanel` query parameters, and assert what debug-toolbar returns: a
    **JSON** response ([`render_panel`][debug-toolbar-views-source] responds with a
    JSON body carrying `content` and `scripts` keys) with no `debugToolbar` key,
-   whose `content` is the **stored SQL-panel content for this id**. "Non-empty" is
+   whose `content` is the **SQL panel rendered from the data stored for this id**. "Non-empty" is
    not enough to prove that: when `DebugToolbar.fetch()` finds nothing for the
    `request_id`, `render_panel` returns 200 JSON with a *non-empty* `content` too —
    the "isn't available anymore" fallback. So the test pins the success direction on
@@ -1641,9 +1628,10 @@ header is present and equals `len(response.content)` after the mutation.
    (`test_injected_request_id_round_trips_to_stored_sql_panel_content`). Inspecting
    the `requestId` in the JSON (Test 3) proves the id exists; **this** test proves
    the id is *usable*. (It does not guard against a *missing* URLconf — omitting
-   `debug_toolbar_urls()` crashes every toolbar-processed request with
-   `NoReverseMatch` long before any panel fetch, per the
-   [User-facing API](#user-facing-api).)
+   `debug_toolbar_urls()` fails with `NoReverseMatch` long before any panel fetch,
+   per the [User-facing API](#user-facing-api).) Under `RENDER_PANELS=True` the
+   GraphiQL page has no stock panel URL and the bridge names the route
+   (`test_the_bridge_names_the_panel_route_when_the_page_renders_its_panels`).
 
 **Toolbar-present — detection mechanics:**
 
@@ -1662,7 +1650,9 @@ header is present and equals `len(response.content)` after the mutation.
    IS the proof that `view_class` + `issubclass(..., BaseView)` resolves through
    `functools.wraps`-copied attributes — and, because that mount is the package's
    own [`views.py`][views] view, that the engine-owned check covers a package view
-   with no branch of its own.
+   with no branch of its own. A holder mount wraps the package view in an object
+   that only forwards attribute reads, and its operation carries the payload too
+   (`test_a_view_behind_an_attribute_forwarding_wrapper_gets_panel_payload`).
 8. Detection's negative direction for JSON — the payload leak guard. The HTML
    negatives above cannot prove it: an implementation that injected `debugToolbar`
    into *every* JSON response would still pass Tests 1–7. With `ROOT_URLCONF` pointed
@@ -1755,11 +1745,9 @@ model-registration `RuntimeError`.
     alone. It says nothing about documentation that restates the floor, and its
     docstring says so.
 
-**Coverage-only targeted units** (branches the real toolbar lifecycle does not
-naturally expose through the live tier; unmarked, no database, direct calls with
-stub objects, apart from the live tests that Tests 14 and 14b name — mock only
-where the real path is impossible, per the
-[coverage-priority rule][glossary-live-first-coverage-mandate]). One shared
+**Targeted units** (branches the live tier does not reach, and the exact entries
+of Test 14's stub panels; unmarked, no database, direct calls with
+stub objects, apart from the live tests that Tests 14 and 14b name). One shared
 constraint shapes the ones that enter `_postprocess`: the package override calls
 `super()._postprocess(...)` **before** its own branches, so the stock toolbar
 postprocess runs first — the fake toolbar therefore implements the small protocol
@@ -1772,7 +1760,7 @@ that method consumes (`enabled_panels` and `render_toolbar()`):
     (`test_streaming_response_gets_no_package_mutation`). Not "returns without
     touching the response" in the absolute sense — the stock postprocess runs first
     and may legitimately generate stats and headers. Fakeshop's GraphQL view never
-    streams, so the branch is unreachable through the live tier.
+    streams, so no live test reaches the branch.
 14. **`_get_payload` bails and panel shape** — a stub toolbar whose `request_id` is
     `None` makes `_get_payload` return `None`
     (`test_get_payload_bails_without_request_id`); under the fixture's always-true
@@ -1780,7 +1768,8 @@ that method consumes (`enabled_panels` and `render_toolbar()`):
     fires live. A sibling unit drives stub panels with `has_content` false (title
     `None`), callable `title` / `nav_subtitle` (called), and a `TemplatesPanel`
     (skipped) (`test_get_payload_panel_title_only_when_has_content`): stock panels
-    expose properties, so the callable arm is package-only. The **non-object-body
+    take each of these arms live, `SettingsPanel.title` and
+    `TimerPanel.nav_subtitle` being methods, and the stubs pin the exact entries. The **non-object-body
     bail** is live: a batched operation on a holder mount with batching enabled
     answers a JSON array, which passes through with no `debugToolbar` member
     (`examples/fakeshop/test_query/test_debug_toolbar_api.py::TestToolbarPresent.test_a_batched_array_response_is_passed_through_without_a_payload`).
@@ -1790,11 +1779,12 @@ that method consumes (`enabled_panels` and `render_toolbar()`):
     `request._is_graphiql` is `False` with **no exception**
     (`test_process_view_tolerates_non_class_view_class`). The
     real-type check in `django_strawberry_framework/utils/_narrowing.py::is_class`
-    short-circuits before `issubclass`. No live request reaches it: a string `view_class`
-    still 500s later inside stock `RequestPanel.generate_stats`, and with every panel
-    disabled inside Django's own `URLPattern.lookup_str`, which the toolbar's render
-    reaches by reversing `djdt` URLs against the same URLconf, so the guard has no
-    independent 200 on the wire.
+    short-circuits before `issubclass`. No fakeshop view has such an attribute. While
+    the toolbar is not shown, a view with a string there can answer, where upstream's
+    check raises. While it is shown, that view fails either way: inside stock
+    `RequestPanel.generate_stats`, or, with every panel disabled, inside Django's own
+    `URLPattern.lookup_str`, which the toolbar's render reaches by reversing `djdt`
+    URLs against the same URLconf.
 
 14b. **Undecodable / unparsable declared-JSON body** — a consumer view subclass
     whose `encode_json` answers a body that is not JSON at all (`b"not json"`),
@@ -1827,11 +1817,11 @@ nothing):
     the five preserved invariants (the `JSON.parse` wrapper, the
     `Response.prototype.json` wrapper, `delete data.debugToolbar`, the
     `data-request-id` update on the toolbar handle, and the per-panel title /
-    subtitle DOM updates) **and** each of the seven diverged forms — the
+    subtitle DOM updates) **and** each of the diverged forms — the
     argument-forwarding `JSON.parse`, the safe membership guard, the mandatory scrub
     **ordering and unconditionality** (one row per early return and DOM write that
     follows the scrub — the null-handle bail, the payload-shape guard, the panel
-    loop, the `data-request-id` write — plus the rows that pin the scrub
+    loop, the panel-URL write, the `data-request-id` write — plus the rows that pin the scrub
     unconditional, which an index comparison cannot see: that nothing returns
     between the entry guard and the scrub, counted from the function opener as well
     as from that guard's own return so that a bail hoisted *above* the guard is
@@ -1839,10 +1829,10 @@ nothing):
     stands alone on its own line, and that it is not nested inside a block of its
     own), the skip-on-absent-content-node panel loop with its selector-safe panel
     key, the shadow-root handle resolution with its light-DOM fallback, the per-node
-    null checks, and the payload-shape guard (the guard's presence, its position
-    after the scrub and before the panel loop, the per-panel record guard's presence
-    as the loop body's first statement, the single `isRecord` definition, and the
-    absence of any post-scrub `data.debugToolbar.*` read). Each kind of form is
+    null checks, the panel URL, and the payload-shape guard (the guard's presence,
+    its position after the scrub and before the panel loop, the per-panel record
+    guard's presence as the loop body's first statement, the single `isRecord`
+    definition, and the absence of any post-scrub `data.debugToolbar.*` read). Each kind of form is
     pinned by the kind of row that can falsify it. A form that diverges **by
     spelling** carries both halves of its divergence: a row pinning the port's
     spelling, and a row pinning that the upstream spelling it replaced is
@@ -1852,7 +1842,8 @@ nothing):
     elsewhere — has no replaced spelling to assert absent and is pinned by rows
     comparing indices, adjacency, nesting, and the returns between two points. A
     **preserved** invariant carries the row pinning the upstream write the port
-    keeps. What falsifies the claim: a spelling-diverged form whose rows are all
+    keeps, and a statement the port only **adds**, the panel URL, its presence row.
+    What falsifies the claim: a spelling-diverged form whose rows are all
     presence checks, a post-scrub site no ordering row names, or an absence row that
     cannot fail on its own. The table's own comment states the three rules an
     absence needle obeys, because each violation reads exactly like a working row: it
@@ -1872,19 +1863,20 @@ pass-through of a tagged response that is neither a 200 HTML page nor
 `application/json`
 (`examples/fakeshop/test_query/test_debug_toolbar_api.py::TestToolbarPresent.test_a_plain_text_graphql_error_is_left_unchanged`),
 the introspection skip (Test 4), the `operationName` except-branch (Test 5), the
-`TemplatesPanel` skip and both `has_content` outcomes (Test 3), and the panel-route
+`TemplatesPanel` skip, both `has_content` outcomes and the callable title / subtitle
+arm (Test 3), and the panel-route
 round trip (Test 6); Test 2 pins the inert-under-`DEBUG=False` direction. Reached by
 the **absence / guard tests (9–12a)**: the guard's raise path, the import-surface
 matrix, the raw-`ImportError` propagation for a present-but-broken install, and the
 `apps.is_installed` wiring gate's `ImproperlyConfigured` raise. Reached **only by the
-package-tier units (13–14a)**: the streaming early-out, the no-`request_id` bail, the
-callable title / subtitle arm, and the `is_class` detection guard. The
+package-tier units (13–14a)**: the streaming early-out, the no-`request_id` bail, and
+a `view_class` that is not a class. The
 non-object / undecodable / unparsable branches of `_get_payload` and the
 `_postprocess` `RecursionError` pass-through are reached live (14, 14b) through
 holder mounts beside fakeshop's `/graphql/`. The template-port
 guard (15) earns no Python coverage — the asset is markup and JavaScript, not counted
 lines; it exists to pin the port's invariants and diverged forms mechanically. A
-branch unreachable through real requests gets its own targeted unit the same way —
+branch the live tests do not reach gets its own targeted unit the same way —
 the fallback is named per branch, never a blanket claim that the numbered
 real-request tests reach everything.
 
@@ -1894,10 +1886,9 @@ real-request tests reach everything.
   [Debug-toolbar middleware][glossary-debug-toolbar-middleware] entry body
   carries the contract: the dotted settings path and the
   replace-the-stock-entry rule, the required `debug_toolbar_urls()` URLconf
-  step **with its true failure mode** (omitting it fails every
-  toolbar-processed request with `NoReverseMatch` — the stock postprocess
-  renders the toolbar, which reverses `djdt:` routes, for every processed
-  response — not "panel clicks 404"), the `BaseView` detection contract (and
+  step **with its true failure mode** (omitting it fails toolbar-processed
+  requests with `NoReverseMatch`, not "panel clicks 404"),
+  the `BaseView` detection contract (and
   the non-Strawberry-view passthrough), the view-scoped (not IDE-scoped)
   injection contract, the introspection skip, the soft-dependency behavior
   matrix (package import clean / leaf import raises / hint text with the
@@ -2011,7 +2002,7 @@ each is in the [rationale][rationale-risks].
       `django_strawberry_framework/templates/django_strawberry_framework/debug_toolbar.html`
       and the middleware renders it via `render_to_string(...)` into GraphiQL
       HTML responses; the port preserves upstream's five invariants and carries
-      the seven documented guard divergences
+      the documented divergences
       ([template-port checklist](#borrowing-posture))
       ([Decision 4](#decision-4--module-template-and-test-locations-a-middleware-subpackage-an-in-package-template-asset-testsmiddleware)).
 - [ ] The public wiring documents **all three** toolbar pieces — app,
@@ -2060,34 +2051,18 @@ each is in the [rationale][rationale-risks].
       the shared `.venv`).
 - [ ] Both test tiers cover both dependency states per the
       [Test plan](#test-plan). **Live —
-      `examples/fakeshop/test_query/test_debug_toolbar_api.py`:** the real
-      GraphiQL HTML injection, the real SQL-emitting **named** JSON operation
-      (each product-query test starting with `seed_data(1)`) with the `SQLPanel`
-      entry present, `RedirectsPanel`'s `title` null and `TemplatesPanel`
-      absent, the introspection skip, the
-      deterministic JSON-`Accept` GET branch, the **panel-content fetch using
-      the injected `requestId`** (asserting `render_panel`'s JSON
-      `content`/`scripts` shape with the fallback "isn't available anymore"
-      message **absent** and a SQL-panel marker from the seeded operation
-      **present**), the HTML passthroughs for both dispatch shapes, the
-      unrelated-JSON-view leak guard, the `Content-Encoding` early-out at both
-      mutation sites, the `Content-Length` match after each mutation, and the
-      inert-under-shipped-settings baseline — the group marked
+      `examples/fakeshop/test_query/test_debug_toolbar_api.py`:** Tests 1–8a and
+      the live tests that Tests 14 and 14b name (each product-query test starting
+      with `seed_data(1)`) — the group marked
       `pytest.mark.django_db`, with the fixture's mandatory
       `show_toolbar_func_or_path.cache_clear()` + `DebugToolbar` cache
       save/clear/restore on setup/teardown. **Package —
       `tests/middleware/test_debug_toolbar.py`:** the two-sided-restore absence
-      matrix, the coverage-only targeted units (streaming early-out,
-      no-`request_id` bail / callable title and subtitle, the non-class
-      `view_class` guard), with the non-object, undecodable and too-deep body
-      bails live,
+      matrix, the targeted units,
       the pyproject-row gate over the floor's three sites, and the template-port
-      guard over the copied-asset invariants **and** the diverged guard forms as
+      guard over the copied-asset invariants **and** the diverged forms as
       one parametrized row per predicate, each form pinned by the kind of row
-      that can falsify it — a form diverging by spelling carrying both the row
-      for the port's spelling and the row asserting upstream's replaced spelling
-      absent, a form diverging by position carrying the index, adjacency,
-      nesting and return-count rows a substring copy satisfies. The package
+      that can falsify it (Test 15). The package
       coverage gate
       (`fail_under = 100`) holds
       with `middleware/debug_toolbar.py` included, each branch mapped to a named

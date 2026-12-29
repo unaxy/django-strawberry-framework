@@ -16,17 +16,15 @@ toolbar-present group runs under ``override_settings(DEBUG=True)`` with an
 always-true ``SHOW_TOOLBAR_CALLBACK``, ``RedirectsPanel`` taken out of
 ``DISABLE_PANELS`` (the live ``has_content``-false surface), and ``config.urls``
 reloaded INSIDE the override so its DEBUG-gated ``djdt`` routes populate.
-Everything else is fakeshop's shipped configuration, unmodified.
+The fixture leaves everything else as fakeshop ships it.
 
-Holder mounts beside the real ``/graphql/`` reach the pass-through branches a
-shipped single operation never takes: a batched JSON-array response, and a
-consumer view whose encoder answers a non-JSON, undecodable, or too deeply nested
-declared-JSON body.
+Holder mounts beside the real ``/graphql/`` serve what it does not: a JSON view
+that is no GraphQL view, a GraphQL view behind a wrapper object, a batched JSON-array
+response, and a consumer view whose encoder answers a non-JSON, undecodable, or too deeply
+nested declared-JSON body.
 
-The dependency-absent tests and the coverage-only ``_postprocess`` /
-``_get_payload`` unit branches no live request can reach stay package-internal in
-``tests/middleware/test_debug_toolbar.py`` (that file's module docstring maps the
-split).
+What these tests do not reach is tested in ``tests/middleware/test_debug_toolbar.py``,
+whose module docstring lists it.
 """
 
 from __future__ import annotations
@@ -112,7 +110,7 @@ def _content_type(response: HttpResponseBase) -> str:
     """The response media type without parameters - the middleware's own sniff.
 
     Mirrors the production first-segment split
-    (``middleware/debug_toolbar.py::_postprocess``) so the tests key on the media
+    (``DebugToolbarMiddleware._postprocess``) so the tests key on the media
     type the branch actually inspects, not the raw header.
     """
     return response["Content-Type"].split(";")[0]
@@ -130,7 +128,7 @@ def _assert_content_length_matches_body(response: _MonkeyPatchedWSGIResponse) ->
 
 
 def _assert_injected_panel_payload(payload: JSONObject) -> JSONObject:
-    """Named JSON operations carry panels, skip Templates, and null ``has_content``-false titles."""
+    """An injected payload has panels, no Templates, and null for ``has_content``-false titles."""
     toolbar_payload = json_object(payload, "debugToolbar")
     assert toolbar_payload["requestId"]
     panels = json_object(toolbar_payload, "panels")
@@ -224,8 +222,9 @@ def toolbar_client(project_schema_override: Callable[[], None]) -> Iterator[Clie
     Fakeshop's shipped settings already carry the ``debug_toolbar`` app, the
     package middleware, ``INTERNAL_IPS`` and ``debug_toolbar_urls()`` - so no
     ``INSTALLED_APPS`` / ``MIDDLEWARE`` / ``ROOT_URLCONF`` override is needed, only
-    ``DEBUG=True`` (which pytest-django forces off). ``config.urls`` is reloaded
-    INSIDE the override so its ``debug_toolbar_urls()`` recomputes the ``djdt``
+    ``DEBUG=True`` (which pytest-django forces off) and ``DEBUG_TOOLBAR_CONFIG``.
+    ``config.urls`` is reloaded INSIDE the override so its
+    ``debug_toolbar_urls()`` recomputes the ``djdt``
     routes (empty under ``DEBUG=False``); the always-true callback keeps the
     show-toolbar gate independent of ``REMOTE_ADDR``. The schema-override fixture
     restores ``config.schema`` and ``config.urls`` under ambient ``DEBUG=False``
@@ -351,6 +350,19 @@ def _malformed_json_graphql_view(
     return view(request, *args, **kwargs)
 
 
+class _ForwardingView:
+    """A view wrapper that copies nothing and forwards attribute reads, as ``wrapt`` proxies do."""
+
+    def __init__(self, view: Callable[..., HttpResponseBase]) -> None:
+        self._view = view
+
+    def __call__(self, request: HttpRequest) -> HttpResponseBase:
+        return self._view(request)
+
+    def __getattr__(self, name: str) -> object:
+        return read_attr(self._view, name)
+
+
 #: The two inner middlewares that stamp a ``Content-Encoding`` value, with the value.
 _ENCODING_STAMPS = pytest.mark.parametrize(
     ("encoding_middleware", "encoding"),
@@ -426,8 +438,8 @@ class TestToolbarPresent:
     def test_named_json_operation_gets_panel_payload(self, toolbar_client: Client) -> None:
         """A real SQL-emitting named operation carries the injected payload.
 
-        Includes the TemplatesPanel skip, SQLPanel's callable title/subtitle as
-        JSON strings, and RedirectsPanel ``title: null`` (``has_content`` false).
+        Includes the TemplatesPanel skip, SQLPanel's title and subtitle, and
+        RedirectsPanel ``title: null`` (``has_content`` false).
         """
         seed_data(1)
         response = _post_graphql(toolbar_client, _TOOLBAR_ITEMS_QUERY, "ToolbarItems")
@@ -441,6 +453,30 @@ class TestToolbarPresent:
         toolbar_payload = _assert_injected_panel_payload(payload)
         assert tuple(toolbar_payload) == ("panels", "requestId")
         _assert_content_length_matches_body(response)
+
+    def test_a_view_behind_an_attribute_forwarding_wrapper_gets_panel_payload(
+        self,
+        toolbar_client: Client,
+    ) -> None:
+        """A wrapper object answering ``view_class`` through ``__getattr__`` is still detected."""
+        seed_data(1)
+        with override_settings(ROOT_URLCONF=__name__):
+            response = TestClient(path="/graphql-forwarded/", client=toolbar_client).request(
+                {"query": _TOOLBAR_ITEMS_QUERY, "operationName": "ToolbarItems"},
+            )
+        assert response.status_code == 200
+        _assert_injected_panel_payload(response_json(response))
+
+    def test_the_bridge_names_the_panel_route_when_the_page_renders_its_panels(
+        self,
+        toolbar_client: Client,
+    ) -> None:
+        """Under ``RENDER_PANELS`` the stock page has no panel URL, so the bridge supplies it."""
+        config = {"SHOW_TOOLBAR_CALLBACK": _show_toolbar_always, "RENDER_PANELS": True}
+        with override_settings(DEBUG_TOOLBAR_CONFIG=config):
+            page = toolbar_client.get("/graphql/", HTTP_ACCEPT="text/html").content.decode()
+        assert "data-render-panel-url" not in page
+        assert f'renderPanelUrl ??= "{reverse("djdt:render_panel")}"' in page
 
     def test_introspection_query_is_skipped(self, toolbar_client: Client) -> None:
         """No payload for ``operationName == "IntrospectionQuery"``."""
@@ -456,10 +492,8 @@ class TestToolbarPresent:
     ) -> None:
         """A JSON-``Accept`` GET (empty body) degrades to inject.
 
-        ``HTTP_ACCEPT="application/json"`` keeps this deterministic on the JSON
-        branch (a GET without it renders the GraphiQL HTML page instead); the empty
-        GET body makes ``json.loads(request.body)`` raise, so ``operationName``
-        degrades to ``None`` and the payload is injected.
+        The empty GET body makes ``json.loads(request.body)`` raise, so
+        ``operationName`` degrades to ``None`` and the payload is injected.
         """
         response = toolbar_client.get(
             "/graphql/",
@@ -532,7 +566,7 @@ class TestToolbarPresent:
         content = panel_payload["content"]
         assert isinstance(content, str), content
         assert _PANEL_FALLBACK not in content
-        # The stored SQL-panel content for THIS id: the seeded operation's SELECT
+        # The SQL panel rendered from the data stored for THIS id: the seeded SELECT
         # against the products table.
         assert "SELECT" in content
         assert "products_item" in content
@@ -611,10 +645,10 @@ class TestToolbarPresent:
     def test_unrelated_json_view_body_is_never_mutated(self, toolbar_client: Client) -> None:
         """Non-Strawberry ``application/json`` bodies are not injected into.
 
-        Fakeshop ships no JSON view of its own; the holder URL (rung 3) is
-        tagged ``_is_graphiql`` false by ``process_view``. ``djdt:render_panel``
-        is also JSON-shaped but the stock middleware returns the toolbar's own
-        requests before ``_postprocess``, so it cannot pin this gate.
+        The holder URL (rung 3) answers JSON from a view that ``process_view``
+        tags ``_is_graphiql`` false. ``djdt:render_panel`` is also JSON-shaped,
+        but the stock middleware returns the toolbar's own requests before
+        ``_postprocess``, so it cannot pin this gate.
         """
         with override_settings(ROOT_URLCONF=__name__):
             response = toolbar_client.get("/unrelated.json")
@@ -702,5 +736,9 @@ urlpatterns = [
     path("", include("config.urls")),
     path("unrelated.json", _unrelated_json_view),
     path("graphql-batching/", _batching_graphql_view),
+    path(
+        "graphql-forwarded/",
+        _ForwardingView(schema_view(lambda: config_schema.schema)),
+    ),
     path("graphql-malformed/<str:shape>/", _malformed_json_graphql_view),
 ]

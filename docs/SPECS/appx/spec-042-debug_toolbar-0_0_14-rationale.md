@@ -125,8 +125,8 @@ unsupported toolbar. The floor's Django coverage therefore reaches 6.0 and stops
 **Why a second wiring gate.** The `debug_toolbar.middleware` import chain reaches
 `debug_toolbar.models.HistoryEntry` (through `debug_toolbar.toolbar` and `debug_toolbar.store`),
 so a package that is installed while `"debug_toolbar"` is absent from `INSTALLED_APPS` would fail
-with Django's `HistoryEntry` app-label `RuntimeError`, which never names the missing app and so is
-not self-actionable. The `apps.is_installed("debug_toolbar")` gate raising `ImproperlyConfigured`
+with Django's `HistoryEntry` app-label `RuntimeError`, which does not name the entry to add and so
+is not self-actionable. The `apps.is_installed("debug_toolbar")` gate raising `ImproperlyConfigured`
 is the module's one step outside the pure-`ImportError` model, and it is not an inconsistency: an
 `INSTALLED_APPS` omission is a settings error and `ImproperlyConfigured` is Django's idiom for
 it, while the "top-level package only" scope still governs the *import*
@@ -196,8 +196,8 @@ Spec: [Decision 8][d8].
 - **Parsing the query text for `__schema` selections.** A GraphQL parse per response on the dev
   hot path, to improve a heuristic whose false positives are cosmetic. Upstream's name check is
   O(1) and proven.
-- **Making the skip configurable.** A knob on a dev tool's history hygiene is configuration
-  surface nobody asked for; upstream ships none.
+- **Making the skip configurable.** It is configuration surface nobody asked for; upstream ships
+  none.
 
 **Derivation.** The skip is deliberately name-based rather than content-based, so a consumer who
 issues an introspection query under a different `operationName` gets a payload (harmless) and a
@@ -216,8 +216,8 @@ Spec: [Decision 9][d9].
   behaviour, `toolbar.request_id` assignment, panel enablement) and the *real* Strawberry view
   (`view_class` through a decorator) — precisely the seams synthetic objects would fake. The
   [`START.md`][start] "coverage is a feature" posture: if the composition is wrong, only real
-  traffic notices. The package tier drives fake toolbar / middleware objects **only** for
-  branches the real lifecycle cannot expose.
+  traffic notices. The package tier drives fake toolbar objects for
+  branches the live tests do not reach and for the exact entries of stub panels.
 - **Uninstall-based absence testing (a separate no-toolbar CI job).** The DRF and channels
   precedents both chose simulation (one env, one `uv run pytest` gate, no matrix).
 - **A `builtins.__import__` block for the absence simulation.** A no-op for this guard:
@@ -267,7 +267,14 @@ server-only key, per-panel DOM writes that assumed every payload panel had a mat
 `document.getElementById("djDebug")` that resolves to `null` under debug-toolbar 7's default
 `USE_SHADOW_DOM=True`, and chained `querySelector` writes that throw on the first absent node.
 Each is fixed under one rule — **payload scrubbing is mandatory and DOM updates are best-effort**
-— so the ledger can grow without the rule changing.
+— so the ledger can grow without the rule changing. The panel URL alone has another reason: it
+makes a click load the panel under `RENDER_PANELS=True`. **Rejected:**
+
+- documenting that option as a limit, since the spec promises the fetch and leaves the toolbar's
+  options to the consumer;
+- a guard for a project without `debug_toolbar_urls()`, whose GraphiQL page then raises
+  `NoReverseMatch` under that option too: the routes are a required step, and the error names what
+  is missing.
 
 **The payload-shape guard.** Every other form guards either `data` or a DOM node; the value under
 the `debugToolbar` key needs its own guard because upstream reads it unconditionally. The guard
@@ -283,13 +290,12 @@ preserved exactly. **Rejected:**
   "the check passed" and would hide a real toolbar-DOM bug behind a silent no-op;
 - an enumeration such as `toolbar === null || typeof toolbar === "string" || !("panels" in
   toolbar)` — three spellings, and the fourth throws;
-- guarding `requestId` as well — `setAttribute` coerces a non-string value and never throws for
-  one, so a missing `requestId` degrades to the stock toolbar's own panel-miss fallback; the write
-  stays upstream-verbatim;
+- guarding `requestId` as well — a missing `requestId` becomes the text `undefined`, which names
+  no stored request, and does not break the parse; the write stays upstream's;
 - clearing a subtitle that became empty — `if (panel.subtitle)` never clears one, and changing it
   would diverge from the borrow for no dev-visible gain, so it stays upstream-verbatim.
 
-**The panel key is part of the best-effort per-panel form, not an eighth form.** The loop
+**The panel key is part of the best-effort per-panel form, not a form of its own.** The loop
 interpolates each `panels` key into `#${id}` and `#djdt-${id}` selectors, so a key that is not a
 valid CSS identifier would raise a `DOMException` out of the patched globals. No payload this
 package produces reaches it (the middleware keys `panels` by each panel's own class-derived
@@ -321,7 +327,7 @@ spelling present, upstream's absent — a presence row alone cannot see a revert
 upstream's shape alongside the port's); a form diverging by position (the mandatory scrub, which
 the borrow spells the same way elsewhere) carries index, adjacency, nesting and return-count rows,
 since there is no replaced spelling to assert absent; a preserved invariant carries the row for
-the write it keeps.
+the write it keeps, and a statement the port only adds the row for that statement.
 
 **Why the scrub's unconditionality is measured by counting returns.** Wrapping a condition around
 the scrub leaves every ordering row matching, which is why the adjacency, own-statement and
