@@ -761,6 +761,17 @@ def test_login_only_bind_emits_no_orphan_logout_payload() -> None:
     assert "LogoutPayload" not in _materialized_names
 
 
+def test_bind_stamps_each_payload_holder_with_its_literal_payload_name() -> None:
+    """Each payload holder's bind stamp spells the payload its lazy ref names."""
+    _login_logout_schema()
+    login_holder = _declared_holder("login")
+    logout_holder = _declared_holder("logout")
+    assert login_holder._auth_surface == "login"
+    assert logout_holder._auth_surface == "logout"
+    assert login_holder._payload_type_name == "LoginPayload"
+    assert logout_holder._payload_type_name == "LogoutPayload"
+
+
 def test_register_only_surface_keyed_bind_emits_no_login_logout_payloads() -> None:
     """A register-only schema materializes ``RegisterInput`` / ``RegisterPayload`` only."""
     _declare_user_type()

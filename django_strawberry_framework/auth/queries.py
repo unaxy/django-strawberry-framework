@@ -33,6 +33,7 @@ from django_strawberry_framework.utils.permissions import request_from_info
 
 from .mutations import (
     _AUTH_FAMILY_LABEL,
+    _CURRENT_USER_SURFACE,
     _authenticated_actor_or_none,
     _make_auth_field,
 )
@@ -116,7 +117,7 @@ def current_user(
     bind-materialized ``CurrentUserAlias`` lazy forward-ref.
     """
     return _make_auth_field(
-        "current_user",
+        _CURRENT_USER_SURFACE,
         "CurrentUser",
         permission_classes,
         sync_body=_current_user_resolve_body,
