@@ -196,14 +196,42 @@ _REGISTER_PROTECTED_FIELDS = frozenset(
     },
 )
 
+# The internal surface keys (spec-040 Decision 9): the one spelling each surface
+# is declared, looked up in the ledger and bound under. Every site that joins on
+# a surface reads its key from here, so the key for a surface is spelled in this
+# block alone. These keys are internal join tokens, not consumer vocabulary: the
+# strings the permission gate receives as its operation argument are spelled at
+# the gate sites (the consumer-facing contract a custom permission class reads
+# - the register pipeline's operation is ``create``, not its surface key), and
+# each holder's class name is its own namespace (the logout holder is
+# ``Session`` while its payload base is ``Logout``), so neither reads from these
+# constants.
+_LOGIN_SURFACE = "login"
+_LOGOUT_SURFACE = "logout"
+_REGISTER_SURFACE = "register"
+_CURRENT_USER_SURFACE = "current_user"
+
+# The user-typed surfaces (spec-040 Decision 8): the ones whose bind resolves
+# the user model's primary type. ``logout`` is exempt - its payload references
+# no user type.
+_USER_TYPED_SURFACES = (_LOGIN_SURFACE, _REGISTER_SURFACE, _CURRENT_USER_SURFACE)
+
+# The fixed payload base names (spec-040 Decision 5): ``payload_type_name``
+# appends ``Payload`` at both the lazy return ref a factory declares and the
+# bind's payload materialization, so each base is spelled once here. The
+# register payload has no base here - its name derives from the rider class
+# name through the standard machinery.
+_LOGIN_PAYLOAD_BASE_NAME = "Login"
+_LOGOUT_PAYLOAD_BASE_NAME = "Logout"
+
 # surface key -> the consumer-facing factory name the errors cite: every surface's
 # ``permission_classes`` and second-declaration errors, and the bind's missing user
 # type for the three user-typed ones (spec-040 Decision 8).
 _SURFACE_FACTORY_NAMES = {
-    "login": "login_mutation()",
-    "logout": "logout_mutation()",
-    "register": "register_mutation()",
-    "current_user": "current_user()",
+    _LOGIN_SURFACE: "login_mutation()",
+    _LOGOUT_SURFACE: "logout_mutation()",
+    _REGISTER_SURFACE: "register_mutation()",
+    _CURRENT_USER_SURFACE: "current_user()",
 }
 
 # The auth DECLARATION ledger (spec-040 Decision 9): a
@@ -261,7 +289,7 @@ else:
 
 
 def _make_permission_holder(
-    operation: str,
+    surface: str,
     holder_name: str,
     permission_classes: tuple[type[object], ...],
 ) -> _AuthHolderMeta:
@@ -293,12 +321,12 @@ def _make_permission_holder(
         (),
         {
             "_mutation_meta": _AuthMutationMetaSnapshot(permission_classes),
-            "_auth_surface": operation,
+            "_auth_surface": surface,
             "_primary_type": None,
             "_payload_type_name": None,
             "check_permission": DjangoMutation.check_permission,
             "__doc__": (
-                f"Module-internal permission carrier for the auth {operation!r} field "
+                f"Module-internal permission carrier for the auth {surface!r} field "
                 "(spec-040 Decision 5)."
             ),
         },
@@ -1010,13 +1038,16 @@ def login_mutation(
     inversion of deny-by-default).
     """
     return _make_auth_field(
-        "login",
+        _LOGIN_SURFACE,
         "Login",
         permission_classes,
         sync_body=_login_resolve_body,
         async_body=_login_resolve_body_async,
         arguments=[("username", str), ("password", str)],
-        return_annotation=_lazy_ref(payload_type_name("Login"), INPUTS_MODULE_PATH),
+        return_annotation=_lazy_ref(
+            payload_type_name(_LOGIN_PAYLOAD_BASE_NAME),
+            INPUTS_MODULE_PATH,
+        ),
         description=description,
         deprecation_reason=deprecation_reason,
         directives=directives,
@@ -1040,13 +1071,16 @@ def logout_mutation(
     (Decision 8's structural exemption).
     """
     return _make_auth_field(
-        "logout",
+        _LOGOUT_SURFACE,
         "Session",
         permission_classes,
         sync_body=_logout_resolve_body,
         async_body=_logout_resolve_body_async,
         arguments=[],
-        return_annotation=_lazy_ref(payload_type_name("Logout"), INPUTS_MODULE_PATH),
+        return_annotation=_lazy_ref(
+            payload_type_name(_LOGOUT_PAYLOAD_BASE_NAME),
+            INPUTS_MODULE_PATH,
+        ),
         description=description,
         deprecation_reason=deprecation_reason,
         directives=directives,
@@ -1226,7 +1260,7 @@ def _synthesize_register_rider(
     class Register(DjangoMutation):
         """The synthesized register rider: a narrow ``create`` over ``get_user_model()``."""
 
-        _auth_surface = "register"
+        _auth_surface = _REGISTER_SURFACE
 
         @final
         class Meta:
@@ -1316,7 +1350,7 @@ def register_mutation(
     # for ``bind_mutations`` / ``bind_auth_mutations`` to pick up.
     directives = validated_field_directives("DjangoMutationField", directives)
     rider_cls = _declare_auth_surface(
-        "register",
+        _REGISTER_SURFACE,
         permission_classes,
         _synthesize_register_rider,
         model_less=False,
@@ -1351,9 +1385,7 @@ def bind_auth_mutations() -> None:
     if not declared:
         return
     by_surface = {declaration._auth_surface: declaration for declaration in declared}
-    user_typed = [
-        surface for surface in ("login", "register", "current_user") if surface in by_surface
-    ]
+    user_typed = [surface for surface in _USER_TYPED_SURFACES if surface in by_surface]
     primary = None
     if user_typed:
         # Resolved through ``registry.get`` - the SAME getter ``_resolve_primary_type`` uses, so
@@ -1372,7 +1404,10 @@ def bind_auth_mutations() -> None:
                 "surface has a user type to return.",
             )
 
-    for surface, name, object_type in (("login", "Login", primary), ("logout", "Logout", None)):
+    for surface, name, object_type in (
+        (_LOGIN_SURFACE, _LOGIN_PAYLOAD_BASE_NAME, primary),
+        (_LOGOUT_SURFACE, _LOGOUT_PAYLOAD_BASE_NAME, None),
+    ):
         holder = by_surface.get(surface)
         if holder is not None:
             holder._primary_type = object_type
@@ -1380,7 +1415,7 @@ def bind_auth_mutations() -> None:
             materialize_mutation_input_class(payload_cls.__name__, payload_cls)
             holder._payload_type_name = payload_cls.__name__
 
-    current_user_holder = by_surface.get("current_user")
+    current_user_holder = by_surface.get(_CURRENT_USER_SURFACE)
     if current_user_holder is not None:
         current_user_holder._primary_type = primary
         # Function-local import: ``queries`` imports this module, so the edge back
