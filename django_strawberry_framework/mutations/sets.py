@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, TypeGuard, get_origin
 
 import strawberry
 from asgiref.sync import sync_to_async
+from django.utils.module_loading import import_string
 from strawberry.types import get_object_definition
 from strawberry.types.base import StrawberryContainer, StrawberryMaybe
 
@@ -35,7 +36,7 @@ from django_strawberry_framework.utils.inputs import (
     reject_unknown_meta_keys,
 )
 from django_strawberry_framework.utils.relations import is_model_class
-from django_strawberry_framework.utils.typing import peel_strawberry_containers
+from django_strawberry_framework.utils.typing import object_result, peel_strawberry_containers
 from django_strawberry_framework.utils.write_values import relation_takes_global_id
 from django_strawberry_framework.write_mixins import (
     MODEL_BACKED_WRITE_META_KEYS,
@@ -43,7 +44,6 @@ from django_strawberry_framework.write_mixins import (
     DjangoMutationMetaclass,
     _ValidatedMutationMeta,
     bind_write_declarations,
-    dispatch_resolver_entry,
     model_backed_permission_and_lock,
     normalize_meta_field_selection,
     require_model_class,
@@ -208,15 +208,15 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
     if TYPE_CHECKING:
         _primary_type: ClassVar[type[DjangoType]]
         _payload_type_name: ClassVar[str]
+        _model_fields_by_attr: ClassVar[ModelFieldIndex]
     else:
-        _primary_type = _payload_type_name = None
+        _primary_type = _payload_type_name = _model_fields_by_attr = None
     _input_class: ClassVar[type[object] | None] = None
     # Bind-stashed reverse map the model decode rides
     # (``utils/write_values.py::decode_provided_fields``). Empty until bind (and
     # stays empty for ``delete``, which has no input). Form / serializer
     # subclasses overwrite ``_input_field_specs`` with their own flavor map.
     _input_field_specs: ClassVar[Sequence[InputFieldSpec]] = ()
-    _model_fields_by_attr: ClassVar[ModelFieldIndex | None] = None
 
     @classmethod
     def _resolve_model(cls, meta: type[object]) -> object:
@@ -464,11 +464,14 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
             exclude=meta.exclude,
         ).type_name
 
-    #: The resolver module and the entry name the ``resolve_sync`` seam dispatches to. The
+    #: The dotted path of the entry the ``resolve_sync`` seam dispatches to. The
     #: **model default** names ``mutations/resolvers.py::resolve_mutation_sync``; the
-    #: ``ModelForm`` + serializer flavors set their own pipeline's module and entry.
-    _resolver_module: ClassVar[str] = "django_strawberry_framework.mutations.resolvers"
-    _resolver_entry: ClassVar[str] = "resolve_mutation_sync"
+    #: ``ModelForm`` + serializer flavors set their own pipeline's entry. It is imported at
+    #: resolve time: loading the model or form ``resolvers`` module from its ``sets`` module
+    #: would close an import cycle.
+    _resolver_entry: ClassVar[str] = (
+        "django_strawberry_framework.mutations.resolvers.resolve_mutation_sync"
+    )
 
     # The overridable resolver-dispatch seams (``mutations/fields.py::_resolve`` calls them).
     # ``resolve_async`` is ONE ``sync_to_async`` call, so the pipeline's transaction and every
@@ -483,14 +486,8 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         id: object,  # noqa: A002 - the GraphQL argument name
     ) -> object:
         """Dispatch the mutation synchronously."""
-        return dispatch_resolver_entry(
-            cls._resolver_module,
-            cls._resolver_entry,
-            cls,
-            info,
-            data=data,
-            id=id,
-        )
+        entry = require(object_result(import_string, cls._resolver_entry), callable)
+        return entry(cls, info, data=data, id_=id)
 
     @classmethod
     def resolve_async(
@@ -534,33 +531,17 @@ def _resolve_primary_type(
 ) -> type[DjangoType]:
     """Resolve ``model``'s primary ``DjangoType`` for a mutation, or raise (spec-036 Decision 11).
 
-    Distinguishes the two finalize-time error cases (spec-036 Error shapes):
-
-    - **no registered type at all** (``types_for(model)`` empty) -> "no type to
-      return" because the payload object type cannot be resolved.
-    - **multiple types, no declared primary** (``get`` returns ``None`` but
-      ``types_for`` is non-empty) -> the ``Meta.primary`` ambiguity error.
-
-    ``registry.get`` returning ``None`` does not distinguish them, so ``types_for``
-    is consulted to phrase the right message. (A model with multiple types and no
-    primary already fails the Phase-1 ``_audit_primary_ambiguity`` upstream, but
-    the bind raises its own clear message for the zero-type case and stays robust
-    if the model reaches the bind unaudited.)
+    ``None`` from the registry means no type is registered: several without a declared
+    primary fail ``types/finalizer.py::_audit_primary_ambiguity`` before the bind.
     """
     primary = registry.get(model)
-    if primary is not None:
-        return primary
-    if registry.types_for(model):
+    if primary is None:
         raise ConfigurationError(
-            f"DjangoMutation {mutation_cls.__name__} targets {model.__name__}, which has "
-            "multiple registered DjangoTypes and no declared primary; set Meta.primary on "
-            "one of them so the mutation return type is unambiguous.",
+            f"DjangoMutation {mutation_cls.__name__} targets {model.__name__}, which has no "
+            "registered DjangoType; the mutation has no type to return. Declare a "
+            f"DjangoType for {model.__name__}.",
         )
-    raise ConfigurationError(
-        f"DjangoMutation {mutation_cls.__name__} targets {model.__name__}, which has no "
-        "registered DjangoType; the mutation has no type to return. Declare a "
-        f"DjangoType for {model.__name__}.",
-    )
+    return primary
 
 
 def bind_mutations() -> None:

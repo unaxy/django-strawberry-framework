@@ -84,7 +84,6 @@ from django_strawberry_framework.utils.errors import (
     unstorable_value_errors,
     validation_error_to_field_errors,
 )
-from django_strawberry_framework.utils.input_values import UNSET
 from django_strawberry_framework.utils.inputs import (
     FILE,
     RELATION_MULTI,
@@ -187,9 +186,6 @@ if TYPE_CHECKING:
     _DecodedT = TypeVar("_DecodedT")
     _SavedT = TypeVar("_SavedT")
     _WriteMutationT = TypeVar("_WriteMutationT", bound="DjangoMutation | DjangoFormMutation")
-    # The mutation class a flavor's sync pipeline body is written against.
-    _MutationClassT = TypeVar("_MutationClassT")
-    _MutationClassT_contra = TypeVar("_MutationClassT_contra", contravariant=True)
 
     class _ModelWriteStep(Protocol):
         """The write step ``run_model_write`` takes: ``_model_write_step`` or register's."""
@@ -204,18 +200,6 @@ if TYPE_CHECKING:
         ) -> models.Model | StepFailure:
             """Validate and save the decoded row."""
             ...
-
-    class _SyncResolverEntry(Protocol[_MutationClassT_contra]):
-        """A flavor's module-level sync resolver entry (``make_resolver_entry``)."""
-
-        def __call__(
-            self,
-            mutation_cls: _MutationClassT_contra,
-            info: Info[object, object],
-            *,
-            data: object = UNSET,
-            id: object = UNSET,  # noqa: A002 - the GraphQL argument name
-        ) -> object: ...
 
 
 # Appended to the ``SyncMisuseError`` an ``async def get_queryset`` raises here: the pipeline
@@ -898,7 +882,7 @@ def refetch_optimized(
     return row
 
 
-def _run_pipeline_sync(
+def resolve_mutation_sync(
     mutation_cls: type[DjangoMutation],
     info: Info[object, object],
     data: object,
@@ -948,7 +932,7 @@ def run_model_write(
             info,
             instance=instance,
             specs=specs,
-            model_fields=_bound_model_fields(mutation_cls),
+            model_fields=mutation_cls._model_fields_by_attr,
         ),
         write_step=lambda _mutation, instance, decoded: write_step(
             mutation_cls,
@@ -1067,7 +1051,7 @@ def _model_write_step(
     # ``full_clean`` and a save-time ``ValidationError`` key through one map, built only on a
     # failure path.
     def error_key_map() -> ErrorKeyMap:
-        model_fields = _bound_model_fields(mutation_cls)
+        model_fields = mutation_cls._model_fields_by_attr
         return build_error_key_map(
             specs,
             keys_of=lambda spec: model_field_error_names(model_fields[spec.input_attr]),
@@ -1426,21 +1410,6 @@ def _full_clean_or_field_errors(
     return None
 
 
-def _bound_model_fields(mutation_cls: type[DjangoMutation]) -> ModelFieldIndex:
-    """Return the input-attr -> model-field index the bind stashed for a create / update.
-
-    Only a bound create / update holds one: a delete has no input and an unbound class
-    no bind, so reading it there raises ``TypeError``.
-    """
-    model_fields = mutation_cls._model_fields_by_attr
-    if model_fields is None:
-        raise TypeError(
-            f"{mutation_cls.__name__} holds no bound model-field index; "
-            "only a bound create or update mutation decodes input.",
-        )
-    return model_fields
-
-
 def save_or_field_errors(
     save_callable: Callable[[], object],
     *,
@@ -1545,40 +1514,3 @@ def payload_cls_for(mutation_cls: _AuthorizedClass) -> type[_GeneratedPayload]:
         "type[_GeneratedPayload]",
         getattr(inputs, require_instance(mutation_cls._payload_type_name, str)),
     )
-
-
-def make_resolver_entry(
-    sync_body: Callable[
-        [
-            _MutationClassT,
-            Info[object, object],
-            object,
-            object,
-        ],
-        object,
-    ],
-) -> _SyncResolverEntry[_MutationClassT]:
-    """Return a write flavor's module-level resolver entry over ``sync_body``.
-
-    The entry hands its keyword ``data`` and ``id``, ``UNSET`` when absent, to ``sync_body``
-    positionally. The flavors' ``resolve_sync`` seams call it, under either execution mode.
-    """
-
-    def resolve_sync(
-        mutation_cls: _MutationClassT,
-        info: Info[object, object],
-        *,
-        data: object = UNSET,
-        id: object = UNSET,  # noqa: A002 - the GraphQL argument name
-    ) -> object:
-        """Normalize the ``UNSET``-default kwargs to ``sync_body``'s positional args."""
-        return sync_body(mutation_cls, info, data, id)
-
-    return resolve_sync
-
-
-# The model-flavor module entry point (spec-036 Decision 8), via the shared factory; the
-# ``DjangoMutation.resolve_sync`` seam reads it by name.
-resolve_mutation_sync: _SyncResolverEntry[type[DjangoMutation]] = make_resolver_entry(
-    _run_pipeline_sync,
-)

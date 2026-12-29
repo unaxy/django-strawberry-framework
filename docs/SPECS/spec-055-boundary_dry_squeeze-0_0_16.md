@@ -51,7 +51,7 @@ test-pinned error strings preserved **byte-identical**
 Status: **PARTIALLY BUILT** (the checklist boxes stay unticked; this line is
 the truth). Built: C1 (`_run_delete` via the `tail_step` seam), C2 (the
 plain-form flavor rides the skeleton through
-`forms/resolvers.py::_run_form_pipeline_sync`, so Decision 6's alias guard
+`forms/resolvers.py::resolve_form_sync`, so Decision 6's alias guard
 applies; its live-coverage obligation remains to verify), C3 (the filter
 convert/normalize pair walks one kind table through
 `filters/inputs.py::_dispatch_filter_kind`), C5 (`bind_write_declarations`), C6
@@ -64,9 +64,8 @@ columns, by the serializer converter), C11 (the orphan formatter's family words 
 `SetInputTraversal`), B3 (`relation_id_scalar`, `name_set_input_type_name`),
 B2's metaclass merge (`write_mixins.py::DjangoMutationMetaclass`) and
 logic-operator flatten (`filters/inputs.py::LogicOperatorDescriptor`),
-B4's `open_write_pipeline`, substituted-row helper
-(`utils/write_transaction.py::reject_substituted_row`) and resolver
-entries (`mutations/resolvers.py::make_resolver_entry`), B5's `require_subclass` /
+B4's `open_write_pipeline` and substituted-row helper
+(`utils/write_transaction.py::reject_substituted_row`), B5's `require_subclass` /
 the `(name, depth)`-keyed fragment visit in
 `optimizer/extension.py::_walk_cache_relevant_vars` / the sidecar gate in
 `_validate_meta` / the schema-config accessor
@@ -198,8 +197,7 @@ independently verifiable; the weight is breadth, not depth.
         `name_set_input_type_name`, `optional_field_kwargs` fusion).
   - [ ] B4 resolvers micro batch (id coercion is closed, since every id path
         shares `coerce_field_value_or_none`; substituted-row helper,
-        `open_write_pipeline`, kwargs
-        resolver entries).
+        `open_write_pipeline`).
   - [ ] B5 root/optimizer/types small batch (`schema_config_from_info`,
         `assert_relay_pagination_bound`, `declared_cursor_state_for_definition`, the
         `(name, depth)`-keyed fragment visit in
@@ -210,7 +208,7 @@ independently verifiable; the weight is breadth, not depth.
 - [ ] **Slice 3 — Structural DRY batch (WP-C, ~500–600 lines)**
   - [ ] C1 `_run_delete` folded onto the write skeleton (`tail_step` seam).
   - [ ] C2 the plain-form pipeline folded onto the skeleton
-        (`forms/resolvers.py::_run_form_pipeline_sync`) —
+        (`forms/resolvers.py::resolve_form_sync`) —
         **the alias guard applies** ([Decision 6](#decision-6--close-the-plain-form-alias-guard-gap));
         remaining: verify/add live-tier coverage for the guarded path.
   - [ ] C3 filter converter/normalizer dispatch table (kills the two-ladder
@@ -551,7 +549,7 @@ untouched. This is metadata, not behavior.
 **Decision** (maintainer-approved, built): the plain-form pipeline rides the
 shared skeleton (C2) and runs inside `pipeline_alias_guard` +
 `authorization_phase` like every other flavor, rather than parameterizing
-the guard off. `forms/resolvers.py::_run_form_pipeline_sync` serves both
+the guard off. `forms/resolvers.py::resolve_form_sync` serves both
 form bases and routes every flavor through `run_write_pipeline_sync`, which
 opens the guard and the authorization phase unconditionally.
 Plain-form mutations' permission classes run inside the same

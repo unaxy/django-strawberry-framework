@@ -77,7 +77,6 @@ from django_strawberry_framework.rest_framework.inputs import (
     resolve_optional_fields,
     runtime_validated_data_fields,
     serializer_input_type_name,
-    validate_nested_config_keys,
 )
 from django_strawberry_framework.rest_framework.serializer_converter import (
     _SERIALIZER_CHOICE_ENUMS,
@@ -2406,16 +2405,14 @@ def test_injected_choice_field_resolves_under_its_operation_name() -> None:
     assert "APartialInputToneEnum" in _SERIALIZER_CHOICE_ENUMS
 
 
-def test_validate_nested_config_keys_not_a_mapping() -> None:
+def test_nested_configs_that_are_not_a_mapping_are_refused() -> None:
     """A non-mapping ``Meta.nested_fields`` is a ConfigurationError, not a silent skip."""
 
     class S(serializers.Serializer[object]):
         pass
 
     with pytest.raises(ConfigurationError, match="must be a mapping"):
-        # basedpyright: the non-mapping config is the hostile input under test;
-        # validate_nested_config_keys types the parameter as Mapping[str, NestedSerializerConfig]
-        validate_nested_config_keys(S, {}, ["not_a_mapping"])  # pyright: ignore[reportArgumentType]
+        _proven_nested_configs(S, {}, ["not_a_mapping"])
 
 
 def test_build_nested_serializer_spec_child_fields_configuration_error() -> None:

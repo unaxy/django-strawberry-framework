@@ -2759,6 +2759,18 @@ def test_flattener_truncates_past_the_node_budget() -> None:
     assert len(flattened) <= serializer_resolvers._ERROR_FLATTEN_NODE_BUDGET + 1
 
 
+@pytest.mark.parametrize(("extra", "marked"), [(0, False), (1, True)], ids=["at", "past"])
+def test_flattener_reports_every_node_the_budget_holds(extra: int, *, marked: bool) -> None:
+    """The budget's count of children all report; one more adds the marker in its place."""
+    budget = serializer_resolvers._ERROR_FLATTEN_NODE_BUDGET
+    flattened = serializer_resolvers.serializer_errors_to_field_errors(
+        {str(index): ["m"] for index in range(budget + extra)},
+        {},
+    )
+    assert [error.field for error in flattened[:budget]] == [str(i) for i in range(budget)]
+    assert [error.codes for error in flattened[budget:]] == [["truncated"]] * marked
+
+
 def test_serializer_kwargs_preserves_custom_context_keys() -> None:
     """`get_serializer_kwargs` custom `context` keys are preserved alongside request and write_alias."""
     mutation_cls = _bind_item_serializer_mutation(_basic_item_serializer())
@@ -2905,7 +2917,7 @@ def test_decode_nested_multi_tolerates_none_item_in_list() -> None:
             CreateBook,
             info,
             data=input_data,
-            id=UNSET,
+            id_=UNSET,
         )
 
     assert isinstance(result, _ErrorEnvelope)

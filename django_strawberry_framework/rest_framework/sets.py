@@ -66,7 +66,6 @@ from .inputs import (
     runtime_validated_data_fields,
     serializer_input_slot,
     serializer_model,
-    validate_nested_config_keys,
     writable_serializer_fields,
 )
 from .inputs import (
@@ -210,7 +209,7 @@ def _assert_schema_source_ownership(
         location=location,
         model=serializer_model(serializer_class),
     )
-    nested_configs = validate_nested_config_keys(
+    nested_configs = _proven_nested_configs(
         serializer_class,
         {k: v for k, v in field_map.items() if k in supplied_fields},
         nested_fields,
@@ -616,5 +615,6 @@ class SerializerMutation(DjangoMutation):
         return {}
 
     # Imported by name at resolve time, so this module has no load-time edge to the resolver.
-    _resolver_module: ClassVar[str] = "django_strawberry_framework.rest_framework.resolvers"
-    _resolver_entry: ClassVar[str] = "resolve_serializer_sync"
+    _resolver_entry: ClassVar[str] = (
+        "django_strawberry_framework.rest_framework.resolvers.resolve_serializer_sync"
+    )

@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from asgiref.sync import sync_to_async
 from django import forms
+from django.utils.module_loading import import_string
 from typing_extensions import override
 
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -40,7 +41,7 @@ from django_strawberry_framework.utils.inputs import (
     get_or_store_shape_build,
     reject_unknown_meta_keys,
 )
-from django_strawberry_framework.utils.typing import call_forwarded
+from django_strawberry_framework.utils.typing import call_forwarded, object_result
 from django_strawberry_framework.write_mixins import (
     COMMON_WRITE_META_KEYS,
     MODEL_BACKED_WRITE_META_KEYS,
@@ -50,7 +51,6 @@ from django_strawberry_framework.write_mixins import (
     _ValidatedMutationMeta,
     bind_write_declarations,
     build_and_stash_input,
-    dispatch_resolver_entry,
     model_backed_permission_and_lock,
     normalize_meta_field_selection,
     own_backing_class,
@@ -430,10 +430,8 @@ if TYPE_CHECKING:
 else:
     _ModelFormConstructionHooks = _FormConstructionHooks
 
-#: The form flavors' resolver module and its entry, which both bases' ``resolve_sync``
-#: seams dispatch to.
-_FORM_RESOLVERS_MODULE = "django_strawberry_framework.forms.resolvers"
-_FORM_SYNC_ENTRY = "resolve_form_sync"
+#: The form flavors' resolver entry, which both bases' ``resolve_sync`` seams dispatch to.
+_FORM_RESOLVER_ENTRY = "django_strawberry_framework.forms.resolvers.resolve_form_sync"
 
 
 class DjangoModelFormMutation(DjangoMutation, _ModelFormConstructionHooks):
@@ -573,8 +571,7 @@ class DjangoModelFormMutation(DjangoMutation, _ModelFormConstructionHooks):
 
     # ``DjangoMutation.resolve_sync`` dispatches to the form pipeline, imported by name at
     # resolve time, so ``forms/sets.py`` has no load-time edge to ``forms/resolvers.py``.
-    _resolver_module: ClassVar[str] = _FORM_RESOLVERS_MODULE
-    _resolver_entry: ClassVar[str] = _FORM_SYNC_ENTRY
+    _resolver_entry: ClassVar[str] = _FORM_RESOLVER_ENTRY
 
 
 class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetaclass):
@@ -754,13 +751,8 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetacla
     @classmethod
     def resolve_sync(cls, info: Info, *, data: object) -> object:
         """Dispatch the mutation synchronously."""
-        return dispatch_resolver_entry(
-            _FORM_RESOLVERS_MODULE,
-            _FORM_SYNC_ENTRY,
-            cls,
-            info,
-            data=data,
-        )
+        entry = require(object_result(import_string, _FORM_RESOLVER_ENTRY), callable)
+        return entry(cls, info, data=data)
 
     @classmethod
     def resolve_async(cls, info: Info, *, data: object) -> object:

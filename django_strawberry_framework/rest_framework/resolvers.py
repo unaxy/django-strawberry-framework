@@ -54,7 +54,6 @@ from rest_framework.validators import (
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.mutations.resolvers import (
     StepFailure,
-    make_resolver_entry,
     run_write_pipeline_sync,
     save_or_field_errors,
 )
@@ -149,7 +148,6 @@ if TYPE_CHECKING:
     from django.db import models
     from strawberry.types import Info
 
-    from django_strawberry_framework.mutations.resolvers import _SyncResolverEntry
     from django_strawberry_framework.utils.errors import ErrorKeyMap
     from django_strawberry_framework.utils.inputs import InputFieldSpec
     from django_strawberry_framework.utils.typing import ConcreteField
@@ -348,38 +346,27 @@ def serializer_errors_to_field_errors(errors: object, key_map: ErrorKeyMap) -> l
     one would raise ``RecursionError`` on a deep payload) and a node budget caps it: past the
     budget the list ends with one ``"__all__"`` ``truncated`` marker.
     """
-    children = _error_node_children(errors, key_map, "")
-    if children is None:
-        return [_error_leaf(errors, "")]
     flattened: list[FieldError] = []
-    budget = _ERROR_FLATTEN_NODE_BUDGET
-    frames: list[Iterator[tuple[object, ErrorKeyMap | None, str]]] = [iter(children)]
-    while frames:
-        entries = frames[-1]
-        descended = False
-        for child, child_map, child_prefix in entries:
-            budget -= 1
-            if budget < 0:
-                flattened.append(
-                    field_error(
-                        NON_FIELD_ERROR_KEY,
-                        "Too many validation error details to report; the list was truncated.",
-                        codes=FIELD_ERROR_CODE_TRUNCATED,
-                    ),
-                )
-                return flattened
-            grand = _error_node_children(child, child_map, child_prefix)
-            if grand is None:
-                flattened.append(_error_leaf(child, child_prefix))
-                continue
-            frames.append(iter(grand))
-            descended = True
+    pending: list[tuple[object, ErrorKeyMap | None, str]] = [(errors, key_map, "")]
+    visited = 0
+    while pending:
+        if visited > _ERROR_FLATTEN_NODE_BUDGET:
+            flattened.append(
+                field_error(
+                    NON_FIELD_ERROR_KEY,
+                    "Too many validation error details to report; the list was truncated.",
+                    codes=FIELD_ERROR_CODE_TRUNCATED,
+                ),
+            )
             break
-        if not descended:
-            _ = frames.pop()
-    if not flattened:
-        return [empty_validation_error()]
-    return flattened
+        visited += 1
+        node, node_map, prefix = pending.pop()
+        children = _error_node_children(node, node_map, prefix)
+        if children is None:
+            flattened.append(_error_leaf(node, prefix))
+        else:
+            pending.extend(reversed(children))
+    return flattened or [empty_validation_error()]
 
 
 # The flattener's node budget: far above any legitimate ``serializer.errors`` shape (hundreds of
@@ -1183,7 +1170,7 @@ def _serializer_decode_step(
     return provided_data
 
 
-def _run_serializer_pipeline_sync(
+def resolve_serializer_sync(
     mutation_cls: type[SerializerMutation],
     info: Info[object, object],
     data: object,
@@ -1209,8 +1196,3 @@ def _run_serializer_pipeline_sync(
             specs=specs,
         ),
     )
-
-
-resolve_serializer_sync: _SyncResolverEntry[type[SerializerMutation]] = make_resolver_entry(
-    _run_serializer_pipeline_sync,
-)

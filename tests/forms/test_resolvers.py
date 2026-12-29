@@ -534,7 +534,7 @@ def test_plain_form_pipeline_rides_shared_write_skeleton(monkeypatch: pytest.Mon
 
     monkeypatch.setattr(form_resolvers, "run_write_pipeline_sync", fake_pipeline)
     # The dispatcher reads the executing schema's input names once, for both steps.
-    result = form_resolvers._run_form_pipeline_sync(
+    result = form_resolvers.resolve_form_sync(
         Submit,
         info=make_info(),
         data="data",

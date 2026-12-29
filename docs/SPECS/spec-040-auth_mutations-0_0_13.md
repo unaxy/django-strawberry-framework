@@ -33,8 +33,9 @@ a fourth write-flavor plumbing kit**: it is a thin
 converter, **no** input generator, and **no** pipeline *orchestration*. It
 carries its own **write step**: the synthesized `Register` rider
 (`__name__ = "Register"`, [Decision 6](#decision-6--register_mutation-rides-djangomutation-a-narrow-create-over-get_user_model-with-password-hashing--not-a-fourth-flavor))
-overrides the per-flavor resolver seam (`resolve_sync`, which the inherited
-`resolve_async` runs in one `sync_to_async` call) and rides the model pipeline,
+names its own resolver entry (`_resolver_entry`, which the inherited `resolve_sync`
+dispatches to and the inherited `resolve_async` runs in one `sync_to_async` call) and
+rides the model pipeline,
 `run_model_write` over the shared `run_write_pipeline_sync` skeleton, with a
 password-aware `write_step`, because the `036` create pipeline exposes **no**
 per-instance write hook and its default steps would persist the raw password
@@ -276,8 +277,9 @@ live-first mandate, so every consumer-reachable resolver line is covered by a re
         `operation = "create"`, `Meta.fields` narrowed to
         `(USERNAME_FIELD, *REQUIRED_FIELDS, "password")` via the directly-testable
         `derive_register_fields(user_model)` helper (`email` optional per
-        `input_field_required`), **overriding `resolve_sync`** (the inherited
-        `resolve_async` runs it) to ride `run_model_write` with the password-aware write step (the
+        `input_field_required`), **naming its own `_resolver_entry`**
+        (`resolve_register_sync`, which the inherited `resolve_sync` dispatches to)
+        to ride `run_model_write` with the password-aware write step (the
         shared model decode captures `password` through the provided-marker-preserving
         exclusion seam into the decoded record's `excluded_values`; the write step preflights
         the captured value, runs
@@ -377,7 +379,7 @@ bind that materializes the auth payloads.
   ([`__init__.py`][init]) neither imports nor re-exports any of them.
 - **It composes the write foundation through its seams.**
   [`mutations/sets.py`][mutations-sets] `DjangoMutation` (the `Register` rider's base,
-  with its `input_type_name` / `build_input` / `resolve_sync`
+  with its `input_type_name` / `build_input` / `_resolver_entry`
   overrides), [`write_mixins.py`][write-mixins] `DeclarationRegistry` (the auth ledger) and
   `_validate_permission_classes` (the AllowAny default);
   [`mutations/inputs.py`][mutations-inputs] `build_payload_type` /
@@ -1111,16 +1113,17 @@ to `Register`** with:
   tripping a stale conflict raise that survives the clear
   ([Decision 9](#decision-9--bind-lifecycle-a-declaration-ledger--bind_auth_mutations-at-phase-25--registered-clear-rows)
   / [Edge cases](#edge-cases-and-constraints)).
-- The **password step, carried on the per-flavor resolver seam**:
+- The **password step, carried on the per-flavor resolver entry**:
   [`DjangoMutation`][glossary-djangomutation] exposes **no
-  per-instance write hook** — `_run_pipeline_sync` always runs the model
+  per-instance write hook** — `resolve_mutation_sync` always runs the model
   `decode_step` / `write_step`
-  ([`mutations/resolvers.py`][mutations-resolvers] `::_run_pipeline_sync`), and the
+  ([`mutations/resolvers.py`][mutations-resolvers] `::resolve_mutation_sync`), and the
   defaults are unsafe for this model: `_model_decode_step` would construct
   `model(password=<raw>)` and `_model_write_step` would `full_clean()` (which only
   checks the 128-char `max_length`) and `save()` the **plaintext**. So
-  the synthesized `Register` class overrides **`resolve_sync`**, the seam the
-  inherited `resolve_async` runs in one `sync_to_async` call, and rides
+  the synthesized `Register` class names **`resolve_register_sync`** as its `_resolver_entry`,
+  the entry the inherited `resolve_sync` dispatches to and the inherited `resolve_async`
+  runs in one `sync_to_async` call, and rides
   `django_strawberry_framework/mutations/resolvers.py::run_model_write`, the wiring the model
   flavor itself uses, with its own write step. **The raw password is carried in the decoded
   record, not an implicit closure**: `run_write_pipeline_sync` passes only the
@@ -1208,7 +1211,7 @@ to `Register`** with:
   **plaintext-never-persisted assertion is pinned on both the sync and the async path**
   (`test_register_login_me_logout_round_trip_and_hashed_storage` /
   `test_async_register_stores_only_the_hashed_password`) — the async path is
-  the inherited `resolve_async` running the same `resolve_sync` override in a worker thread.
+  the inherited `resolve_async` running the same `resolve_register_sync` entry in a worker thread.
 - **The public names come from two different mechanisms**. The
   **input** name is pinned to `RegisterInput` via the `input_type_name` /
   `build_input` name seams (the [`spec-038`][spec-038]-established override point),
@@ -1811,7 +1814,7 @@ Rationale companion: [Decision 12][rationale-d12].
 | Slice | Files | Tests |
 | --- | --- | --- |
 | 1 — auth substrate + `login` / `logout`, earned live | `auth/__init__.py` (the four re-exports), [`auth/mutations.py`][auth-mutations] (`login_mutation` / `logout_mutation`, the `_make_permission_holder` holders reusing `check_permission` / `authorize_or_raise` by call, the declaration ledger and its full-clear-only [`register_subsystem_clear`][registry] row, `bind_auth_mutations()`, the `_make_auth_field` dispatcher, the split sync / async session bodies and their Channels twins), [`auth/sessions.py`][auth-sessions] (`classify_transport`, `require_session`, `scope_session_lock`, the capability predicates), [`types/finalizer.py`][types-finalizer] (the `loaded_attr` reach to `bind_auth_mutations()` after the pre-bind reset loop, before `bind_mutations()`), `examples/fakeshop/apps/accounts/` (the schema-only app: `UserType` over `auth.User`, the auth `Query` / `Mutation`), [`config/schema.py`][config-schema] + [`config/settings.py`][config-settings] (compose + install the app), [`schema_reload.py`][schema-reload] (the `"apps.accounts.schema"` `_PROJECT_APP_SCHEMA_MODULES` row) | **Primary: `test_query/test_auth_api.py`** (login happy path + session cookie, the session-key branches, the failed-login envelope classes, logout round trip + anonymous logout, the sessionless refusals, CSRF, the complete-reload fixture). **Internals: `tests/auth/test_mutations.py`** (ledger lifecycle, bind arms, post-finalize raise, dispatch spies, async-permission `SyncMisuseError`, gate variants on throwaway schemas, session-store failure injection, the Channels / WebSocket transport) + **`tests/auth/test_sessions.py`** (classification, capability, the per-scope lock) |
-| 2 — `register` + `current_user`, earned live | [`auth/mutations.py`][auth-mutations] (`register_mutation`, `derive_register_fields`, the cached `Register` rider with its `RegisterInput` name seam and `resolve_sync` override, the password-aware `_register_write_step` over `run_model_write`), `auth/queries.py` (`current_user`, its holder, the `CurrentUserAlias` namespace trio and its pre-bind `register_subsystem_clear` row), the shared seams it rides in [`mutations/inputs.py`][mutations-inputs] (the `EXCLUDED` kind via `mutation_input_field_specs(…, excluded_attrs=…)`) and [`mutations/resolvers.py`][mutations-resolvers] (`run_model_write` and the four-tuple `_model_decode_step`), `examples/fakeshop/apps/accounts/schema.py` (`register` + `me`) | **Primary: `test_query/test_auth_api.py`** (register → login → `me` → logout round trip with hashed storage, duplicate-username / weak-password / surrogate / decode-failure envelopes, anonymous `me: null`, the anonymity classification, the SDL shapes, the async mount, the strictness holder). **Internals: `tests/auth/test_mutations.py` + `tests/auth/test_queries.py`** (factory cache identity, reload-idempotence, the register / current-user arms, `derive_register_fields`, the exclusion seam, decode / write defense-in-depth, a register over a username-keyed user model raced by a competing account, alias lifecycle, the Channels adapter's absent user, gated `me`) |
+| 2 — `register` + `current_user`, earned live | [`auth/mutations.py`][auth-mutations] (`register_mutation`, `derive_register_fields`, the cached `Register` rider with its `RegisterInput` name seam and its `resolve_register_sync` entry, the password-aware `_register_write_step` over `run_model_write`), `auth/queries.py` (`current_user`, its holder, the `CurrentUserAlias` namespace trio and its pre-bind `register_subsystem_clear` row), the shared seams it rides in [`mutations/inputs.py`][mutations-inputs] (the `EXCLUDED` kind via `mutation_input_field_specs(…, excluded_attrs=…)`) and [`mutations/resolvers.py`][mutations-resolvers] (`run_model_write` and the four-tuple `_model_decode_step`), `examples/fakeshop/apps/accounts/schema.py` (`register` + `me`) | **Primary: `test_query/test_auth_api.py`** (register → login → `me` → logout round trip with hashed storage, duplicate-username / weak-password / surrogate / decode-failure envelopes, anonymous `me: null`, the anonymity classification, the SDL shapes, the async mount, the strictness holder). **Internals: `tests/auth/test_mutations.py` + `tests/auth/test_queries.py`** (factory cache identity, reload-idempotence, the register / current-user arms, `derive_register_fields`, the exclusion seam, decode / write defense-in-depth, a register over a username-keyed user model raced by a competing account, alias lifecycle, the Channels adapter's absent user, gated `me`) |
 | 3 — docs | [`docs/GLOSSARY.md`][glossary], [`docs/README.md`][docs-readme], [`README.md`][readme], [`TODAY.md`][today], [`docs/TREE.md`][tree] | — |
 
 The small footprint is the dividend of riding the foundation: no new
@@ -2477,8 +2480,9 @@ The completion contract.
    helper (delegating unknown-field rejection to `editable_input_fields`) with
    `email` optional per `input_field_required`, `RegisterInput`
    via the input-name seam, account-control columns kept off the generated input by
-   Decision 6's two layers) — **overriding
-   `resolve_sync`** (the inherited `resolve_async` runs it) to ride `run_model_write` with the
+   Decision 6's two layers) — **naming its
+   own `_resolver_entry`** (which the inherited `resolve_sync` dispatches to)
+   to ride `run_model_write` with the
    password-aware write step (the shared model decode captures `password`
    through the provided-marker-preserving exclusion seam — the exclude
    calculation still counts it as provided; the `write_step` preflights the captured

@@ -37,9 +37,9 @@ from django_strawberry_framework import (
     finalize_django_types,
 )
 from django_strawberry_framework.exceptions import ConfigurationError
+from django_strawberry_framework.forms import resolvers as form_resolvers
 from django_strawberry_framework.forms.sets import iter_form_mutations
 from django_strawberry_framework.mutations import resolvers as mutation_resolvers
-from django_strawberry_framework.mutations import sets as mutation_sets
 from django_strawberry_framework.mutations.inputs import INPUTS_MODULE_PATH
 from django_strawberry_framework.mutations.sets import iter_mutations
 from django_strawberry_framework.registry import registry
@@ -61,10 +61,8 @@ pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 def _sync_entry(mutation_cls: type[DjangoMutation]) -> object:
     """Return the resolver entry ``mutation_cls.resolve_sync`` dispatches to."""
-    return read_attr(
-        importlib.import_module(mutation_cls._resolver_module),
-        mutation_cls._resolver_entry,
-    )
+    module, _, entry = mutation_cls._resolver_entry.rpartition(".")
+    return read_attr(importlib.import_module(module), entry)
 
 
 async def _awaited(awaitable: Awaitable[object]) -> object:
@@ -548,25 +546,17 @@ def test_seam_override_super_dispatches_the_flavor_entry(
     calls: list[object] = []
 
     def dispatch(
-        module_path: str,
-        entry_name: str,
         cls: type[object],
         info: object,
-        /,
-        **kwargs: object,
+        *,
+        data: object,
+        id_: object,
     ) -> object:
         del info
-        calls.append(
-            (
-                module_path,
-                entry_name,
-                cls,
-                kwargs,
-            ),
-        )
+        calls.append((cls, {"data": data, "id_": id_}))
         return "dispatched"
 
-    monkeypatch.setattr(mutation_sets, "dispatch_resolver_entry", dispatch)
+    monkeypatch.setattr(importlib.import_module(module), entry, dispatch)
 
     class Consumer(base):
         @classmethod
@@ -598,15 +588,31 @@ def test_seam_override_super_dispatches_the_flavor_entry(
     if mode:
         result = asyncio.run(_awaited(require(result, inspect.isawaitable)))
     assert result == "dispatched"
-    assert calls == [
-        *["override"] * (mode + 1),
-        (
-            module,
-            entry,
-            Consumer,
-            {"data": "d", "id": "i"},
-        ),
-    ]
+    assert calls == [*["override"] * (mode + 1), (Consumer, {"data": "d", "id_": "i"})]
+
+
+def test_plain_form_seam_override_super_dispatches_the_form_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A plain form's seam has no row id, so its ``super()`` hands the form entry none."""
+    calls: list[object] = []
+
+    def dispatch(cls: type[object], info: object, **kwargs: object) -> object:
+        del info
+        calls.append((cls, kwargs))
+        return "dispatched"
+
+    monkeypatch.setattr(form_resolvers, "resolve_form_sync", dispatch)
+
+    class Consumer(DjangoFormMutation):
+        @classmethod
+        @override
+        def resolve_sync(cls, info: strawberry.Info, *, data: object) -> object:
+            calls.append("override")
+            return super().resolve_sync(info, data=data)
+
+    assert Consumer.resolve_sync(unread_info(), data="d") == "dispatched"
+    assert calls == ["override", (Consumer, {"data": "d"})]
 
 
 def test_mutation_field_metadata_passthrough() -> None:

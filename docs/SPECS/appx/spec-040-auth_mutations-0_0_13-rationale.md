@@ -149,10 +149,10 @@ plus the validator-gets-the-user improvement in
   the column as submitted. A customization surface is an open question
   ([Risks and open questions](#risks-and-open-questions)).
 - **A `pre_save` / per-instance write hook on the shared
-  [`DjangoMutation`][glossary-djangomutation] base instead of the resolver-seam
-  override.** Rejected: it widens the base every flavor shares for one internal
-  consumer, while the per-flavor `resolve_sync` / `resolve_async` seam, which the form /
-  serializer flavors use too, plus the `write_step` parameter of `run_model_write` already
+  [`DjangoMutation`][glossary-djangomutation] base instead of the rider's own
+  resolver entry.** Rejected: it widens the base every flavor shares for one internal
+  consumer, while the per-flavor `_resolver_entry`, which the form /
+  serializer flavors set too, plus the `write_step` parameter of `run_model_write` already
   serve exactly this.
 - **Include `email` unconditionally.** Rejected: `REQUIRED_FIELDS` already carries it
   for the default user model, and hardcoding it would break a custom user model that

@@ -1182,7 +1182,7 @@ def _register_write_step(
     return resolvers._model_write_step(mutation_cls, instance, decoded, specs=specs)
 
 
-def _run_register_pipeline_sync(
+def resolve_register_sync(
     mutation_cls: type[DjangoMutation],
     info: Info[object, object],
     data: object,
@@ -1285,8 +1285,7 @@ def _synthesize_register_rider(
             )
             return input_cls
 
-        if not TYPE_CHECKING:
-            resolve_sync = classmethod(resolvers.make_resolver_entry(_run_register_pipeline_sync))
+        _resolver_entry = f"{__name__}.resolve_register_sync"
 
     return Register
 

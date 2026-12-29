@@ -787,7 +787,7 @@ def test_sync_misuse_async_get_queryset_from_sync_path() -> None:
             UpdateItem,
             info=make_info(),
             data=UNSET,
-            id=str(global_id_for(ItemT, saved_pk(item))),
+            id_=str(global_id_for(ItemT, saved_pk(item))),
         )
 
 
@@ -1761,26 +1761,6 @@ def test_delete_pipeline_rides_shared_write_skeleton(monkeypatch: pytest.MonkeyP
     assert seen["data"] is None
     assert seen["id"] == "gid"
     assert callable(seen["tail_step"])
-
-
-def test_bound_model_fields_refuses_a_delete_mutation() -> None:
-    """A delete has no input, so the bind stashes no model-field index for a decode to read."""
-
-    class ItemType(DjangoType):
-        class Meta:
-            model = product_models.Item
-            fields = ("id", "name")
-            primary = True
-
-    class DeleteItem(DjangoMutation):
-        class Meta:
-            model = product_models.Item
-            operation = "delete"
-
-    finalize_django_types()
-    assert DeleteItem._primary_type is ItemType
-    with pytest.raises(TypeError, match="DeleteItem holds no bound model-field index"):
-        mutation_resolvers._bound_model_fields(DeleteItem)
 
 
 @pytest.mark.django_db

@@ -65,6 +65,7 @@ from django.http import HttpRequest, HttpResponse
 from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import re_path
+from django.utils.module_loading import import_string
 from strawberry import relay
 from strawberry.channels import GraphQLHTTPConsumer, GraphQLWSConsumer, SyncGraphQLHTTPConsumer
 from strawberry.types import ExecutionResult
@@ -108,7 +109,6 @@ from django_strawberry_framework.mutations.inputs import (
 from django_strawberry_framework.mutations.resolvers import (
     CleanExcludes,
     StepFailure,
-    _bound_model_fields,
     _model_decode_step,
     _ModelDecoded,
 )
@@ -123,6 +123,7 @@ from django_strawberry_framework.utils.inputs import InputFieldSpec
 from django_strawberry_framework.utils.permissions import ChannelsRequestAdapter
 from django_strawberry_framework.utils.querysets import SyncMisuseError
 from django_strawberry_framework.utils.sessions import connection_actor_state
+from django_strawberry_framework.utils.typing import object_result
 from tests._idioms import (
     AllowAll,
     InheritingModelPermission,
@@ -1597,6 +1598,14 @@ def _register_rider() -> type[DjangoMutation]:
     return rider
 
 
+def test_register_rider_names_the_register_entry() -> None:
+    """The rider inherits ``resolve_sync`` and points it at the password-aware entry."""
+    rider = _register_rider()
+    assert "resolve_sync" not in vars(rider)
+    entry = object_result(import_string, rider._resolver_entry)
+    assert entry is auth_mutations.resolve_register_sync
+
+
 def test_register_with_explicit_none_password_returns_null_field_error() -> None:
     """An explicit null password on register is rejected with field-keyed null error."""
     rider = _register_rider()
@@ -1614,7 +1623,7 @@ def test_register_with_explicit_none_password_returns_null_field_error() -> None
         info=unread_info(),
         instance=None,
         specs=rider._input_field_specs,
-        model_fields=_bound_model_fields(rider),
+        model_fields=rider._model_fields_by_attr,
     )
     assert isinstance(failure, StepFailure)
     errors = failure.errors
@@ -1668,7 +1677,7 @@ def test_decode_with_unset_password_captures_no_excluded_value() -> None:
         info=unread_info(),
         instance=None,
         specs=rider._input_field_specs,
-        model_fields=_bound_model_fields(rider),
+        model_fields=rider._model_fields_by_attr,
     )
     assert not isinstance(decoded, StepFailure)
     user = decoded.target

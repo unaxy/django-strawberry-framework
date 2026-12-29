@@ -92,6 +92,11 @@ _PREFIXED_MULTIVALUE = pytest.param(
     _binding(_prefixed_multivalue),
     id="prefixed-multivalue-hook",
 )
+_PREFIXED_REPEATED_KEYS = pytest.param(
+    "pfx",
+    _binding(lambda data: _repeated_keys(_prefixed_copy(data))),
+    id="prefixed-repeated-keys-hook",
+)
 
 
 #: What refuses a list the request did not send: Django's generic message, which counts nothing.
@@ -601,6 +606,7 @@ class _PairField(forms.MultiValueField):
         _UNDER_A_PREFIX,
         _MULTIVALUE,
         _PREFIXED_COPY,
+        _PREFIXED_REPEATED_KEYS,
     ],
 )
 @pytest.mark.parametrize("operation", ["create", "update"])
@@ -615,8 +621,8 @@ def test_a_multi_value_field_writes_the_value_its_parts_compress_to(
     The value is split by the widget's own ``decompress`` into two halves bound under
     ``value_0`` and ``value_1``, so the field compresses exactly the value sent. Under
     a form prefix, from a ``MultiValueDict`` a ``get_form_kwargs`` override binds, and beside
-    the whole value a hook's own prefixed copy holds, the parts land on the keys the form
-    reads.
+    the whole value a hook's own prefixed copy (a ``dict`` or a ``QueryDict``) holds,
+    the parts land on the keys the form reads.
     """
     model_class = row_model(value=models.TextField())
     with model_tables(model_class):
@@ -766,6 +772,7 @@ def test_a_split_widget_reads_each_element_padded_to_size(
         _REPEATED_KEYS,
         _PREFIXED_COPY,
         _PREFIXED_MULTIVALUE,
+        _PREFIXED_REPEATED_KEYS,
     ],
 )
 @pytest.mark.parametrize(

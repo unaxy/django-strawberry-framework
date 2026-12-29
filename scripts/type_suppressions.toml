@@ -272,7 +272,6 @@
 "tests/rest_framework/test_inputs.py::test_build_nested_serializer_spec_child_fields_configuration_error.BrokenChild.fields" = { reportIncompatibleVariableOverride = 1 }
 "tests/rest_framework/test_inputs.py::test_build_serializer_input_class_rejects_non_nested_config_items" = { reportArgumentType = 1 }
 "tests/rest_framework/test_inputs.py::test_generated_input_field_carries_drf_metadata_description.DescribedSer" = { reportAssignmentType = 1 }
-"tests/rest_framework/test_inputs.py::test_validate_nested_config_keys_not_a_mapping" = { reportArgumentType = 1 }
 "tests/rest_framework/test_resolvers.py::_as_serializer_mutation" = { reportReturnType = 1 }
 "tests/rest_framework/test_resolvers.py::test_hook_context_invariants" = { reportAttributeAccessIssue = 1 }
 "tests/rest_framework/test_resolvers.py::test_relation_decode_async_get_queryset_from_sync_raises_sync_misuse.GenreT.get_queryset" = { reportIncompatibleMethodOverride = 1 }

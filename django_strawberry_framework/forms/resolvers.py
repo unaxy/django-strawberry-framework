@@ -54,7 +54,6 @@ from django_strawberry_framework.mutations.resolvers import (
     StepFailure,
     adds_by_update_first,
     forced_save_or_field_errors,
-    make_resolver_entry,
     run_write_pipeline_sync,
     save_located_row,
     save_new_row,
@@ -84,6 +83,7 @@ from django_strawberry_framework.utils.errors import (
     unstorable_value_errors,
     validation_error_to_field_errors,
 )
+from django_strawberry_framework.utils.input_values import UNSET
 from django_strawberry_framework.utils.inputs import FILE, RELATION_SINGLE, published_input_specs
 from django_strawberry_framework.utils.query_bind import date_checks_guarded
 from django_strawberry_framework.utils.querysets import sync_pipeline_recourse
@@ -141,7 +141,6 @@ if TYPE_CHECKING:
 
     from strawberry.types import Info
 
-    from django_strawberry_framework.mutations.resolvers import _SyncResolverEntry
     from django_strawberry_framework.utils.errors import ErrorKeyMap, FieldError
     from django_strawberry_framework.utils.inputs import InputFieldSpec
     from django_strawberry_framework.utils.typing import ForeignKeyField
@@ -559,31 +558,6 @@ def _bound_form_value(form: forms.BaseForm, name: str, *, files: bool = False) -
     return bound.get(key, _UNBOUND)
 
 
-def _widget_parts(
-    form: forms.BaseForm,
-    name: str,
-    value: object,
-) -> tuple[str, dict[str, object]] | ValidationError:
-    """Return ``(form.add_prefix(name), parts)``: how the bound form's field ``name`` reads ``value``.
-
-    ``parts`` are the form-data entries the field's widget reads ``value`` from under that key
-    (``utils/widgets.py::widget_entries``). A value the widget cannot read answers its
-    ``ValidationError`` instead: a list longer than a ``SplitArrayWidget``'s ``size``, an aware
-    datetime a ``SplitDateTimeWidget`` cannot split in the current time zone. Any other exception
-    propagates, the ``ConfigurationError`` of a ``decompress`` that answers no list or tuple
-    included. A ``disabled`` field reads no data, so its value is bound whole under the one key,
-    never split nor refused.
-    """
-    key = form.add_prefix(name)
-    field = form.fields[name]
-    if field.disabled:
-        return key, {key: value}
-    try:
-        return key, widget_entries(read_attr(field, "widget"), key, value)
-    except ValidationError as error:
-        return error
-
-
 def _bind_form_values(
     form: forms.BaseForm,
     values: Mapping[str, object],
@@ -623,7 +597,7 @@ def _bind_under_form_keys(form: forms.BaseForm) -> dict[str, list[ValidationErro
 
     The rule is by content, each mapping on its own. One holding the bare name of a field the form
     reads under other keys, and none of those keys, is re-keyed: each such value whole under
-    ``form.add_prefix(name)`` and in parts under its widget's keys (``_widget_parts``). One already
+    ``form.add_prefix(name)`` and in parts under its widget's keys (``_bind_parts``). One already
     holding such a key was keyed by its builder, wholly or partly, and is left as bound, except
     that a multi-key widget's missing parts are bound beside the whole value
     (``_kept_whole_values``). ``form.files`` is re-keyed under the prefix alone. Any other key (a
@@ -638,11 +612,10 @@ def _bind_under_form_keys(form: forms.BaseForm) -> dict[str, list[ValidationErro
         for name in form.fields
         if (keys := [key for key in _form_keys(form, name) if key != name])
     }
-    errors: dict[str, list[ValidationError]] = {}
     if moved and _holds_bare_field_names(form.data, moved):
-        _bind_parts(form, {name: name for name in form.data if name in moved}, errors)
+        errors = _bind_parts(form, {name: name for name in form.data if name in moved})
     else:
-        _bind_parts(form, _kept_whole_values(form), errors)
+        errors = _bind_parts(form, _kept_whole_values(form))
     renamed = {name: key for name in form.fields if (key := form.add_prefix(name)) != name}
     # ``form.files`` is typed as a ``MultiValueDict``; the package and a ``get_form_kwargs``
     # pass a plain ``dict``, so the bound object is read untyped and narrowed.
@@ -682,7 +655,7 @@ def _widget_keys(form: forms.BaseForm, name: str) -> list[str]:
     """Return the keys the bound form's field ``name`` reads under ``form.add_prefix(name)``.
 
     Every key its widget reads (``utils/widgets.py::widget_keys``). A ``disabled`` field's keys are
-    listed too, though ``_widget_parts`` binds its value whole under ``form.add_prefix(name)``.
+    listed too, though ``_bind_parts`` binds its value whole under ``form.add_prefix(name)``.
     """
     return widget_keys(read_attr(form.fields[name], "widget"), form.add_prefix(name))
 
@@ -709,27 +682,37 @@ def _kept_whole_values(form: forms.BaseForm) -> dict[str, str]:
 def _bind_parts(
     form: forms.BaseForm,
     names: Mapping[str, str],
-    errors: dict[str, list[ValidationError]],
-) -> None:
+) -> dict[str, list[ValidationError]]:
     """Move the value ``form.data`` holds under each key of ``names`` where that field reads it.
 
     Whole under ``form.add_prefix(name)`` and in parts under its widget's keys
-    (``_widget_parts``), in a shallow copy that replaces the bound mapping. A widget reading
-    the one key of a ``MultiValueDict`` reads every value there (``get`` its last, ``getlist``
-    all of them); a multi-key widget's part overrides that key when the widget reads it. A
-    value the widget cannot read records its error in ``errors`` and is not bound.
+    (``utils/widgets.py::widget_entries``), in a shallow copy that replaces the bound mapping. A
+    widget reading the one key of a ``MultiValueDict`` reads every value there (``get`` its last,
+    ``getlist`` all of them); a multi-key widget's part overrides that key when the widget reads
+    it. A ``disabled`` field reads no data, so its value is bound whole under the one key, never
+    split nor refused.
+
+    Returns, by field name, the error of each value its widget cannot read, which is not bound: a
+    list longer than a ``SplitArrayWidget``'s ``size``, an aware datetime a
+    ``SplitDateTimeWidget`` cannot split in the current time zone. Any other exception propagates,
+    the ``ConfigurationError`` of a ``decompress`` that answers no list or tuple included.
     """
+    errors: dict[str, list[ValidationError]] = {}
     if not names:
-        return
+        return errors
     bound: Mapping[str, object] = form.data
     merged = copy.copy(bound) if isinstance(bound, MultiValueDict) else dict(bound)
     for bound_key, name in names.items():
         del merged[bound_key]
-        found = _widget_parts(form, name, _bound_value(bound, bound_key))
-        if isinstance(found, ValidationError):
-            errors[name] = [found]
-            continue
-        key, parts = found
+        key, field = form.add_prefix(name), form.fields[name]
+        value = _bound_value(bound, bound_key)
+        parts: dict[str, object] = {key: value}
+        if not field.disabled:
+            try:
+                parts = widget_entries(read_attr(field, "widget"), key, value)
+            except ValidationError as error:
+                errors[name] = [error]
+                continue
         if isinstance(bound, MultiValueDict) and isinstance(merged, MultiValueDict):
             merged.setlist(key, bound.getlist(bound_key))
             if list(parts) != [key]:
@@ -738,6 +721,7 @@ def _bind_parts(
         else:
             merged.update({key: bound[bound_key], **parts})
     form.data = merged
+    return errors
 
 
 def _holds_bare_field_names(bound: Container[object], moved: Mapping[str, Iterable[str]]) -> bool:
@@ -1881,11 +1865,11 @@ def _plain_form_write_step(
     return True
 
 
-def _run_form_pipeline_sync(
+def resolve_form_sync(
     mutation_cls: _FormMutationClass,
     info: Info[object, object],
     data: object,
-    id_: object,
+    id_: object = UNSET,
 ) -> object:
     """Run the form-flavor rider of ``run_write_pipeline_sync`` (both form bases).
 
@@ -1896,7 +1880,7 @@ def _run_form_pipeline_sync(
     (spec-038 Decision 9).
 
     This is the single sync body the async path wraps in one
-    ``sync_to_async(thread_sensitive=True)`` call.
+    ``sync_to_async(thread_sensitive=True)`` call. The plain flavor passes no ``id_``.
     """
     # Every error of the request is keyed through the names the executing schema published.
     specs = published_input_specs(info, mutation_cls._input_field_specs)
@@ -1924,10 +1908,3 @@ def _run_form_pipeline_sync(
         ),
         write_step=write_step,
     )
-
-
-# Both form bases' ``resolve_sync`` seams delegate here by name. The plain flavor never
-# passes ``id``, so it defaults to ``UNSET`` and the plain body ignores it.
-resolve_form_sync: _SyncResolverEntry[_FormMutationClass] = make_resolver_entry(
-    _run_form_pipeline_sync,
-)

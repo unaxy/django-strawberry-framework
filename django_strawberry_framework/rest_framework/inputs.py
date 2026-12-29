@@ -1050,15 +1050,6 @@ def _resolve_nested_field(
     return field_name, annotation, spec
 
 
-def validate_nested_config_keys(
-    serializer_class: type[DRFSerializer],
-    effective: Mapping[str, DRFField],
-    nested_configs: Mapping[str, NestedSerializerConfig] | None,
-) -> dict[str, tuple[NestedSerializerConfig, DRFBaseSerializer]]:
-    """Prove one nesting level's ``nested_fields`` (``_proven_nested_configs``)."""
-    return _proven_nested_configs(serializer_class, effective, nested_configs)
-
-
 def _proven_nested_configs(
     serializer_class: type[DRFSerializer],
     effective: Mapping[str, DRFField],
@@ -1182,7 +1173,7 @@ def build_serializer_input_class(
         field_map=field_map,
         operation_kind=root_operation_kind,
     )
-    _ = validate_nested_config_keys(serializer_class, effective, nested_configs)
+    _ = _proven_nested_configs(serializer_class, effective, nested_configs)
     effective_optional: frozenset[str] = resolve_optional_fields(
         serializer_class,
         optional_fields,

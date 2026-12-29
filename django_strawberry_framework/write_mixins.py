@@ -17,7 +17,6 @@ own allowed keys. The shared machinery covers:
   (``own_backing_class`` / ``resolve_meta_model`` / ``resolve_backed_model_or_raise``);
 - the declaration ledger and the ``Meta``-validating metaclass
   (``DeclarationRegistry`` / ``DjangoMutationMetaclass``);
-- the resolver-entry dispatch the ``resolve_sync`` seams share (``dispatch_resolver_entry``);
 - the input build / stash helpers and the phase-2.5 drain
   (``build_and_stash_input`` / ``bind_write_declarations``).
 
@@ -29,7 +28,6 @@ metaclasses run it too, so it lives in the module both families import.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from importlib import import_module
 from typing import TYPE_CHECKING, Generic, TypeVar
 
 from .exceptions import ConfigurationError
@@ -57,7 +55,6 @@ if TYPE_CHECKING:
     from typing import Protocol, TypeAlias
 
     from django.db import models
-    from strawberry.types import Info
     from strawberry.types.base import WithStrawberryObjectDefinition
 
     from .forms.inputs import FormClass
@@ -301,25 +298,6 @@ def resolve_backed_model_or_raise(
             f"a {noun} must set Meta.model so the mutation has a model + a DjangoType to return.",
         )
     return require_model_class(cls.__name__, model, base_label=base_label)
-
-
-def dispatch_resolver_entry(
-    module_path: str,
-    entry_name: str,
-    cls: type[object],
-    info: Info[object, object],
-    /,
-    **kwargs: object,
-) -> object:
-    """Call the flavor's resolver entry ``module_path.entry_name`` with the seam's arguments.
-
-    The entry is imported by name at resolve time: loading the model or form
-    ``resolvers`` module from its ``sets`` module would close an import cycle. The
-    serializer flavor has no such cycle and shares the dispatch. The entry's signature is
-    the seam's (``(cls, info, *, data[, id])``).
-    """
-    entry = require(read_attr(import_module(module_path), entry_name), callable)
-    return entry(cls, info, **kwargs)
 
 
 _DeclarationT = TypeVar("_DeclarationT")
@@ -688,9 +666,9 @@ def bind_write_declarations(
     so they stay local.
 
     Each ledger passes its own ``iterate`` and ``resolve_object_type``: the model-backed
-    drain resolves the primary ``DjangoType`` (raising for no-primary /
-    ambiguous), the model-less drain answers ``None`` (which selects the pinned
-    ``{ ok errors }`` payload and keeps ``_primary_type`` ``None``). Every
+    drain resolves the primary ``DjangoType`` (raising when none is registered), the
+    model-less drain answers ``None`` (which selects the pinned ``{ ok errors }`` payload
+    and keeps ``_primary_type`` ``None``). Every
     flavor's ``build_input`` carries the same ``(meta, primary_type)`` signature
     so this one call reaches all of them.
 

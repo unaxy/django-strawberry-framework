@@ -77,7 +77,6 @@ from django_strawberry_framework.mutations.inputs import (
     mutation_input_shape,
 )
 from django_strawberry_framework.mutations.sets import (
-    _resolve_primary_type,
     _shape_build_cache,
     _validate_input_class,
     clear_mutation_shape_build_cache,
@@ -764,7 +763,6 @@ def test_bind_materializes_input_and_payload_globals() -> None:
         for field in get_object_definition(CreateItem._input_class, strict=True).fields
     }
     assert "category_id" in create_attrs
-    assert CreateItem._model_fields_by_attr is not None
     assert CreateItem._model_fields_by_attr["category_id"] is (
         product_models.Item._meta.get_field("category")
     )
@@ -1618,14 +1616,11 @@ def test_registry_clear_co_clears_mutation_namespace_and_declarations() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_bind_resolve_primary_distinguishes_ambiguous_from_zero_type() -> None:
-    """``_resolve_primary_type`` phrases the ambiguity case distinctly from no-type.
+def test_finalize_refuses_a_mutation_model_with_several_types_and_no_primary() -> None:
+    """Several types with no declared primary fail the finalizer's audit, before the bind.
 
-    The full ``finalize_django_types()`` path catches a multiple-types-no-primary
-    model at the Phase-1 ``_audit_primary_ambiguity`` BEFORE the bind runs (the
-    plan's documented note), so the bind's ambiguity branch is exercised here at
-    the unit level. The bind consults ``types_for`` (not just ``registry.get``,
-    which returns ``None`` for both cases) to phrase the right message.
+    So the bind resolves a primary that is either declared, the model's only type, or absent
+    because no type is registered.
     """
 
     class IssueTypeA(DjangoType):
@@ -1647,10 +1642,7 @@ def test_bind_resolve_primary_distinguishes_ambiguous_from_zero_type() -> None:
             model = library_models.Issue
             operation = "create"
 
-    with pytest.raises(ConfigurationError, match="multiple registered DjangoTypes"):
-        _resolve_primary_type(CreateIssue, library_models.Issue)
-
-    # The full finalize path catches this earlier at the Phase-1 ambiguity audit.
+    _ = CreateIssue
     with pytest.raises(ConfigurationError, match="multiple registered DjangoType subclasses"):
         finalize_django_types()
 
