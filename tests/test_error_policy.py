@@ -57,6 +57,7 @@ from django_strawberry_framework.extensions.error_policy import (
     schema_error_policy,
 )
 from django_strawberry_framework.extensions.resource_policy import DjangoResourcePolicyExtension
+from django_strawberry_framework.resource_policy import ResourcePolicy
 from django_strawberry_framework.utils._narrowing import (
     call_method,
     read_attr,
@@ -468,6 +469,21 @@ def test_an_absent_attribute_and_a_real_policy_are_both_read_correctly() -> None
     assert schema_error_policy(SimpleNamespace()) == DEFAULT_ERROR_POLICY
     policy = ErrorPolicy(message="Mine.")
     assert schema_error_policy(SimpleNamespace(error_policy=policy)) is policy
+
+
+def test_an_unrecognized_carried_value_falls_back_to_the_masking_default() -> None:
+    """A schema carrying something that is not an ``ErrorPolicy`` must not disable masking.
+
+    The bypass attempt: whatever answers for ``error_policy`` on the schema, an
+    unrecognized value reads back the package's masking-on default.
+    """
+    assert (
+        schema_error_policy(SimpleNamespace(error_policy="not a policy")) is DEFAULT_ERROR_POLICY
+    )
+    assert (
+        schema_error_policy(SimpleNamespace(error_policy=ResourcePolicy())) is DEFAULT_ERROR_POLICY
+    )
+    assert schema_error_policy(SimpleNamespace(error_policy=object())) is DEFAULT_ERROR_POLICY
 
 
 # ---------------------------------------------------------------------------

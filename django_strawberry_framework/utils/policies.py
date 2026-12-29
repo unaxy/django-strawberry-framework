@@ -1,4 +1,4 @@
-"""Shared schema-construction policy normalization.
+"""Shared schema-construction policy normalization and carried-policy reads.
 
 ``resource_policy.py::resolve_resource_policy`` and ``error_policy.py::
 resolve_error_policy`` are deliberately the same shape - a consumer who has
@@ -18,6 +18,14 @@ typed rejection; a ``str`` subclass key is kept as the mapping holds it and
 compared, sorted and passed to the constructor as itself. Domain validation stays with the policy
 classes themselves (``__post_init__``), so an instance from any path was
 validated on the same terms.
+
+The enforcement-time reads of an already-resolved policy - a schema attribute,
+an extension's explicit tier, the published context mirror - share the
+recognition half of that contract through ``carried_policy``: a carried value
+that is a policy is used as it is and anything else answers the caller's
+default, never a refusal. The two recognitions differ on purpose (see
+``carried_policy``): declaring a policy refuses a lazy proxy, reading a carried
+one falls back instead.
 """
 
 from __future__ import annotations
@@ -35,7 +43,7 @@ if TYPE_CHECKING:
 
     from _typeshed import DataclassInstance
 
-__all__ = ("resolve_policy",)
+__all__ = ("carried_policy", "resolve_policy")
 
 PolicyT = TypeVar("PolicyT", bound="DataclassInstance")
 
@@ -43,6 +51,27 @@ PolicyT = TypeVar("PolicyT", bound="DataclassInstance")
 def _article(name: str) -> str:
     """Return the indefinite article for a class name: "an ErrorPolicy", "a ResourcePolicy"."""
     return "an" if name[0] in "AEIOU" else "a"
+
+
+def carried_policy(value: object, *, policy_cls: type[PolicyT], default: PolicyT) -> PolicyT:
+    """Return ``value`` when it is a ``policy_cls``, else ``default``.
+
+    The enforcement-time counterpart of ``resolve_policy``'s ladder: a policy
+    already carried somewhere an enforcement seam reads one - a schema
+    attribute, the published request-context mirror - is used as it is when it
+    is a policy, and anything else (absent, or the wrong type entirely) answers
+    the caller's default instead of raising, so a schema assembled by hand
+    without the construction settlement still enforces the fail-closed
+    baseline. Recognition here is ``isinstance``, deliberately unlike
+    ``resolve_policy``'s real-class tests (spec-048 Decision 7): a declaration
+    at construction may refuse a lazy proxy, but a carried value is read, not
+    declared, and falling back is the fail-closed answer for it. ``default``
+    is a parameter because each policy's baseline is its own singleton
+    (``error_policy.py::DEFAULT_ERROR_POLICY``,
+    ``resource_policy.py::DEFAULT_RESOURCE_POLICY``), and a caller with a
+    further explicit tier passes that tier as the default to fall through to.
+    """
+    return value if isinstance(value, policy_cls) else default
 
 
 def resolve_policy(

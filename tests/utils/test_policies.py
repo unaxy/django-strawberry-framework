@@ -3,7 +3,8 @@
 The generic contract that ``resource_policy.py::resolve_resource_policy`` and
 ``error_policy.py::resolve_error_policy`` both delegate to, exercised directly
 with probe policies so the precedence ladder, the mapping-type gate, the
-unknown-key vocabulary message, and the derived article are pinned once here.
+unknown-key vocabulary message, the derived article, and the carried-policy
+fallback are pinned once here.
 Each flavor's own tier (``tests/test_resource_policy.py``,
 ``tests/test_error_policy.py``) pins its resolver's rejections, and
 ``examples/fakeshop/test_query/test_error_policy_api.py`` and
@@ -18,12 +19,13 @@ from dataclasses import dataclass
 from typing import NoReturn
 
 import pytest
+from django.utils.functional import SimpleLazyObject
 from typing_extensions import override
 
 from django_strawberry_framework.error_policy import resolve_error_policy
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.resource_policy import resolve_resource_policy
-from django_strawberry_framework.utils.policies import resolve_policy
+from django_strawberry_framework.utils.policies import carried_policy, resolve_policy
 from tests._idioms import ClaimsClass, ClassReadRaises
 
 
@@ -209,3 +211,38 @@ def test_a_str_subclass_key_resolves_by_its_string_value() -> None:
     """A ``str`` subclass key names its bound like the string it carries."""
     resolved = _resolve({_NameStr("width"): 4})
     assert resolved.width == 4
+
+
+# ---------------------------------------------------------------------------
+# Carried policies: the enforcement-time read
+# ---------------------------------------------------------------------------
+
+
+class _SubProbePolicy(_ProbePolicy):
+    """A policy subclass: carried recognition is ``isinstance``, so it counts."""
+
+
+def test_a_carried_instance_is_used_as_it_is() -> None:
+    policy = _ProbePolicy(width=3)
+    assert carried_policy(policy, policy_cls=_ProbePolicy, default=_PROBE_DEFAULT) is policy
+
+
+def test_a_carried_subclass_instance_is_used_as_it_is() -> None:
+    policy = _SubProbePolicy(width=3)
+    assert carried_policy(policy, policy_cls=_ProbePolicy, default=_PROBE_DEFAULT) is policy
+
+
+@pytest.mark.parametrize("value", [None, "not a policy", 12], ids=["absent", "string", "int"])
+def test_an_unrecognized_carried_value_answers_the_default(value: object) -> None:
+    """Absent or wrong-type carried values fall back; they never refuse."""
+    assert carried_policy(value, policy_cls=_ProbePolicy, default=_PROBE_DEFAULT) is _PROBE_DEFAULT
+
+
+def test_a_lazy_carried_policy_is_read_not_refused() -> None:
+    """Enforcement recognition is ``isinstance`` (spec-048 Decision 7).
+
+    Unlike ``resolve_policy``, which refuses a lazy proxy as a declaration, a
+    carried lazy policy is a policy for the enforcement read and is used.
+    """
+    proxy = SimpleLazyObject(lambda: _ProbePolicy(width=8))
+    assert carried_policy(proxy, policy_cls=_ProbePolicy, default=_PROBE_DEFAULT) is proxy
