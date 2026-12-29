@@ -146,10 +146,6 @@ if TYPE_CHECKING:
         """``dict.get`` read through the base slot."""
         ...
 
-    def mapping_get(_value: Mapping[_KeyT, _ValueT], _key: _KeyT, /) -> _ValueT | None:
-        """``Mapping.get`` read through the ABC's own method."""
-        ...
-
     def is_instance(_value: object, _cls: type[_ValueT], /) -> TypeIs[_ValueT]:
         """Return ``isinstance(value, cls)``, narrowing to ``cls``'s own type arguments."""
         ...
@@ -233,7 +229,6 @@ else:
     is_lookup = Lookup.__instancecheck__
     dict_items = dict.items
     dict_get = dict.get
-    mapping_get = Mapping.get
     is_awaitable = inspect.isawaitable
     is_instance = isinstance
     read_attr = getattr
@@ -293,7 +288,6 @@ __all__ = (
     "is_tuple",
     "iter_of",
     "list_of",
-    "mapping_get",
     "optional_annotation",
     "optional_instance",
     "pk_of",

@@ -2,104 +2,48 @@
 
 Spec: ``docs/SPECS/spec-047-resource_policy-0_0_14.md``.
 
-``resource_policy.py`` owns the budget object; this module is the one place that
-spends it. ``DjangoSchema`` installs the extension automatically, so a schema
-built through this package is bounded without opt-in boilerplate.
+This module charges the bounds a document and its argument values are held to; the
+row and page-size bounds and the deadline are enforced at the fields, through
+``resource_policy.py``. ``DjangoSchema`` builds the extension for every operation, and the
+consumer of a plain ``strawberry.Schema`` installs it.
 
-Three passes, in the order a request meets them:
+Two charges, in the order a request meets them:
 
-1. **Pre-parse text scan** (``on_operation``). One lexer sweep over the raw
-   document counts tokens and structural nesting, and measures every name. It
-   must run before the parse because graphql-core's parser is recursive-descent:
-   a bound applied after the parse cannot stop the parse from exhausting the
-   interpreter's stack.
-2. **Document budget** (``on_parse``, after the parse). One iterative,
-   fragment-expanding walk over the parsed AST charges expanded selections,
-   aliases, and the multiplicative collection cost. Fragment spreads are charged
-   at every spread site and cycle-guarded by the spread path, so neither a
-   fragment nor a directive can hide a selection from accounting; every spread
-   and inline fragment the walk enters is counted against ``max_selections`` on
-   a count of its own. A directive with no argument charges nothing, so it is
-   read once per node rather than at every expansion.
-3. **Value budget** (the same walk). Every value validation converts is
-   charged before validation runs, because graphql-core's
-   ``ValuesOfCorrectTypeRule`` parses each literal through the scalar it is
-   typed as: every field and directive argument in every definition, and every
-   variable-definition default. The selected operation is charged per
-   reference with its variables resolved; other operations and the fragments
-   the selected operation's walk did not expand are charged for values only,
-   and a default no use site charged is charged once at its definition. Every
-   value is typed by the GraphQL input type of its position and, for a
-   package-generated write input, by the bind-time field specs the owning
-   mutation stashed. The specs are what classify a RELATION list: a
-   multi-relation write input is charged against the relation-id bounds
-   whether its ids render as Relay ``GlobalID``s or as raw pks, which a
-   scalar-name rule cannot see (a raw-pk relation list is ``[Int!]`` on the
-   wire). The walk is iterative and charges every reference. It runs entirely
-   on the input as the
-   request spelled it - a literal as its AST, so an input object repeating a
-   field name is charged for every occurrence, and a variable as the
-   transport decoded it - so no id is decoded and no queryset is built before
-   it either passes or rejects.
+1. **The text scan** (``on_operation``, :func:`scan_document_text`). One lexer sweep over
+   the raw document charges its tokens, names and structural nesting before the parse,
+   because graphql-core's parser recurses (spec-047 Decision 3).
+2. **The walk** (``on_parse``, :func:`charge_document`). One iterative walk over the parsed
+   document charges its expanded shape and every value validation would convert, before
+   anything is validated (spec-047 Decision 4).
 
-Where each pass reaches, stated as the boundary rather than as parity:
-
-- Passes 2 and 3 run on **every** operation, on every transport: Strawberry
-  enters the ``on_parse`` hook for HTTP execution and for a WebSocket subscribe
-  alike, and enters it whether or not that operation has validation rules to
-  run.
-- Pass 1 likewise runs on every operation that carries a document, which is
-  every operation the package's transports accept.
-- Admission is AHEAD of the validation-extension chain, not a member of it.
-  Strawberry finishes every extension's parsing hook before it begins any
-  validation hook, so no consumer entry can be ordered in front of this stage,
-  and a document this stage refused is one no validation extension gets to walk.
-  That boundary is load-bearing rather than tidy: an installed validation
-  extension that runs its own pass - Strawberry's ``ValidationCache`` does -
-  parses every literal argument through the scalar it is typed as, which is the
-  conversion pass 3 exists to charge for BEFORE it happens.
-- A rejection is rendered the same way on every transport, because pass 2 does
-  not raise it: it publishes the ``ResourceLimitExceeded`` as the operation's
-  pre-execution error. That is the shape every transport already renders into
-  an ``errors`` entry carrying ``extensions.code``, the subscribe path
-  included, and it is also what makes graphql-core's validation stand down. The
-  published error is not the record of the verdict, though - it is an ordinary
-  mutable field, and a validation extension assigning its own result over it
-  would erase the refusal - so the verdict is recorded where only this package
-  writes (``resource_policy.py::admission_rejection``). Upstream decides whether
-  to execute from INSIDE the validation stage, so restating it has to happen as
-  a validation hook sets up and the last one to do so has the last word:
-  ``schema.py::DjangoSchema`` puts this extension behind every consumer entry
-  for exactly that position. It is read once more at the hook
-  execution begins from, so a plain ``strawberry.Schema`` whose consumer placed a
-  validation cache after this extension, which the pre-execution check then
-  waves through, still meets it there.
-- Pass 1 is the one that still raises, because its whole job is to refuse
-  before the parser runs and a published error does not stop a parse. On a
-  transport whose streaming path has no conversion for an exception out of that
-  hook, any operation over the token, name or structural-depth bound is
-  refused just as hard - nothing parses, nothing executes - but its client
-  receives no error entry.
+The walk publishes its rejection, which a transport renders like a validation error. The
+scan raises, because a published error does not stop a parse, and a streamed operation it
+refuses ends with no error entry (spec-047 Decision 11).
 """
 
 from __future__ import annotations
 
+from collections import ChainMap
 from typing import TYPE_CHECKING
 
 import graphql
+from django.core.files import File
 from graphql import (
     DirectiveNode,
     FieldNode,
+    FloatValueNode,
     FragmentDefinitionNode,
     FragmentSpreadNode,
     GraphQLInputObjectType,
     GraphQLList,
     InlineFragmentNode,
+    IntValueNode,
     ListValueNode,
     Node,
     ObjectValueNode,
     OperationDefinitionNode,
     OperationType,
+    Undefined,
     ValueNode,
     VariableNode,
     Visitor,
@@ -118,7 +62,8 @@ from graphql.utilities.type_info import TypeInfo, TypeInfoVisitor
 from strawberry.file_uploads import Upload
 from strawberry.relay import Connection, GlobalID
 from strawberry.scalars import ID
-from strawberry.types.scalar import ScalarDefinition
+from strawberry.schema import Schema
+from strawberry.types.scalar import ScalarWrapper
 from typing_extensions import override
 
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -129,8 +74,8 @@ from django_strawberry_framework.resource_policy import (
     ResourcePolicy,
     admission_rejection,
     adopt_budget_binding,
-    armed_resource_policy,
     budget_resume_binding,
+    policy_from_info,
     record_admission_rejection,
     resource_budget,
 )
@@ -141,7 +86,6 @@ from django_strawberry_framework.utils._narrowing import (
     is_mapping,
     is_real_instance,
     is_str,
-    mapping_get,
     read_attr,
     require_instance,
 )
@@ -182,8 +126,7 @@ if TYPE_CHECKING:
 
     from django_strawberry_framework.utils.inputs import InputFieldSpec
 
-    #: One pending input node: its declared type, its value, how many containers it
-    #: sits in, and the mutation input spec (and nested spec map) it decodes through.
+    #: One stack entry of ``_ValueBudget.charge``, which says what each part is.
     _ValueFrame = tuple[
         GraphQLType | None,
         object,
@@ -223,49 +166,20 @@ _PAGE_SIZE_ARGUMENTS = frozenset({"first", "last"})
 def scan_document_text(policy: ResourcePolicy, query: str | None) -> None:
     """Charge a raw document's tokens, names and structural nesting, before it is parsed.
 
-    Charged over the WHOLE request document, including operations the request did
-    not name. Three bounds are scanned here - ``max_document_tokens``,
-    ``max_name_bytes`` and ``max_depth`` - and they are the request-level set:
-    the first and last exist to bound the parse, the middle one to bound what
-    validation copies into its error messages, and both the parse and validation
-    read the whole document whatever ``operationName`` says, while the operation
-    is not identified until that parse has finished. Charging only the named
-    operation would therefore name a cost nobody pays and leave the cost
-    somebody does pay unbounded. The shape bounds charged AFTER the
-    parse - ``max_selections``, ``max_aliases``, ``max_collection_cost`` - are
-    charged against the named operation alone (:func:`charge_document`), which is
-    the distinction spec-047 draws between the two halves and not a disagreement
-    between them. The value bounds follow validation, which parses every
-    literal in the document, so the values of an operation the request did not
-    name are charged too. A client sending one persisted document carrying
-    several operations is charged for the document it sent.
+    The whole document is charged, the operations the request did not name included: the
+    parse and validation read all of it, and no operation is identified until the parse
+    has finished.
 
-    A malformed document is left to the real parser: a ``GraphQLSyntaxError``
-    raised by the lexer here means the request is going to fail validation with a
-    precise syntax error anyway, and swallowing it keeps this pass from
-    substituting a resource rejection for the accurate diagnostic.
+    Each token is charged as it is read, so a document that passes a bound before its
+    first malformed token is refused on the bound. Otherwise the lexer's error is
+    swallowed here and the parse reports it: raised from here, it would end a streamed
+    operation with no error entry.
 
-    Two consequences of that, stated as they are rather than as a stronger
-    promise:
+    ``depth`` is a running bracket balance, which is the nesting depth of a balanced
+    document; the parse refuses any other that the scan admits.
 
-    - The bounds are checked as each token is read, so a document whose size,
-      nesting or one name passes its bound BEFORE the malformed token is
-      rejected on the bound. A document whose garbage comes first is not scanned past it at all -
-      it is answered with the syntax error, and nothing executes, so the tokens
-      the scan never reached are tokens no pass had to spend.
-    - ``depth`` is a running bracket balance, so it is a true nesting depth only
-      for a balanced document. An unbalanced one is a syntax error by
-      construction and is answered as one.
-
-    A value that is not text at all is declined, not scanned: anything that is
-    not a ``str`` carries no tokens to charge, and handing it to the lexer would
-    raise a raw ``TypeError`` / ``AttributeError`` / ``KeyError`` from inside
-    graphql-core. The transports that type-check the query
-    before the extension runs (both HTTP views) make this unreachable there; the
-    WebSocket path performs no such check, so the decline is the scanner's own
-    contract rather than a transport's favor. What the request is answered with
-    is then the parse's and the error policy's business, exactly as for any
-    other document the scan cannot charge.
+    A query that is not text is not scanned. Both HTTP views refuse one before the
+    extension runs; a WebSocket hands it over as it came.
     """
     if not isinstance(query, str):
         return
@@ -273,8 +187,10 @@ def scan_document_text(policy: ResourcePolicy, query: str | None) -> None:
     tokens = 0
     depth = 0
     try:
-        token = lexer.advance()
-        while token.kind is not TokenKind.EOF:
+        while (token := lexer.advance()).kind is not TokenKind.EOF:
+            # The scan only reads ahead: unlinked, a token is freed as the next is read, and
+            # only one a comment follows waits for the garbage collector.
+            token.prev = None
             tokens += 1
             policy.check(
                 "max_document_tokens",
@@ -287,7 +203,7 @@ def scan_document_text(policy: ResourcePolicy, query: str | None) -> None:
                     token.end - token.start,
                     "a name in the document is longer than the policy allows",
                 )
-            if token.kind in _OPEN_TOKEN_KINDS:
+            elif token.kind in _OPEN_TOKEN_KINDS:
                 depth += 1
                 policy.check(
                     "max_depth",
@@ -296,7 +212,6 @@ def scan_document_text(policy: ResourcePolicy, query: str | None) -> None:
                 )
             elif token.kind in _CLOSE_TOKEN_KINDS:
                 depth -= 1
-            token = lexer.advance()
     except GraphQLSyntaxError:
         return
 
@@ -304,26 +219,18 @@ def scan_document_text(policy: ResourcePolicy, query: str | None) -> None:
 def _mutation_input_specs(field_def: GraphQLField | None) -> Mapping[str, InputFieldSpec] | None:
     """Return the bound mutation's per-input-field spec map, or ``None``.
 
-    The bridge from the walker's graphql-core view to the bind-time reverse map
-    the write flavors stash on their mutation class (``_input_field_specs``):
-    the GraphQL field's ``strawberry-definition`` extension carries the
-    synthesized resolver the ``DjangoMutationField`` factory stamped with the
-    mutation class (``mutations/fields.py::MUTATION_CLASS_MARKER``), and the
-    class's spec records carry the decode kind per input field - which is what
-    says a list input is a RELATION rather than a membership list, regardless
-    of whether the related type renders its ids as ``GlobalID`` (``ID``) or raw
-    pks (``Int``). The records are the same ones the request-time decode walks,
-    so the budget cannot disagree with the decode about what a field IS.
+    The write flavors stash the specs on their mutation class (``_input_field_specs``),
+    which the field's resolver carries (``mutations/fields.py::MUTATION_CLASS_MARKER``). A
+    spec says which input fields hold relations, whatever scalar their ids render as, and
+    the request-time decode reads the same records (spec-047 Decision 4).
 
-    ``None`` for any field that is not a package-generated mutation - a query,
-    a consumer-written resolver, an unbound target - which leaves the list
-    classification to the id scalar name, the only signal left. The map is keyed
-    by the input dataclass attr (``spec.input_attr``), the key the decode walks
-    by, and a wire field reaches its spec through the attr the executable schema
-    back-referenced on it (``utils/typing.py::published_python_name``), never
-    through a name: the specs are recorded at bind, before any schema exists, and
-    a consumer field declared without ``name=`` is named by the executing
-    schema's converter, so only the attr is the same on both sides.
+    ``None`` where there are none, as for every field that is no package-generated
+    mutation; its lists are classified without them.
+
+    The map is keyed by the input attr (``spec.input_attr``), and a wire field is traced to
+    it through ``utils/typing.py::published_python_name``. A name would not do: the specs
+    are recorded at bind, and a consumer field declared without ``name=`` is named later,
+    by the executing schema's converter.
     """
     mutation_cls = getattr(wrapped_resolver(field_def), MUTATION_CLASS_MARKER, None)
     # The marker is stamped by ``mutations/fields.py::DjangoMutationField`` with a
@@ -353,13 +260,8 @@ def _nested_specs_map(spec: InputFieldSpec | None) -> Mapping[str, InputFieldSpe
 class _ValueBudget:
     """Running charges for one request's argument values.
 
-    One instance per operation walk. ``charge`` is iterative, so a deep value
-    cannot recurse it.
-
-    **Every reference is charged.** A container reached twice - through two
-    variable references, two fields of one input object, or two arguments - is
-    two references' worth of work for the walkers, the coercer, and the ORM, and
-    is charged twice.
+    One instance per document walk, whatever operations the document holds. A container
+    is charged in full at every reference to it (spec-047 Decision 4).
     """
 
     def __init__(self, policy: ResourcePolicy, graphql_schema: GraphQLSchema) -> None:
@@ -379,8 +281,9 @@ class _ValueBudget:
         """Reset the per-mutation-field relation-id counter.
 
         Called as each top-level mutation field is entered, so
-        ``max_relation_ids_per_mutation`` bounds one write and
-        ``max_relation_ids_total`` bounds the request that batches several.
+        ``max_relation_ids_per_mutation`` bounds one write and ``max_relation_ids_total``
+        the request that batches several, and before each default charged at its
+        definition, which belongs to no field.
         """
         self.relation_ids_this_field = 0
 
@@ -394,38 +297,26 @@ class _ValueBudget:
         variables: Mapping[str, object] | None = None,
         specs: Mapping[str, InputFieldSpec] | None = None,
     ) -> None:
-        """Charge one argument's whole value tree against every value bound.
+        """Charge one argument's whole value tree against every value bound, iteratively.
 
-        ``value`` is the argument's literal AST as the request carried it, or a
-        Python value (a supplied variable, a programmatic charge). ``node_ids``
-        says the value fills an argument Strawberry declared ``ids`` (Relay's
-        node refetch), the one family no input type distinguishes. A literal
-        list or input object is walked node by node, so every field the request
-        spelled is charged - a repeated field name included, which a
-        name-keyed conversion would collapse to its last occurrence before any
-        bound saw the rest. A leaf literal is converted only when it is popped,
-        and a variable reference resolves through ``variables`` exactly as
-        graphql-core's ``value_from_ast_untyped`` resolves it, to a supplied
-        value or a default's own literal AST; ``None`` there means no variable
-        is coerced at this position, and every reference is charged as
-        ``None``.
+        ``value`` is a literal AST or a Python value. A literal list or input object is
+        walked member by member, so every field the request spelled is charged, a repeated
+        name included: a name-keyed conversion would keep only the last. A variable
+        reference resolves through ``variables`` as graphql-core's
+        ``value_from_ast_untyped`` resolves it. ``variables`` is ``None`` where
+        graphql-core coerces no variable, and a reference there is charged as ``None``.
 
-        Each stack entry carries the value's nesting depth, the number of lists
-        and input objects above it, and every list or input object is charged
-        against ``max_value_depth`` as one more level than that, so an empty one
-        ends a chain as a full level; the total number of entries the walk ever pops is
-        bounded by ``max_input_nodes``: a value that reaches the same container
-        through many references pays a node per reference and runs out of node
-        budget rather than running long.
+        A null, and a variable with neither a value nor a default, is its own node and
+        nothing more.
 
-        Each entry also carries the BIND FIELD-SPEC of the input field whose
-        value it is (plus the spec map of the container it hangs under, when
-        the declared input type is one the package generated): the field-level
-        signal that classifies a list as a relation set rather than a
-        membership list, independent of the id scalar's wire name. ``specs``
-        seeds the root entry for the one argument a generated mutation's input
-        was built for; ``None`` leaves every level classified by type shape
-        alone.
+        ``node_ids`` says the value fills an argument Strawberry declared ``ids`` (Relay's
+        node refetch), the one family no input type distinguishes. ``specs`` holds the
+        bind specs of a generated mutation's input fields (``_mutation_input_specs``).
+
+        A stack entry is one input node: its declared type, its value, the number of lists
+        and input objects above it, the bind spec of the input field it fills, and the
+        specs its own fields are looked up in. ``max_input_nodes`` bounds the entries the
+        walk pops.
         """
         stack: list[_ValueFrame] = [
             (
@@ -445,19 +336,24 @@ class _ValueBudget:
                 "the request's argument values carry more input nodes than the policy allows",
             )
             node_type = unwrap_non_null(node_type)
-            # A variable reference resolves through ``variables`` by graphql-core's own
-            # ``value_from_ast_untyped`` (a supplied value, a default's literal AST, or
-            # ``Undefined``), and to ``None`` where ``variables`` is ``None``; a literal
-            # list or input object stays its AST node so the walk charges each member the
-            # request spelled, and any other literal is converted one leaf at a time.
             if isinstance(node_value, VariableNode):
                 node_value = None if variables is None else _value_from_ast(node_value, variables)
             if isinstance(node_value, ValueNode) and not isinstance(
                 node_value,
                 (ListValueNode, ObjectValueNode),
             ):
-                node_value = _value_from_ast(node_value)
-            if node_value is None:
+                # A number is charged unread: a literal is charged at every reference, and no
+                # bound counts its digits.
+                node_value = (
+                    0
+                    if isinstance(node_value, (IntValueNode, FloatValueNode))
+                    else _value_from_ast(node_value)
+                )
+            if node_value is None or node_value is Undefined:
+                continue
+            # The common case first: a plain leaf needs none of the container tests below.
+            if isinstance(node_value, (str, int, float)) and not is_graphql_list(node_type):
+                self._charge_leaf(node_type, node_value)
                 continue
             if is_graphql_list(node_type) and (
                 isinstance(node_value, ObjectValueNode) or is_mapping(node_value)
@@ -472,9 +368,9 @@ class _ValueBudget:
                 or is_list_or_tuple(node_value)
                 or is_mapping(node_value)
             ):
-                # A list or input object, typed by its declared input type, or an
-                # untyped one (a JSON-shaped custom scalar, a value whose Python shape
-                # does not match its declared type) charged for width and nodes only.
+                # An untyped container (inside a JSON-shaped scalar, or where its shape does
+                # not match the declared type) belongs to no list family; its depth, width
+                # and nodes are charged all the same.
                 self._charge_container(
                     node_value,
                     stack,
@@ -488,9 +384,8 @@ class _ValueBudget:
                 continue
             if is_graphql_list(node_type):
                 # GraphQL coerces a bare value supplied for a list input into a
-                # one-item list: that list is queued in its place, so it is charged
-                # as the container the coerced value is, a node and a level of
-                # value depth above the value.
+                # one-item list. That list is queued and charged as one, so the value
+                # is counted here and again as the list's item.
                 stack.append(
                     (
                         node_type,
@@ -501,7 +396,12 @@ class _ValueBudget:
                     ),
                 )
                 continue
-            self._charge_leaf(node_type, node_value)
+            if issubclass(type(node_value), File):
+                # Told by what it is: the scalar its position is typed as may not be
+                # the one the schema binds ``Upload`` to.
+                self._charge_file(node_value)
+            else:
+                self._charge_leaf(node_type, node_value)
 
     def _charge_container(
         self,
@@ -519,21 +419,11 @@ class _ValueBudget:
         spec: InputFieldSpec | None,
         spec_map: Mapping[str, InputFieldSpec] | None,
     ) -> None:
-        """Charge a list or mapping's width and queue its children.
+        """Charge a container's value depth, width and list family, and queue its members.
 
-        Every reference to a container - including a second reference to one
-        already charged elsewhere in the request - is charged in full, for its
-        length.
-
-        A literal list or input object the request spelled is a container too,
-        and its width is the number of members it SPELLED: an input object
-        repeating a field name charges every occurrence, each queued as a child
-        of its own, because each is a subtree validation and coercion walk
-        whatever a name-keyed conversion keeps of it.
-
-        A container sitting under ``depth`` others is the ``depth + 1``-th link of
-        its chain whether or not it holds anything, so that is what
-        ``max_value_depth`` is charged here, before any member is queued.
+        The width of a literal is the number of members the request spelled, a repeated
+        field name counted each time. A container under ``depth`` others is level
+        ``depth + 1`` of its chain, whether or not it holds anything.
         """
         self.policy.check(
             "max_value_depth",
@@ -560,8 +450,7 @@ class _ValueBudget:
                 else None
             )
             for name, item in entries:
-                # A key is whatever the value carried; one that is not a name names no
-                # field, so it is charged like any other entry and classified as none.
+                # A key the request sent is text; ``is_str`` tells the type checker so.
                 field_def = field_map.get(name) if field_map is not None and is_str(name) else None
                 # Specs resolve only through a declared input field: a hostile
                 # mapping parked under a scalar argument, or a key the input object
@@ -627,28 +516,10 @@ class _ValueBudget:
     ) -> None:
         """Charge a list against the input family its field places it in.
 
-        The classification is driven by the field's bind spec when the field is
-        one the package generated (``_mutation_input_specs``), and falls back to
-        the item TYPE when there is no spec. Stated once so it cannot
-        drift:
-
-        - a list of input objects is a **nested row set** (a nested serializer or
-          formset payload);
-        - a list a bind spec records ``relation_multi`` is a **relation id set**
-          whether its ids render as ``GlobalID``s or as raw pks, charged both
-          against the current mutation field and against the request's
-          aggregate - the spec is the write input's own record of what the
-          field IS, and the decode charges itself against the same record, so
-          the budget cannot disagree with the decode about what a list is;
-        - otherwise a list of a node-id scalar (``ID``, or a legacy ``GlobalID``)
-          inside a **mutation** operation is a
-          **relation id set** (the fallback for an id list the package did not
-          generate, e.g. a plain ``strawberry.Schema`` input);
-        - a list of a node-id scalar under an argument declared ``ids`` in any other
-          operation is a **node-refetch id set** (a variable default charged at its definition
-          counts when the operation passes that variable to such an argument);
-        - every other list is a **membership list** (an ``in`` lookup and its
-          relatives).
+        The ladder and its order are spec-047 Decision 4's. A bind spec decides only when
+        it records a relation; under any other spec, or none, the item type decides. A
+        default charged at its definition gets ``node_ids`` from the arguments its variable
+        fills (:meth:`_DocumentWalk.node_id_variables`).
         """
         named = get_named_type(item_type) if item_type is not None else None
         if isinstance(named, GraphQLInputObjectType):
@@ -700,69 +571,54 @@ class _ValueBudget:
         )
 
     def _charge_leaf(self, node_type: GraphQLType | None, value: object) -> None:
-        """Charge a scalar or enum leaf for its byte size, or a file for its bytes.
+        """Charge text for its UTF-8 bytes, and whatever fills an ``Upload`` position as a file.
 
-        ``max_scalar_bytes`` measures TEXT, because the superlinear parsers and
-        validators it exists for take text. A numeric leaf is not measured here
-        and is not claimed to be. What actually bounds a huge integer is CPython's
-        own ``sys.get_int_max_str_digits`` conversion limit (4300 digits by
-        default): JSON digits raise while the request's JSON is parsed, which the
-        package views and WebSocket consumer answer as unparsable JSON with
-        upstream's own refusal (``_json_decode.py::decode_json``), and a literal in
-        an ``Int``-typed position of the document raises at the ``int()`` inside
-        graphql-core's own value coercion during validation; an ``ID``, ``Float``
-        or ``JSON`` position takes it (a ``JSON`` position reads it as ``NaN``),
-        and a custom scalar's own literal parser decides. Where it is refused (the
-        JSON body, an ``Int`` position) the request is not executed, but not as a
-        package-configured resource rejection - stating the reach honestly is the
-        point, since a bound the package does not own is not a bound it can
-        promise.
-
-        A string is measured as its UTF-8 encoding. A file is charged against the
-        count, per-file and aggregate bounds, from a ``size`` that must BE a size:
-        an upload whose ``size`` is absent, ``None``, non-integral, or negative is
-        unmeasurable, and an unmeasurable file is rejected rather than charged as
-        zero bytes, which keeps a stream the framework cannot measure out of the
-        permit path. "Integral" is the built-in type (``type(size) is int``), not
-        ``isinstance``: an ``int`` SUBCLASS reports
-        a size whose comparisons and arithmetic are the file object's own code,
-        and its reflected ``__radd__`` takes priority over ``int``'s in the
-        aggregate - which is how a per-file size that passes every per-file bound
-        turns ``upload_bytes`` into a value no aggregate bound can ever exceed.
+        A number is not measured: a huge integer meets CPython's own conversion limit or
+        none, and this policy promises neither (spec-047 Decision 13).
         """
         named = get_named_type(node_type) if node_type is not None else None
         if named is not None and named is self.upload_scalar:
-            self.upload_count += 1
-            self.policy.check(
-                "max_upload_count",
-                self.upload_count,
-                "the request carries more files than the policy allows",
-            )
-            size = getattr(value, "size", None)
-            if type(size) is not int or size < 0:
-                raise ResourceLimitExceeded(
-                    "max_upload_file_bytes",
-                    self.policy.max_upload_file_bytes,
-                    self.policy.max_upload_file_bytes + 1,
-                    "an uploaded file does not report a usable size, so its bytes cannot be bounded",
-                )
-            self.policy.check(
-                "max_upload_file_bytes",
-                size,
-                "an uploaded file is larger than the policy allows",
-            )
-            self.upload_bytes += size
-            self.policy.check(
-                "max_upload_total_bytes",
-                self.upload_bytes,
-                "the request's uploads exceed the aggregate byte budget the policy allows",
-            )
+            self._charge_file(value)
         elif isinstance(value, str):
             self.policy.check(
                 "max_scalar_bytes",
-                len(str.encode(value, "utf-8", errors="surrogatepass")),
+                len(value.encode("utf-8", errors="surrogatepass")),
                 "a scalar value is larger than the policy allows",
             )
+
+    def _charge_file(self, value: object) -> None:
+        """Charge one file against the count, per-file and aggregate bounds.
+
+        A file's ``size`` must be an exact non-negative ``int``. Anything else is refused
+        rather than charged as zero bytes, which would admit a file nobody measured; an
+        ``int`` subclass would decide the totals with its own arithmetic (spec-047
+        Decision 1).
+        """
+        self.upload_count += 1
+        self.policy.check(
+            "max_upload_count",
+            self.upload_count,
+            "the request carries more files than the policy allows",
+        )
+        size = getattr(value, "size", None)
+        if type(size) is not int or size < 0:
+            raise ResourceLimitExceeded(
+                "max_upload_file_bytes",
+                self.policy.max_upload_file_bytes,
+                self.policy.max_upload_file_bytes + 1,
+                "an uploaded file does not report a usable size, so its bytes cannot be bounded",
+            )
+        self.policy.check(
+            "max_upload_file_bytes",
+            size,
+            "an uploaded file is larger than the policy allows",
+        )
+        self.upload_bytes += size
+        self.policy.check(
+            "max_upload_total_bytes",
+            self.upload_bytes,
+            "the request's uploads exceed the aggregate byte budget the policy allows",
+        )
 
 
 def _bound_scalar(graphql_schema: GraphQLSchema, python_type: object) -> GraphQLNamedType | None:
@@ -776,20 +632,13 @@ def _bound_scalar(graphql_schema: GraphQLSchema, python_type: object) -> GraphQL
     can rebind it to a definition published under another name. The published
     scalar is the definition's own prebuilt ``implementation``, or the type
     whose ``DEFINITION_BACKREF`` is that definition. ``None`` for a schema that
-    is not Strawberry's, or one that does not publish the type.
+    does not publish the type.
     """
     # Strawberry's ``Schema.__init__`` files itself on the graphql-core schema it builds.
-    strawberry_schema = read_attr(graphql_schema, "_strawberry_schema", graphql_schema)
-    registry: object = read_attr(
-        read_attr(strawberry_schema, "schema_converter", None),
-        "scalar_registry",
-        None,
-    )
-    entry = mapping_get(registry, python_type) if is_mapping(registry) else None
+    schema = require_instance(read_attr(graphql_schema, "_strawberry_schema"), Schema)
+    entry = schema.schema_converter.scalar_registry[python_type]
     # ``GraphQLCoreConverter.from_scalar`` unwraps a ``ScalarWrapper`` the same way.
-    definition = read_attr(entry, "_scalar_definition", entry)
-    if not isinstance(definition, ScalarDefinition):
-        return None
+    definition = entry._scalar_definition if isinstance(entry, ScalarWrapper) else entry
     if definition.implementation is not None:
         return definition.implementation
     published = graphql_schema.get_type(definition.name)
@@ -843,15 +692,13 @@ def _collection_rows(
     parent_type: GraphQLNamedType | None,
     field_def: GraphQLField,
     node: FieldNode,
-    variables: dict[str, object] | None,
+    variables: Mapping[str, object] | None,
+    page_literals: dict[int, object],
 ) -> int | None:
-    """Return the rows a field selection can fetch, or ``None`` when it is not a collection.
+    """Return the rows a field selection is charged for, or ``None`` when it is charged none.
 
-    A connection's own ``edges`` list is NOT a second collection: the connection
-    field above it already charged the page, and charging the list again would
-    multiply every connection in the document by a full page for free. This is
-    the one structural exception, and it is keyed on the parent being
-    a connection rather than on the field name alone.
+    A connection's own ``edges`` list is charged none: the connection field above it
+    already charged the page (spec-047 Decision 8).
     """
     if published_python_name(field_def) == _CONNECTION_LIST_FIELD and _is_connection_type(
         parent_type,
@@ -863,17 +710,19 @@ def _collection_rows(
     if not _is_connection_type(get_named_type(unwrapped)):
         return None
     # A ``first`` / ``last`` argument (by the Python name ``field_def`` publishes it under)
-    # narrows the bound; anything else - absent, non-integral, out of range, or supplied
-    # through a variable that is not an integer - falls back to the policy's own page ceiling,
-    # the conservative answer. "Integral" is the built-in type
-    # (``type(value) is int``): an ``int`` SUBCLASS reaching the
-    # ``max_collection_cost`` counter would answer the ``min`` that clamps it and the reflected
-    # ``__radd__`` the running total is accumulated through.
+    # narrows the page ceiling when its value is an exact non-negative ``int``; any other
+    # value narrows nothing (spec-047 Decision 1).
     for argument in node.arguments or ():
         argument_def = field_def.args.get(argument.name.value)
         if argument_def is None or published_python_name(argument_def) not in _PAGE_SIZE_ARGUMENTS:
             continue
-        value = _value_from_ast(argument.value, variables)
+        literal = argument.value
+        if isinstance(literal, VariableNode):
+            value = _value_from_ast(literal, variables)
+        elif id(literal) in page_literals:
+            value = page_literals[id(literal)]
+        else:
+            value = page_literals[id(literal)] = _value_from_ast(literal)
         if type(value) is int and value >= 0:
             return min(value, policy.max_page_size)
     return policy.max_page_size
@@ -894,10 +743,9 @@ def _is_connection_type(candidate: GraphQLNamedType | None) -> bool:
 def _type_system_directives(definition: Node) -> Iterator[DirectiveNode]:
     """Yield every directive node inside a type-system definition, iteratively.
 
-    Validation rejects a type-system definition in a request, but only after
-    its value pass has parsed each directive argument in it through the type
-    the directive declares. Nothing else in such a definition is typed as an
-    input, so nothing else in it is converted.
+    Validation rejects a type-system definition in a request, and in the same pass parses
+    each directive argument in it through the type the directive declares. Nothing else in
+    such a definition is typed as an input, so nothing else in it is converted.
     """
     stack = [definition]
     while stack:
@@ -917,7 +765,7 @@ class _DocumentWalk:
     """One request's walk over its document: its shape charges, value budget and expanded fragments.
 
     Each root - an operation, or a fragment definition no shape walk expanded - is
-    walked with its own variable map and mutation-ness. ``variables`` is
+    walked under the variables and mutation-ness set for it. ``variables`` is
     ``None`` where graphql-core coerces no variable (every definition but the
     selected operations), and a reference there is charged as ``None``: one
     node, nothing below it. ``variables`` holds each default converted, which
@@ -931,8 +779,10 @@ class _DocumentWalk:
     holds, per document node that carries directives, the ones among them that
     carry arguments, keyed by the node's ``id`` like ``unshaped``: the walk
     lives inside one ``charge_document`` call, whose document keeps every keyed
-    node alive. ``selections``, ``fragments_entered``, ``aliases`` and ``cost``
-    are the running document-shape charges.
+    node alive. ``page_literals`` holds the value of each page-size literal the
+    same way, so a field visited many times converts it once. ``selections``,
+    ``fragments_entered``, ``aliases`` and ``cost`` are the running document-shape
+    charges.
     """
 
     def __init__(
@@ -952,11 +802,12 @@ class _DocumentWalk:
         self.expanded: set[str] = set()
         self.unshaped: set[int] = set()
         self.argumented: dict[int, tuple[DirectiveNode, ...]] = {}
-        self.variables: dict[str, object] | None = None
-        self.references: dict[str, object] | None = None
+        self.variables: Mapping[str, object] | None = None
+        self.references: Mapping[str, object] | None = None
         self.read: set[str] | None = None
         self.spread_scans: dict[str, _NodeIdArguments] = {}
         self.in_mutation: bool = False
+        self.page_literals: dict[int, object] = {}
 
     def charge_arguments(
         self,
@@ -993,15 +844,10 @@ class _DocumentWalk:
     ) -> None:
         """Charge the arguments of every directive ``owner`` carries, once per visit.
 
-        A shape walk visits a node once per expansion of the fragment holding
-        it, and a fragment definition's own directives once per expansion too,
-        because a directive's values are charged per reference. A directive with
-        no argument has no value to charge at any reference, so passing over it
-        again would be walk work no budget counts, multiplied by the
-        expansions: a node's directives are read once, the ones that carry
-        arguments are kept, and only they are visited again. Each later visit
-        charges every argument at least one input node, so what an expansion
-        repeats is bounded by ``max_input_nodes``.
+        A shape walk visits a node once per expansion of the fragment holding it. The first
+        visit keeps the directives that carry arguments, and later visits read only those:
+        a directive with no argument charges nothing, so reading it again would be work no
+        bound counts (spec-047 Decision 4).
         """
         directives = owner.directives
         if not directives:
@@ -1016,7 +862,7 @@ class _DocumentWalk:
     def operation(
         self,
         operation: OperationDefinitionNode,
-        supplied: Mapping[str, object],
+        supplied: dict[str, object],
         *,
         selected: bool,
     ) -> None:
@@ -1028,14 +874,22 @@ class _DocumentWalk:
         self.variables = None
         self.references = None
         if selected:
-            self.variables = dict(supplied)
-            self.references = dict(supplied)
+            converted: dict[str, object] = {}
+            spelled: dict[str, object] = {}
             for var_def in definitions:
                 name = var_def.variable.name.value
-                if name not in self.variables and var_def.default_value is not None:
-                    self.variables[name] = _value_from_ast(var_def.default_value)
-                    self.references[name] = var_def.default_value
+                if (
+                    name not in supplied
+                    and name not in defaulted
+                    and var_def.default_value is not None
+                ):
+                    converted[name] = _value_from_ast(var_def.default_value)
+                    spelled[name] = var_def.default_value
                     defaulted[name] = var_def
+            # Layered, never copied: every operation of the document reads the same
+            # supplied values, so a copy would cost operations times variables.
+            self.variables = ChainMap(converted, supplied) if defaulted else supplied
+            self.references = ChainMap(spelled, supplied) if defaulted else supplied
         # The walk adds to this set through ``self.read``, armed only while a default
         # waits on its use sites.
         read: set[str] = set()
@@ -1049,23 +903,29 @@ class _DocumentWalk:
         for var_def in definitions:
             name = var_def.variable.name.value
             if var_def.default_value is None or (
-                # A default still waiting on its use sites is what kept ``read`` armed.
+                # A use site read this default, so it is charged already.
                 defaulted.get(name) is var_def and name in read
             ):
                 continue
-            if node_id_variables is None:
-                node_id_variables = self.node_id_variables(operation)
             # basedpyright: graphql-core overloads ``type_from_ast`` on the bare generic
             # ``GraphQLList``, so the function reads as partially Unknown
             declared = graphql.type_from_ast(graphql_schema, var_def.type)  # pyright: ignore[reportUnknownMemberType]
             # graphql-core's ``is_input_type``, asked of the named type: a scalar, an enum or an
             # input object under any list / non-null wrapping.
             named = get_named_type(declared)
+            # Only a list of node ids is told apart by the argument it fills, so the
+            # operation is scanned for those arguments only when a default can hold one.
+            if node_id_variables is None and (
+                named is not None
+                and (is_input_object_type(named) or named in self.values.id_scalars)
+            ):
+                node_id_variables = self.node_id_variables(operation)
+            self.values.begin_mutation_field()
             self.values.charge(
                 declared if is_leaf_type(named) or is_input_object_type(named) else None,
                 var_def.default_value,
                 in_mutation=self.in_mutation,
-                node_ids=name in node_id_variables,
+                node_ids=node_id_variables is not None and name in node_id_variables,
             )
 
     def node_id_variables(self, operation: OperationDefinitionNode) -> set[str]:
@@ -1130,11 +990,8 @@ class _DocumentWalk:
             # exists or is already expanding on this path.
             self.charge_directives(node)
             if shape and not isinstance(node, FieldNode):
-                # A fragment that selects no field is still walked once per spread, so
-                # without this charge a chain of fragments that each spread the next
-                # twice costs ``2 ** depth`` steps and charges nothing. It shares the
-                # selection ceiling but keeps its own count, so a document's field count is
-                # unchanged.
+                # Entering a fragment is a step of the walk even when it selects no field,
+                # so it is charged, on a count of its own (spec-047 Decision 4).
                 self.fragments_entered += 1
                 self.policy.check(
                     "max_selections",
@@ -1199,8 +1056,8 @@ class _DocumentWalk:
                     )
             # graphql-core's static lookup, the one validation's ``TypeInfo`` makes. It
             # resolves the introspection meta-fields, so ``__schema`` opens a charged
-            # subtree like any other field; ``None`` (a parent that is not a composite
-            # type, only an unvalidated document's shape) ends the shaped branch.
+            # subtree like any other field; ``None`` (a field the parent does not have, or
+            # a parent with no fields) ends the shaped branch.
             field_def = (
                 graphql_schema.get_field(parent, node.name.value)
                 if is_composite_type(parent)
@@ -1227,6 +1084,7 @@ class _DocumentWalk:
                     field_def,
                     node,
                     self.variables,
+                    self.page_literals,
                 )
                 if rows is not None:
                     child_multiplier = multiplier * rows
@@ -1266,41 +1124,30 @@ def charge_document(
     policy: ResourcePolicy,
     graphql_schema: GraphQLSchema,
     document: DocumentNode,
-    variables: Mapping[str, object] | None = None,
+    variables: Mapping[str, object],
     operation_name: str | None = None,
 ) -> None:
     """Charge one request's document shape and every value validation converts, iteratively.
 
-    ONE walk over every operation in the document. The selected operation
-    (every operation, when the request names none) is charged for shape -
-    expanded selections, aliases, collection cost - and for values; every other
-    operation, the subtree of a field the parent does not have (once per field
-    node, however often its fragment expands), and each fragment definition
-    the shape walk did not expand are charged for values only, because
-    validation parses their literals too. Only the shape walk expands
-    fragments: at every spread site (spreading one ten times costs ten times),
-    charging each spread and inline fragment it enters against
-    ``max_selections``, and the spread path makes a cyclic fragment set
-    terminate. A value-only walk charges a spread's own directives and expands
-    nothing, so a fragment it reaches is charged once, as a root of its own -
-    validation parses a definition once however often it is spread.
+    The operation named ``operation_name`` is the selected one, and with ``None`` every
+    operation is. The extension passes Strawberry's own choice: the first operation's name
+    when the request gives none, so ``None`` only when that operation is anonymous.
 
-    Values are charged per reference: every field and directive argument - on
-    the operation, a variable definition, a field, a spread (before its
-    fragment resolves), an inline fragment, and a fragment definition once per
-    shape-walk expansion - typed by the argument's declared input type,
-    untyped where nothing declares one; a directive with no argument has no
-    value, so it is read once per node. In a selected operation a variable
-    resolves to the supplied value or, failing that, to its default; anywhere
-    else it is charged as ``None``, since graphql-core coerces no variable
-    there. A default no use site charged - unused, shadowed by a supplied
-    value, or in an unselected operation - is charged once at its definition.
+    A selected operation is charged for shape - expanded selections, aliases, collection
+    cost - and for values. Only its walk expands fragments, at every spread, and it does
+    not follow a spread that closes a cycle. The rest of what validation parses is charged
+    for values alone, and once however often it is spread: the other operations, the
+    subtree of a field the parent does not have, the fragments no selected operation
+    expanded, and the directives of a type-system definition.
 
-    Every shape validation would have rejected is a shape this walk meets,
-    because it runs BEFORE validation: a cyclic fragment set, an unknown field,
-    fragment, argument or directive, a selection under a leaf, an undefined
-    variable. None of them is an error here; what rejects such a document is
-    validation, which runs next and says so in its own words.
+    Values are charged per reference, typed by the declared input type and untyped where
+    nothing declares one. A variable resolves to its supplied value or its default in a
+    selected operation; anywhere else graphql-core coerces none, and it is charged as
+    ``None``. A default no use site charged is charged once at its definition.
+
+    The walk runs before validation, so it meets what validation rejects, such as an
+    unknown field or an undefined variable. None of that is an error here (spec-047
+    Decision 4).
     """
     fragments = {
         definition.name.value: definition
@@ -1308,7 +1155,7 @@ def charge_document(
         if isinstance(definition, FragmentDefinitionNode)
     }
     walk = _DocumentWalk(policy, graphql_schema, fragments)
-    supplied: Mapping[str, object] = variables if variables is not None else {}
+    supplied = dict(variables)
     for definition in document.definitions:
         if isinstance(definition, OperationDefinitionNode):
             selected = operation_name is None or (
@@ -1365,10 +1212,10 @@ class DjangoResourcePolicyExtension(_OperationBoundExtension[OperationState]):
     operation-local on any schema, because the instance itself is.
 
     The policy is the schema's wherever the schema carries one: on a ``DjangoSchema``
-    an entry's own ``policy=`` configures nothing, so a subclass or factory entry runs
-    every pass under the policy the schema's own extension arms. On a schema that
-    carries none the explicit policy applies, else the package defaults. There is no
-    configuration under which the extension is installed and enforces nothing.
+    a subclass or factory entry enforces the schema's policy too, and its own
+    ``policy=`` configures nothing. On a schema that carries none the explicit policy
+    applies, else the package defaults. There is no configuration under which the
+    extension is installed and enforces nothing.
     """
 
     def __init__(self, *, policy: ResourcePolicy | None = None) -> None:
@@ -1391,7 +1238,7 @@ class DjangoResourcePolicyExtension(_OperationBoundExtension[OperationState]):
 
         Consulted once per operation, by :meth:`on_operation`, which arms what
         it returns; every later charge in that operation reads the armed
-        policy instead (:func:`resource_policy.armed_resource_policy`).
+        policy instead (:func:`resource_policy.policy_from_info`).
         """
         return carried_policy(
             read_attr(self._hook_context().schema, "resource_policy", None),
@@ -1405,30 +1252,22 @@ class DjangoResourcePolicyExtension(_OperationBoundExtension[OperationState]):
 
     @override
     def on_operation(self) -> Iterator[None]:
-        """Arm the policy, charge the document, and restore nested execution state.
+        """Arm this operation's policy and scan the document's text under it.
 
-        The one point in the operation where the configuration is consulted.
-        What every later charge reads is the snapshot armed here, so the token
-        scan, the document walk, the value walk and the per-field collection
-        seams cannot be enforcing different budgets within one request.
+        The configuration is read here alone, and every later charge reads the policy
+        armed here, so no two of them enforce different budgets in one operation.
 
-        ``resource_budget`` owns the bracket: it publishes the context mirror and
-        arms the budget the enforcement seams read, and on the way out re-arms the
-        enclosing operation's budget and puts the mirror back, so a nested
-        execution hands the outer operation both of its own. A ``DjangoSchema``
-        runs that teardown also when a later hook's setup fails, so neither the
-        armed binding nor the mirror outlives the refused operation in a reused
-        task or thread; a plain ``strawberry.Schema`` does not.
+        ``resource_budget`` arms the budget and publishes the context mirror, and on the
+        way out gives an enclosing operation both of its own back. A ``DjangoSchema`` runs
+        that teardown also when a later hook's setup fails; a plain ``strawberry.Schema``
+        does not (spec-047 Decision 2).
 
-        The budget is armed for the whole operation, which for a streamed one
-        means frames produced in tasks this hook never ran in. Registering it on
-        the operation state has the runner bind it again around each of them
-        (``operation_state.py::OperationState.rebind_on_resume``), so the second
-        frame is bounded by the policy the first was admitted under instead of
-        falling back to the published mirror every resolver in the request can
-        write. A plain ``strawberry.Schema`` has no runner to resume anything, so
-        no resume takes its binding, even inside another operation's frame: its
-        stream keeps upstream's behavior and its own scope ends its budget.
+        A streamed operation's later frames can run in tasks this hook never ran in, so the
+        budget is registered for the runner to bind again around each of them
+        (``operation_state.py::OperationState.rebind_on_resume``). A plain
+        ``strawberry.Schema`` has no runner, so no resume takes its binding, even inside
+        another operation's frame: its stream keeps upstream's behavior and its own scope
+        ends its budget.
         """
         policy = self._resolved_policy()
         context = read_attr(self._hook_context(), "context")
@@ -1436,8 +1275,6 @@ class DjangoResourcePolicyExtension(_OperationBoundExtension[OperationState]):
             state = self._operation_state()
             if state is not None and state.rebind_on_resume(*budget_resume_binding(scope)):
                 adopt_budget_binding(scope)
-            # The ARMED snapshot, not the object it was resolved from: the
-            # scan and the seams that run under it must charge one policy.
             scan_document_text(scope.budget.policy, self._hook_context().query)
             yield
 
@@ -1445,54 +1282,26 @@ class DjangoResourcePolicyExtension(_OperationBoundExtension[OperationState]):
     def on_parse(self) -> Iterator[None]:
         """Charge the document's shape and every argument value, once it is parsed.
 
-        The admission stage, and it runs HERE because this is the first point at
-        which a parsed document exists and the last one before anything else in
-        the request can look at it. Validation is already work the request paid
-        for: graphql-core's ``ValuesOfCorrectTypeRule`` parses every literal
-        argument and every variable default through the scalar it is typed as,
-        which for an ordinary custom scalar is the consumer's own
-        ``parse_value``. Charging after that would leave three of the four
-        places a value enters a request - inline literal, variable default, and
-        a nested input object built from either - measured only once their
-        conversion had already run.
+        Here rather than at validation, because validation already converts values: it
+        parses every literal and variable default through the scalar it is typed as, a
+        consumer's own included. Every parsing hook finishes before any validation hook
+        begins, so no order of entries puts one, such as ``ValidationCache``'s, ahead of
+        this charge (spec-047 Decision 4).
 
-        Charging at the validation hook instead would put admission INSIDE the
-        chain it has to precede. Every extension's parsing hook finishes before
-        any validation hook begins, so a validation extension - Strawberry's own
-        ``ValidationCache`` among them - cannot be ordered ahead of this one
-        whatever position the consumer gives it, and cannot run a validation
-        pass over a document this stage has already refused.
-
-        Runs inside :meth:`on_operation`'s scope, so the budget it charges
-        against is the one armed there. Re-resolving the configuration at this
-        hook would re-read it, and a policy object whose field reads are its own
-        code can answer the second read differently from the first: the document
-        would then be scanned against a bound the request never has to satisfy.
-        A plain ``strawberry.Schema`` whose consumer calls this hook with no
-        operation scope around it has nothing armed, and falls back to the
-        configuration exactly as the arming hook would have resolved it.
-
-        A rejection is RECORDED and PUBLISHED, and it empties the request's
-        validation rules. Publishing is what every transport renders into the
-        response envelope - including the streaming one, where an exception out
-        of a hook would leave the operation with no frame at all - and what
-        makes graphql-core's own validation stand down. Emptying the rules is
-        the same statement made to anything that validates the document itself
-        rather than leaving it to graphql-core: a rejected operation is not
-        validated, so no scalar of the consumer's is asked to parse a value
-        belonging to a request that will not run. Recording is what survives
-        both, :func:`resource_policy.admission_rejection` being the package's
-        own answer rather than a field the rest of the chain writes.
+        A rejection is recorded and published, and the request's validation rules are
+        emptied. Published, it is what a transport renders and what makes graphql-core's
+        validation stand down. With no rules left, ``ValidationCache``, which validates the
+        document itself, converts nothing either. Recorded, it survives an extension that
+        assigns over the published error (:func:`resource_policy.admission_rejection`).
         """
         yield
         execution_context = self._hook_context()
         document = execution_context.graphql_document
         if document is None:
             return
-        policy = armed_resource_policy()
         try:
             charge_document(
-                policy if policy is not None else self._resolved_policy(),
+                policy_from_info(execution_context),
                 execution_context.schema._schema,
                 document,
                 execution_context.variables or {},
@@ -1507,18 +1316,11 @@ class DjangoResourcePolicyExtension(_OperationBoundExtension[OperationState]):
     def on_validate(self) -> Iterator[None]:
         """Restate a rejection an earlier validation hook's own result replaced.
 
-        ``ExecutionContext.pre_execution_errors`` is where a rejected operation
-        is published, and it is an ordinary mutable field: Strawberry's
-        ``ValidationCache`` assigns its cached validation result over whatever
-        is there, and an operation whose rejection was overwritten is one the
-        pre-execution check waves through. That check is made INSIDE the
-        validation stage rather than after it, so the last word belongs to
-        whichever validation hook SET UP last - which is why this restates
-        before yielding rather than after, and why it can only answer for
-        entries ahead of this one. ``schema.py::DjangoSchema`` puts this
-        extension behind every consumer entry, so that is all of them; a
-        plain ``strawberry.Schema`` whose consumer placed a validation cache
-        after this extension has :meth:`on_execute` as the backstop instead.
+        ``ValidationCache`` assigns its result over the published error, and Strawberry
+        decides whether to execute inside the validation stage, so what the last hook to
+        SET UP published is what counts. ``schema.py::DjangoSchema`` puts this extension
+        behind every consumer entry. On a plain ``strawberry.Schema`` whose consumer put a
+        validation cache behind it, :meth:`on_execute` refuses instead.
         """
         rejection = admission_rejection()
         if rejection is not None:
@@ -1527,17 +1329,11 @@ class DjangoResourcePolicyExtension(_OperationBoundExtension[OperationState]):
 
     @override
     def on_execute(self) -> Iterator[None]:
-        """Refuse to begin executing an operation the admission stage rejected.
+        """Refuse to begin executing an operation the walk rejected.
 
-        A rejection is a statement that nothing runs. Where a validation hook
-        set up after this extension erased the published rejection - a plain
-        ``strawberry.Schema`` with a later validation cache - the pre-execution
-        check waves the
-        operation through, and execution BEGINNING is the contradiction, so the
-        refusal is restated at the hook execution starts from, which every
-        upstream execution path converts into an error entry. Raising is correct
-        here and wrong at the charging hook: this one is entered only when an
-        operation is about to run.
+        A rejected operation gets here only where a validation hook set up after this
+        extension erased the published error, which a plain ``strawberry.Schema`` allows.
+        Every upstream execution path turns the exception into an error entry.
         """
         rejection = admission_rejection()
         if rejection is not None:

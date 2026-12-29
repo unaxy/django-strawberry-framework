@@ -163,7 +163,7 @@ from django_strawberry_framework.resource_policy import (
     DST_RESOURCE_DEADLINE,
     MAX_RESOURCE_BOUND,
     ResourcePolicy,
-    armed_resource_policy,
+    _active_budget,
     bounded_rows,
     policy_from_info,
 )
@@ -198,11 +198,11 @@ def _probe_schema(overrides: tuple[tuple[str, int], ...]) -> DjangoSchema:
 
 
 class _RenameRelayWireNames(NameConverter):
-    """Publishes the Relay names the budget classifies by under other wire names.
+    """Publishes four Relay names under other wire names.
 
-    ``edges`` / ``node`` (the connection shape), ``first`` (the page size) and
-    ``ids`` (the node-refetch list) are renamed wherever Strawberry declares
-    them, which is every connection, edge, connection field and ``nodes`` field.
+    The budget reads three of them: ``edges`` (the list a connection is not charged for),
+    ``first`` (the page size) and ``ids`` (the node-refetch list). Each is renamed
+    wherever Strawberry declares it, and so is ``node``.
     """
 
     _RENAMED: ClassVar[Mapping[str, str]] = {
@@ -867,8 +867,8 @@ def _witness_schema(order: str) -> DjangoSchema:
     """One witnessed schema per position the validation cache takes among the consumer entries.
 
     The package's own enforcing entry is behind every consumer entry whatever
-    the consumer wrote, and the guard is behind that - so what varies here is
-    where the cache sits relative to the witness, and the verdict must not.
+    the consumer wrote, so what varies here is where the cache sits relative to
+    the witness, and the verdict must not.
     """
     if order == "cache-first":
         return DjangoSchema(
@@ -899,14 +899,14 @@ CACHE_ALIASES = 1
 
 @cache
 def _cache_schema(order: str) -> DjangoSchema:
-    """One schema per position a validation cache can take relative to admission.
+    """One schema per position a validation cache can take among the consumer entries.
 
     ``ValidationCache`` is an ordinary supported extension that runs the
     validation pass itself and assigns the result over the operation's
     pre-execution errors. Where it sits among the consumer's own entries is the
     consumer's choice, and both choices are configurations this package accepts,
     so both are mounted; the package's enforcing entry is behind all of them
-    either way, and the guard is behind that.
+    either way.
     """
     policy = ResourcePolicy(
         max_aliases=CACHE_ALIASES,
@@ -959,7 +959,7 @@ ENTRY_SPELLINGS = (
 class _OverlapCoordinator(SchemaExtension):
     """Hold the oversized operation open until a second operation has run.
 
-    Parks in the PARSING hook's setup half, which is the window the defect lives
+    Parks in the PARSING hook's setup half, the window a shared entry is exposed
     in: every entry's parsing hook sets up before the document is parsed, and the
     enforcing entry charges it in its teardown - so an operation held here is one
     whose charge has not happened yet while another request assigns its own
@@ -1574,12 +1574,8 @@ def test_the_named_operation_alone_is_under_the_same_token_bound() -> None:
 def test_a_malformed_document_keeps_the_parsers_own_syntax_diagnostic() -> None:
     """A document the lexer cannot finish comes back as a syntax error, not a resource rejection.
 
-    The scan tokenizes the raw text to charge it, so it meets a malformed
-    document before graphql-core does. Swallowing its own lexer error is what
-    lets the accurate diagnostic survive; reporting it would answer a syntax
-    mistake with a bound nothing exceeded. The must-not is the row below: the
-    swallow is scoped to the lexer's complaint and does not also discard the
-    tokens already charged.
+    The scan meets a malformed document before graphql-core's parser does, and leaves the
+    answer to it. The row below is the other half: tokens already charged still count.
     """
     payload = _post("/rp-tokens/", "{ foo(bar: 'single quotes') }")
 
@@ -1840,12 +1836,12 @@ def test_an_unnamed_multi_operation_document_is_charged_in_full(
     bound: str,
     charged: int,
 ) -> None:
-    """With no ``operationName``, every operation in the document is charged.
+    """With no ``operationName`` and an anonymous first operation, every operation is charged.
 
-    The leading operation is anonymous so the engine cannot infer a name from
-    the first definition and skip ``Big``. GraphQL would then refuse the
-    document for lacking a name, but the budget runs first: ``Big`` is over a
-    post-parse ceiling, so the typed resource rejection is what the client sees.
+    Were the first one named, Strawberry would take its name for the request's and only
+    that operation would be charged for shape. GraphQL refuses this document for lacking a
+    name, but the budget runs first: ``Big`` is over a post-parse ceiling, so the typed
+    resource rejection is what the client sees.
     """
     payload = _post("/rp-shape/", document)
     extensions = _rejection(payload)
@@ -1870,15 +1866,57 @@ def test_nested_collections_are_charged_multiplicatively() -> None:
     assert json_int(extensions, "charged") > MAX_COST
 
 
+@pytest.mark.parametrize(
+    "document",
+    [
+        "{ nodes(ids: []) { ... on GenreType { booksConnection { edges { cursor } } } } }",
+        """{ nodes(ids: []) { ...Books } }
+        fragment Books on GenreType { booksConnection { edges { cursor } } }""",
+    ],
+    ids=["inline", "spread"],
+)
+def test_a_collection_behind_a_type_condition_is_charged(document: str) -> None:
+    """A fragment's fields are looked up on the type it names; the interface has none of them."""
+    extensions = _rejection(_post("/rp-cost/", document))
+    assert extensions["bound"] == "max_collection_cost"
+    assert extensions["charged"] == 100 + 100 * 100
+
+
+@pytest.mark.parametrize("page", ["null", "1000"])
+def test_a_page_size_that_narrows_nothing_is_charged_the_ceiling(page: str) -> None:
+    """A null page and one over the ceiling both cost a full page."""
+    query = (
+        "{ allCategories(first: %s) { edges { node { itemsConnection { edges { cursor } } } } } }"
+    )
+    extensions = _rejection(_post("/rp-cost/", query % page))
+    assert extensions["bound"] == "max_collection_cost"
+    assert extensions["charged"] == 100 + 100 * 100
+
+
+def test_relation_ids_in_a_fragment_no_spread_reaches_are_relation_ids() -> None:
+    """A fragment on the mutation root is walked as a write, whatever operation is sent."""
+    document = (
+        "{ __typename } fragment F on Mutation { createBookViaCustomInput(data: "
+        '{ title: "t", subtitle: "s", shelfId: 1, genres: ["1", "2", "3"] }) { node { title } } }'
+    )
+    extensions = _rejection(_post("/rp-values/", document))
+    assert extensions["bound"] == "max_relation_ids_per_mutation"
+
+
+def test_an_operation_kind_the_schema_does_not_define_is_left_to_validation() -> None:
+    """Fakeshop has no subscription root: the walk charges no shape and validation answers."""
+    payload = _post("/rp-shape/", "subscription { a: x b: x c: x d: x }")
+    _no_rejection(payload)
+    assert payload["data"] is None, payload
+    assert json_list(payload, "errors"), payload
+
+
 def test_an_introspection_document_is_charged_like_any_other() -> None:
     """Introspection is a document shape, not an exemption.
 
-    ``__schema`` opens a subtree over every type, field and argument in the
-    schema. A walk that could not resolve the meta-fields charged the whole of
-    it as one selection and then stopped descending, so introspection was the
-    one shape no depth, selection, or collection bound could see. Here the
-    nested ``types { fields { ... } }`` lists charge multiplicatively like any
-    other nested collection.
+    ``__schema`` opens a subtree over every type, field and argument in the schema, and
+    its nested ``types { fields { ... } }`` lists charge multiplicatively like any other
+    nested collection.
     """
     extensions = _rejection(_post("/rp-cost/", "{ __schema { types { fields { name } } } }"))
     assert extensions["bound"] == "max_collection_cost"
@@ -1924,14 +1962,14 @@ def test_an_explicit_small_page_narrows_the_collection_cost() -> None:
 
 @pytest.mark.django_db
 def test_a_page_size_the_name_converter_renamed_narrows_the_collection_cost() -> None:
-    """The connection shape and ``first:`` are recognized under the wire names a converter gave.
+    """``first:`` and ``edges`` are recognized under the wire names a converter gave them.
 
     The schema publishes ``edges`` / ``node`` / ``first`` as ``rows`` / ``entry`` /
-    ``take``. The budget reads each by the Python name Strawberry declared it
-    under, so ``take: 2`` narrows both pages and the ``rows`` list under each
-    connection is not charged as a second collection, exactly as on the
-    default-named twin above. The two-by-two ordered page resolves to the two
-    categories and the first two items of each that ``take: 2`` asked for.
+    ``take``. The budget tells a connection by its class and reads ``edges`` and ``first``
+    by the Python names Strawberry declared them under, so ``take: 2`` narrows both pages
+    and the ``rows`` list under each connection is not charged as a second collection,
+    exactly as on the default-named twin above. The two-by-two ordered page resolves to
+    the two categories and the first two items of each that ``take: 2`` asked for.
     """
     seed_data(3)
     create_users(1)
@@ -1990,11 +2028,11 @@ def test_a_page_argument_other_than_first_or_last_does_not_narrow_the_collection
 def test_a_nested_row_list_over_the_bound_is_rejected() -> None:
     """A list of input objects is a nested row set, charged on ``max_nested_rows``.
 
-    The ``and`` combinator is a list of filter input objects - the same shape a
-    nested serializer / formset payload presents on a write. Three branches
-    against a bound of two must reject on ``max_nested_rows`` specifically: a
-    row that only widened ``max_container_width`` or ``max_input_nodes`` would
-    let the bound silently stop applying to the nested-row shape.
+    The ``and`` combinator is a list of filter input objects, the shape nested
+    serializer rows have on a write. Three branches against a bound of two must
+    reject on ``max_nested_rows`` specifically: a row that only widened
+    ``max_container_width`` or ``max_input_nodes`` would let the bound silently
+    stop applying to the nested-row shape.
     """
     branches = ", ".join('{ name: { exact: "x" } }' for _ in range(MAX_NESTED_ROWS + 1))
     query = "{ allLibraryGenres(filter: { and: [%s] }) { name } }" % branches
@@ -2316,6 +2354,23 @@ def test_relation_ids_in_one_mutation_are_bounded() -> None:
 
 
 @pytest.mark.django_db
+def test_a_default_the_client_overrides_is_not_the_mutation_fields_relation_ids() -> None:
+    """The field carries the ids it was sent; the default they replace is counted on its own.
+
+    Two ids fill the per-field bound, and the third is the default's: over that bound only
+    if it were the field's, and inside the request's aggregate.
+    """
+    payload = _post(
+        "/rp-values/",
+        'mutation B($g: [ID!] = ["9"]) { createBookViaCustomInput(data: '
+        '{ title: "t", subtitle: "s", shelfId: 1, genres: $g }) '
+        "{ node { title } errors { field messages } } }",
+        {"g": ["1", "2"]},
+    )
+    _no_rejection(payload)
+
+
+@pytest.mark.django_db
 def test_relation_ids_across_several_mutation_fields_are_bounded_in_aggregate() -> None:
     """Two writes that each pass the per-field bound can still exceed the request's.
 
@@ -2344,14 +2399,11 @@ def test_relation_ids_across_several_mutation_fields_are_bounded_in_aggregate() 
 
 @pytest.mark.django_db
 def test_one_variable_spliced_into_two_mutation_fields_is_charged_twice() -> None:
-    """The bypass a charge-once-per-container cache left open, over the wire.
+    """One variable read by two mutation fields is charged at both.
 
-    ``$g`` is ONE Python list object, and splicing it into two mutation fields
-    resolves to that same object both times. Charging a container once per
-    request therefore charged the second field's relation ids as free - two
-    fields of two ids apiece counted as two - and the aggregate bound never
-    fired. Every reference is work, so every reference is charged: 4 against an
-    aggregate of 3.
+    ``$g`` is ONE Python list object, and splicing it into two mutation fields resolves to
+    that same object both times. Two fields of two ids apiece are 4 against an aggregate
+    of 3; charged once per container they would be 2, and pass.
     """
     mutation = """
     mutation B($g: [ID!]!) {
@@ -2416,11 +2468,9 @@ def _data_input_type(field: str) -> str:
 def test_a_raw_pk_model_relation_list_over_the_bound_is_rejected() -> None:
     """A raw-pk relation list charges the relation bound, like its GlobalID twin.
 
-    The wire item type of a raw-pk relation is ``Int`` - ``createShelf``'s
-    ``altBranches`` renders ``[Int!]`` - so a classification keyed on the
-    ``ID`` scalar name never saw these lists and the relation bound was free
-    for every non-Relay write. The bind spec the owning mutation stashed is
-    what classifies the list: width 3 against a per-mutation bound of 2.
+    ``createShelf``'s ``altBranches`` renders ``[Int!]``, a type that says nothing of a
+    relation. The bind spec the owning mutation stashed is what classifies the list:
+    width 3 against a per-mutation bound of 2.
     """
     variables = {"d": {"code": "RP-Model", "altBranches": [1, 1, 1]}}
     extensions = _rejection(_post("/rp-values/", _RAW_PK_SHELF_MODEL, variables))
@@ -2481,12 +2531,10 @@ def test_a_nested_serializer_row_relation_list_is_charged_against_the_field() ->
 
 @pytest.mark.django_db
 def test_a_global_id_relation_list_still_charges_the_relation_bound() -> None:
-    """The ``ID``-typed twin keeps its bound - the spec and the name agree there.
+    """A generated write's ``GlobalID`` relation list charges the same bound as a raw-pk one.
 
-    The serializer UPDATE shape's relation list rides ``GlobalID``; it charged
-    correctly under the name rule and must keep doing so under the spec rule,
-    which only ever ADDS a signal, never replaces the fallback for inputs the
-    package did not generate.
+    The serializer UPDATE shape's relation list renders ``[ID!]``, which its bind spec and
+    its type classify alike.
     """
     extensions = _rejection(
         _post(
@@ -3308,6 +3356,39 @@ def test_an_upload_variable_in_an_unselected_mutation_is_admitted() -> None:
     assert payload["data"] == {"__typename": "Query"}
 
 
+@pytest.mark.django_db
+def test_an_optional_upload_variable_the_request_leaves_out_is_no_file() -> None:
+    """A variable absent from ``variables`` holds nothing, so no upload bound reads it.
+
+    GraphQL drops the field it fills, and the write keeps the stored file.
+    """
+    create_users(1)
+    user = User.objects.get(username="staff_1")
+    user.user_permissions.add(
+        Permission.objects.get(content_type__app_label="scalars", codename="change_mediaspecimen"),
+    )
+    client = TestClient()
+    specimen = scalar_models.MediaSpecimen.objects.create(
+        label="old",
+        attachment="old.bin",
+        image="existing.png",
+    )
+    with client.login(user):
+        result = client.query(
+            "mutation U($id: ID!, $file: Upload) { updateMediaSpecimen(id: $id, "
+            'data: { label: "new", attachment: $file }) '
+            "{ result { label attachment { name } } errors { field messages } } }",
+            variables={"id": str(specimen.pk)},
+            url="/rp-uploads/",
+        )
+    assert result.data == {
+        "updateMediaSpecimen": {
+            "result": {"label": "new", "attachment": {"name": "old.bin"}},
+            "errors": [],
+        },
+    }
+
+
 # ---------------------------------------------------------------------------
 # A repeated input-object field name: charged as the request spelled it
 # ---------------------------------------------------------------------------
@@ -3483,6 +3564,31 @@ def test_an_oversized_upload_is_rejected_by_the_policy_not_by_the_body_cap(
     extensions = _rejection(response_json(res.response))
     assert extensions["bound"] == bound
     assert extensions["charged"] == charged
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("path", "payload"),
+    [("d.payload", None), ("d.payload.file", {"file": None})],
+    ids=["the-value", "a-member"],
+)
+def test_an_oversized_file_is_rejected_whatever_types_its_position(
+    path: str,
+    payload: object,
+) -> None:
+    """The upload bounds know a file by what it is, not by the scalar it is sent as."""
+    res = TestClient().query(
+        "mutation M($id: ID!, $d: ScalarSpecimenPartialInput!) { "
+        "updateScalarSpecimen(id: $id, data: $d) { errors { field } } }",
+        variables={"id": "1", "d": {"payload": payload}},
+        files={path: SimpleUploadedFile("data.bin", b"z" * (MAX_UPLOAD_FILE_BYTES + 1))},
+        assert_no_errors=False,
+        url="/rp-uploads-file/",
+    )
+    assert res.response.status_code == 200, res.response.content
+    extensions = _rejection(response_json(res.response))
+    assert extensions["bound"] == "max_upload_file_bytes"
+    assert extensions["charged"] == MAX_UPLOAD_FILE_BYTES + 1
 
 
 @pytest.mark.django_db
@@ -4601,7 +4707,7 @@ def test_a_deadline_stops_work_in_a_thread_without_the_operation_context() -> No
 
 
 # ---------------------------------------------------------------------------
-# Enforcement authority: what a resolver reaches through ``info.schema``
+# What a bound declared by an entry holds, and when an argument is charged
 # ---------------------------------------------------------------------------
 
 
@@ -4752,8 +4858,8 @@ def test_an_extension_factory_still_builds_one_per_operation() -> None:
 # Composition: admission and an installed validation extension
 # ---------------------------------------------------------------------------
 
-#: The two positions a consumer can give a validation extension relative to the
-#: package's own, both of them supported configurations, plus the control.
+#: No validation cache, and one ahead of or behind another consumer entry. The
+#: package's own extension is behind both.
 CACHE_ORDERS = ["none", "cache-first", "cache-last"]
 
 CACHE_ORDER_IDS = [
@@ -5323,14 +5429,14 @@ def test_a_later_setup_failure_leaves_no_budget_armed() -> None:
     payload = _post("/rp-setup-failure/", "{ ping }")
     assert payload["data"] is None, payload
     assert payload["errors"], payload
-    assert armed_resource_policy() is None
+    assert _active_budget.get() is None
     rows = NESTED_POLICY.max_list_rows
     deadline = NESTED_POLICY.execution_deadline_seconds
     follow_up = _post("/rp-nested/", "{ nested }")
     assert follow_up["data"] == {
         "nested": f"{rows}:{rows}:{rows}:{deadline}:{deadline}:None:True",
     }
-    assert armed_resource_policy() is None
+    assert _active_budget.get() is None
 
 
 @pytest.mark.parametrize(

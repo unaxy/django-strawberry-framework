@@ -60,7 +60,7 @@ from django_strawberry_framework.optimizer import DjangoOptimizerExtension
 from django_strawberry_framework.optimizer._context import optimizer_value
 from django_strawberry_framework.resource_policy import (
     ResourcePolicy,
-    armed_resource_policy,
+    _active_budget,
     policy_from_info,
 )
 from django_strawberry_framework.utils.execution_mode import (
@@ -679,8 +679,8 @@ _STREAM_OPTIMIZER = DjangoOptimizerExtension()
 
 def _armed_rows() -> int | None:
     """The ``max_list_rows`` armed in this task right now, or ``None``."""
-    armed = armed_resource_policy()
-    return None if armed is None else armed.max_list_rows
+    armed = _active_budget.get()
+    return None if armed is None else armed.policy.max_list_rows
 
 
 def _ticking_schema(
@@ -718,7 +718,7 @@ def _ticking_schema(
                     frame_rows.append(
                         (
                             operation_is_nested(),
-                            armed_resource_policy() is not None,
+                            _active_budget.get() is not None,
                             optimizer_value(None, "probe") is None,
                         ),
                     )

@@ -56,12 +56,11 @@ is circular).
 *Why the walk keeps no `id()`-keyed charge-once cache.* A request-lifetime set of
 already-charged `id()` values fails as a charge-once cache:
 
-- **An `id()` is unique only among LIVE objects.** A set of ints keeps none of them alive, and
-  every leaf the walk converts from a literal is a temporary; once one is freed the next value
-  can reuse its address, so an `id()`-keyed set reports a *fresh* value as already charged. A
-  walk over converted containers fails the same way on whole lists: converting a literal builds
-  fresh same-size lists whose ids recycle through CPython's free list, so thousands of relation
-  ids would be charged as dozens.
+- **An `id()` is unique only among LIVE objects.** A set of ints keeps none of them alive; once
+  a temporary is freed the next value can reuse its address, so an `id()`-keyed set reports a
+  *fresh* value as already charged. A walk over converted containers fails this way on whole
+  lists: converting a literal builds fresh same-size lists whose ids recycle through CPython's
+  free list, so thousands of relation ids would be charged as dozens.
 - **Charge-once is not the contract.** One variable spliced into two mutation fields resolves
   to the same Python list both times, so charge-once would make the second field's relation ids
   free and the aggregate bound would never fire.

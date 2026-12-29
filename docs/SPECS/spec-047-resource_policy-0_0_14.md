@@ -249,7 +249,7 @@ package defaults. Both override sources are *trusted declarations* and may widen
 | `max_relation_ids_per_mutation` | `200` | Ids in the relation lists of one mutation field. |
 | `max_relation_ids_total` | `1_000` | Ids in the relation lists of the whole request. |
 | `max_nested_rows` | `200` | Rows in one nested input-object list. |
-| `max_upload_count` | `10` | Files in the request. |
+| `max_upload_count` | `10` | Files among the argument values. |
 | `max_upload_file_bytes` | `10 MiB` | Bytes in the largest single file. |
 | `max_upload_total_bytes` | `25 MiB` | Bytes in all files together. |
 | `max_scalar_bytes` | `65_536` | Bytes in one scalar value: the UTF-8 encoding of a text value. |
@@ -464,16 +464,17 @@ These consequences are contractual and are documented rather than hidden:
   input-object nesting counts alongside selection-set nesting. Before the parse there is
   nothing else to count, and the parser recurses on all three.
 - **A malformed document is left to the real parser.** A `GraphQLSyntaxError` from the
-  lexer is swallowed so the request receives the accurate syntax diagnostic rather than a
-  resource rejection. Tokens are charged *as each token is read*, so a document whose size
-  or nesting passes its bound BEFORE the malformed token is still rejected on that bound.
+  lexer is swallowed and the parse reports it: raised out of the scan's hook, it would end a
+  streamed operation with no error entry. Tokens are charged *as each token is read*, so a
+  document whose size or nesting passes its bound BEFORE the malformed token is still rejected
+  on that bound.
   Stated the other way round — which is the honest direction — a document whose garbage
   comes first is not scanned past it at all: it is answered with the syntax error, nothing
   executes, and the tokens the scan never reached are tokens no later pass had to spend.
   The scan is not a promise to measure every malformed document, it is a promise that a
   document too large to parse safely never reaches the parser.
 - **`depth` is a running bracket balance**, so it is a true nesting depth for a balanced
-  document. An unbalanced one is a syntax error by construction and is answered as one. The
+  document. An unbalanced one the scan admits is answered as a syntax error. The
   three structural families the balance counts are declared side by side in
   `extensions/resource_policy.py #"_OPEN_TOKEN_KINDS = frozenset"` and the
   `_CLOSE_TOKEN_KINDS` line under it: braces, parentheses and brackets.
@@ -546,16 +547,16 @@ before anything validates it.
   default**, folded into the per-operation variable map before any argument value is charged
   (at a use site a supplied variable wins, and a default stands in only where the map has no
   entry for its name). A literal - an argument, or a default at its definition and at every
-  use it stands in for - is walked as its AST, each leaf converted only when the walk reaches
-  it, so an input object that repeats a field name is charged for every occurrence: a
-  name-keyed conversion would keep the last and drop the rest before any bound saw them,
-  while validation and coercion still walk each one. A variable reference resolves as
-  graphql-core's `value_from_ast_untyped` resolves it. The converted default is kept beside
-  the literal only for the page bound a `first: $n` narrows. The default is a source in its own
-  right because a document can carry its whole payload there — `query($p: [Int!] = [ … 5000
-  items … ]) { … }` supplies no variables map at all — and a walk that charges only what the
-  map holds charges nothing for it. Every one of the four is the value as the REQUEST carried
-  it, before coercion or a custom scalar's `parse_value`, which is the stage boundary
+  use it stands in for - is walked as its AST, so an input object that repeats a field name is
+  charged for every occurrence: a name-keyed conversion would keep the last and drop the rest
+  before any bound saw them, while validation and coercion still walk each one. A variable
+  reference resolves as graphql-core's `value_from_ast_untyped` resolves it. The converted
+  default is kept beside the literal only for the page bound a `first: $n` narrows. The default
+  is a source in its own right because a document can carry its whole payload there —
+  `query($p: [Int!] = [ … 5000 items … ]) { … }` supplies no variables map at all — and a walk
+  that charges only what the map holds charges nothing for it. Every one of the four is the
+  value as the REQUEST carried it, before coercion or a custom scalar's `parse_value`, which is
+  the stage boundary
   [Decision 13](#decision-13--what-this-policy-does-not-bound-and-why-each-boundary-is-deliberate)
   states.
 - **Every value validation converts is charged at least once.** Validation parses the
@@ -574,16 +575,15 @@ before anything validates it.
   resolves to its supplied value or default only in the selected operation (elsewhere
   graphql-core coerces none, so a reference is charged as `None`), and a default no use site
   charged - unused, shadowed by a supplied variable, or in an unselected operation - is
-  charged once at its definition.
+  charged once at its definition, where its relation ids are no mutation field's.
 
 **Why before validation.** Validating a document parses every literal argument and every
 variable-definition default through the scalar it is typed as, so a walk that ran after
 validation would be charging arguments a consumer's own `parse_value` had already been handed.
 The walk resolves field and argument definitions against the schema without needing a valid
 document to do it: it charges a node it cannot type for the selection it is and walks what is
-under it for values only, untyped, and it charges a value that resolves to nothing as the value
-it resolves to. The
-degenerate inputs an invalid document presents — unknown fragment, unknown field, unknown
+under it for values only, untyped, and it charges a variable that resolves to nothing as a
+null. The degenerate inputs an invalid document presents — unknown fragment, unknown field, unknown
 argument, a selection under a leaf, an undefined variable, an operation kind the schema
 lacks — are each handled and tested: a schema may disable validation, and this ordering makes
 them the ordinary path. Reporting them stays validation's job, which runs
@@ -1081,8 +1081,8 @@ Decision 9), whatever `APPLY_UPSTREAM_PATCHES` says. A literal in an `Int`-typed
 document fails graphql-core's own `Int` coercion during validation; an `ID`, `Float` or `JSON`
 position takes it (a `JSON` position reads it as `NaN`), and a custom scalar's own literal
 parser decides. A configured bound means a pre-coercion scan of the raw variables JSON, which
-duplicates the body cap's layer; `_charge_leaf` and [Edge cases](#edge-cases-and-constraints)
-document the behaviour rather than promising the bound.
+duplicates the body cap's layer; [Edge cases](#edge-cases-and-constraints)
+documents the behaviour rather than promising the bound.
 
 **Not this stage — what a custom scalar's `parse_value` returns.** The walk reads the RAW
 argument values a request carried: `execution_context.variables` as the transport decoded them,
@@ -1110,8 +1110,11 @@ than a missing one.
 contract [Decision 4](#decision-4--the-document-and-value-budgets-are-one-iterative-walk) states.
 The work is bounded by `max_input_nodes` without a separate bound, because every reference pops a
 stack entry and charges a node before it descends, and a literal is walked as its AST, so no
-subtree is converted or dropped before its nodes are charged — a value engineered to blow the
-walk up runs out of node budget first, a repeated input-object field name included.
+subtree is dropped before its nodes are charged — a value engineered to blow the walk up runs
+out of node budget first, a repeated input-object field name included. The one conversion the walk
+makes before the charge is of a default, in a selected operation, whose variable the request
+leaves out. It is converted whole, at most once, for the page bound it may narrow, and
+`max_document_tokens` has already bounded its nodes.
 
 **Three constants whose values are decisions, not defaults.** `max_value_depth` is `20`, matching
 `max_depth`, because the two bound the same idea on the two sides of the text/variable divide and
@@ -1140,7 +1143,7 @@ check runs rather than about how long anything takes.
 | 1 | `resource_policy.py` (new) | `ResourcePolicy`, `DEFAULT_RESOURCE_POLICY`, `ResourceLimitExceeded`, `RESOURCE_LIMIT_ERROR_CODE`, `DST_RESOURCE_POLICY` / `DST_RESOURCE_DEADLINE`, `resolve_resource_policy`, `resource_budget` / `policy_from_info`, `effective_bound`, `validate_collection_bound`, `validate_trusted_flag`, `bounded_rows` / `bounded_rows_async`, `check_deadline`, `MAX_RESOURCE_BOUND`. |
 | 1 | `utils/context.py` (new), `optimizer/_context.py` | The shape-agnostic dispatch lifted out and shared; the optimizer module keeps its keys and its reset and re-exports the helpers. |
 | 1 | `conf.py` | `RESOURCE_POLICY_KEY` and `resource_policy_setting()`, a thin reader that validates nothing. |
-| 2 | `extensions/resource_policy.py` (new) | `scan_document_text`, `charge_document`, `_DocumentWalk` (document-shape charges), `_ValueBudget` (per-reference charging), introspection meta-fields resolved through graphql-core's `GraphQLSchema.get_field`, `_is_connection_type` (full edge shape), [`DjangoResourcePolicyExtension`][glossary-djangoresourcepolicyextension]. |
+| 2 | `extensions/resource_policy.py` (new) | `scan_document_text`, `charge_document`, `_DocumentWalk` (document-shape charges), `_ValueBudget` (per-reference charging), introspection meta-fields resolved through graphql-core's `GraphQLSchema.get_field`, `_is_connection_type` (asks for a `relay.Connection` class), [`DjangoResourcePolicyExtension`][glossary-djangoresourcepolicyextension]. |
 | 2 | `extensions/__init__.py`, `__init__.py` | Exports; the extension is root-exported for a plain `strawberry.Schema`, whose consumer installs it. |
 | 2 | `schema.py` | `DjangoSchema(resource_policy=…)`, `schema.resource_policy` (read-only), and the per-operation chain `get_extensions` builds from the schema's policies. |
 | 3 | `list_field.py` | `max_rows` / `trusted_max_rows`, constructor-site validation, the bound applied after visibility. |
@@ -1194,7 +1197,7 @@ check runs rather than about how long anything takes.
   bound that rejects because a charge passed its limit - in the pre-parse scan, the document
   walk and the value walk - has one message, code, and extension shape. The rejection that
   sits beside it is a different rule rather than a second copy of this one:
-  `extensions/resource_policy.py::_ValueBudget._charge_leaf`'s unmeasurable-upload-size branch has
+  `extensions/resource_policy.py::_ValueBudget._charge_file`'s unmeasurable-upload-size branch has
   no charge to compare - it synthesizes `limit + 1` to say "exceeded a budget integers cannot
   express". A new bound charged against a limit goes through `check`; nothing else may.
 - **`_is_connection_type` is the only connection detection**, and it asks whether the type was
@@ -1412,17 +1415,17 @@ scan on an absent document, on
 a non-`str` query it declines rather than lexes, and across the three structural delimiter
 families, whose opening and closing token sets are pinned member by member and disjoint; the pickle round trip proving
 `bound` / `limit` / `charged` / `detail` all survive; and the walker's degenerate inputs
-(unnamed operation, missing root type, unknown fragment, fragment cycle, inline fragment
+(unnamed operation, unknown fragment, fragment cycle, inline fragment
 with and without a type condition, leaf parent, untyped container,
 unmeasurable upload), and the walk's directive work no verdict shows: a fragment spread fifty
 times reads its own and its field's directives once each and resolves only the directive that
 carries an argument at each expansion. The identity rows are the pointed ones: a container
 referenced twice charged **twice** at a node budget that separates the two contracts, two
-distinct-but-equal containers both charged, an over-and-under value-depth pair, and the connection shape test from
-both sides — a type whose `edges` is a list of non-edges, asserting the exact charge the
-exemption would have removed, and one whose `edges` is not a list at all, asserting that a
-budget a real connection would exceed goes unrejected. The exemption's whole effect is a
-charge that does not happen, so one side pins the charge and the other pins its absence.
+distinct-but-equal containers both charged, an over-and-under value-depth pair, and three types
+that have an `edges` field and are no `relay.Connection`: one whose `edges` is a plain list,
+asserting the exact charge the exemption would have removed; one written by hand with the Relay
+fields, charged the list ceiling where a connection's `first` narrows the page; and one whose
+`edges` is not a list at all, admitted under a budget a connection would exceed.
 `tests/test_list_field.py` adds the constructor-site `max_rows` rejection and the
 `trusted_max_rows` flag rejection; the field-level narrowing and trusted widening are live
 rows in `examples/fakeshop/test_query/test_list_field_api.py`

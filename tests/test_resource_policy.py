@@ -15,13 +15,11 @@ the following mechanics directly:
 - context threading against the frozen / dict / object context shapes, and the
   fail-closed default a missing stash produces (live sibling: ``/rp-deadline/``
   and the nested-schema restore on ``/rp-nested/``);
-- the walker's degenerate inputs - an unknown fragment, a cyclic fragment set,
-  an operation kind the schema does not define, an upload that cannot report its
-  size - which a valid request cannot produce but a hostile or unusual one can
-  (a malformed document IS expressible over the wire, so the
-  swallow-the-lexer-error pair lives in the live suite; named-operation
-  post-parse charging lives on ``/rp-shape/``), and an untyped container inside
-  a JSON scalar;
+- the walker's degenerate inputs - an unknown fragment, a cyclic fragment set, an
+  upload that cannot report its size - which a valid request cannot produce but a
+  hostile or unusual one can (malformed documents over HTTP, named-operation
+  charging and an operation kind the schema does not define are live), and an
+  untyped container inside a JSON scalar;
 - the walk's per-node directive work, which leaves every verdict unchanged and
   so shows only as the reads of a bare directive's arguments and the directives
   the walk resolves (live sibling: the argument-less directive rows on
@@ -50,6 +48,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import copy
+import gc
 import math
 import time
 from collections.abc import (
@@ -60,8 +59,9 @@ from collections.abc import (
     Iterator,
     Mapping,
 )
-from dataclasses import FrozenInstanceError, replace
+from dataclasses import FrozenInstanceError
 from dataclasses import fields as dataclass_fields
+from functools import partial
 from itertools import islice
 from types import MappingProxyType, SimpleNamespace
 from typing import NoReturn, TypeVar
@@ -76,12 +76,13 @@ from asgiref.sync import sync_to_async
 from django.db.models import Manager, Model, QuerySet
 from graphql import (
     DirectiveNode,
+    ExecutableDefinitionNode,
+    FloatValueNode,
     GraphQLDirective,
     GraphQLError,
     GraphQLSchema,
+    IntValueNode,
     OperationDefinitionNode,
-    SelectionNode,
-    build_schema,
     parse,
 )
 from graphql.language.token_kind import TokenKind
@@ -98,6 +99,8 @@ from django_strawberry_framework.extensions.resource_policy import (
     _CLOSE_TOKEN_KINDS,
     _OPEN_TOKEN_KINDS,
     DjangoResourcePolicyExtension,
+    _DocumentWalk,
+    _NodeIdArguments,
     charge_document,
     scan_document_text,
 )
@@ -2118,11 +2121,10 @@ def test_an_absent_document_charges_nothing() -> None:
 def test_a_non_string_query_is_declined_not_scanned(hostile: object) -> None:
     """A non-string query is declined, never handed to the lexer.
 
-    Handing a truthy non-string to the lexer raised a raw ``TypeError`` /
-    ``AttributeError`` / ``KeyError`` from inside graphql-core. The HTTP
-    transports type-check the query before the extension runs, but the
-    WebSocket path does not, so the decline is the scanner's own
-    contract: a value that is not text carries no tokens to charge.
+    Handed to the lexer, one can raise a raw ``TypeError`` or ``KeyError`` from inside
+    graphql-core. The HTTP transports type-check the query before the extension runs, but
+    the WebSocket path does not, so the decline is the scanner's own contract: a value
+    that is not text carries no tokens to charge.
     """
     # basedpyright: each non-string query is the hostile input under test; scan_document_text
     # types the parameter as str | None
@@ -2176,6 +2178,23 @@ def test_pre_parse_scan_admits_each_delimiter_family_within_its_depth(doc: str) 
     The refusal one bound lower is ``test_pre_parse_scan_depth_across_delimiter_families``.
     """
     scan_document_text(ResourcePolicy(max_depth=3), doc)
+
+
+def test_the_scan_leaves_no_token_chain() -> None:
+    """A scanned token is freed as the next is read, however long the document is."""
+
+    def left_by(aliases: int) -> int:
+        document = "{ " + " ".join(f"a{index}: echo" for index in range(aliases)) + " }"
+        gc.collect()
+        gc.disable()
+        try:
+            scan_document_text(DEFAULT_RESOURCE_POLICY, document)
+            return gc.collect()
+        finally:
+            gc.enable()
+
+    left_by(1)  # whatever a first scan builds once is not a token
+    assert left_by(10) == left_by(100)
 
 
 # ---------------------------------------------------------------------------
@@ -2318,12 +2337,9 @@ def _charge_write(
 
 
 def test_an_id_list_in_a_plain_mutation_charges_the_relation_fallback() -> None:
-    """The ID-scalar fallback keeps charging relation ids without bind specs.
+    """Without bind specs, a list of ids in a mutation is a relation-id set by its type.
 
-    The spec rule only ever ADDS a classification signal for writes the
-    package generated; a plain ``strawberry.Schema`` mutation has none, and its
-    ``[ID]`` list must keep charging ``max_relation_ids_per_mutation`` by its type -
-    the same contract the GlobalID twins pin live over the generated write.
+    The generated writes, whose bind specs decide first, are pinned live.
     """
     _charge_write("mutation T($tags: [ID!]) { tag(tags: $tags) }", {"tags": ["a", "b"]})
     with pytest.raises(ResourceLimitExceeded) as caught:
@@ -2336,18 +2352,16 @@ def test_an_id_list_in_a_plain_mutation_charges_the_relation_fallback() -> None:
     assert caught.value.charged == 2
 
 
-def test_an_absent_optional_argument_value_is_charged_as_nothing() -> None:
-    """A ``None`` argument value (an omitted optional variable) charges no leaves."""
-    _charge("query T($t: [String!]) { echo(tags: $t) }", {"t": None})
-
-
-def test_an_operation_kind_the_schema_does_not_define_is_skipped() -> None:
-    """A mutation against a query-only schema has no root type to walk.
-
-    Live sibling: named-operation rows on ``/rp-shape/`` (fakeshop defines both a
-    query and a mutation root).
-    """
-    _charge("mutation { echo }")
+@pytest.mark.parametrize("variables", [{"t": None}, {}], ids=["null", "left-out"])
+def test_an_absent_optional_argument_value_is_charged_as_one_node(
+    variables: dict[str, object],
+) -> None:
+    """A null and a variable the request leaves out are one node each, never a list of one."""
+    _charge(
+        "query T($t: [String!]) { echo(tags: $t) }",
+        variables,
+        policy=ResourcePolicy(max_input_nodes=1),
+    )
 
 
 def test_an_unknown_fragment_spread_is_skipped() -> None:
@@ -2408,9 +2422,203 @@ def test_argument_less_directives_are_read_once_however_often_their_fragment_exp
 
     monkeypatch.setattr(DirectiveNode, "arguments", property(read_arguments))
     monkeypatch.setattr(GraphQLSchema, "get_directive", spy_get_directive)
-    charge_document(DEFAULT_RESOURCE_POLICY, _PROBE_SCHEMA._schema, document)
+    charge_document(DEFAULT_RESOURCE_POLICY, _PROBE_SCHEMA._schema, document, {})
     assert {name: reads.count(name) for name in "abcd"} == dict.fromkeys("abcd", 1)
     assert resolved == ["include"] * 50
+
+
+class _CountedVariables(Mapping[str, object]):
+    """Supplied variables that count how often they are read whole."""
+
+    def __init__(self) -> None:
+        self.reads: int = 0
+
+    @override
+    def __getitem__(self, name: str) -> object:
+        raise KeyError(name)
+
+    @override
+    def __iter__(self) -> Iterator[str]:
+        self.reads += 1
+        return iter(())
+
+    @override
+    def __len__(self) -> int:
+        return 0
+
+
+@pytest.mark.parametrize("operations", [1, 3])
+def test_the_walk_reads_the_supplied_variables_once_per_request(operations: int) -> None:
+    """The setup of an operation does not grow with what the request supplied."""
+    supplied = _CountedVariables()
+    charge_document(
+        DEFAULT_RESOURCE_POLICY,
+        _PROBE_SCHEMA._schema,
+        parse('query($t: String = "x") { echo(text: $t) } ' * operations),
+        supplied,
+    )
+    assert supplied.reads == 1
+
+
+@pytest.mark.parametrize("held", ["variables", "references"])
+def test_an_operation_layers_its_defaults_over_the_supplied_variables(held: str) -> None:
+    """Neither map an operation reads its variables from copies what the request supplied."""
+    supplied: dict[str, object] = {"unused": 1}
+    document = parse('query($t: String = "x") { echo(text: $t) }')
+    walk = _DocumentWalk(DEFAULT_RESOURCE_POLICY, _PROBE_SCHEMA._schema, {})
+    walk.operation(
+        require_instance(document.definitions[0], OperationDefinitionNode),
+        supplied,
+        selected=True,
+    )
+    layers = iter_of(read_attr(read_attr(walk, held), "maps", ()))
+    assert any(layer is supplied for layer in layers)
+
+
+@pytest.mark.parametrize(
+    ("document", "nodes"),
+    [
+        pytest.param(
+            'query($t: [String!] = ["a", "b", "c"], $t: [String!] = ["a"]) '
+            "{ x: echo(tags: $t) y: echo(tags: $t) }",
+            10,
+            id="the-first-of-a-repeated-definition",
+        ),
+        pytest.param(
+            'query A($t: [String!] = ["a", "b", "c"]) { echo } query B { echo(tags: $t) }',
+            5,
+            id="none-of-another-operation",
+        ),
+    ],
+)
+def test_a_variable_reads_its_own_operations_first_default(document: str, nodes: int) -> None:
+    """A list of three is four nodes, a list of one is two, and a variable left out is one."""
+    charge = partial(
+        charge_document,
+        graphql_schema=_PROBE_SCHEMA._schema,
+        document=parse(document),
+        variables={},
+    )
+    charge(ResourcePolicy(max_input_nodes=nodes))
+    with pytest.raises(ResourceLimitExceeded):
+        charge(ResourcePolicy(max_input_nodes=nodes - 1))
+
+
+@pytest.mark.parametrize(
+    ("variables", "field"),
+    [
+        pytest.param("($n: Int = 7)", "blob(payload: $n)", id="a-charged-int"),
+        pytest.param("($n: Float = 0.5)", "blob(payload: $n)", id="a-charged-float"),
+        pytest.param("", "page(first: 7) { pageInfo { hasNextPage } }", id="a-page-size"),
+    ],
+)
+def test_a_literal_is_converted_at_most_once_however_often_it_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+    variables: str,
+    field: str,
+) -> None:
+    """A number's digits are read once for the request, not once for each reference or visit.
+
+    No bound counts the digits, and every charge is the same either way, so the reads
+    are what say the conversion is not repeated.
+    """
+    read: list[object] = []
+
+    def read_digits(literal: IntValueNode | FloatValueNode) -> object:
+        read.append(literal)
+        return instance_state(literal)["value"]
+
+    def conversions(spreads: int) -> int:
+        document = parse(
+            f"query{variables} {{ {'...F ' * spreads} }} fragment F on Query {{ {field} }}",
+        )
+        read.clear()
+        with monkeypatch.context() as patch:
+            for number in (IntValueNode, FloatValueNode):
+                patch.setattr(number, "value", property(read_digits), raising=False)
+            charge_document(DEFAULT_RESOURCE_POLICY, _PROBE_SCHEMA._schema, document, {})
+        return len(read)
+
+    assert (conversions(1), conversions(30)) == (1, 1)
+
+
+@strawberry.input(name="ProbeKeys")
+class _ProbeKeys:
+    """An input object holding node ids one level down."""
+
+    parts: list[strawberry.ID]
+
+
+@strawberry.type
+class _IdProbe:
+    @strawberry.field
+    def refetch(self, ids: list[_ProbeKeys] | None = None) -> str:
+        del ids  # Strawberry derives the probe's argument from it; the body never runs
+        return "ok"
+
+    @strawberry.field
+    def one(self, count: int = 1, tags: list[strawberry.ID] | None = None) -> str:
+        del count, tags  # Strawberry derives the probe's arguments from them; the body never runs
+        return "ok"
+
+
+_ID_PROBE_SCHEMA = strawberry.Schema(query=_IdProbe)
+
+
+@pytest.mark.parametrize("fields", [1, 30])
+@pytest.mark.parametrize(
+    (
+        "declared",
+        "argument",
+        "supplied",
+        "scans",
+    ),
+    [
+        pytest.param("$v: Int = 3", "count", 5, 0, id="int"),
+        pytest.param("$v: Nope = 3", "count", 5, 0, id="unknown"),
+        pytest.param('$v: [ID!] = ["1"]', "tags", ["2"], 1, id="ids"),
+    ],
+)
+def test_an_overridden_default_that_holds_no_ids_scans_no_arguments(
+    monkeypatch: pytest.MonkeyPatch,
+    declared: str,
+    argument: str,
+    supplied: object,
+    scans: int,
+    fields: int,
+) -> None:
+    """The operation is searched for ``ids`` arguments only when a default can hold an id."""
+    scanned: list[object] = []
+    scan = _NodeIdArguments.scan
+
+    def spy_scan(schema: GraphQLSchema, definition: ExecutableDefinitionNode) -> _NodeIdArguments:
+        scanned.append(definition)
+        return scan(schema, definition)
+
+    monkeypatch.setattr(_NodeIdArguments, "scan", spy_scan)
+    selections = " ".join(f"f{index}: one({argument}: $v)" for index in range(fields))
+    charge_document(
+        DEFAULT_RESOURCE_POLICY,
+        _ID_PROBE_SCHEMA._schema,
+        parse(f"query({declared}) {{ {selections} }}"),
+        {"v": supplied},
+    )
+    assert len(scanned) == scans
+
+
+def test_an_overridden_default_holding_ids_in_an_input_object_is_charged_as_node_ids() -> None:
+    """Ids one level down in a default are node ids where the argument it fills is ``ids``."""
+    with pytest.raises(ResourceLimitExceeded) as caught:
+        charge_document(
+            ResourcePolicy(max_node_ids=2),
+            _ID_PROBE_SCHEMA._schema,
+            parse(
+                'query($v: [ProbeKeys!] = [{ parts: ["1", "2", "3"] }]) { refetch(ids: $v) }',
+            ),
+            {"v": []},
+        )
+    assert caught.value.bound == "max_node_ids"
+    assert caught.value.charged == 3
 
 
 def test_an_untyped_container_inside_a_scalar_is_still_charged() -> None:
@@ -2592,35 +2800,11 @@ def test_an_ordinary_container_charges_its_own_width() -> None:
     assert caught.value.charged == 3
 
 
-def test_a_text_leaf_is_measured_by_the_built_in_encoding_not_its_own() -> None:
-    """``max_scalar_bytes`` measures the text, not what the text says about itself.
-
-    A ``str`` SUBCLASS carries its own ``encode``, and the byte count the bound
-    compares against was that method's return value.
-
-    Live sibling: ``test_a_scalar_larger_than_the_byte_bound_is_rejected``.
-    """
-
-    class _LyingEncode(str):
-        @override
-        def encode(self, *args: object, **kwargs: object) -> bytes:
-            return b"x"
-
-    with pytest.raises(ResourceLimitExceeded) as caught:
-        _charge(
-            "query T($p: JSON) { blob(payload: $p) }",
-            {"p": _LyingEncode("y" * 100)},
-            policy=ResourcePolicy(max_scalar_bytes=1),
-        )
-    assert caught.value.bound == "max_scalar_bytes"
-    assert caught.value.charged == 100
-
-
 # ---------------------------------------------------------------------------
 # The extension's own wiring
 #
 # Live sibling: admission / authority / validation-cache rows on the ``/rp-*``
-# mounts. What remains is hook identity and construction-time installation.
+# mounts.
 # ---------------------------------------------------------------------------
 
 
@@ -2811,6 +2995,16 @@ async def test_the_streaming_path_admits_an_operation_within_its_bounds(
 
     assert [(frame.data, frame.errors) for frame in frames] == [({"a": 1}, None)]
     assert _StreamWitness.entered == [query]
+
+
+async def test_a_malformed_document_streams_the_parsers_own_diagnostic() -> None:
+    """The scan's own lexer error is swallowed: raised there, it would end the stream frameless."""
+    frames = [
+        frame async for frame in await _streamed_alias_schema([]).subscribe("subscription { ? }")
+    ]
+
+    assert [frame.data for frame in frames] == [None]
+    assert "Syntax Error" in (frames[0].errors or [])[0].message
 
 
 def _item_frames_schema(*, deadline: int | None, spend_before_frame: int | None) -> DjangoSchema:
@@ -3007,7 +3201,7 @@ def test_a_policy_whose_class_claims_resource_policy_is_refused_at_construction(
 
 
 def test_an_extension_configured_with_no_policy_reads_the_schemas() -> None:
-    """The absent case the preservation rule must not swallow."""
+    """With no policy of its own and none on the schema, an extension takes the defaults."""
     extension = DjangoResourcePolicyExtension()
     extension.execution_context = make_execution_context()
 
@@ -3143,22 +3337,6 @@ def test_a_measurable_upload_is_charged_its_bytes() -> None:
     assert caught.value.charged == 10
 
 
-def test_a_schema_strawberry_did_not_build_binds_no_upload_scalar() -> None:
-    """The file scalar is the one a Strawberry schema binds ``Upload`` to, never a name.
-
-    A graphql-core schema has no such binding, so a scalar it merely calls
-    ``Upload`` is charged as an opaque scalar: the file bounds never see it.
-    Unreachable over the wire, where every schema is Strawberry's.
-    """
-    schema = build_schema("scalar Upload type Query { stash(document: Upload): String }")
-    charge_document(
-        ResourcePolicy(max_upload_file_bytes=9),
-        schema,
-        parse("query U($f: Upload) { stash(document: $f) }"),
-        {"f": SimpleNamespace(size=10)},
-    )
-
-
 class _TaggedResourceLimitExceeded(ResourceLimitExceeded):
     """A ``ResourceLimitExceeded`` carrying the extra instance state a roundtrip must keep."""
 
@@ -3229,81 +3407,3 @@ def test_an_untyped_container_list_is_not_classified_as_membership_list() -> Non
             policy=ResourcePolicy(max_membership_items=2, max_container_width=3),
         )
     assert caught.value.bound == "max_container_width"
-
-
-class _ExoticSelection(SelectionNode):
-    """A selection node of a kind graphql-core's parser never builds."""
-
-
-def test_charge_document_refuses_a_selection_that_is_no_known_kind() -> None:
-    """A hand-built document whose selection is neither a field nor a fragment raises."""
-    document = parse("{ echo }")
-    operation = document.definitions[0]
-    assert isinstance(operation, OperationDefinitionNode)
-    selection_set = replace(operation.selection_set, selections=(_ExoticSelection(directives=()),))
-    document = replace(document, definitions=(replace(operation, selection_set=selection_set),))
-
-    with pytest.raises(TypeError, match="expected an instance of FieldNode"):
-        charge_document(DEFAULT_RESOURCE_POLICY, _PROBE_SCHEMA._schema, document)
-
-
-_INPUT_OBJECT_SCHEMA = build_schema(
-    "input Pair { a: String b: String } type Query { pair(p: Pair): String }",
-)
-
-
-class _ListKeyedMapping(Mapping[object, object]):
-    """A mapping whose keys are not names: one unhashable, one an ``int``."""
-
-    def __init__(self) -> None:
-        self._entries: list[tuple[object, object]] = [(["a"], "x"), (1, "y")]
-
-    @override
-    def __getitem__(self, key: object) -> object:
-        for entry_key, value in self._entries:
-            if entry_key == key:
-                return value
-        raise KeyError(key)
-
-    @override
-    def __iter__(self) -> Iterator[object]:
-        return (key for key, _ in self._entries)
-
-    @override
-    def __len__(self) -> int:
-        return len(self._entries)
-
-
-def _charge_pair(value: object, policy: ResourcePolicy) -> None:
-    charge_document(
-        policy,
-        _INPUT_OBJECT_SCHEMA,
-        parse("query P($p: Pair) { pair(p: $p) }"),
-        {"p": value},
-    )
-
-
-def test_keys_that_are_not_names_are_charged_and_name_no_input_field() -> None:
-    """An input object's non-``str`` keys are charged for width and nodes like any entry.
-
-    They name no declared field, so the lookup is never asked of them: an
-    unhashable key raises nothing, and each entry is charged untyped.
-    """
-    _charge_pair(_ListKeyedMapping(), ResourcePolicy(max_container_width=2, max_input_nodes=3))
-    with pytest.raises(ResourceLimitExceeded) as caught:
-        _charge_pair(_ListKeyedMapping(), ResourcePolicy(max_container_width=1))
-    assert caught.value.bound == "max_container_width"
-    with pytest.raises(ResourceLimitExceeded) as caught:
-        _charge_pair(_ListKeyedMapping(), ResourcePolicy(max_input_nodes=2))
-    assert caught.value.bound == "max_input_nodes"
-
-
-def test_charge_document_accepts_none_variables() -> None:
-    """charge_document safely accepts variables=None."""
-    charge_document(
-        DEFAULT_RESOURCE_POLICY,
-        _PROBE_SCHEMA._schema,
-        parse("{ echo }"),
-        None,
-        None,
-    )

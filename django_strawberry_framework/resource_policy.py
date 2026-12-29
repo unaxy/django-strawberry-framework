@@ -281,10 +281,10 @@ class ResourcePolicy:
         Ids in the relation lists of one mutation field, and of the whole request.
         A single relation's id is not counted.
     ``max_nested_rows``
-        Rows in one nested input-object list (a nested serializer / formset
-        payload).
+        Rows in one list of input objects, such as nested serializer rows or the
+        branches of a filter's ``and``.
     ``max_upload_count`` / ``max_upload_file_bytes`` / ``max_upload_total_bytes``
-        Files in the request, bytes in the largest file, and bytes in all of
+        Files among the argument values, bytes in the largest file, and bytes in all of
         them. The transport body cap (``MAX_REQUEST_BODY_BYTES``) applies first, to the
         length a multipart POST declares, so larger uploads need a larger cap too.
     ``max_scalar_bytes``
@@ -600,19 +600,6 @@ def adopt_budget_binding(scope: _BudgetScope) -> None:
     its own binding in :func:`resource_budget`.
     """
     scope.adopted = True
-
-
-def armed_resource_policy() -> ResourcePolicy | None:
-    """Return the policy armed for this operation, or ``None`` when nothing armed one.
-
-    The package's own way of asking "which policy is this operation being
-    bounded by", for the seams that run inside an armed scope but hold no
-    ``info``: :func:`policy_from_info` answers the same question for a resolver
-    and falls back to the published mirror, while a caller of this one wants to
-    know whether a budget is armed at all.
-    """
-    budget = _active_budget.get()
-    return None if budget is None else budget.policy
 
 
 def record_admission_rejection(rejection: ResourceLimitExceeded) -> None:
