@@ -17,10 +17,8 @@ T = TypeVar("T")
 def import_or_command_error(importer: "Callable[[], T]") -> T:
     """Run ``importer`` and re-raise ``ImportError``/``AttributeError`` as ``CommandError``.
 
-    Returns the importer's value unchanged (call sites that import purely for
-    side effect simply discard it). The original exception is preserved as the
-    ``__cause__`` via ``from e`` and its ``str(e)`` becomes the ``CommandError``
-    message, so the consumer sees the underlying import error without a traceback.
+    The ``CommandError`` has the original's message, and the original as its cause. Any other
+    exception propagates.
     """
     try:
         return importer()
@@ -29,7 +27,7 @@ def import_or_command_error(importer: "Callable[[], T]") -> T:
 
 
 def _validate_absolute_module_path(value: str, module_path: str, *, label: str) -> None:
-    """Reject malformed module paths before ``importlib`` raises an unrelated exception."""
+    """Refuse an empty or relative module path: ``importlib``'s own error is no ``ImportError``."""
     if not module_path:
         raise CommandError(f"{value!r} is not a valid {label}: the module path is empty.")
     if module_path.startswith("."):
@@ -47,37 +45,24 @@ def import_module_symbol_or_command_error(selector: str, *, default_symbol_name:
     )
 
 
-def import_string_or_command_error(dotted_path: str) -> object:
-    """Resolve an absolute dotted object path: import the longest module prefix, then walk names.
+def _import_or_read(path: str) -> object:
+    """Import ``path``, or read its last name off its parent where there is no such module.
 
-    The module prefix shortens only while the failure is a ``ModuleNotFoundError`` naming the
-    candidate module or a dot-prefix of it (no such module; an attribute value stands in its
-    place, as in a nested ``module.Outer.Inner`` path). An ``ImportError`` or ``AttributeError``
-    the module's own import raises -- a fault inside the module, or a dependency it cannot
-    import -- is the one the ``CommandError`` carries, so a fault inside the module is reported
-    as itself.
+    There is none when a ``ModuleNotFoundError`` names ``path`` or a dotted prefix of it, as for
+    a class that holds a nested type. Any other error propagates, such as one for a dependency
+    the module cannot find, and so does the error for a missing top-level module.
     """
-    module_name, _, _attribute = dotted_path.rpartition(".")
-    _validate_absolute_module_path(dotted_path, module_name, label="dotted object path")
-    parts = dotted_path.split(".")
+    try:
+        return import_module(path)
+    except ModuleNotFoundError as e:
+        parent, _, name = path.rpartition(".")
+        if not parent or e.name is None or not f"{path}.".startswith(f"{e.name}."):
+            raise
+        return read_attr(_import_or_read(parent), name)
 
-    def _resolve() -> object:
-        end = len(parts) - 1
-        while True:
-            candidate = ".".join(parts[:end])
-            try:
-                target: object = import_module(candidate)
-            except ModuleNotFoundError as e:
-                if (
-                    e.name
-                    and end > 1
-                    and (e.name == candidate or candidate.startswith(f"{e.name}."))
-                ):
-                    end = max(1, e.name.count("."))
-                    continue
-                raise
-            for part in parts[end:]:
-                target = read_attr(target, part)
-            return target
 
-    return import_or_command_error(_resolve)
+def import_string_or_command_error(dotted_path: str) -> object:
+    """Resolve an absolute dotted object path: import its longest module prefix, read the rest."""
+    parent, _, name = dotted_path.rpartition(".")
+    _validate_absolute_module_path(dotted_path, parent, label="dotted object path")
+    return import_or_command_error(lambda: read_attr(_import_or_read(parent), name))

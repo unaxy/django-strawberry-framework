@@ -1,10 +1,9 @@
 """Package tests for management-command import helpers' CommandError wrapping.
 
-``import_or_command_error``, ``import_module_symbol_or_command_error``, and
-``import_string_or_command_error`` translate ``ImportError`` / ``AttributeError``
-to ``CommandError`` with ``__cause__`` preserved, reject empty/relative selectors
-before ``importlib`` raises an unrelated type, and must not swallow a consumer
-module's ``ValueError``. Command-level twins live in
+All three helpers turn an ``ImportError`` or ``AttributeError`` into a
+``CommandError`` with the original as its cause, and let a ``ValueError``
+propagate. The two that take a path refuse an empty or relative module path
+before any import. Command-level twins live in
 ``examples/fakeshop/tests/test_export_schema.py`` (malformed / unimportable
 selectors) and ``examples/fakeshop/tests/test_inspect_django_type.py`` (dotted
 path and ``--schema`` selector failures). Those rows do not pin the ValueError
@@ -260,3 +259,50 @@ def test_import_string_or_command_error_preserves_module_body_missing_dependency
     assert isinstance(exc_info.value.__cause__, ModuleNotFoundError)
     assert exc_info.value.__cause__.name == "missing_dep_xyz_h34"
     assert "imports_body_dep_pkg.mod" not in sys.modules
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ("from . import gone", "cannot import name 'gone'"),
+        ("raise ModuleNotFoundError('install the extra')", r"^install the extra$"),
+        ("from .lib import gone", r"No module named 'imports_own_error_pkg\.lib'"),
+        ("from .library.gone import x", r"No module named 'imports_own_error_pkg\.library\.gone'"),
+    ],
+    ids=[
+        "missing-name",
+        "no-module-named",
+        "path-begins-alike",
+        "below-the-path",
+    ],
+)
+def test_import_string_or_command_error_reports_the_error_a_module_import_raises(
+    body: str,
+    message: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An import error that names no part of the path as missing is reported."""
+    package = stub_module("imports_own_error_pkg", __path__=[str(tmp_path)])
+    monkeypatch.setitem(sys.modules, package.__name__, package)
+    _ = (tmp_path / "library.py").write_text(f"{body}\n", encoding="utf-8")
+    with pytest.raises(CommandError, match=message) as exc_info:
+        import_string_or_command_error("imports_own_error_pkg.library.SomeType")
+    assert isinstance(exc_info.value.__cause__, ImportError)
+
+
+def test_import_string_or_command_error_reports_a_missing_module_an_attribute_read_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lazy attribute's own import error is reported, also when it names the path being read."""
+    original = ModuleNotFoundError("lazy part is missing", name="imports_lazy_module.Outer.Part")
+
+    class _Lazy:
+        def __getattr__(self, item: str) -> NoReturn:
+            raise original
+
+    module = stub_module("imports_lazy_module", Outer=_Lazy())
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    with pytest.raises(CommandError, match=r"^lazy part is missing$") as exc_info:
+        import_string_or_command_error("imports_lazy_module.Outer.Part.SomeType")
+    assert exc_info.value.__cause__ is original
