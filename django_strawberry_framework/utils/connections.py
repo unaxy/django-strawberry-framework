@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 import sys
+from bisect import bisect_right
 from dataclasses import dataclass
 from enum import Enum
 from operator import attrgetter
@@ -451,16 +452,19 @@ def split_window_rows(
     ``rn == upper_bound + 1`` row regardless of which renderer produced it.
     """
     # The outer ``ORDER BY`` may return copies of one row in either order; their numbers decide.
-    row_list = sorted(rows, key=attrgetter(row_number))
+    rank = attrgetter(row_number)
+    row_list = sorted(rows, key=rank)
     offset, upper_bound = range_plan.offset, range_plan.upper_bound
     if range_plan.next_page_probe and upper_bound is not None:
-        page_rows = [row for row in row_list if offset < getattr(row, row_number) <= upper_bound]
+        start = bisect_right(row_list, offset, key=rank)
+        stop = bisect_right(row_list, upper_bound, lo=start, key=rank)
+        page_rows = row_list[start:stop]
         # Rows outside the page are the marker (offset pages) and the sentinel.
         return page_rows, len(page_rows) + int(range_plan.add_marker_rows) < len(row_list)
     if range_plan.add_marker_rows:
         if range_plan.limit == 0:
             return [], False
-        return [row for row in row_list if getattr(row, row_number) > offset], False
+        return row_list[bisect_right(row_list, offset, key=rank) :], False
     return row_list, False
 
 

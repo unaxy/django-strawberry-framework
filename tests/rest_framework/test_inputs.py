@@ -2638,3 +2638,24 @@ def test_annotation_repr_is_the_same_text_on_every_python(annotation: object, te
     the generated input type on upgrade.
     """
     assert serializer_inputs._annotation_repr(annotation) == text
+
+
+def test_narrowed_serializer_build_skips_default_discovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An explicit selector fixes the derived name before default fields would be discovered."""
+
+    class Selected(serializers.Serializer[object]):
+        title = serializers.CharField()
+        count = serializers.IntegerField()
+
+    def unexpected(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("A narrowed serializer input walked the default serializer")
+
+    monkeypatch.setattr(serializer_inputs, "_default_full_shape_identity", unexpected)
+    _input, shape = build_serializer_input_class(
+        Selected,
+        operation_kind=CREATE,
+        fields=("title",),
+    )
+    assert shape.type_name != "SelectedInput"

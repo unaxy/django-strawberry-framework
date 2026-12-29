@@ -3499,6 +3499,20 @@ def test_filter_convert_and_normalize_ride_shared_kind_table(
         _dispatch_filter_kind(Filter(), lambda _f: None)
 
 
+def test_filter_dispatch_checks_all_arguments_before_the_first_match() -> None:
+    """A list filter's None result wins over the typed and catch-all arms."""
+    target = ListFilter(field_name="ids")
+    kinds = _FILTER_INPUT_KIND_TYPES
+    handlers: list[Callable[[Filter], object]] = [lambda value: value] * len(kinds)
+    handlers[kinds.index((ListFilter, ArrayFilter))] = lambda _: None
+
+    assert _dispatch_filter_kind(target, *handlers) is None
+    with pytest.raises(ValueError, match="argument"):
+        _dispatch_filter_kind(target, *handlers[:-1])
+    with pytest.raises(ValueError, match="argument"):
+        _dispatch_filter_kind(target, *handlers, handlers[-1])
+
+
 def test_convert_raw_pk_relation_filters_type_from_the_target_key_column() -> None:
     """The raw-pk pair types from the target key column, through a one-to-one primary key.
 

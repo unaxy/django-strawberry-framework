@@ -716,7 +716,7 @@ def _release_select_related_to_prefetches(
     kept = [
         path
         for path in sorted(joined)
-        if not any(path == pf or path.startswith(f"{pf}__") for pf in prefetch_paths)
+        if not any(path == pf or path.startswith(f"{pf}{LOOKUP_SEP}") for pf in prefetch_paths)
     ]
     if len(kept) == len(joined):
         return queryset
@@ -887,7 +887,7 @@ def _select_path_missing_connectors(
     opts = model._meta
     prefix = ""
     missing: list[str] = []
-    for segment in path.split("__"):
+    for segment in path.split(LOOKUP_SEP):
         try:
             field_obj = opts.get_field(segment)
         except FieldDoesNotExist:
@@ -906,7 +906,7 @@ def _select_path_missing_connectors(
             if not descends:
                 return None
             select_mask = require(select_mask.get(field_obj, {}), is_dict)
-        prefix = f"{prefix}{segment}__"
+        prefix = f"{prefix}{segment}{LOOKUP_SEP}"
         opts = require(field_obj.related_model, is_model_class)._meta
     return tuple(missing)
 
@@ -975,7 +975,7 @@ def _prefetch_carrier_attnames(queryset: QuerySet[_M, _RowT]) -> list[str]:
     for entry in queryset_prefetch_lookups(queryset):
         # A ``Prefetch`` walks ``prefetch_through``; a string is its own path.
         lookup = entry if isinstance(entry, str) else entry.prefetch_through
-        first = lookup.split("__", 1)[0]
+        first = lookup.split(LOOKUP_SEP, 1)[0]
         for field_obj in model._meta.get_fields():
             if instance_accessor(field_obj) == first:
                 meta = FieldMeta.from_django_field(field_obj, model)
@@ -1037,17 +1037,14 @@ WINDOW_KEYSET_SEEK_COUNT = "_dst_keyset_seek_count"
 def order_entry_name_and_direction(entry: object) -> tuple[str, bool] | None:
     """Parse one order entry into ``(field name, descending)``, or ``None``.
 
-    The single parser of the ``deterministic_order`` entry vocabulary (the de
-    facto contract every order consumer must track): a string entry with ONE
-    optional leading ``-`` for descending (Django's ``order_by`` contract -
-    ``"--name"`` is not a valid order ref, so only the first dash is
-    direction), or an ``OrderBy``-like expression wrapping an ``F`` with a
-    ``.name`` (direction from its ``descending`` flag), or a bare ``F``
-    expression. Anything else - a raw expression with no resolvable name, a bare
-    ``"-"`` - returns ``None`` and the caller decides its fallback posture.
+    For a string, strip one leading ``-`` to indicate descending order.
+    For an expression, read the name from the wrapped expression or from
+    the entry itself (a bare ``F``), and the direction from the entry's
+    ``descending`` flag. A missing or empty name leaves the fallback to the caller.
 
-    Shared by every order-column consumer, so they cannot disagree on dash
-    stripping.
+    The deterministic-order checks here and the nested planner share this
+    parser. The declared ``cursor_field`` vocabulary keeps its loud validation
+    in ``keyset.py::split_order_ref``, which raises on malformed references.
     """
     if isinstance(entry, str):
         descending = entry.startswith("-")
@@ -1114,7 +1111,7 @@ def ends_in_unique_column(effective: tuple[object, ...], model: type[models.Mode
     meta = model._meta
     if ref in ("pk", meta.pk.attname):
         return True
-    if "__" in ref:
+    if LOOKUP_SEP in ref:
         # A relation traversal (e.g. ``shelf__code``) is not the model's own
         # unique column; the related column's uniqueness does not make the
         # parent ordering a total order.
@@ -1507,7 +1504,7 @@ def effective_cursor_state(
                 "whose ordering differs between database backends. Order by a "
                 "scalar column or paginate under the default order.",
             )
-        if "__" in name:
+        if LOOKUP_SEP in name:
             value_source = f"_dst_cursor_value_{index}"
             annotations[value_source] = F(name)
         else:
@@ -2176,7 +2173,7 @@ def _diff_prefetch_related(
 
     for opt_entry in plan_prefetch_related:
         opt_path = _lookup_path(opt_entry)
-        descendant_prefix = f"{opt_path}__"
+        descendant_prefix = f"{opt_path}{LOOKUP_SEP}"
         matching_paths = [
             path
             for path in consumer_by_path

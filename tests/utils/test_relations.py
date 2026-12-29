@@ -1798,7 +1798,7 @@ def test_stored_value_link_follows_each_key_to_the_column_storing_its_value(
     field: "Callable[[], ModelField]",
     column: Callable[[], object],
 ) -> None:
-    """A key resolves to the first non-key column down its chain; anything else is itself."""
+    """Follow foreign keys to their stored column, leaving scalar and composite keys unchanged."""
     assert stored_value_link(field())[0] is column()
 
 

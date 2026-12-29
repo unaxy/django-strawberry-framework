@@ -281,8 +281,8 @@ def queryset_uses_default_fetch_mode(queryset: models.QuerySet[models.Model, obj
 
 
 # The fetch modes the framework carries from one queryset onto another it builds: an
-# instance of exactly one of Django's own fetch-mode classes. ``FetchMode.fetch`` runs on
-# every deferred-field and uncached single-valued relation load of the queryset's rows, so
+# instance of exactly one of Django's own fetch-mode classes. Django can call ``FetchMode.fetch`` when
+# a row needs a deferred field or an uncached single-valued relation, so
 # anything else (a ``FetchMode`` subclass, a foreign object) is consumer code at row load.
 _DJANGO_FETCH_MODE_CLASSES = frozenset(map(type, _DJANGO_FETCH_MODES)) - {type(None)}
 

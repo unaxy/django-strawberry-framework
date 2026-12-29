@@ -66,7 +66,10 @@ from django_strawberry_framework.optimizer._context import (
 )
 from django_strawberry_framework.optimizer.extension import mutation_payload_child_selections
 from django_strawberry_framework.optimizer.field_meta import FieldMeta
-from django_strawberry_framework.optimizer.join_taxonomy import classify_relation_join
+from django_strawberry_framework.optimizer.join_taxonomy import (
+    RelationJoinDescriptor,
+    classify_relation_join,
+)
 from django_strawberry_framework.optimizer.lateral_fetch import (
     LATERAL_STRATEGY,
     LateralQuerySet,
@@ -107,11 +110,15 @@ from django_strawberry_framework.optimizer.walker import (
     _merge_runtime_prefixes,
     _plan_connection_relation,
     _prefetch_hint_for_path,
+    _relay_id_field,
     _selected_scalar_names,
     plan_optimizations,
 )
 from django_strawberry_framework.registry import registry
-from django_strawberry_framework.types.definition import DjangoTypeDefinition
+from django_strawberry_framework.types.definition import (
+    DjangoTypeDefinition,
+    _class_has_custom_id_resolver,
+)
 from django_strawberry_framework.types.finalizer import _record_relation_connection
 from django_strawberry_framework.utils._narrowing import (
     instance_state,
@@ -138,6 +145,7 @@ from ._spelling_models import SpCard, SpGenre, SpParent
 
 if TYPE_CHECKING:
     from django_strawberry_framework.optimizer.nested_planner import _WindowPass
+    from django_strawberry_framework.utils.typing import ModelField
 
 _T = TypeVar("_T")
 
@@ -2281,6 +2289,73 @@ def test_ensure_connector_only_fields_adds_m2m_target_pk() -> None:
     )
 
     assert plan.only_fields == ["name", "id"]
+
+
+def test_nested_connection_classifies_relation_once_per_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The connection planner and projected child share one join classification."""
+    model, genre_type = _connection_relay_types()["Genre"]
+    calls: list[ModelField] = []
+
+    def classify(field: "ModelField") -> RelationJoinDescriptor:
+        calls.append(field)
+        return classify_relation_join(field)
+
+    for module in ("nested_planner", "walker"):
+        monkeypatch.setattr(
+            f"django_strawberry_framework.optimizer.{module}.classify_relation_join",
+            classify,
+        )
+    plan = plan_optimizations(
+        [_conn_sel("booksConnection", node_selections=[_sel("title")], arguments={"first": 3})],
+        model,
+        info=_fake_info(),
+        source_type=genre_type,
+    )
+    assert _prefetch_entry(plan).prefetch_through == "books"
+    assert calls == [Genre._meta.get_field("books")]
+
+
+def test_relay_id_field_does_not_rewalk_the_mro_per_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each Relay type pays for one resolver scan until the registry is cleared."""
+
+    class PublisherType(DjangoType):
+        class Meta:
+            model = Publisher
+            fields = ("id", "name")
+            interfaces = (relay.Node,)
+            primary = True
+
+    class HouseType(DjangoType):
+        house_code: relay.NodeID[str]
+
+        class Meta:
+            model = Publisher
+            fields = ("id", "name", "house_code")
+            interfaces = (relay.Node,)
+
+    finalize_django_types()
+    scans: list[type[object]] = []
+
+    def count(cls: type[object], name: str) -> bool:
+        scans.append(cls)
+        return _class_has_custom_id_resolver(cls, name)
+
+    monkeypatch.setattr(
+        "django_strawberry_framework.optimizer.walker._class_has_custom_id_resolver",
+        count,
+    )
+    assert _relay_id_field(PublisherType) is Publisher._meta.pk
+    assert _relay_id_field(HouseType) is Publisher._meta.get_field("house_code")
+    assert PublisherType in scans
+    assert HouseType in scans
+    scans.clear()
+    assert _relay_id_field(PublisherType) is Publisher._meta.pk
+    assert _relay_id_field(HouseType) is Publisher._meta.get_field("house_code")
+    assert not scans
+    registry.clear()
+    assert _relay_id_field.cache_info().currsize == 0
 
 
 def test_parent_join_columns_are_the_reverse_fk_child_attname() -> None:

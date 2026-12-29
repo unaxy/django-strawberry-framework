@@ -477,13 +477,7 @@ def convert_serializer_field(field: DRFField) -> SerializerFieldConversion:
     """
     return convert_with_mro(
         field,
-        isinstance_prechecks=[
-            (serializers.BaseSerializer, _reject_nested_serializer),
-            ((serializers.ManyRelatedField, serializers.RelatedField), _convert_relation),
-            (serializers.FileField, _CONVERT_FILE),
-            (serializers.ListField, _list_child_conversion),
-            (serializers.MultipleChoiceField, _scalar_converter(list[str])),
-        ],
+        isinstance_prechecks=_SERIALIZER_PRECHECKS,
         scalar_registry=_SERIALIZER_FIELD_CONVERTERS,
         fallthrough_error_factory=_unsupported_serializer_field,
         validate_registry_result=_validate_scalar_conversion,
@@ -495,6 +489,15 @@ def _convert_relation(field: DRFField) -> SerializerFieldConversion:
     _reject_unsupported_relation_field(field)
     kind = RELATION_MULTI if isinstance(field, serializers.ManyRelatedField) else RELATION_SINGLE
     return SerializerFieldConversion(annotation=None, kind=kind, required=field.required)
+
+
+_SERIALIZER_PRECHECKS = (
+    (serializers.BaseSerializer, _reject_nested_serializer),
+    ((serializers.ManyRelatedField, serializers.RelatedField), _convert_relation),
+    (serializers.FileField, _CONVERT_FILE),
+    (serializers.ListField, _list_child_conversion),
+    (serializers.MultipleChoiceField, _scalar_converter(list[str])),
+)
 
 
 def _unsupported_serializer_field(field: DRFField) -> ConfigurationError:

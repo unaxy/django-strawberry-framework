@@ -49,7 +49,7 @@ import dataclasses
 import itertools
 import re
 import sys
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING, get_origin
 
 import pytest
@@ -1976,6 +1976,41 @@ def test_field_error_is_public_export() -> None:
     assert django_strawberry_framework.FieldError is FieldError
     assert FieldErrorFromPackage is FieldError
     assert "FieldError" in django_strawberry_framework.__all__
+
+
+def test_mutation_input_shape_walks_the_basis_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One shape derivation walks the model's fields once, full and narrowed alike."""
+    walks = 0
+    original_get_fields = product_models.Item._meta.get_fields
+
+    def counting_get_fields() -> Sequence[object]:
+        nonlocal walks
+        walks += 1
+        return original_get_fields()
+
+    monkeypatch.setattr(product_models.Item._meta, "get_fields", counting_get_fields)
+
+    full = mutation_input_shape(product_models.Item, CREATE)
+    assert walks == 1
+    assert full.type_name == "ItemInput"
+    assert [field.name for field in full.selected] == [
+        field.name for field in editable_input_fields(product_models.Item, operation_kind=CREATE)
+    ]
+
+    walks = 0
+    narrowed = mutation_input_shape(
+        product_models.Item,
+        CREATE,
+        fields=iter(("name", "category")),
+    )
+    assert walks == 1
+    assert narrowed.type_name == "ItemCategoryNameInput"
+    assert [field.name for field in narrowed.selected] == ["name", "category"]
+
+    walks = 0
+    partial = mutation_input_shape(product_models.Item, PARTIAL)
+    assert walks == 1
+    assert partial.type_name == "ItemPartialInput"
 
 
 def test_editable_input_fields_normalizes_its_declared_sequences() -> None:

@@ -142,12 +142,19 @@ _SCALAR_FORM_FIELDS: dict[type[forms.Field], FormFieldConverter] = {
 }
 
 
+_SCALAR_FORM_FIELD_CLASSES = tuple(_SCALAR_FORM_FIELDS)
+
+
 # The relation / file kinds ``form_field_kind`` answers, each converted before the scalar
 # walk could reach a parent class (``ModelChoiceField`` subclasses ``ChoiceField`` -> ``str``).
 # Relation / file annotations are finalized at the build site (``annotation=None``).
 _CONVERT_KIND: dict[str, FormFieldConverter] = {
     kind: _kind_converter(kind) for kind in (RELATION_MULTI, RELATION_SINGLE, FILE)
 }
+
+
+_CONVERT_EXACT_FIELD = _kind_converter(SCALAR, str)
+_MULTIPLE_CHOICE_PRECHECK = ((forms.MultipleChoiceField, _kind_converter(SCALAR, list[str])),)
 
 
 def convert_form_field(field: forms.Field) -> FormFieldConversion:
@@ -163,10 +170,10 @@ def convert_form_field(field: forms.Field) -> FormFieldConversion:
     if kind != SCALAR:
         return _CONVERT_KIND[kind](field)
     if type(field) is forms.Field:
-        return _kind_converter(SCALAR, str)(field)
+        return _CONVERT_EXACT_FIELD(field)
     return convert_with_mro(
         field,
-        isinstance_prechecks=[(forms.MultipleChoiceField, _kind_converter(SCALAR, list[str]))],
+        isinstance_prechecks=_MULTIPLE_CHOICE_PRECHECK,
         scalar_registry=_SCALAR_FORM_FIELDS,
         fallthrough_error_factory=_unsupported_form_field,
     )
@@ -210,7 +217,7 @@ def form_field_reads_one_value(field: forms.Field) -> bool:
     subclass no registered class covers answer ``False``: their ``to_python`` may read anything, a
     list included, so nothing states they read one value.
     """
-    return not form_field_reads_list(field) and isinstance(field, tuple(_SCALAR_FORM_FIELDS))
+    return not form_field_reads_list(field) and isinstance(field, _SCALAR_FORM_FIELD_CLASSES)
 
 
 def _unsupported_form_field(field: forms.Field) -> ConfigurationError:

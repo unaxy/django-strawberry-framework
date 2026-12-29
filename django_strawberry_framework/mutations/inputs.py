@@ -122,6 +122,23 @@ def editable_input_fields(
     named in either selector, and an empty result (spec-055 Decision 10). The auth adapter calls
     this without ``DjangoMutation._validate_meta``, so each of these is checked here too.
     """
+    selected, _full_names = _editable_fields_and_full_names(
+        model,
+        fields=fields,
+        exclude=exclude,
+        operation_kind=operation_kind,
+    )
+    return selected
+
+
+def _editable_fields_and_full_names(
+    model: type[models.Model],
+    *,
+    fields: Iterable[str] | None = None,
+    exclude: Iterable[str] | None = None,
+    operation_kind: str,
+) -> tuple[list[ConcreteField], tuple[str, ...]]:
+    """Select editable fields and keep the full input's names from the same model walk."""
     opts = model._meta
     carrier_links = {
         field.name: link
@@ -205,7 +222,7 @@ def editable_input_fields(
         ),
         row_identity=row_identity,
     )
-    return list(effective.values())
+    return list(effective.values()), tuple(name for name in by_name if name not in row_identity)
 
 
 def input_field_required(field: ConcreteField) -> bool:
@@ -431,17 +448,13 @@ def mutation_input_shape(
     helper. The input builder uses the descriptor supplied at bind.
     Narrowing consumes each supplied iterable once.
     """
-    selected = tuple(
-        editable_input_fields(
-            model,
-            fields=fields,
-            exclude=exclude,
-            operation_kind=operation_kind,
-        ),
+    narrowed, full_field_names = _editable_fields_and_full_names(
+        model,
+        fields=fields,
+        exclude=exclude,
+        operation_kind=operation_kind,
     )
-    full_field_names = tuple(
-        field.name for field in editable_input_fields(model, operation_kind=operation_kind)
-    )
+    selected = tuple(narrowed)
     effective_field_names = frozenset(field.name for field in selected)
     # Canonical ``<Model>Input`` / ``<Model>PartialInput`` for the full editable shape, a
     # deterministic set-derived name for a ``Meta.fields`` / ``Meta.exclude`` narrowing.

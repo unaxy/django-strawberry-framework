@@ -4577,9 +4577,8 @@ class FilterSet(
         allowance (a ``list`` / ``tuple`` ``Meta.fields`` may name a declared
         filter) still does not apply to a set.
 
-        The upstream method is named ``get_fields`` (no underscore prefix);
-        we override the same name so `super().get_filters()`'s internal call
-        routes through both narrowings.
+        The upstream ``get_filters()`` calls ``get_fields()``, so this override
+        applies both rules when django-filter builds the filters.
         """
         # This is the first read of ``_meta.fields`` / ``_meta.exclude`` (upstream's metaclass
         # calls it inside ``__new__`` to build ``base_filters``), so the plain-text copy is

@@ -214,17 +214,29 @@ class _BoundFilterForm(forms.Form):
         # cooperative override reaches us AFTER its current-data edits.
         current: Mapping[str, object] = self.data
         reads: Mapping[str, object] = current
-        field_name = next(
-            (name for name in self.fields if self.add_prefix(name) == html_name),
-            None,
-        )
+        # Django's native ``add_prefix`` names an unprefixed field by itself, so
+        # the html name is the field name; every other shape keeps the scan.
+        add_prefix = self.add_prefix
+        if (
+            type(self.fields) is dict
+            and not self.prefix
+            and read_attr(add_prefix, "__func__", add_prefix) is forms.BaseForm.add_prefix
+        ):
+            field_name = html_name if html_name in self.fields else None
+        else:
+            field_name = next(
+                (name for name in self.fields if self.add_prefix(name) == html_name),
+                None,
+            )
         binding = None if field_name is None else self._filter_bindings.values.get(field_name)
         field = None if field_name is None else self.fields[field_name]
         disabled = field is not None and field.disabled
         if binding is not None and not disabled:
             actual_keys = widget_keys(widget, html_name)
-            canonical = {binding.name} if binding.axes is None else set(binding.axes)
-            physical_keys = [key for key in actual_keys if key not in canonical]
+            if binding.axes is None:
+                physical_keys = [key for key in actual_keys if key != binding.name]
+            else:
+                physical_keys = [key for key in actual_keys if key not in binding.axes]
             completely_physical = bool(physical_keys) and all(
                 key in current for key in physical_keys
             )

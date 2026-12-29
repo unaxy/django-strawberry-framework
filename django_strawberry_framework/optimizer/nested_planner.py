@@ -1232,6 +1232,7 @@ def plan_connection_relation(
         runtime_paths,
         base_queryset=base_queryset,
         target_definition=target_definition,
+        attach_columns=join.prefetch_attach_columns,
     )
     # GenericRelation morph predicate: NOT injected at plan time. The window
     # partitions by the child ``object_id`` column alone, so the parent's morph

@@ -47,9 +47,10 @@ def unwrap_lazy_object(obj: object) -> object:
     for the object it wraps by forwarding ``__class__``, which a real-class
     read deliberately ignores. The proxy is recognised by its real class and
     the wrapped object is read from it, so the type check runs against the
-    object itself. The factory runs on first use, as any attribute access on
-    the proxy would run it; whatever it raises propagates. A proxy whose target
-    is itself a proxy is followed to the first object that is not one.
+    object itself. Reading ``_wrapped`` does not evaluate the proxy. If it holds
+    Django's ``empty`` sentinel, the helper calls ``_setup()`` and lets any exception
+    propagate. A proxy whose target is itself a proxy is followed to the first
+    object that is not one.
 
     Typed ``object`` in and out: the answer is whatever the innermost proxy's
     factory built, which no static type of the argument states, so a caller

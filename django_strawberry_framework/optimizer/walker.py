@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass, field, replace
-from functools import partial
+from functools import cache, partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -19,7 +19,7 @@ from strawberry.types.base import get_object_definition
 from strawberry.types.field import StrawberryField
 
 from django_strawberry_framework.exceptions import ConfigurationError, OptimizerError
-from django_strawberry_framework.registry import registry
+from django_strawberry_framework.registry import register_subsystem_clear, registry
 from django_strawberry_framework.types.definition import _class_has_custom_id_resolver
 from django_strawberry_framework.types.relay import _node_id_slot, implements_relay_node
 from django_strawberry_framework.utils import introspection
@@ -380,6 +380,7 @@ def _build_child_queryset(
 _build_connection_child_queryset = partial(_build_child_queryset, policy=_PREFETCH_CHILD_POLICY)
 
 
+@cache
 def _relay_id_field(type_cls: type[DjangoType] | None) -> ConcreteField | None:
     """Return the concrete model field a Relay type's GlobalID is read from.
 
@@ -402,6 +403,9 @@ def _relay_id_field(type_cls: type[DjangoType] | None) -> ConcreteField | None:
     if isinstance(field, models.Field) and field.concrete:
         return field
     return None
+
+
+register_subsystem_clear(_relay_id_field.cache_clear, owner="optimizer.walker.relay_id_field")
 
 
 @dataclass(eq=False)
@@ -1115,6 +1119,7 @@ def _build_prefetch_child_queryset_from_base(
     target_definition: DjangoTypeDefinition | None,
     lookup_path: str | None = None,
     row: _Row | None = None,
+    attach_columns: tuple[str, ...] | None = None,
 ) -> QuerySet[models.Model]:
     """Apply the child optimization plan to an already-built base queryset.
 
@@ -1149,7 +1154,12 @@ def _build_prefetch_child_queryset_from_base(
         source_type=None if target_definition is None else target_definition.origin,
         row=row,
     )
-    _ensure_connector_only_fields(child_plan, relation_field, base_queryset=base_queryset)
+    _ensure_connector_only_fields(
+        child_plan,
+        relation_field,
+        base_queryset=base_queryset,
+        attach_columns=attach_columns,
+    )
     # The base is a consumer queryset too (the target type's hook, its default
     # manager), reconciled exactly as the root reconciles the resolver's: a
     # generated ``Prefetch`` never collides with a lookup the hook added
@@ -1547,6 +1557,7 @@ def _ensure_connector_only_fields(
     parent_field: ModelField,
     *,
     base_queryset: QuerySet[models.Model],
+    attach_columns: tuple[str, ...] | None = None,
 ) -> None:
     """Inject columns Django needs to attach prefetched rows to parents.
 
@@ -1562,14 +1573,14 @@ def _ensure_connector_only_fields(
     selection reading no column (``{ items { __typename } }``) would otherwise
     leave deferring the connector, so the attach would load it once per row. A
     plan reading no column over an unprojected base records nothing and the child
-    rows load whole.
+    rows load whole. Connections supply the planner's attach columns, even
+    when empty. List prefetches classify the relation here only if projected.
     """
     if not plan.only_fields and _consumer_projection(base_queryset) is None:
         return
-    append_unique_many(
-        plan.only_fields,
-        classify_relation_join(parent_field).prefetch_attach_columns,
-    )
+    if attach_columns is None:
+        attach_columns = classify_relation_join(parent_field).prefetch_attach_columns
+    append_unique_many(plan.only_fields, attach_columns)
 
 
 class _MergedSelection(SimpleNamespace):

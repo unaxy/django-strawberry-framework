@@ -417,7 +417,7 @@ def _walk_lookup_expr(terminal: ModelField | Expression, lookup_expr: str) -> _L
 
 @lru_cache(maxsize=2048)
 def _classify_path_cached(model: type[models.Model], field_path: str) -> ClassifiedPath:
-    """Bounded ``lru_cache`` over ``classify_path`` for the hot to-many probe and filter reads.
+    """Return the classified path from a bounded cache shared by filters and to-many checks.
 
     ``path_traverses_to_many`` is called repeatedly with the same
     definition-time ``(model, field_path)`` pairs during filter/order
@@ -862,7 +862,7 @@ def _relation_spelled(
     part: str,
     spelling: RelationSpelling,
 ) -> object | None:
-    """Return the relation of ``model`` that ``part`` names in ``spelling``, or ``None``.
+    """Return the field or reverse relation named by ``part`` in ``spelling``, or ``None``.
 
     A scalar field answers to its name too, so the caller checks ``is_relation``.
 

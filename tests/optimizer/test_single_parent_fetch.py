@@ -360,5 +360,5 @@ def test_clone_carries_the_spec() -> None:
     # The planned window state rides every clone too.
     assert filtered._dst_window_state is queryset._dst_window_state
     assert queryset._dst_window_state is not None
-    # The windowed body rode along verbatim (the in-object fallback).
+    # The original query still carries its window annotation.
     assert WINDOW_ROW_NUMBER in queryset.query.annotations

@@ -528,7 +528,10 @@ def node_children_with_runtime_prefix(
     *,
     runtime_prefixes: tuple[tuple[str, ...], ...],
 ) -> list[SimpleNamespace]:
-    """Clone node children with a connection-aware runtime prefix."""
+    """Clone node children with a connection-aware prefix, dropping directive-excluded children.
+
+    ``should_include`` filters direct children before cloning.
+    """
     members: Sequence[ConvertedSelection] = getattr(node_selection, "selections", None) or []
     return [
         with_runtime_prefix(child, runtime_prefixes)

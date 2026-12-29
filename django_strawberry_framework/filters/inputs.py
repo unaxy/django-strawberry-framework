@@ -1966,12 +1966,15 @@ _FILTER_INPUT_KIND_TYPES: tuple[type[object] | tuple[type[object], ...], ...] = 
 def _dispatch_filter_kind(target: Filter, *handlers: Callable[[Filter], object]) -> object:
     """Call ``target``'s handler: the one paired with its first ``_FILTER_INPUT_KIND_TYPES`` kind.
 
-    ``zip(..., strict=True)`` fails loud if convert or normalize forgets a handler when
-    the kind table grows; the last kind is ``object``, so one always matches.
+    Check the full handler count before an early match can hide a missing or extra
+    argument. The final ``object`` kind matches every filter.
     """
-    pairs = list(zip(_FILTER_INPUT_KIND_TYPES, handlers, strict=True))
-    chosen = next(handler for types, handler in pairs if isinstance(target, types))
-    return chosen(target)
+    if len(handlers) != len(_FILTER_INPUT_KIND_TYPES):
+        raise ValueError("Expected one handler argument per filter kind.")
+    index = 0
+    while not isinstance(target, _FILTER_INPUT_KIND_TYPES[index]):
+        index += 1
+    return handlers[index](target)
 
 
 def _refuse_method_without_form_field(
@@ -2214,7 +2217,6 @@ def convert_filter_to_input_annotation(
         return _choice_enum_from_filter(matched, column, owner_definition, filterset_cls)
 
     def _catchall(matched: Filter) -> object:
-        # Catch-all scalar branch (``_catchall_element``).
         element = _catchall_element(
             matched,
             model_field,
@@ -3141,6 +3143,7 @@ def _build_input_fields(
         # which is non-null and takes no default (``_requires_value``).
         bag_name = filterset_cls.type_name_for(python_attr)
         bag_specs: list[tuple[str, object, dict[str, object]]] = []
+        members: dict[str, str] = {}
         for lookup, (_form_key, leaf_filter) in lookup_bag.items():
             lookup_python_attr, lookup_wire_name = lookup_leaf_names(lookup)
             if not lookup_python_attr.isidentifier():
@@ -3160,6 +3163,7 @@ def _build_input_fields(
             if _requires_value(published):
                 del field_kwargs["default"]
             bag_specs.append((lookup_python_attr, annotation, field_kwargs))
+            members[lookup_python_attr] = lookup
         bag_class = build_input_class(
             bag_name,
             bag_specs,
@@ -3167,10 +3171,10 @@ def _build_input_fields(
                 subject=f"FilterSet {filterset_cls.__qualname__!r}",
                 field_noun="lookups",
                 rename_clause="Rename one lookup",
-                members={lookup_leaf_names(lookup)[0]: lookup for lookup in lookup_bag},
+                members=members,
                 levers={
-                    lookup_leaf_names(lookup)[0]: _lookup_lever(filterset_cls, top_name, entry)
-                    for lookup, entry in lookup_bag.items()
+                    attr: _lookup_lever(filterset_cls, top_name, lookup_bag[lookup])
+                    for attr, lookup in members.items()
                 },
             ),
         )

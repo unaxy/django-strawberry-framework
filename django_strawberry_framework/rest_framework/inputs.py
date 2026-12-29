@@ -760,9 +760,11 @@ def serializer_input_type_name(
     optional override, added even when the override leaves every field's emitted requiredness
     unchanged.
     """
-    token = "".join(_shape_token(spec) for spec in field_specs)
-    if optional_fields:
-        token += f"OptionalFields{_shape_digest(chr(0).join(sorted(optional_fields)))}"
+    token = ""
+    if not is_full_shape:
+        token = "".join(_shape_token(spec) for spec in field_specs)
+        if optional_fields:
+            token += f"OptionalFields{_shape_digest(chr(0).join(sorted(optional_fields)))}"
     return generated_input_type_name(
         serializer_class.__name__,
         is_partial=operation_kind == PARTIAL,
@@ -1211,19 +1213,18 @@ def build_serializer_input_class(
     # selector or a nonempty optional override takes a derived name even when it reproduces the
     # default fields.
     current_identity = _ShapeIdentity.of(walked)
-    default_identity = _default_full_shape_identity(
-        serializer_class,
-        model,
-        provisional_name,
-        is_partial=is_partial,
-        operation_kind=root_operation_kind,
-    )
     is_full_shape = (
-        default_identity is not None
-        and current_identity == default_identity
-        and not effective_optional
-        and fields is None
+        fields is None
         and exclude is None
+        and not effective_optional
+        and current_identity
+        == _default_full_shape_identity(
+            serializer_class,
+            model,
+            provisional_name,
+            is_partial=is_partial,
+            operation_kind=root_operation_kind,
+        )
     )
     type_name = serializer_input_type_name(
         serializer_class,

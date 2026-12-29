@@ -44,8 +44,9 @@ class FieldMeta:
     """Lightweight snapshot of a Django field's optimizer-relevant attributes.
 
     Attributes:
-        name: The Django field's ``name`` as declared, in any letter case; the
-            key of ``DjangoTypeDefinition.field_map``.
+        name: Django's case-preserving field name, the key of
+            ``DjangoTypeDefinition.field_map``. For a reverse relation this
+            is the query name, which Django may derive.
         is_relation: Whether the field is a relation.
         one_to_one: ``True`` for OneToOne fields (forward or reverse).
         nullable: ``False`` for many-side relations, including forward
