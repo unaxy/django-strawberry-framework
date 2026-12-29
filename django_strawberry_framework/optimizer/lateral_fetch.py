@@ -81,7 +81,6 @@ from typing import TYPE_CHECKING, ClassVar
 
 from django.core.exceptions import EmptyResultSet
 from django.db import connections
-from django.db.models import QuerySet
 from django.db.models.expressions import Col, OrderBy
 from django.db.models.lookups import Exact
 from django.db.models.query import RawQuerySet
@@ -108,6 +107,7 @@ from .nested_fetch import (
     RecognizedFetchQuerySet,
     _parent_in_values,
     attach_windowed_prefetch,
+    is_plain_queryset,
     unwindowable_child_queryset_reason,
 )
 from .plans import (
@@ -122,6 +122,7 @@ if TYPE_CHECKING:
     from typing import TypeAlias
 
     from django.db import models
+    from django.db.models import QuerySet
     from django.db.models.sql import Query
 
     from django_strawberry_framework.utils.connections import WindowRangePlan
@@ -506,7 +507,7 @@ def _build_lateral_spec(request: NestedConnectionRequest) -> LateralWindowSpec |
     # A composite primary key carries no single ``column``.
     if getattr(child_meta.pk, "column", None) is None:
         return None
-    if type(child_queryset) is not QuerySet:
+    if not is_plain_queryset(child_queryset):
         return None  # custom subclass - the lateral class rebind would erase it.
     order_columns = _order_columns(request.order_by, child_queryset)
     if order_columns is None:
