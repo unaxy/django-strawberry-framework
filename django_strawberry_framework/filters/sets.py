@@ -2830,11 +2830,21 @@ def _held_integer_value(
     return held_past_integer_range(connections[source.db], column, value)
 
 
+def _declared_hop_key(declaration: RelatedFilter, alias: str | None) -> _HopKey:
+    """Return a declared hop's key on ``alias``: its declaration's identity."""
+    return id(declaration), alias
+
+
+def _scoped_hop_key(scope: type[DjangoType], alias: str | None) -> _HopKey:
+    """Return a scoped hop's key on ``alias``: the ``DjangoType`` whose ``get_queryset`` scopes its rows."""
+    return scope, alias
+
+
 def _hop_key(hop: RelationHop, alias: str) -> _HopKey | None:
     """Return ``hop``'s key in a hop visibility map on ``alias``; ``None`` for one no type scopes."""
     if isinstance(hop, UndeclaredHop):
-        return None if hop.scope is None else (hop.scope, alias)
-    return id(_filter_declaration(hop)[1]), alias
+        return None if hop.scope is None else _scoped_hop_key(hop.scope, alias)
+    return _declared_hop_key(_filter_declaration(hop)[1], alias)
 
 
 def _bind_ask_terminal_source(
@@ -5120,7 +5130,10 @@ class FilterSet(
         child = children.get(key)
         parent_qs = require(self.queryset, is_queryset)
         visible = self._flat_hop_visibility
-        cached_rows = None if visible is None else visible.get((id(hop.related_obj), parent_qs.db))
+        visibility_key = _hop_key(hop, parent_qs.db)
+        cached_rows = (
+            None if visibility_key is None or visible is None else visible.get(visibility_key)
+        )
         if child is None:
             # A ``RelatedFilter`` target always declares ``Meta.model``
             # (``_branch_visibility_seed`` trusts the same).
@@ -7106,11 +7119,11 @@ class FilterSet(
 
         The visibility of a model no declaration owns (an undeclared hop, an
         intermediate model of a multi-relation branch), keyed by
-        ``(scope, parent_db)`` in the request-wide hop map: read from it when
-        present (``apply_async`` pre-fills it, ``_await_scoped_rows``), derived
-        and stored on first use otherwise.
+        ``_scoped_hop_key(scope, parent_db)`` in the request-wide hop map: read
+        from it when present (``apply_async`` pre-fills it, ``_await_scoped_rows``),
+        derived and stored on first use otherwise.
         """
-        key = (scope, parent_db)
+        key = _scoped_hop_key(scope, parent_db)
         rows = visibility.get(key)
         if rows is None:
             rows = visibility[key] = apply_type_visibility_sync(
@@ -7129,10 +7142,13 @@ class FilterSet(
         parent_db: str | None,
     ) -> None:
         """Await ``_scoped_rows``'s rows of ``scope`` into the hop map; nothing for ``None``."""
-        if scope is None or (scope, parent_db) in into:
+        if scope is None:
+            return
+        key = _scoped_hop_key(scope, parent_db)
+        if key in into:
             return
         seed = related_queryset(model_for(scope), using=parent_db)
-        into[scope, parent_db] = await apply_type_visibility_async(scope, seed, info)
+        into[key] = await apply_type_visibility_async(scope, seed, info)
 
     def _hop_visibility(self) -> dict[_HopKey, models.QuerySet[models.Model]]:
         """Return this instance's request-wide hop visibility map, creating it on first read."""
@@ -7185,14 +7201,14 @@ class FilterSet(
         The one derivation of a declared hop's visibility, read by a nested
         branch (``_derive_related_visibility_querysets_sync``) and by every flat
         leaf walking the branch (``_hop_visible_rows``): keyed by
-        ``(id(related_filter), parent_db)`` in the request-wide hop map, read from
-        it when present (``apply_async`` pre-fills it,
+        ``_declared_hop_key(related_filter, parent_db)`` in the request-wide hop
+        map, read from it when present (``apply_async`` pre-fills it,
         ``_await_declared_hop_rows``), otherwise the target type's ``get_queryset``
         over the branch's seed (``_branch_visibility_seed``) with ``info``, stored
         on first use, so the hook runs once per request however many nested
         branches, flat leaves and logical arms walk the hop.
         """
-        key = (id(related_filter), parent_db)
+        key = _declared_hop_key(related_filter, parent_db)
         rows = visibility.get(key)
         if rows is None:
             target_type, _child, child_base = cls._branch_visibility_seed(
@@ -7218,7 +7234,7 @@ class FilterSet(
         parent_db: str | None,
     ) -> models.QuerySet[models.Model]:
         """Async twin of ``_declared_hop_rows``: await the hook into ``into`` unless already there."""
-        key = (id(related_filter), parent_db)
+        key = _declared_hop_key(related_filter, parent_db)
         rows = into.get(key)
         if rows is None:
             target_type, _child, child_base = cls._branch_visibility_seed(
@@ -7377,7 +7393,10 @@ class FilterSet(
             inner = child._leaf_chain(child_filter, runs=runs)
             visible = self._flat_hop_visibility
             using = require(self.queryset, is_queryset).db
-            cached = None if visible is None else visible.get((id(hop.related_obj), using))
+            visibility_key = _hop_key(hop, using)
+            cached = (
+                None if visibility_key is None or visible is None else visible.get(visibility_key)
+            )
             # Keep the hook's annotated query as the left side and ask Django to
             # preserve the child's constructor row membership on the right.
             # Reading the map here does not derive a hook during field inspection.

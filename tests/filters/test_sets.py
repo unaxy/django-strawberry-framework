@@ -10753,6 +10753,160 @@ def test_declared_hop_rows_threads_parent_db_alias() -> None:
     # No alias threaded -> the router default stays in place (single-DB case).
     default = BranchFilter._declared_hop_rows("shelves", shelves, None, {}, None)
     assert default.db == "default"
+    # One shared map: the shard_b derivation never answers an unaliased read.
+    visibility: dict[sets_module._HopKey, QuerySet[django_models.Model, django_models.Model]] = {}
+    aliased = BranchFilter._declared_hop_rows("shelves", shelves, None, visibility, "shard_b")
+    assert aliased.db == "shard_b"
+    default = BranchFilter._declared_hop_rows("shelves", shelves, None, visibility, None)
+    assert default.db == "default"
+
+
+@pytest.mark.django_db
+def test_scoped_hop_rows_thread_the_parent_db_alias() -> None:
+    """A scoped hop's visibility rows derive once per alias in one request map.
+
+    The same map must hand a ``shard_b`` derivation to a ``shard_b`` read and
+    derive again, on the default alias, for an unaliased read: one alias's
+    rows never answer the other's read.
+    """
+    seen: list[str] = []
+
+    class ShelfType(DjangoType):
+        class Meta:
+            model = library_models.Shelf
+            fields = ("id", "code")
+
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[library_models.Shelf],
+            info: object,
+        ) -> QuerySet[library_models.Shelf]:
+            seen.append(queryset.db)
+            return queryset
+
+    assert registry.get(library_models.Shelf) is ShelfType
+
+    visibility: dict[sets_module._HopKey, QuerySet[django_models.Model, django_models.Model]] = {}
+    aliased = FilterSet._scoped_rows(ShelfType, None, visibility, "shard_b")
+    assert aliased.db == "shard_b"
+    default = FilterSet._scoped_rows(ShelfType, None, visibility, None)
+    assert default.db == "default"
+    _ = FilterSet._scoped_rows(ShelfType, None, visibility, "shard_b")
+    assert seen == ["shard_b", "default"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("_shape", "filter_input"),
+    [
+        pytest.param("nested", {"shelves": {"some": {"code": "match"}}}, id="nested"),
+        pytest.param("walked", {"shelves__code": "match"}, id="walked"),
+        pytest.param("projected", {"shelves__code_is": "match"}, id="projected"),
+    ],
+)
+def test_one_declared_hop_hides_secret_rows_on_every_leaf_shape(
+    *,
+    mode: str,
+    _shape: str,
+    filter_input: dict[str, object],
+) -> None:
+    """One declared hop derives its visible rows once and every leaf shape reads them.
+
+    The nested branch, the walked flat leaf and the projected ``method=`` leaf
+    all answer over the ``shelves`` hop whose type hides ``secret`` shelves:
+    beta's match never surfaces, in either color, and the hook runs once.
+    """
+    calls: list[object] = []
+
+    def _visible_shelves(
+        _cls: type[DjangoType],
+        queryset: QuerySet[library_models.Shelf],
+        info: object,
+        **_kwargs: object,
+    ) -> QuerySet[library_models.Shelf]:
+        calls.append(info)
+        return queryset.exclude(topic="secret")
+
+    _seed_open_and_secret_match_shelves()
+    branch_filter = _shelf_and_branch_filters(_visible_shelves)
+    base = library_models.Branch.objects.order_by("name")
+    if mode == "sync":
+        result = branch_filter.apply_sync(filter_input, base, _make_info())
+    else:
+        result = asyncio.run(branch_filter.apply_async(filter_input, base, _make_info()))
+    assert list(result.values_list("name", flat=True)) == ["alpha"]
+    assert len(calls) == 1
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_projected_leaf_reads_cached_hop_rows_over_a_widening_child(*, mode: str) -> None:
+    """A projected leaf over a widening child still hides the hop's secret rows.
+
+    The child set's ``__init__`` replaces the queryset it was built with by
+    every shelf row; the projected leaf still answers over visible rows
+    only, so beta's secret match never surfaces and the hook runs once.
+    """
+    calls: list[object] = []
+
+    def _visible_shelves(
+        _cls: type[DjangoType],
+        queryset: QuerySet[library_models.Shelf],
+        info: object,
+        **_kwargs: object,
+    ) -> QuerySet[library_models.Shelf]:
+        calls.append(info)
+        return queryset.exclude(topic="secret")
+
+    type(
+        "ShelfType",
+        (DjangoType,),
+        {
+            "Meta": type("Meta", (), {"model": library_models.Shelf}),
+            "get_queryset": classmethod(_visible_shelves),
+        },
+    )
+
+    class WideningShelfFilter(FilterSet):
+        code_is = CharFilter(field_name="code", method="filter_code_is")
+
+        class Meta:
+            model = library_models.Shelf
+            fields = {"code": ["exact"]}
+
+        def __init__(
+            self,
+            data: QueryDict | dict[str, object] | None = None,
+            queryset: QuerySet[django_models.Model] | None = None,
+            *,
+            request: HttpRequest | None = None,
+            prefix: str | None = None,
+        ) -> None:
+            super().__init__(data=data, queryset=queryset, request=request, prefix=prefix)
+            self.queryset = library_models.Shelf.objects.all()
+
+        def filter_code_is(
+            self,
+            queryset: QuerySet[library_models.Shelf],
+            _name: str,
+            value: object,
+        ) -> QuerySet[library_models.Shelf]:
+            return queryset.filter(code=value)
+
+    _seed_open_and_secret_match_shelves()
+    branch_filter = _branch_filter(WideningShelfFilter)
+    branch_filter.get_filters()
+    base = library_models.Branch.objects.order_by("name")
+    filter_input: dict[str, object] = {"shelves__code_is": "match"}
+    if mode == "sync":
+        result = branch_filter.apply_sync(filter_input, base, _make_info())
+    else:
+        result = asyncio.run(branch_filter.apply_async(filter_input, base, _make_info()))
+    assert list(result.values_list("name", flat=True)) == ["alpha"]
+    assert len(calls) == 1
 
 
 _ManagerShape = Callable[[type[models.Model], str, str], AbstractContextManager[type]]
