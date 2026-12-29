@@ -175,9 +175,9 @@ allowlist entry is, and `GraphQLError` already *is* that base class).
 
 [Spec decision.][spec-048-d10] Alternatives rejected: appending the masker for symmetry with
 the resource policy (breaks the debug extension's documented contract and does so silently —
-the payload simply reports masked errors); documenting the required order and leaving it to
-the consumer (consumer-remembered security is absent security); masking in `get_results` or
-in the view (per-transport, and there are four transports).
+on `execute` and `execute_sync` its payload has no row for a masked error); documenting the
+required order and leaving it to the consumer (consumer-remembered security is absent security);
+masking in `get_results` or in the view (per-transport, and there are four transports).
 
 ## Decision 11 — Streamed operations and hook failures need their own seams
 

@@ -305,11 +305,9 @@ def test_the_error_policy_extension_runs_first_in_every_chain() -> None:
 
     ``on_operation`` teardowns unwind LIFO, so the FIRST-listed extension tears
     down LAST - and masking must be last, after every extension that reads
-    ``original_error`` has had its turn. The resource policy's position is
-    asserted alongside it, because the two directions are what make the rule
-    ("put the extension where its own half of the lifecycle runs last")
-    legible: a future refactor that tidies them into a symmetric append fails
-    here rather than silently emptying the debug payload's exception rows.
+    ``original_error`` has had its turn. This chain has no consumer extension;
+    ``test_a_consumer_extension_is_prepended_behind_the_policy_not_in_front_of_it``
+    pins both policies' places around one.
     """
     schema = DjangoSchema(query=_Query)
     resolved = schema.get_extensions(sync=True)

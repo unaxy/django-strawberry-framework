@@ -865,7 +865,7 @@ Consumer-visible behavior:
 ### Error shapes
 
 - **A raised execution exception** — unchanged GraphQL behavior (the error
-  appears in `errors`, masked or not per the consumer's other extensions)
+  appears in `errors`, masked or not)
   plus one `exceptions` row carrying the **unmasked** type / message /
   stack (when the debug extension is ordered after any masking extension —
   the LIFO teardown dependency,

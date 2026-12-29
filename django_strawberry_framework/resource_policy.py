@@ -501,7 +501,8 @@ class _BudgetScope:
     to end, and ending it again would be a used token rather than a restore.
 
     Mutable and not a ``NamedTuple``: ownership is settled after the scope is
-    built, by whoever adopts it.
+    built, by the extension that offers the token to the runner
+    (``extensions/resource_policy.py::DjangoResourcePolicyExtension.on_operation``).
     """
 
     budget: _RequestBudget
@@ -537,7 +538,7 @@ def resource_budget(
     to restore, and raising would replace the cancellation with a ``ValueError``
     from teardown. A reused token is ``RuntimeError`` and is not caught. An adopted
     scope has nothing left to reset: the resume that took the binding over ended it
-    when it handed its frame back (:func:`adopt_budget_binding`).
+    when it handed its frame back (:class:`_BudgetScope`).
     """
     # ``execution_deadline_seconds`` is an exact built-in by construction
     # (:func:`_is_valid_deadline`), so this addition is plain ``float``
@@ -590,16 +591,6 @@ def budget_resume_binding(
     the budget.
     """
     return _active_budget, scope.budget, scope.token
-
-
-def adopt_budget_binding(scope: _BudgetScope) -> None:
-    """Record that a resume took this scope's binding over.
-
-    Called only when a registrar actually accepted it, so an ordinary operation
-    - and a plain ``strawberry.Schema``, which has no runner at all - still ends
-    its own binding in :func:`resource_budget`.
-    """
-    scope.adopted = True
 
 
 def record_admission_rejection(rejection: ResourceLimitExceeded) -> None:

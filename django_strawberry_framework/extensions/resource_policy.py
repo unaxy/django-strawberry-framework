@@ -73,7 +73,6 @@ from django_strawberry_framework.resource_policy import (
     ResourceLimitExceeded,
     ResourcePolicy,
     admission_rejection,
-    adopt_budget_binding,
     budget_resume_binding,
     policy_from_info,
     record_admission_rejection,
@@ -1273,8 +1272,9 @@ class DjangoResourcePolicyExtension(_OperationBoundExtension[OperationState]):
         context = read_attr(self._hook_context(), "context")
         with resource_budget(context, policy) as scope:
             state = self._operation_state()
-            if state is not None and state.rebind_on_resume(*budget_resume_binding(scope)):
-                adopt_budget_binding(scope)
+            scope.adopted = state is not None and state.rebind_on_resume(
+                *budget_resume_binding(scope),
+            )
             scan_document_text(scope.budget.policy, self._hook_context().query)
             yield
 

@@ -422,11 +422,10 @@ class DjangoSchema(strawberry.Schema):
     (:meth:`_masked_escape`). An exception escaping after the first frame ends the stream
     without an additional error entry, and a cancelled ``execute`` propagates as raised.
 
-    **Both authorities are the schema's, not entries in ``extensions=``.** The two arguments
-    above are the only way to configure what enforces a request. A direct
-    ``DjangoResourcePolicyExtension(policy=...)`` entry is read as a declaration of that policy,
-    and declaring the policy twice is refused. A subclass of either enforcement extension, or
-    a factory returning one, is an ordinary consumer entry.
+    **Both authorities are the schema's, not entries in ``extensions=``.** A direct
+    ``DjangoResourcePolicyExtension(policy=...)`` entry is read as a declaration of the
+    resource policy, and declaring that policy twice is refused. A subclass of either
+    enforcement extension, or a factory returning one, is an ordinary consumer entry.
 
     Each of these raises ``ConfigurationError`` at construction:
 
@@ -562,13 +561,13 @@ class DjangoSchema(strawberry.Schema):
         unwind LIFO, so the first-listed error policy tears down last - and masking
         must be last, after every extension that reads ``GraphQLError.original_error``
         has had its turn (``extensions/debug.py::DjangoDebugExtension`` is exactly such
-        an extension). The resource policy is last for the mirror-image reason: it
-        gates BEFORE execution, so it sets up last, with its budget armed around every
-        consumer parse, validation and execution hook, and its validation hook restates
-        a rejection a consumer validation hook ahead of it replaced, whatever validation
-        cache the consumer keeps. Both authorities are constructed per operation and read
-        their configuration from this schema; what an operation charges is bound to that
-        operation, never held on the instance.
+        an extension). The resource policy goes behind the consumer's extensions, so that
+        it sets up last, with its budget armed around every consumer parse, validation and
+        execution hook, and its validation hook restates a rejection a consumer validation
+        hook ahead of it replaced, whatever validation cache the consumer keeps. Both
+        authorities are constructed per operation and read their configuration from this
+        schema; what an operation charges is bound to that operation, never held on the
+        instance.
 
         The mode marker goes last because it is not a hook at all: it declares which
         executor is driving this operation, the runner reads it out of this list, and

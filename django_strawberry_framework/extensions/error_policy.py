@@ -60,9 +60,8 @@ first-listed extension tears down LAST. Masking must happen after every
 extension that reads ``original_error`` has had its turn - in particular
 ``debug.py::DjangoDebugExtension``, which is documented to be listed after any
 masking extension - so ``schema.py::DjangoSchema.get_extensions`` lists the policy ahead
-of every consumer extension. The resource policy goes behind them for the
-mirror-image reason: it gates BEFORE execution, so it sets up last; the error
-policy rewrites AFTER execution, so it finishes last.
+of every consumer extension. The resource policy goes behind them, so that it
+sets up last.
 
 Sync and async execution share one implementation. The teardown is a plain
 synchronous generator - the engine enters sync generator hooks on the async

@@ -1,27 +1,18 @@
 """Strawberry schema extensions supplied by django-strawberry-framework.
 
-The home of the package's ``SchemaExtension``s.
+The optimizer's extension is not here: it is in ``optimizer/extension.py``.
 
-:class:`~django_strawberry_framework.extensions.debug.DjangoDebugExtension` - the
-development-only response-extensions debug surface - is deliberately NOT
-re-exported from the package root: the root's public surface is the always-on
-schema-building API, and the subpackage import path itself signals "not part
-of the default recipe"::
+:class:`~django_strawberry_framework.extensions.debug.DjangoDebugExtension` is not
+re-exported from the package root, because it is not part of the default recipe
+(spec-044 Decision 5)::
 
     from django_strawberry_framework.extensions import DjangoDebugExtension
 
 :class:`~django_strawberry_framework.extensions.resource_policy.DjangoResourcePolicyExtension`
 and
 :class:`~django_strawberry_framework.extensions.error_policy.DjangoErrorPolicyExtension`
-are the opposite case and ARE root-exported: ``DjangoSchema`` installs both on
-every schema it builds, so they are part of the default recipe rather than an
-opt-in, and the explicit imports exist only for a consumer assembling a plain
-``strawberry.Schema``.
-
-Eager re-export (docstring + explicit re-export + ``__all__``, the
-``testing/__init__.py`` shape): every import below is
-a hard dependency, so there is no soft-dependency boundary to defend and no
-lazy-export machinery.
+are root-exported too. ``DjangoSchema`` builds both for every operation, so only a plain
+``strawberry.Schema`` needs them listed.
 """
 
 from django_strawberry_framework.extensions.debug import DjangoDebugExtension

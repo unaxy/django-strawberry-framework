@@ -884,16 +884,12 @@ consumer masking extension, so a consumer's own policy sees the originals it exp
 A frame `Schema.stream` yields is the exception: it is masked in `on_stream_result`, whose hooks enter in
 list order, so there every consumer hook reads the masked errors (Decision 11).
 
-**The resource policy sits behind the consumer's extensions for the mirror-image reason.**
-It does its work in the **setup** half — it gates a request before execution, and setup
-runs in list order, so placing it after the consumer's extensions sets it up last. The
-error policy does its work entirely in the **teardown** half, and teardown runs in reverse
-list order, so placing it first tears it down last. **One rule states both: put the
-extension where its own half of the lifecycle runs LAST**, because both policies are the
-final word on their side of the operation.
-`tests/test_error_policy.py::test_the_error_policy_extension_runs_first_in_every_chain`
-pins both positions, so a future refactor that "tidies" them into a symmetric shape fails
-loudly rather than silently un-masking the debug payload's exception rows.
+**The resource policy sits behind the consumer's extensions, so that it sets up last**
+(spec-047 Decision 11).
+`tests/test_error_policy.py::test_a_consumer_extension_is_prepended_behind_the_policy_not_in_front_of_it`
+pins both positions, so a refactor that "tidies" them into a symmetric shape fails there.
+Appending the error policy would drop every masked error's row from the debug payload on
+`execute` and `execute_sync`.
 
 *Alternatives rejected: see the [rationale][rationale] (appending for symmetry, documenting
 the order for the consumer, masking in `get_results` or in the view).*
