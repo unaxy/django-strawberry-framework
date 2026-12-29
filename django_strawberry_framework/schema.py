@@ -725,7 +725,7 @@ class DjangoSchema(strawberry.Schema):
 
         Each drive of a streamed operation runs in the resuming task's context.
         This seam receives the runner and makes the raw iterator, so its wrapper can
-        bind the package's budget, operation state and optimizer frame on each resume.
+        bind the package's budget, operation state and executor mode on each resume.
 
         ``stream`` and ``subscribe`` both come through here - the second is a
         thin wrapper around the first - so one override covers every streamed

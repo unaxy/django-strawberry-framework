@@ -7,7 +7,8 @@ Three claims a package-only schema cannot make, each reached from a real request
   it, and the entry's own narrower policy configures nothing;
 - the optimizer entry every deployment is documented to write - one module-level
   singleton behind a factory - keeps its published plan on the request it
-  belongs to when a consumer extension runs an operation of its own;
+  belongs to when a consumer extension runs an operation of its own, and still
+  plans the rest of a request whose inner operation was refused in ``on_execute``;
 - an operation a resolver runs inside a streamed frame (``graphql-sse`` runs
   every operation as a stream) ends its own resource budget, on a plain
   ``strawberry.Schema`` and on a ``DjangoSchema`` alike, so the rest of the frame
@@ -28,7 +29,9 @@ import strawberry
 from apps.products import schema as products_schema
 from apps.products.services import seed_data
 from asgiref.sync import sync_to_async
+from django.db import connection
 from django.http.response import HttpResponseBase
+from django.test.utils import CaptureQueriesContext
 from django.urls import include, path
 from graphql_client import (
     async_schema_view,
@@ -224,9 +227,41 @@ class _StreamedQuery:
         return list(bounded_rows(_ROWS, info))
 
 
+class _Limiter(SchemaExtension):
+    """A consumer extension that refuses one operation as it is about to execute."""
+
+    @override
+    def on_execute(self) -> Iterator[None]:
+        if self.execution_context.operation_name == "Refused":
+            raise PermissionError("refused")
+        yield
+
+
+def _refusing_schema() -> DjangoSchema:
+    """The project's own types, a field that runs an inner operation, and the limiter last."""
+    finalize_django_types()
+
+    @strawberry.type
+    class Query(products_schema.Query):
+        @strawberry.field
+        def inner(self, info: strawberry.Info[object, object], name: str) -> bool:
+            result = info.schema.execute_sync(
+                f"query {name} {{ __typename }}",
+                context_value=info.context,
+            )
+            return result.errors is None
+
+    return DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: _OPTIMIZER, _Limiter],
+    )
+
+
 urlpatterns = [
     path("", include("config.urls")),
     path("iso-nesting/", _fresh_view(_nesting_schema)),
+    path("iso-refusing/", _fresh_view(_refusing_schema)),
     path("iso-chain/", _fresh_view(_authority_factory_schema)),
     path(
         "iso-stream/",
@@ -318,3 +353,30 @@ def test_an_operation_inside_a_streamed_frame_leaves_the_frame_its_own_bound(
     payloads = sse_next_payloads(received.decode())
 
     assert payloads == [{"data": {"rows": list(range(_STREAMED_ROWS))}}], payloads
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("rows", [3, 12])
+@pytest.mark.parametrize("name", ["Served", "Refused"])
+def test_an_inner_operation_refused_as_it_executes_leaves_the_request_its_plan(
+    name: str,
+    rows: int,
+) -> None:
+    """The rest of the request is planned, whether the inner operation ran or was refused."""
+    seed_data(3)
+
+    with CaptureQueriesContext(connection) as queries:
+        response = TestClient(path="/iso-refusing/").query(
+            """
+            query Outer($name: String!, $rows: Int!) {
+              inner(name: $name)
+              allItems(first: $rows) { edges { node { name category { name } } } }
+            }
+            """,
+            variables={"name": name, "rows": rows},
+        )
+
+    assert response.data is not None
+    assert response.data["inner"] is (name == "Served")
+    assert len(json_list(response.data, "allItems", "edges")) == rows
+    assert len(queries) == 2

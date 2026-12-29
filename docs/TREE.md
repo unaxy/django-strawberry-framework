@@ -225,7 +225,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 ├── extensions/    # Strawberry schema extensions supplied by django-strawberry-framework.
 │   ├── debug.py                  # ``DjangoDebugExtension`` - Django query-log SQL and execution exceptions in the response.
 │   ├── error_policy.py           # ``DjangoErrorPolicyExtension`` - the response-side enforcement of ``ErrorPolicy``.
-│   ├── operation_state.py        # One operation's state, for extensions the engine hands the same object to twice.
+│   ├── operation_state.py        # One operation's state, for an extension object that Strawberry can give to several operations.
 │   └── resource_policy.py        # ``DjangoResourcePolicyExtension`` - the request-side enforcement of ``ResourcePolicy``.
 ├── filters/    # Filtering subsystem - declarative ``FilterSet`` classes that become GraphQL ``filter:`` arguments.
 │   ├── base.py                   # Filter primitives + ``RelatedFilter``.
@@ -367,7 +367,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 │   ├── debug.py                  # ``DjangoDebugExtension`` - Django query-log SQL and execution exceptions in the response.
 │   ├── error_policy.py           # ``DjangoErrorPolicyExtension`` - the response-side enforcement of ``ErrorPolicy``.
 │   ├── graph.py                  # planned by TODO-BETA-060-0.1.1 - Graph substrate: shared graph policy and dependency planning.
-│   ├── operation_state.py        # One operation's state, for extensions the engine hands the same object to twice.
+│   ├── operation_state.py        # One operation's state, for an extension object that Strawberry can give to several operations.
 │   └── resource_policy.py        # ``DjangoResourcePolicyExtension`` - the request-side enforcement of ``ResourcePolicy``.
 ├── fieldset/    # planned by TODO-BETA-061-0.1.1 - FieldSet computed fields, resolver overrides, field permissions, and optimizer dependencies.
 ├── filters/    # Filtering subsystem - declarative ``FilterSet`` classes that become GraphQL ``filter:`` arguments.

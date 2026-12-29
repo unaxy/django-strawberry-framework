@@ -15,9 +15,9 @@ drive the seams directly:
 - a task that copied a binding and outlived the runner reads no state at all.
 
 The disclosure these prevent is asserted where a client can see it -
-``examples/fakeshop/test_query/test_resource_policy_api.py``,
-``test_error_policy_api.py``, and ``test_extension_isolation_api.py`` carry
-the shared-entry matrices over both view colors. The tests here control which task
+``examples/fakeshop/test_query/test_resource_policy_api.py`` and
+``test_error_policy_api.py`` carry the shared-entry matrices over both view colors, and
+``test_extension_isolation_api.py`` the shared optimizer. The tests here control which task
 resumes each frame and inspect the bindings between frames. The live
 ``graphql-sse`` mount in ``test_extension_isolation_api.py`` checks which row
 bound the client sees after a resolver runs a nested operation.
@@ -226,12 +226,10 @@ async def test_result_collection_reads_the_operations_own_state_on_the_async_pat
 
 
 def test_a_failure_between_the_runner_and_the_operation_retains_nothing() -> None:
-    """The regression that proves the handoff is cleaned up during runner construction.
+    """A failure after the runner is built and before ``operation()`` leaves nothing behind.
 
-    A consumer extension whose middleware capability check raises fails upstream
-    after ``create_extensions_runner`` returned and before ``operation()`` is
-    entered - the one window with no operation ``finally`` behind it. The
-    request's context and everything it reached must still be collectable, and
+    A consumer extension whose middleware capability check raises fails there, and no
+    operation scope exists to unwind. The request's context must still be collectable, and
     the shared extension must have no current state.
     """
 
@@ -265,7 +263,7 @@ def test_a_failure_between_the_runner_and_the_operation_retains_nothing() -> Non
 
 
 def test_a_hook_that_raises_while_setting_up_still_resets_every_binding() -> None:
-    """The wrapped scope failing is not the binding failing, and both have to unwind."""
+    """A failing ``on_operation`` setup leaves the shared extension with no bound state."""
 
     class _RaisingSetup(SchemaExtension):
         @override
@@ -285,7 +283,7 @@ def test_a_hook_that_raises_while_setting_up_still_resets_every_binding() -> Non
 
 @pytest.mark.asyncio
 async def test_a_hook_that_raises_while_setting_up_resets_on_the_async_path_too() -> None:
-    """The async twin of the wrapped-scope failure."""
+    """The same under the asynchronous executor, with an async generator hook."""
 
     class _RaisingSetup(SchemaExtension):
         @override
@@ -304,13 +302,48 @@ async def test_a_hook_that_raises_while_setting_up_resets_on_the_async_path_too(
     assert shared._operation_state() is None
 
 
+@pytest.mark.parametrize("sync", [True, False], ids=["execute_sync", "execute"])
+@pytest.mark.asyncio
+async def test_a_refusal_in_on_execute_outranks_an_earlier_hooks_failing_teardown(
+    caplog: pytest.LogCaptureFixture,
+    *,
+    sync: bool,
+) -> None:
+    """The hook entered before the refusal is torn down, and its own failure is only logged."""
+
+    class _RaisingCleanup(SchemaExtension):
+        @override
+        def on_execute(self) -> Iterator[None]:
+            try:
+                yield
+            except RuntimeError as refusal:
+                raise RuntimeError("cleanup failed") from refusal
+
+    class _Refusing(SchemaExtension):
+        @override
+        def on_execute(self) -> Generator[None, None, None]:
+            yield from ()  # a generator hook that fails before its first yield
+            raise RuntimeError("refused")
+
+    schema = DjangoSchema(
+        query=_Query,
+        extensions=[_RaisingCleanup, _Refusing],
+        error_policy={"enabled": False},
+    )
+
+    result = schema.execute_sync("{ hello }") if sync else await schema.execute("{ hello }")
+
+    assert result.errors is not None
+    assert [error.message for error in result.errors] == ["refused"]
+    assert "on_execute teardown failed after a later one's setup did" in caplog.text
+    assert "cleanup failed" in caplog.text
+
+
 @pytest.mark.asyncio
 async def test_a_closed_stream_leaves_no_state_bound_and_the_next_operation_is_clean() -> None:
-    """The streaming runner outlives the operation scope, and its binding must not.
+    """A stream closed after its first frame leaves the shared extension with no bound state.
 
-    A generator closed before it completes still unwinds its ``finally``, so the
-    binding resets there; the following operation has to start with nothing
-    inherited - no context pointer, and no payload.
+    The next operation on the extension answers, and leaves none either.
     """
     shared = _Probe()
     schema = DjangoSchema(query=_Query, extensions=[lambda: shared])
@@ -372,8 +405,7 @@ def test_a_plain_strawberry_schema_gets_operation_local_state_from_the_instance(
 
     A class entry and a fresh factory build one extension per operation on any
     schema, so holding the state on the instance is operation-local for exactly
-    the entries a raw schema is documented to use. Nothing is queued for a
-    runner that will never claim it.
+    the entries a raw schema is documented to use.
     """
     extension = _Probe()
     context = make_execution_context(schema=strawberry.Schema(query=_Query))
@@ -419,6 +451,29 @@ def test_nested_execution_restores_the_outer_operations_state() -> None:
     assert after.query == "{ nested }"
 
 
+def test_an_operation_inside_a_nested_one_reads_its_own_state() -> None:
+    """Each level of nesting reads its own document, the levels alike in every other way."""
+    shared = _SilentProbe()
+    read: list[str | None] = []
+
+    @strawberry.type
+    class NestingQuery:
+        @strawberry.field
+        def down(self, info: strawberry.Info, depth: int) -> str:
+            """Run the level below, then record the document this level reads."""
+            if depth:
+                inner = info.schema.execute_sync(f"{{ down(depth: {depth - 1}) }}")
+                assert inner.errors is None, inner.errors
+            read.append(shared._hook_context().query)
+            return "done"
+
+    schema = DjangoSchema(query=NestingQuery, extensions=[lambda: shared])
+    result = schema.execute_sync("{ down(depth: 2) }")
+
+    assert result.errors is None, result.errors
+    assert read == ["{ down(depth: 0) }", "{ down(depth: 1) }", "{ down(depth: 2) }"]
+
+
 # ---------------------------------------------------------------------------
 # Failures in front of the operation, where no package teardown exists yet.
 # ---------------------------------------------------------------------------
@@ -460,7 +515,7 @@ async def _run_execute(schema: DjangoSchema, context_value: object) -> None:
 
 
 async def _run_stream(schema: DjangoSchema, context_value: object) -> None:
-    """Consume one streamed operation, which is where its assignment loop runs."""
+    """Run one streamed operation; its assignment loop runs in ``stream``, before any frame."""
     stream = await schema.stream("{ hello }", context_value=context_value)
     async for _frame in stream:
         pass
@@ -622,6 +677,12 @@ def test_a_nested_runner_knows_it_is_inside_another_operation() -> None:
 _STREAM_OPTIMIZER = DjangoOptimizerExtension()
 
 
+def _armed_rows() -> int | None:
+    """The ``max_list_rows`` armed in this task right now, or ``None``."""
+    armed = armed_resource_policy()
+    return None if armed is None else armed.max_list_rows
+
+
 def _ticking_schema(
     seen: dict[str, object],
     frames: int = 3,
@@ -633,10 +694,15 @@ def _ticking_schema(
 ) -> DjangoSchema:
     """A subscription whose resolver records what each frame is bound to.
 
+    ``seen["ceilings"]`` collects the ``max_list_rows`` armed for each frame, then the one
+    armed as the resolver ends.
+
     With ``held``, every frame after the first waits for that event first, so a
     pull of the second frame stays pending until the event is set. ``masked=False``
     opts out of the error policy, which masks each streamed frame's errors.
     """
+    ceilings: list[int | None] = []
+    seen["ceilings"] = ceilings
 
     @strawberry.type
     class TickingSubscription:
@@ -656,8 +722,10 @@ def _ticking_schema(
                             optimizer_value(None, "probe") is None,
                         ),
                     )
+                    ceilings.append(_armed_rows())
                     yield f"tick-{index}"
             finally:
+                ceilings.append(_armed_rows())
                 seen["closed"] = True
 
     return DjangoSchema(
@@ -700,14 +768,9 @@ async def test_a_stream_frame_produced_in_another_task_is_bound_to_its_operation
 
 @pytest.mark.asyncio
 async def test_a_stream_resumed_with_asend_from_another_task_is_bound_the_same_way() -> None:
-    """``asend`` is the other way to advance an iterator, and transports use it.
+    """``asend`` resumes a started async generator as ``__anext__`` does, and is bound too.
 
-    A started async generator is resumed by ``asend`` exactly as by ``__anext__``
-    - upstream's stream discards the value, because its frames come from the
-    operation rather than from the caller - so a wrapper that bound one and not
-    the other would leave whichever seam a transport happens to drive running
-    outside its own operation. The row after this one is the control: the frame
-    is the next one either way, and both are bound.
+    Upstream's stream discards the value sent, so the frame is the next one either way.
     """
     seen: dict[str, object] = {"rows": []}
     schema = _ticking_schema(seen, extensions=[lambda: _STREAM_OPTIMIZER])
@@ -815,12 +878,6 @@ async def test_a_stream_thrown_into_from_another_task_tears_down_its_own_operati
     assert seen["closed"] is True
 
 
-def _armed_rows() -> int | None:
-    """The ``max_list_rows`` armed in this task right now, or ``None``."""
-    armed = armed_resource_policy()
-    return None if armed is None else armed.max_list_rows
-
-
 @pytest.mark.asyncio
 async def test_a_paused_stream_leaves_no_binding_in_the_task_that_drove_it() -> None:
     """A frame is handed over, and the operation is not.
@@ -854,11 +911,10 @@ async def test_a_paused_stream_leaves_no_binding_in_the_task_that_drove_it() -> 
 
 @pytest.mark.asyncio
 async def test_two_streams_interleaved_in_one_task_each_keep_their_own_budget() -> None:
-    """Frames from two operations alternate in one task, and neither leaks into it.
+    """Frames from two operations alternate in one task, and each reads its own ceiling.
 
-    Each resolver has to see its own ceiling, the caller has to see none between
-    any two frames, and closing one stream must not change what the other's next
-    frame is bounded by.
+    The caller reads none between any two frames. A close made in another task runs under
+    the ceiling of the stream it closes, and leaves the other stream its own.
     """
     narrow: dict[str, object] = {"rows": []}
     wide: dict[str, object] = {"rows": []}
@@ -872,12 +928,14 @@ async def test_two_streams_interleaved_in_one_task_each_keep_their_own_budget() 
     await narrow_stream.__anext__()
     assert _armed_rows() is None
 
-    await wide_stream.aclose()
+    await asyncio.ensure_future(wide_stream.aclose())
     third = await narrow_stream.__anext__()
 
     assert third.data == {"ticks": "tick-2"}
     assert _armed_rows() is None
     await narrow_stream.aclose()
+    assert narrow["ceilings"] == [3] * 4
+    assert wide["ceilings"] == [9, 9]
 
 
 @pytest.mark.asyncio
@@ -914,6 +972,29 @@ async def test_a_stream_driven_inside_an_operation_restores_the_outer_budget() -
 
 
 @pytest.mark.asyncio
+async def test_a_stream_built_inside_an_operation_and_driven_after_it_is_not_nested() -> None:
+    """Whether a stream is nested is settled where it first runs, not where it was built."""
+    seen: dict[str, object] = {"rows": []}
+    inner_schema = _ticking_schema(seen)
+    built: list[AsyncGenerator[PreExecutionError | ExecutionResult, None]] = []
+
+    @strawberry.type
+    class BuildingQuery:
+        @strawberry.field
+        async def build(self) -> str:
+            """Build a stream and leave it unstarted."""
+            built.append(await inner_schema.subscribe("subscription { ticks }"))
+            return "built"
+
+    assert (await DjangoSchema(query=BuildingQuery).execute("{ build }")).errors is None
+    (stream,) = built
+    await stream.__anext__()
+    await stream.aclose()
+
+    assert seen["rows"] == [(False, True, True)]
+
+
+@pytest.mark.asyncio
 async def test_a_child_started_after_a_frame_was_yielded_copies_no_live_budget() -> None:
     """Transport code between frames is where a background job is started from.
 
@@ -934,37 +1015,11 @@ async def test_a_child_started_after_a_frame_was_yielded_copies_no_live_budget()
 
 
 # ---------------------------------------------------------------------------
-# An extension a raw schema used first.
-# ---------------------------------------------------------------------------
-
-
-def test_a_django_schema_operation_drops_what_a_raw_schema_left_on_an_extension() -> None:
-    """A raw schema's state does not outlive a ``DjangoSchema`` operation on the instance.
-
-    A raw ``strawberry.Schema`` has no runner, so the setter is the only signal
-    it can give and the state lands on the instance. Once a ``DjangoSchema``
-    operation has run the same instance, the earlier arrangement is dropped: a
-    read outside an operation answers for no operation rather than for whatever
-    the raw schema last assigned.
-    """
-    shared = _SilentProbe()
-    raw = strawberry.Schema(query=_Query, extensions=[lambda: shared])
-
-    assert raw.execute_sync("{ hello }").errors is None
-    raw_context = shared.execution_context
-    assert raw_context is not None
-
-    managed = DjangoSchema(query=_Query, extensions=[lambda: shared])
-    assert managed.execute_sync("{ hello }").errors is None
-    assert shared.execution_context is None
-
-
-# ---------------------------------------------------------------------------
 # The operation's executor mode
 
 
 def _mode_schema(seen: dict[str, object]) -> tuple[DjangoSchema, type]:
-    """A schema whose resolver records the mode, and can start a nested operation."""
+    """A schema whose resolver records the mode, and its query type."""
 
     @strawberry.type
     class ModeQuery:
@@ -1108,17 +1163,16 @@ async def test_a_cancelled_stream_leaves_no_mode_bound() -> None:
 
 @pytest.mark.asyncio
 async def test_an_operation_that_fails_in_front_of_its_hooks_binds_no_mode_either() -> None:
-    """A failure before the operation scope opens leaves the mode unbound.
+    """An extension that fails in its setup leaves the mode unbound.
 
-    The mode rides the same binding list as every other value the runner owns,
-    so an extension that raises during setup unwinds it with the rest rather
-    than leaving the task marked as being inside an operation.
+    The mode is bound with the rest of what the runner owns before any extension's hook is
+    entered, and is reset with it when the operation scope unwinds.
     """
 
     class _RaisingSetup(SchemaExtension):
         @override
         def on_operation(self) -> Generator[None, None, None]:
-            """Fail where the operation scope would otherwise open."""
+            """Fail in setup, with the runner's bindings already made."""
             yield from ()  # a generator hook that fails before its first yield
             raise RuntimeError("setup")
 

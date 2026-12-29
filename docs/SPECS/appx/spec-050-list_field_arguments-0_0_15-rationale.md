@@ -491,8 +491,9 @@ that configures nothing; the migration is the `resource_policy=` / `error_policy
 which is where enforcement is declared.
 
 *Rejected:* Authenticating or containing a third-party extension's object graph. Its lifecycle is
-upstream's, its attributes are its author's, and the package can no more make them thread-safe
-than it can make a resolver's globals thread-safe. The package isolates what it wrote.
+upstream's apart from Decision 15's unwinding, its attributes are its author's, and the package
+can no more make them thread-safe than it can make a resolver's globals thread-safe. The package
+isolates what it wrote.
 
 *Rejected in [`spec-047`][spec-047]:* Reusing upstream's `MaxTokensLimiter`, `MaxAliasesLimiter`
 and `QueryDepthLimiter` instead of the package's one extension; spec-047's borrowing posture

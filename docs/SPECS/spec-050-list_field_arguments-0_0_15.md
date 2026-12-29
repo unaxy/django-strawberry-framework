@@ -1458,6 +1458,10 @@ resumption of a streamed operation. Each binding is a token, so a nested operati
 answer on the way out. No token spans a `yield`: a stream is rebound in the task that drives it, because Python
 resumes an async generator in the caller's context.
 
+The operation and execution scopes tear down every hook they entered, also when a later one's
+setup raises, so a nested operation refused there gives the enclosing one its optimizer frame
+back.
+
 A plain `strawberry.Schema` never creates that runner and is not promised what it cannot be
 given: a class entry and a fresh factory are operation-local there because the object is, and a
 shared instance on a raw schema is outside the isolation guarantee. See the
@@ -1600,11 +1604,11 @@ factory result, the documented singleton-in-a-factory optimizer recipe included,
 extension - one state per operation through the runner (Decision 15), so
 `extensions=[lambda: _optimizer]` is safe here where upstream says a shared instance is not.
 That guarantee is this package's own: stated in the docs as its own, tested here, and not a
-claim about upstream or about a third-party extension. A stranger's extension gets exactly
-upstream's lifecycle: the package passes the entries it was constructed with to upstream
-(Decision 13), refuses at construction an entry that is neither an extension nor a
-callable, and does not make another author's mutable attributes
-thread-safe or claim to. See the [rationale][rationale-d20] for the rejected package-defined
+claim about upstream or about a third-party extension. A stranger's extension gets upstream's
+lifecycle, with the unwinding of Decision 15 as the one addition: the package passes the
+entries it was constructed with to upstream (Decision 13), refuses at construction an entry
+that is neither an extension nor a callable, and does not make another author's mutable
+attributes thread-safe or claim to. See the [rationale][rationale-d20] for the rejected package-defined
 instance semantics.
 
 ## Implementation plan

@@ -1,99 +1,44 @@
-"""One operation's state, for extensions the engine hands the same object to twice.
+"""One operation's state, for an extension object that Strawberry can give to several operations.
 
-Strawberry resolves an ``extensions=[...]`` entry per operation, and two of the
-three accepted spellings resolve to the SAME object every time: an instance
-entry is passed through unchanged, and a factory that returns a module-level
-singleton - the shape the optimizer documents, because its plan cache is
-deliberately shared - returns that singleton to every operation. The engine then
-assigns ``extension.execution_context`` on every resolved member before it
-builds the runner, and brackets ``on_operation``, parsing, validation,
-execution, the streaming-result hooks and result collection on that same member.
-It neither restores the attribute afterwards nor wraps a pass-through instance.
+Strawberry resolves each ``extensions=[...]`` entry per operation. An instance entry, and a
+factory that returns a module-level singleton, resolve to the same object every time; the
+optimizer documents the second, because its plan cache is shared. Strawberry assigns
+``extension.execution_context`` on that object for each operation, so a nested
+``info.schema.execute_sync(...)`` or an overlapping request replaces what the first operation
+reads there: a resource policy would charge the wrong document, and an error policy mask the
+wrong result.
 
-So an ordinary ``self.execution_context`` on a shared extension is one slot two
-operations write: a nested ``info.schema.execute_sync(...)`` leaves the inner
-document in it after the inner call returned, and two overlapping requests
-leave whichever assigned last. Everything the package reads through that
-attribute - the document a resource policy charges, the result an error policy
-masks, the payload a debug extension publishes - is then read for the wrong
-operation, which is a security question rather than a bookkeeping one: the
-charge lands on a benign document while the oversized one executes, and the
-mask lands on a result that is not the one going to the client.
+**The boundary is one state object per (resolved extension, runner), read through a
+task-local binding** (spec-050 Decision 15). Configuration stays on the extension or the
+schema. The engine context, and what an extension keeps for the operation it is answering,
+go on the :class:`OperationState`. :class:`_OperationBoundExtension` is the base of every
+framework extension with such state, and its ``execution_context`` reads the bound one.
+The runner builds each state from the ``ExecutionContext`` it is handed, so under a
+``DjangoSchema`` the engine's assignment records nothing (spec-050 Decision 13).
 
-**The boundary is one state object per (resolved extension, runner), reachable
-only through a task-local binding while that runner owns it.** Two kinds of
-state separate here and never merge:
+Each extension has one ``ContextVar`` as its carrier, and the carrier holds a weak reference.
+A task that copied an operation's context therefore does not keep that operation's state
+once its runner is gone.
 
-- **Configuration** is long-lived and belongs to the extension or the schema,
-  which holds it as set at construction.
-- **One operation's mutable state** belongs to the runner created for that
-  operation: the engine context, and whatever scratch that extension keeps for
-  the operation it is answering.
+The runner also binds whether it runs inside another operation (:func:`operation_is_nested`)
+and which executor drives it (``utils/execution_mode.py``).
 
-:class:`_OperationBoundExtension` is the base every framework extension whose
-state is per-operation derives from, and ``execution_context`` becomes a read of
-the state bound to that extension here. **The engine's assignment is compatibility
-glue rather than an authority**: the runner is handed the same
-``ExecutionContext`` directly, upstream runs no hook between the assignment loop
-and ``schema.py::DjangoSchema.create_extensions_runner``, and so nothing is
-recorded when a ``DjangoSchema`` operation assigns. A protocol that instead made
-the assignment readable would have to survive a consumer entry's setter raising
-midway through that loop - a failure with no package teardown to run, because no
-runner exists yet - and would hold the refused request's context, its variables
-and its schema for as long as the task lived.
+What an extension holds for an operation it releases in the teardown of the hook that took it.
+The operation and execution scopes unwind every hook they entered, also when a later hook's
+setup raises (:class:`_UnwoundScope`).
 
-The binding carrier is one ``ContextVar`` per extension, created in its
-``__init__`` and held on the instance.
+**A stream is bound in the task that drives it.** Python runs an async generator's body in the
+context of whoever resumes it, and a transport may do that from several tasks. A binding left
+in force between frames would stay in the task that drove the last frame, and could be missing
+in another task that drives the next. So the runner binds everything it owns around each
+``__anext__``, ``asend``, ``athrow`` and ``aclose``, and takes it back before the frame is
+handed over (:meth:`DjangoExtensionsRunner.resumed`).
 
-**What a carrier holds is a weak reference to the state, and the runner is the
-state's one strong owner,** so the state lives exactly as long as the runner
-that built it. Every scope here resets its bindings on the way out, in the task
-that made them; a task created while a binding is in force gets a copy of that
-context, which no later reset rewrites. What an extension holds for the operation
-its own ``on_operation`` teardown releases: the operation scope runs the teardown of
-every hook it entered, also when a later hook's setup raises
-(:class:`_OperationScope`).
-
-A runner also publishes the scope it is active in, because "nested" is a fact
-about runners rather than about hook ordering: an operation started anywhere
-inside another one - from a resolver, from a consumer extension's teardown, from
-result collection - opens its first binding in a context carrying the outer scope,
-and :func:`operation_is_nested` is how the optimizer knows not to treat the
-outer request's context object as its own to clear and publish to. It is settled
-at that first binding rather than at construction, because what a runner is
-inside is decided where it starts running: a stream built inside one operation
-and driven after that operation's scope was reset is inside nothing by then.
-
-The runner also binds the operation's EXECUTOR MODE, for the same reason and
-with the opposite timing. Which executor is driving is settled by the entry
-point the caller chose, before anything runs, and the schema puts it in the
-chain it built for this operation (:class:`_OperationModeMarker`); the runner
-reads it once and binds it everywhere it binds state. It is bound rather than
-sampled because ``execute_sync`` is callable while an event loop is running -
-from a resolver inside an asynchronous operation, among other places - so the
-ambient loop and the executor disagree exactly where a field factory must not
-guess (``utils/execution_mode.py``).
-
-**A stream is bound in the task that drives it.** An async iterator may be
-advanced, thrown into and closed by whatever task holds it, and Python runs an
-async generator's body in the context of the caller that resumed it - so every
-binding made while one frame was produced is gone by the next, and a token
-created for the first is not resettable from the second. The runner therefore
-re-binds everything it owns around each ``__anext__``, ``asend``, ``athrow`` and
-``aclose`` (:meth:`DjangoExtensionsRunner.resumed`), and the long-lived scopes
-inside the generator bind nothing while the runner's own scope is already in
-force. No token spans a yield, a frame produced in a second task enforces the
-budget the first one armed, and a close from a third task tears that budget down
-instead of leaving it armed.
-
-**A plain ``strawberry.Schema`` is outside the runner's reach and is not
-promised what it cannot be given.** That schema never calls the package's runner
-factory, so the setter creates the state immediately and holds it on the
-instance, which makes it operation-local exactly for the entries that are fresh
-per operation - a class entry and a factory that builds one. A shared instance
-on a raw schema remains outside the isolation guarantee; the documented spelling
-for that schema is a class or a fresh factory. Upstream's own scope leaves an entered
-hook suspended when a later one's setup raises.
+**A plain ``strawberry.Schema`` never builds the package's runner.** There the engine's
+assignment creates the state, and the instance holds it. That isolates a class entry and a
+factory that builds an extension per call, whose object is per operation; a shared instance
+is not isolated. Upstream's own scopes leave an entered hook suspended when a later one's
+setup raises.
 """
 
 from __future__ import annotations
@@ -106,7 +51,11 @@ from typing import TYPE_CHECKING, Generic, NamedTuple, TypeVar, cast
 from weakref import ref
 
 from strawberry.extensions.base_extension import SchemaExtension
-from strawberry.extensions.context import OperationContextManager
+from strawberry.extensions.context import (
+    ExecutingContextManager,
+    ExtensionContextManagerBase,
+    OperationContextManager,
+)
 from strawberry.extensions.runner import SchemaExtensionsRunner
 from typing_extensions import override
 
@@ -131,23 +80,18 @@ _ValueT = TypeVar("_ValueT")
 
 __all__ = ("DjangoExtensionsRunner", "OperationState")
 
-_TEARDOWN_FAILED = "An extension's on_operation teardown failed after a later one's setup did."
+_TEARDOWN_FAILED = "An extension's %s teardown failed after a later one's setup did."
 
 
 class OperationState:
     """One operation's mutable state, for one extension answering it.
 
-    The engine context is common to all operation-bound extension state.
-    Subclasses can add data scoped to this operation.
-    Configuration and intentionally shared caches keep their own
-    lifetimes on the extension or schema.
+    The engine context is common to every extension's state. A subclass adds what its
+    extension keeps for one operation; configuration and shared caches stay on the
+    extension or the schema.
 
-    ``__slots__`` rather than a plain namespace, because this object is reached
-    from every hook of the operation it belongs to and a typo that silently
-    grows an attribute here is a value the next operation would not have.
-    ``__weakref__`` is declared because the binding a hook reads through is a
-    weak reference to this object, which is what makes the runner that built it
-    the only thing keeping it - and the request it names - alive.
+    ``__slots__`` makes a misspelled attribute an error, in a subclass that declares its own
+    too. ``__weakref__`` lets a carrier refer to the state weakly.
     """
 
     __slots__: tuple[str, ...] = ("__weakref__", "_resumed_bindings", "execution_context")
@@ -166,36 +110,24 @@ class OperationState:
     ) -> bool:
         """Have the runner bind ``variable`` to ``value`` again on every resume.
 
-        For the task-local state an extension arms for the WHOLE operation
-        rather than for one hook - the resource budget is the one the package
-        arms - because a streamed operation's later frames run in whatever task
-        drives them and inherit none of it. The runner re-binds the value, and
-        the scope that armed it is what ends it.
+        For task-local state an extension arms for the whole operation, such as the resource
+        budget. A stream arms it while the first frame is produced, and another task may
+        drive the next one.
 
-        Registered on the state rather than on the runner, because the state is
-        what an extension has a handle on, and because a registration is then
-        scoped to exactly one operation by construction.
+        ``token`` is the one that armed the value. While this state's runner is resuming a
+        stream, that resume resets the token before it hands the frame over, so the task
+        that drove the frame is not left with a paused operation's value. The answer is
+        then True, and the caller leaves the token to the resume.
 
-        ``token`` is the one that armed the value, and the registration hands it
-        to the resume this arming is happening inside. Whole-operation state is
-        armed DURING a frame rather than before one, so a resume that only bound
-        what was registered before it started would leave this value set in the
-        task that drove the frame, with no token to take it back: the caller
-        would go on answering with a paused operation's budget while no operation
-        of its own was running. Resume lifetime and operation lifetime are
-        different things, and this is the point they are told apart at - the
-        value stays armed for the operation, and stays bound only while some
-        task is driving it.
-
-        Return True only when this state's runner takes responsibility for
-        resetting the binding. A nested operation on a plain ``strawberry.Schema``
-        ends its own binding even when a streamed resolver called it.
+        Otherwise the answer is False, and the scope that armed the value resets it. That
+        includes an operation executed inside a streamed frame: the resume there is the
+        outer runner's.
         """
         self._resumed_bindings.append(functools.partial(_bind_resumed, variable, value))
         registrar = _RESUME_REGISTRARS.get()
         if registrar is None or all(owner() is not self for owner in registrar.owners):
             return False
-        _ = registrar.stack.callback(_reset_adopted_binding, variable, token)
+        _ = registrar.stack.callback(variable.reset, token)
         return True
 
     def resumed_bindings(self) -> tuple[Callable[[], _Binding], ...]:
@@ -223,22 +155,13 @@ if TYPE_CHECKING:
 class _RunnerScope(NamedTuple):
     """The scope one runner binds around everything it owns.
 
-    ``nested`` is settled when the runner opens its FIRST binding, from whether
-    an outer scope was bound in that task. It is a property of the RUNNER
-    rather than of the hook asking, so an operation started from a resolver,
-    from a consumer extension's teardown and from result collection all answer
-    the same way.
+    ``nested`` is whether another runner's scope was bound when this one was created
+    (:meth:`DjangoExtensionsRunner._scope`). ``mode`` is the executor mode the schema put in
+    the chain (:class:`_OperationModeMarker`), or ``None`` for a chain without a marker,
+    whose runner binds no mode.
 
-    ``mode`` is the opposite kind of fact and is settled at construction: which
-    executor is driving this operation is decided by the entry point the caller
-    chose, before anything runs, and the schema puts it in the chain
-    (:class:`_OperationModeMarker`). A chain without a marker does not install a new mode
-    binding. Its runner's mode is ``None``. Mode readers use ambient dispatch when no
-    mode is bound.
-
-    One object per runner, identity included: a scope already bound to this
-    exact object is this runner's own, which is how a scope inside the runner's
-    stream resume - or inside its own operation - knows it has nothing to bind.
+    Each runner has one object. A runner that finds its own already bound binds nothing
+    (:func:`_bind`).
     """
 
     nested: bool
@@ -257,25 +180,18 @@ _RUNNER_SCOPES: ContextVar[_RunnerScope | None] = ContextVar(
 
 
 class _ResumeRegistrar(NamedTuple):
-    """A resume accepts bindings only from its runner's states.
+    """The reset stack of one resume, and the states whose bindings it takes over.
 
-    A child task can outlive the resume with a copy of its context. Keep the
-    same weak references here as on the extension carriers.
+    A child task can outlive the resume with a copy of its context, so the states are weak
+    references, as on the extension carriers.
     """
 
     stack: contextlib.ExitStack
     owners: tuple[ref[OperationState], ...]
 
 
-#: The bindings the resume running in this task is accountable for, with the
-#: states its runner built, or ``None`` when no resume is driving anything here.
-#:
-#: A resume binds what the operation registered BEFORE it started, and an
-#: operation registers its whole-operation state during its first frame - so the
-#: first resume of every streamed operation ends with one binding it never made.
-#: The registrar is how it finds out: an extension arming such a value on one of
-#: those states while this is set hands over the token, and the resume takes the
-#: value back on its way out along with everything it bound itself.
+#: The registrar of the resume running here, or ``None`` when no resume is driving anything
+#: (:meth:`OperationState.rebind_on_resume`).
 _RESUME_REGISTRARS: ContextVar[_ResumeRegistrar | None] = ContextVar(
     "django_strawberry_framework_resume_registrar",
     default=None,
@@ -283,21 +199,12 @@ _RESUME_REGISTRARS: ContextVar[_ResumeRegistrar | None] = ContextVar(
 
 
 class _OperationModeMarker(SchemaExtension):
-    """The operation's executor mode, carried into the chain the schema built.
+    """The operation's executor mode, as a member of the chain the schema built for it.
 
-    ``schema.py::DjangoSchema.get_extensions`` is the one place that is handed
-    the authoritative ``sync`` flag, and ``create_extensions_runner`` is the one
-    place that sees the resolved chain and this operation's engine context
-    together. Nothing upstream passes the flag from the first to the second, and
-    recording it on the schema would be one slot two concurrent operations
-    write - the defect this whole module exists to close. So the fact travels
-    the way every other per-operation fact travels: as a member of the chain
-    that was built for this operation and nothing else.
-
-    It implements no hook. Upstream assigns ``execution_context`` on it with
-    every other resolved member and then finds nothing to call, which is the
-    whole contract: the marker is read once, by the runner, out of the list it
-    arrived in.
+    ``schema.py::DjangoSchema.get_extensions`` is handed the ``sync`` flag, and
+    ``create_extensions_runner`` is not. Recorded on the schema, the flag would be one slot
+    two concurrent operations write. The runner reads the marker out of the chain; the
+    marker implements no hook.
     """
 
     def __init__(self, mode: OperationMode) -> None:
@@ -315,7 +222,9 @@ def operation_is_nested() -> bool:
 
     ``False`` outside every package runner. A direct call into a resolver and a plain
     ``strawberry.Schema`` operation have no runner of their own, so inside another
-    operation each reads the answer of the runner around it.
+    operation each reads the answer of the runner around it. A task that copied the context
+    inside an operation keeps the scope: a ``DjangoSchema`` operation it starts is nested,
+    also after the outer one ended.
     """
     scope = _RUNNER_SCOPES.get()
     return scope is not None and scope.nested
@@ -335,10 +244,8 @@ class _OperationBoundExtension(SchemaExtension, Generic[_StateT_co]):
 
     Subclasses keep their configuration on the instance and put every value
     that belongs to ONE operation on the state :meth:`_new_operation_state`
-    builds. What they must not do is call
-    ``__init__`` without reaching this one: the carrier created here is what
-    makes ``execution_context`` answer for the operation being served rather
-    than for the last one that assigned.
+    builds. A subclass's own ``__init__`` must call this one: it creates the
+    carrier that every read of the bound state goes through.
     """
 
     def __init__(self) -> None:
@@ -352,12 +259,7 @@ class _OperationBoundExtension(SchemaExtension, Generic[_StateT_co]):
     @property
     @override
     def execution_context(self) -> ExecutionContext | None:
-        """The engine context of the extension's current state.
-
-        State bound by the package runner wins. A plain
-        ``strawberry.Schema`` supplies state on the instance until the engine
-        replaces or clears it. ``None`` when neither source supplies state.
-        """
+        """The engine context of the extension's state here, or ``None`` when it has none."""
         state = self._operation_state()
         return None if state is None else state.execution_context
 
@@ -382,19 +284,12 @@ class _OperationBoundExtension(SchemaExtension, Generic[_StateT_co]):
         self,
         value: ExecutionContext | None,
     ) -> None:
-        """Take the engine's assignment for the schemas it is the only signal for.
+        """Hold the engine's assignment on the instance, unless it names a ``DjangoSchema``.
 
-        Under a ``DjangoSchema`` the runner is handed this same context and
-        builds every operation state from it, so the assignment records
-        nothing: what is not written cannot be read for the wrong operation,
-        cannot be left behind by a failure upstream, and cannot be forged by a
-        resolver assigning a context of its own.
-
-        For any other schema this IS the only signal, so the state is created
-        here and held on the instance. That is operation-local for the entries a
-        raw ``strawberry.Schema`` is documented to use - a class, or a factory
-        that builds a fresh extension - because the instance itself is per
-        operation.
+        A ``DjangoSchema``'s runner is handed the same context and builds every state from
+        it, so the assignment records nothing, and a failure before the runner exists leaves
+        no request behind on a shared extension. For any other schema this is the only
+        signal, so the state is created here.
         """
         # Deferred: ``schema.py`` builds on this module. ``schema`` is read as the context
         # answers and judged by its real class.
@@ -414,10 +309,9 @@ class _OperationBoundExtension(SchemaExtension, Generic[_StateT_co]):
         return cast("_StateT_co", OperationState(execution_context))
 
     def _operation_state(self) -> _StateT_co | None:
-        """Return the bound state, falling back to the plain-schema instance state.
+        """Return the state the runner bound here, else the one a plain schema left on the instance.
 
-        The runner owns the bound state. The extension holds a weak reference
-        to it. Instance state lasts until the engine replaces or clears it.
+        A plain schema's state outlives its operation, until a plain schema assigns again.
         """
         binding = self._operation_carrier.get()
         # The carrier is only ever set to a reference to the state this extension's own
@@ -429,7 +323,7 @@ class _OperationBoundExtension(SchemaExtension, Generic[_StateT_co]):
 
 
 def _bind_resumed(variable: ContextVar[_ValueT], value: _ValueT) -> _Binding:
-    """Bind ``variable`` to ``value`` again for one resume."""
+    """Bind ``variable`` to ``value`` here and return the reset that undoes it."""
     return functools.partial(variable.reset, variable.set(value))
 
 
@@ -441,23 +335,15 @@ def _bind(
 ) -> contextlib.ExitStack:
     """Bind the runner scope and every state; exiting the stack resets them, last first.
 
-    Nothing is bound when ``scope`` is already the live scope here, which is the
-    runner meeting its own bindings: the stream resume holds them while the
-    generator's operation scope enters. Rebinding would be harmless; the tokens it
-    would leave are not, because the inner scope's exit can run in a task that
-    cannot reset them - and every one of those cases is a scope that spans a
-    ``yield``.
+    Nothing is bound when ``scope`` is already bound here, as when a stream's resume holds
+    the bindings and the generator's own operation scope enters. That scope can exit in
+    another task, which could not reset a token made on entry.
 
-    ``registrar`` opens this scope to bindings made inside it on one of
-    ``states`` and handed over, which only a resume needs: it is the one scope
-    whose body arms whole-operation state the scope did not bind itself. It is
-    set last, so the handed-over bindings sit after everything bound here and
-    come off first.
+    ``registrar`` is for a resume: it lets one of ``states`` hand over a binding made inside
+    it (:meth:`OperationState.rebind_on_resume`). It is bound last, so a binding handed over
+    is reset first.
 
-    The reset is what gives THIS context its enclosing operation back. A reset that
-    cannot run here is a bookkeeping defect Python's own ``ValueError`` /
-    ``RuntimeError`` answers; the remaining resets still run and the last failure
-    propagates.
+    When a reset fails, the remaining ones still run and the last failure propagates.
     """
     stack = contextlib.ExitStack()
     # Identity, not equality: one runner has one scope object.
@@ -477,24 +363,6 @@ def _bind(
     return stack
 
 
-def _reset_adopted_binding(variable: ContextVar[_ValueT], token: Token[_ValueT]) -> None:
-    """Take back a binding this scope adopted, restoring its exact predecessor.
-
-    The token was made in this task, so the reset belongs here and restores
-    whatever the caller had - the enclosing operation's value for a stream
-    driven inside another operation, and nothing bound for an ordinary caller.
-
-    Already used is the one tolerated answer, and it means the scope that armed
-    the value also ENDED it inside this same resume: a streamed operation whose
-    whole life fits in one frame arms and disarms between the same pair of
-    ``yield``s. The variable is already back at the value this reset would put
-    there, so there is nothing left to do and nothing wrong.
-    """
-    # RuntimeError: the arming scope ended inside this one and reset it already.
-    with contextlib.suppress(RuntimeError):
-        variable.reset(token)
-
-
 class _OperationBindings(SchemaExtension):
     """The runner's bindings as the first hook of its operation scope, so they come off last."""
 
@@ -510,8 +378,8 @@ class _OperationBindings(SchemaExtension):
             yield
 
 
-class _OperationScope(OperationContextManager):
-    """Upstream's operation scope, unwinding the hooks it entered when a later one fails to.
+class _UnwoundScope(ExtensionContextManagerBase):
+    """An upstream hook scope that unwinds the hooks it entered when a later one's setup raises.
 
     Upstream leaves those hooks suspended at their ``yield``. The setup failure is the
     one reported: an entered hook that fails its own teardown is logged beside it.
@@ -525,7 +393,7 @@ class _OperationScope(OperationContextManager):
             try:
                 _ = self.exit_stack.__exit__(type(error), error, error.__traceback__)
             except Exception:
-                logger.exception(_TEARDOWN_FAILED)
+                logger.exception(_TEARDOWN_FAILED, self.HOOK_NAME)
             raise
 
     @override
@@ -536,30 +404,25 @@ class _OperationScope(OperationContextManager):
             try:
                 _ = await self.async_exit_stack.__aexit__(type(error), error, error.__traceback__)
             except Exception:
-                logger.exception(_TEARDOWN_FAILED)
+                logger.exception(_TEARDOWN_FAILED, self.HOOK_NAME)
             raise
+
+
+class _OperationScope(_UnwoundScope, OperationContextManager):
+    """The scope of every ``on_operation`` hook."""
+
+
+class _ExecutingScope(_UnwoundScope, ExecutingContextManager):
+    """The scope of every ``on_execute`` hook; the optimizer holds its execution frame in one."""
 
 
 @dataclass(slots=True, eq=False, repr=False)
 class _ResumedStream(Generic[_FrameT]):
     """A streamed operation's frames, each produced with the runner bound.
 
-    An async iterator belongs to whoever holds it: a transport may advance it
-    from one task, close it from another, and cancel it from a third. Python
-    runs an async generator's body in the context of the caller that resumed it,
-    so a binding made while frame one was produced is simply absent for frame
-    two, and the token that made it is not resettable from there. Without this
-    wrapper the second frame runs with no armed budget and no runner scope - the
-    operation's own resolvers enforcing the fallback rather than the policy the
-    request was admitted under - and the close runs with nothing to tear down.
-
-    So the runner is bound around every method that can drive the generator, in
-    the task that drives it. Nothing here enters an extension hook: the scopes
-    inside the generator are upstream's, they run exactly as often as upstream
-    runs them, and they bind nothing while this wrapper's bindings are in force.
-
-    ``slots=True`` because this object stands where a transport expects an async
-    generator, and an attribute it grows by accident is one nobody reads back.
+    Each method that drives the generator holds the bindings while it does, in the task that
+    calls it; the module docstring says why. The operation scope inside the generator finds
+    the runner bound and binds nothing.
     """
 
     _source: AsyncGenerator[_FrameT, None]
@@ -600,18 +463,13 @@ class _ResumedStream(Generic[_FrameT]):
         caller that used the one-argument form.
         """
         with self._resume():
-            frame = await call_forwarded(self._source.athrow, args, kwargs)
-            self._delivered = True
-            return frame
+            return await call_forwarded(self._source.athrow, args, kwargs)
 
     async def aclose(self) -> None:
-        """Close the stream, bound so every scope it unwinds tears its own state down.
+        """Close the stream, bound so every hook it unwinds reads its own operation.
 
-        The one method whose caller is routinely not the task that produced a
-        frame - a cancelled subscription is closed by the connection - and the
-        one where being unbound is not a stale read but a scope that never ends:
-        the budget stays armed and the operation's state stays reachable in
-        whatever context does the closing.
+        The caller can be another task than the one that drove a frame: Strawberry's
+        ``graphql-ws`` handler closes a stopped subscription from the connection's task.
         """
         with self._resume():
             return await self._source.aclose()
@@ -620,24 +478,13 @@ class _ResumedStream(Generic[_FrameT]):
 class DjangoExtensionsRunner(SchemaExtensionsRunner):
     """The runner ``DjangoSchema`` builds, and the owner of every operation binding.
 
-    The runner is the only central point that sees the exact resolved extension
-    list and the exact ``ExecutionContext`` together, after the engine's
-    assignment loop and without calling a factory a second time - which is what
-    lets one implementation cover a class entry, an accepted instance and a
-    singleton-returning factory alike. It is also the one object that knows the
-    operation's full lifetime, so the states it builds live exactly as long as
-    it does, and every carrier binding is a weak reference to one of them.
+    ``schema.py::DjangoSchema.create_extensions_runner`` says why the boundary is here.
 
-    Every scope the engine can read an extension's state through is bound here:
-    the operation, which covers parsing, validation, execution, resolver
-    middleware and every ordinary exception path; result collection, which
-    upstream performs inside the operation scope for a stream and on a parse or
-    validation early return, and AFTER its teardown otherwise;
-    and every resumption of a streamed operation, which is the only one of them
-    that can happen in a task the operation never started in. Upstream enters
-    every streaming-result hook inside the operation scope, and each resumption
-    holds the bindings across the frame's ``yield``, so those hooks need none of
-    their own.
+    Three scopes are bound: the operation, which covers parsing, validation, execution and
+    every hook's teardown; result collection, which upstream runs after that teardown, except
+    for a stream and for a document that parsing or validation refuses; and every resume of a
+    stream. Upstream enters the streaming-result hooks inside the operation scope, and each
+    half of such a hook runs within a resume, so they need no binding of their own.
     """
 
     def __init__(
@@ -648,14 +495,11 @@ class DjangoExtensionsRunner(SchemaExtensionsRunner):
         """Build the runner and file each operation-bound extension's state for this operation."""
         super().__init__(execution_context=execution_context, extensions=extensions)
         # Only the package's own operation-bound extensions get state; a consumer extension
-        # keeps whatever upstream assigned it. Building the state also drops whatever a plain
-        # ``strawberry.Schema`` left on the instance, so a read outside an operation never
-        # answers with an earlier schema's context.
-        bound = tuple(extension for extension in self.extensions if _is_operation_bound(extension))
-        for extension in bound:
-            extension.__dict__.pop("_compatibility_state", None)
+        # keeps whatever upstream assigned it.
         self._operation_states: _OperationStates = tuple(
-            (extension, extension._new_operation_state(execution_context)) for extension in bound
+            (extension, extension._new_operation_state(execution_context))
+            for extension in self.extensions
+            if _is_operation_bound(extension)
         )
         # Exact type, first found: a consumer extension with a ``mode`` attribute declares
         # nothing, and a chain the package built carries exactly one marker.
@@ -668,11 +512,8 @@ class DjangoExtensionsRunner(SchemaExtensionsRunner):
     def _scope(self) -> _RunnerScope:
         """Return the runner's scope, settled the first time it binds anything.
 
-        Not at construction. Upstream builds the runner before the operation
-        begins and a streamed one is driven long afterwards, so construction is
-        neither where the operation starts nor, for a stream, in the task that
-        will run it. The first binding is both, and what it reads is the outer
-        scope bound in that task.
+        Not at construction: a stream built inside one operation and driven outside it is
+        not nested.
         """
         if self._runner_scope is None:
             self._runner_scope = _RunnerScope(
@@ -687,15 +528,16 @@ class DjangoExtensionsRunner(SchemaExtensionsRunner):
         bindings = _OperationBindings(self._scope(), self._operation_states)
         return _OperationScope([bindings, *self.extensions])
 
+    @override
+    def executing(self) -> ExecutingContextManager:
+        """Return the execution scope, which unwinds as the operation scope does."""
+        return _ExecutingScope(self.extensions)
+
     @contextlib.contextmanager
     def resumed(self) -> Generator[None, None, None]:
         """Hold this operation bound for one resumption of its streamed result.
 
-        What :class:`_ResumedStream` wraps every drive of the generator in, and
-        the only binding scope whose caller is not the operation's own machinery
-        - which is why it exists: the task that pulls a frame, throws into the
-        stream, or closes it is the transport's, and every binding the previous
-        frame made lives in a context that task does not have.
+        :class:`_ResumedStream` enters it around every drive of the generator.
         """
         with _bind(self._scope(), self._operation_states, registrar=True):
             yield
@@ -704,12 +546,8 @@ class DjangoExtensionsRunner(SchemaExtensionsRunner):
     def get_extensions_results_sync(self) -> dict[str, object]:
         """Collect results with the operation's bindings in force.
 
-        Upstream calls this after the synchronous operation teardown has already
-        unwound, except on a parse or validation early return, which collects
-        inside it. Without this scope an extension whose payload is
-        operation state would answer for no operation at all - and the way back
-        from that is to leave the payload on the shared extension, which is the
-        stale-payload disclosure itself.
+        Collected after the operation's teardown, an extension whose payload is operation
+        state would otherwise answer for no operation.
         """
         with _bind(self._scope(), self._operation_states):
             return super().get_extensions_results_sync()
