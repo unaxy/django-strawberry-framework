@@ -37,7 +37,7 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from functools import cache
 from itertools import takewhile
-from typing import TYPE_CHECKING, ClassVar, NamedTuple, SupportsIndex, TypeVar, final
+from typing import TYPE_CHECKING, NamedTuple, TypeVar, final
 
 from django.core.exceptions import FieldError, ValidationError
 from django.db import connections, models
@@ -4367,20 +4367,6 @@ class ProjectedChildFilter(Filter):
     # bound; only a package ``FilterSet`` expands a ``RelatedFilter``, so the parent is one.
     # A bare annotation: the stubs do not declare it and no class attribute is created.
     parent: FilterSet
-    # The child filter's own class this projected class was built from
-    # (``_projected_class_for``); set on each built class, never on this base.
-    _projected_from: ClassVar[type[Filter]]
-
-    @override
-    def __reduce_ex__(self, protocol: SupportsIndex) -> tuple[object, ...]:
-        """Reduce through the child filter's own class, which pickle can name.
-
-        The projected class is built at runtime, so pickle cannot import it by
-        name; the copy rebuilds it from ``_projected_from`` (one class per
-        filter class, so the round trip lands on the same class). ``deepcopy``
-        reduces the same way.
-        """
-        return (_new_projected, (self._projected_from,), instance_state(self))
 
     @property
     def _projection(self) -> ChildProjection:
@@ -4431,16 +4417,7 @@ def _projected_class_for(filter_cls: type[Filter]) -> type[ProjectedChildFilter]
     """Return the projected subclass of ``filter_cls``, one per class; a projected class is its own."""
     if issubclass(filter_cls, ProjectedChildFilter):
         return filter_cls
-    return type(
-        f"Projected{filter_cls.__name__}",
-        (ProjectedChildFilter, filter_cls),
-        {"_projected_from": filter_cls},
-    )
-
-
-def _new_projected(filter_cls: type[Filter]) -> ProjectedChildFilter:
-    """Return an empty instance of ``filter_cls``'s projected class (``__reduce_ex__``'s rebuild)."""
-    return object.__new__(_projected_class_for(filter_cls))
+    return type(f"Projected{filter_cls.__name__}", (ProjectedChildFilter, filter_cls), {})
 
 
 class RelatedFilter(RelatedSetTargetMixin["FilterSet"], ModelChoiceFilter):

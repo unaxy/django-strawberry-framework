@@ -3,8 +3,8 @@
 Generated input classes MUST become real globals of this module because
 ``strawberry.lazy("django_strawberry_framework.filters.inputs")`` resolves
 through ``module.__dict__`` (spec-027 Decision 9). The module pairs the
-constants (``LOOKUP_PREFIXES`` / ``LOOKUP_NAME_MAP`` / ``FieldSpec`` /
-``_field_specs`` / ``_materialized_names``) with the
+constants (``LOOKUP_NAME_MAP`` / ``FieldSpec`` / ``_field_specs`` /
+``_materialized_names``) with the
 filter-instance -> Strawberry-annotation converter pair
 (``convert_filter_to_input_annotation`` /
 ``normalize_input_value``), the dataclass builder
@@ -183,15 +183,6 @@ if TYPE_CHECKING:
 # single constant so the factory, ``_build_logic_fields``, and
 # ``filter_input_type`` (in ``__init__.py``) all stay in sync.
 INPUTS_MODULE_PATH: str = "django_strawberry_framework.filters.inputs"
-
-
-# Upstream search-key prefixes the planned ``Meta.search_fields`` rejects (spec-063 Decision 5).
-LOOKUP_PREFIXES: dict[str, str] = {
-    "^": "istartswith",
-    "=": "iexact",
-    "@": "search",
-    "$": "iregex",
-}
 
 
 # `django-filter` lookup -> python attr per spec-027 Decision 3's schema build. The

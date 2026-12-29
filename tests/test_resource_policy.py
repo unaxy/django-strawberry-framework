@@ -29,8 +29,8 @@ the following mechanics directly:
 - the value walker's IDENTITY contracts: a container referenced twice charged
   twice, and two distinct-but-equal containers both charged (live sibling:
   ``test_one_variable_spliced_into_two_mutation_fields_is_charged_twice``);
-- the connection SHAPE test from both sides, against probe types that borrow the
-  ``edges`` name without the edge shape - which the example schema, having only
+- the connection test from both sides, against probe types that have an ``edges``
+  field and are no ``relay.Connection`` - which the example schema, having only
   real connections, cannot supply (live sibling: collection-cost rows on
   ``/rp-cost/``);
 - hostile numeric subclasses a JSON body cannot carry (live sibling: ordinary
@@ -85,6 +85,7 @@ from graphql import (
     parse,
 )
 from graphql.language.token_kind import TokenKind
+from strawberry import relay
 from strawberry.extensions import ValidationCache
 from strawberry.extensions.base_extension import SchemaExtension
 from strawberry.types import Info
@@ -2186,10 +2187,10 @@ def test_pre_parse_scan_admits_each_delimiter_family_within_its_depth(doc: str) 
 
 @strawberry.type
 class _NotAConnection:
-    """A type that exposes a field called ``edges`` and is not connection-shaped.
+    """A type that exposes a field called ``edges`` and is no connection.
 
-    No ``node`` / ``cursor`` edge type behind it, so the collection-cost
-    exemption a real connection's ``edges`` earns must not apply to this list.
+    The collection-cost exemption a real connection's ``edges`` earns must not
+    apply to this list.
     """
 
     edges: list[str]
@@ -2197,7 +2198,7 @@ class _NotAConnection:
 
 @strawberry.type
 class _ScalarEdges:
-    """``edges`` that is not even a list - the other half of the shape test."""
+    """``edges`` that is not even a list."""
 
     edges: str
 
@@ -2209,10 +2210,20 @@ class _ProbeEdge:
 
 
 @strawberry.type
-class _ProbeConnection:
-    """The whole edge shape ``_is_connection_type`` matches on."""
+class _HandWrittenConnection:
+    """The Relay fields on a class that is no ``relay.Connection``."""
 
     edges: list[_ProbeEdge]
+
+
+@strawberry.type
+class _ProbeNode(relay.Node):
+    id: relay.NodeID[int]
+
+
+@strawberry.type
+class _ProbeConnection(relay.Connection[_ProbeNode]):
+    """A connection a consumer subclassed and named."""
 
 
 @strawberry.type
@@ -2225,7 +2236,12 @@ class _Probe:
     @strawberry.field
     def page(self, first: int | None = None) -> _ProbeConnection:
         del first  # Strawberry derives the probe's argument from it; the body never runs
-        return _ProbeConnection(edges=[])
+        raise NotImplementedError
+
+    @strawberry.field
+    def hand_written(self, first: int | None = None) -> _HandWrittenConnection:
+        del first  # Strawberry derives the probe's argument from it; the body never runs
+        return _HandWrittenConnection(edges=[])
 
     @strawberry.field
     def echo(self, text: str = "x", tags: list[str] | None = None) -> str:
@@ -2502,7 +2518,7 @@ def test_a_page_size_variable_outside_the_integers_narrows_nothing() -> None:
     that is under every one. Out of the domain, it narrows nothing and the
     selection is charged the policy's own ceiling.
     """
-    document = "query P($n: Int) { page(first: $n) { edges { node } } }"
+    document = "query P($n: Int) { page(first: $n) { edges { cursor } } }"
     policy = ResourcePolicy(max_page_size=50, max_collection_cost=49)
     with pytest.raises(ResourceLimitExceeded) as caught:
         _charge(document, {"n": _AmountNoBoundCanExceed(10**9)}, policy=policy)
@@ -2512,7 +2528,7 @@ def test_a_page_size_variable_outside_the_integers_narrows_nothing() -> None:
 
 
 def test_a_type_that_merely_has_an_edges_field_is_not_a_connection() -> None:
-    """The connection exemption makes a list FREE, so it must match the edge shape.
+    """The connection exemption makes a list FREE, so only a connection earns it.
 
     A connection's own ``edges`` is exempt from collection cost because the
     connection field above it already charged the page. Granting that exemption
@@ -2528,6 +2544,19 @@ def test_a_type_that_merely_has_an_edges_field_is_not_a_connection() -> None:
         _charge("{ fauxes { edges } }", policy=ResourcePolicy(max_collection_cost=5_000))
     assert caught.value.bound == "max_collection_cost"
     assert caught.value.charged == 10_100
+
+
+def test_a_hand_written_connection_is_charged_as_an_ordinary_list() -> None:
+    """A type with the Relay fields that is no ``relay.Connection`` pays the list ceiling.
+
+    Its ``first`` narrows nothing, where the same page of a ``relay.Connection`` costs 10.
+    """
+    policy = ResourcePolicy(max_collection_cost=99)
+    _charge("{ page(first: 10) { edges { cursor } } }", policy=policy)
+    with pytest.raises(ResourceLimitExceeded) as caught:
+        _charge("{ handWritten(first: 10) { edges { cursor } } }", policy=policy)
+    assert caught.value.bound == "max_collection_cost"
+    assert caught.value.charged == 100
 
 
 def test_a_type_whose_edges_field_is_not_a_list_is_not_a_connection() -> None:

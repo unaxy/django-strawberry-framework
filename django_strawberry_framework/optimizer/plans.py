@@ -72,7 +72,6 @@ from django.db.models.functions import Random, RowNumber
 from django.db.models.query_utils import select_related_descend
 from django.db.models.sql.where import WhereNode
 from graphql.pyutils import Path
-from typing_extensions import override
 
 from django_strawberry_framework.exceptions import OptimizerError
 from django_strawberry_framework.keyset import (
@@ -326,16 +325,6 @@ class WindowFetch:
     mode: FetchMode
     loads: frozenset[str]
     child_queryset: QuerySet[models.Model] = field(repr=False, compare=False)
-
-    @override
-    def __reduce__(self) -> tuple[object, ...]:
-        """Leave out the child queryset, which pickling would run and only planning reads."""
-        return WindowFetch, (
-            self.to_attr,
-            self.mode,
-            self.loads,
-            None,
-        )
 
     def covers(self, page: WindowFetch) -> bool:
         """Whether this fetch serves ``page`` of the same window with nothing left to query.

@@ -825,7 +825,7 @@ Two accounting rules are contractual:
 - **A connection's own `edges` list is NOT a second collection.** The connection field above
   it already charged the page; charging the list again would multiply every connection in
   the document by a full page for free. This is the one structural exception, and it is keyed
-  on the parent being connection-shaped rather than on the field name alone.
+  on the parent being a connection rather than on the field name alone.
 
 ### Decision 9 — The execution deadline is cooperative, and says so
 
@@ -1121,10 +1121,8 @@ the "exceeded a budget integers cannot express" spelling already used for an unm
 rather than putting a monotonic clock reading on the wire; the one branch where `configured is
 None` — a hand-written `dst_resource_deadline` context key with no configured deadline behind
 it — reports `limit = 0` and the word `unknown`, and still rejects, fail-closed.
-`_is_connection_type` requires
-`node` **and** `cursor` on the edge type, because Strawberry's `ListConnection` edge carries both
-and requiring both is what keeps the collection-cost exemption from being claimable by shape
-accident.
+`_is_connection_type` asks for a `relay.Connection` class, because a type that only looks like a
+connection must not claim the collection-cost exemption by shape accident.
 
 **The live seam rows start past their deadline; they do not sleep.** They set
 `execution_deadline_seconds` to `0.000_001`
@@ -1199,13 +1197,14 @@ check runs rather than about how long anything takes.
   `extensions/resource_policy.py::_ValueBudget._charge_leaf`'s unmeasurable-upload-size branch has
   no charge to compare - it synthesizes `limit + 1` to say "exceeded a budget integers cannot
   express". A new bound charged against a limit goes through `check`; nothing else may.
-- **`_is_connection_type` is the only connection detection**, and it matches the whole edge
-  SHAPE — an `edges` field that is a list whose item type carries both `node` and `cursor` —
-  rather than a `...Connection` name or the presence of a field called `edges`. Matching the
-  shape keeps a consumer-renamed connection inside the accounting; matching the *edge* shape
-  keeps an ordinary type that happens to expose a field named `edges` OUT of the one
-  structural exception the walk grants a connection. That exception makes a list free, so a
-  loose test hands a free unbounded list to any type that picked the name.
+- **`_is_connection_type` is the only connection detection**, and it asks whether the type was
+  built from a `strawberry.relay.Connection` class rather than for a `...Connection` name or a
+  field called `edges`. The class keeps a consumer-renamed connection inside the accounting and
+  keeps any other type with an `edges` field OUT of the one structural exception the walk
+  grants a connection. That exception makes a list free, so a loose test hands a free unbounded
+  list to any type that picked the name. A hand-written type with the Relay fields that does
+  not subclass `relay.Connection` is therefore charged as an ordinary type: its `edges` list
+  costs `max_list_rows`, and its `first` / `last` narrow nothing.
 
 ## Edge cases and constraints
 

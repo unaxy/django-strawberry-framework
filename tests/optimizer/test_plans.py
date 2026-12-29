@@ -7,7 +7,6 @@ not GraphQL fields. Consumer-visible SQL is
 """
 
 import copy
-import pickle
 import sys
 from collections.abc import Callable
 from dataclasses import fields
@@ -1849,7 +1848,7 @@ def test_whole_rows_cover_every_column_of_their_level(
 
 
 def test_a_planned_window_never_runs_the_queryset_its_fetch_holds() -> None:
-    """Printing, comparing, hashing, copying and pickling a planned window read no row."""
+    """Printing, comparing, hashing and copying a planned window read no row."""
     page = _uncounted(Book.objects.all())
     bounds = ConnectionWindowBounds(offset=0, limit=1, reverse=False)
     window = PlannedWindow(bounds, None, page, [page])
@@ -1857,7 +1856,6 @@ def test_a_planned_window_never_runs_the_queryset_its_fetch_holds() -> None:
     assert "child_queryset" not in repr(window)
     assert copy.deepcopy(window) == window
     assert hash(copy.copy(window)) == hash(window)
-    assert pickle.dumps(window)
 
 
 @pytest.mark.parametrize(

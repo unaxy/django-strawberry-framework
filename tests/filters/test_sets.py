@@ -13861,16 +13861,11 @@ def test_projected_leaf_child_runs_on_the_parents_database_with_its_request() ->
     assert other_leaf._child() is not child
 
 
-@pytest.mark.parametrize("how", ["pickle", "deepcopy"])
-def test_projected_leaf_copies_keep_their_projected_class_and_projection(how: str) -> None:
-    """A projected template survives ``pickle`` and ``deepcopy`` as the same class.
-
-    The projected class is built at runtime, so pickle cannot import it by name;
-    the round trip rebuilds it from the child filter's own class.
-    """
+def test_a_projected_leaf_copy_keeps_its_projected_class_and_projection() -> None:
+    """A projected template survives ``deepcopy`` as the same class, still running its child filter."""
     template = LoanFilter.get_filters()["patron__email_must_have_at_sign"]
     assert isinstance(template, ProjectedChildFilter)
-    restored = pickle_roundtrip(template) if how == "pickle" else copy.deepcopy(template)
+    restored = copy.deepcopy(template)
     assert type(restored) is type(template)
     assert restored._projection == template._projection
     assert restored.method == "filter_email_must_have_at_sign"

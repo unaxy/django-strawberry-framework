@@ -94,7 +94,6 @@ from graphql import (
     FragmentSpreadNode,
     GraphQLInputObjectType,
     GraphQLList,
-    GraphQLObjectType,
     InlineFragmentNode,
     ListValueNode,
     Node,
@@ -117,7 +116,7 @@ from graphql.language.token_kind import TokenKind
 from graphql.utilities import value_from_ast_untyped
 from graphql.utilities.type_info import TypeInfo, TypeInfoVisitor
 from strawberry.file_uploads import Upload
-from strawberry.relay import GlobalID
+from strawberry.relay import Connection, GlobalID
 from strawberry.scalars import ID
 from strawberry.types.scalar import ScalarDefinition
 from typing_extensions import override
@@ -137,6 +136,7 @@ from django_strawberry_framework.resource_policy import (
 )
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
+    is_class,
     is_list_or_tuple,
     is_mapping,
     is_str,
@@ -147,7 +147,6 @@ from django_strawberry_framework.utils._narrowing import (
 from django_strawberry_framework.utils.inputs import RELATION_MULTI
 from django_strawberry_framework.utils.typing import (
     definition_backref,
-    graphql_fields,
     graphql_input_fields,
     graphql_type_of,
     is_graphql_list,
@@ -212,11 +211,8 @@ _CLOSE_TOKEN_KINDS = frozenset((TokenKind.BRACE_R, TokenKind.PAREN_R, TokenKind.
 #: The argument that marks a Relay node-refetch id list (``nodes(ids: [ID!]!)``).
 _NODE_IDS_ARGUMENT = "ids"
 
-#: The connection-shape marker fields ``_is_connection_type`` requires: an
-#: ``edges`` list whose item type carries ``node`` and ``cursor``. ``edges`` is
-#: also the connection's own list field, which ``_collection_rows`` exempts.
-_CONNECTION_MARKER_FIELD = "edges"
-_EDGE_MARKER_FIELDS = frozenset({"node", "cursor"})
+#: A connection's own list field, which ``_collection_rows`` exempts.
+_CONNECTION_LIST_FIELD = "edges"
 
 #: The connection arguments that name a page size (``_collection_rows``).
 _PAGE_SIZE_ARGUMENTS = frozenset({"first", "last"})
@@ -853,9 +849,9 @@ def _collection_rows(
     field above it already charged the page, and charging the list again would
     multiply every connection in the document by a full page for free. This is
     the one structural exception, and it is keyed on the parent being
-    connection-shaped rather than on the field name alone.
+    a connection rather than on the field name alone.
     """
-    if published_python_name(field_def) == _CONNECTION_MARKER_FIELD and _is_connection_type(
+    if published_python_name(field_def) == _CONNECTION_LIST_FIELD and _is_connection_type(
         parent_type,
     ):
         return None
@@ -881,42 +877,16 @@ def _collection_rows(
     return policy.max_page_size
 
 
-def _is_connection_type(candidate: object) -> bool:
-    """Return whether ``candidate`` is a Relay connection object type, by its whole edge shape.
+def _is_connection_type(candidate: GraphQLNamedType | None) -> bool:
+    """Return whether ``candidate`` was built from a ``strawberry.relay.Connection`` class.
 
-    The full structural test, not merely "has a field called ``edges``": the
-    ``edges`` field must be a LIST whose item type is an object carrying both
-    ``node`` and ``cursor``. Matching the shape rather than a ``...Connection``
-    name keeps a consumer-renamed connection inside the accounting; matching the
-    edge shape rather than the field name alone keeps an ordinary type that
-    happens to expose a field named ``edges`` OUT of the one structural
-    exception ``_collection_rows`` grants a connection - that exception makes a
-    list free, so a loose test hands a free unbounded list to any type that
-    picked the name. The three names are the Python names the fields were
-    declared under, so a connection whose wire names a ``NameConverter``
-    rewrote is still recognized.
+    Told by the class, whatever name publishes it: a renamed connection stays inside the
+    accounting, and an ordinary type that has an ``edges`` field, whose list the one
+    exception ``_collection_rows`` grants would make free, stays out of it.
     """
-    if not isinstance(candidate, GraphQLObjectType):
-        return False
-    edges = next(
-        (
-            field
-            for field in graphql_fields(candidate).values()
-            if published_python_name(field) == _CONNECTION_MARKER_FIELD
-        ),
-        None,
-    )
-    if edges is None:
-        return False
-    unwrapped = unwrap_non_null(graphql_type_of(edges))
-    if not is_graphql_list(unwrapped):
-        return False
-    edge = get_named_type(unwrapped.of_type)
-    return (
-        isinstance(edge, GraphQLObjectType)
-        and {published_python_name(field) for field in graphql_fields(edge).values()}
-        >= _EDGE_MARKER_FIELDS
-    )
+    backref = None if candidate is None else definition_backref(candidate)
+    origin = read_attr(backref, "origin", None)
+    return is_class(origin) and issubclass(origin, Connection)
 
 
 def _type_system_directives(definition: Node) -> Iterator[DirectiveNode]:

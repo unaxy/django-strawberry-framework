@@ -31,10 +31,8 @@ search honors the declaring type's existing FilterSet permission gates
 `DONE-027-0.0.8` Filtering and `DONE-030-0.0.9` `DjangoConnectionField`
 have shipped; `TODO-BETA-060-0.1.1` (graph substrate, [`spec-060`][spec-060])
 has not, and it lands first: this card's path planning is built on its
-`GraphPathPlan` / `GraphPathPlanSet`. The other landing seams
-already exist in the tree: `filters/inputs.py::LOOKUP_PREFIXES`
-(the upstream prefix map of spec-027 Decision 2, which no consumer
-surface reads) and the
+`GraphPathPlan` / `GraphPathPlanSet`. The other landing seam
+already exists in the tree: the
 `connection.py::_connection_arguments` docstring's "The ``search:`` argument
 is NOT generated" reservation.
 
@@ -127,8 +125,8 @@ is the audit ledger. Load-bearing entries:
   `FilterSet._scoped_rows` and their async pre-pass) so search and the
   filter side share it (Decision 12), the shared `active_search` predicate (canonical home
   `utils/connections.py`, re-exported — Decision 3), the
-  `SEARCH_MAX_LENGTH` cap, explicit rejection of the `LOOKUP_PREFIXES`
-  vocabulary reserved to card 064, and unit tests under
+  `SEARCH_MAX_LENGTH` cap, `LOOKUP_PREFIXES` (the four search prefixes
+  reserved to card 064) and their explicit rejection, and unit tests under
   `tests/filters/test_search_fields.py`.
 - [ ] **Slice 2 — Meta surface.** Declaration-time shape validation
   (including duplicate-path and padded-path rejection) in `types/base.py`,
@@ -208,11 +206,10 @@ viewer cannot see.
   `Meta.search_fields` today raises the reserved-key
   [`ConfigurationError`][glossary-configurationerror]
   (`exceptions.py` names `search_fields` in its reserved-key docstring).
-- `filters/inputs.py::LOOKUP_PREFIXES` (`^` → `istartswith`, `=` → `iexact`,
-  `@` → `search`, `$` → `iregex`)
-  is the upstream prefix map (spec-027 Decision 2). No consumer surface
-  reads it, and its comment says the planned `Meta.search_fields` rejects
-  these prefixes. Card 063 is basic OR'd `icontains`; card 064 owns the
+- Upstream's prefix map (`^` → `istartswith`, `=` → `iexact`,
+  `@` → `search`, `$` → `iregex`) is not ported: no code here reads a
+  search prefix (spec-027 Decision 2). Card 063 is basic OR'd `icontains`
+  and refuses the four prefixes; card 064 owns the
   shortcut parity decision and its Postgres guard.
 - `filters/sets.py::FilterSet.get_filters` carries a
   `TODO(spec-063 Slice 1)` removal reminder. Slice 1 deletes the reminder
@@ -554,8 +551,8 @@ are a declaration bug, not something to silently deduplicate), and a path
 with **leading or trailing whitespace raises** with an immediate
 corrective message (a padded model path must never be silently stripped
 or allowed to fail later with a less useful resolution error). A
-declaration beginning with any key in
-`filters/inputs.py::LOOKUP_PREFIXES` raises at declaration time with a
+declaration beginning with any prefix in
+`LOOKUP_PREFIXES` (new, in `filters/search.py`) raises at declaration time with a
 message that assigns shortcut support to card 064; it must never be
 treated as a literal model-field name or escape to a backend error. The
 validated tuple lands on a new `search_fields` slot of
@@ -688,7 +685,7 @@ already requires a clear non-Postgres posture for its full-text surface.
 
 This also keeps SQLite safe: `@` cannot become a late `__search` lookup and
 fail at query execution before card 064 has specified and tested the backend
-gate. This card keeps the shared `LOOKUP_PREFIXES`
+gate. This card adds the `LOOKUP_PREFIXES`
 constant, which declaration validation reads to refuse the prefixes. Automatically adopting the vocabulary here is
 rejected because it expands the KANBAN contract and splits ownership of the
 same public syntax across two cards.
@@ -1352,7 +1349,7 @@ implement the original per-action policy.
 
 | Slice | Files touched | Delta |
 | --- | --- | --- |
-| 1 | `django_strawberry_framework/filters/search.py` (new), `django_strawberry_framework/filters/inputs.py`, `django_strawberry_framework/filters/sets.py`, `django_strawberry_framework/utils/permissions.py`, `django_strawberry_framework/utils/connections.py`, `tests/filters/test_search_fields.py` (new) | `apply_search_sync` / `apply_search_async` / `build_direct_search_q` / `build_search_path_plan(definition, paths)` / `SEARCH_MAX_LENGTH`; `active_search` re-export (canonical definition lands in `utils/connections.py`, Decision 3); the named path-driven permission-plan helper + runner (Decision 13); the lift of the hop visible-row derivation off the filter-set instance (`FilterSet._hop_visible_rows` / `FilterSet._scoped_rows` and their async pre-pass), still called by the filter side (Decision 12); delete the `get_filters` TODO reminder (Decision 1); unit tests for plan shape (declared-prefix, undeclared-remainder and re-entry hop resolution), prefix/duplicate/padding rejection, inactive-input identity, cap error, path-validation raises, permission-plan matrix |
+| 1 | `django_strawberry_framework/filters/search.py` (new), `django_strawberry_framework/filters/inputs.py`, `django_strawberry_framework/filters/sets.py`, `django_strawberry_framework/utils/permissions.py`, `django_strawberry_framework/utils/connections.py`, `tests/filters/test_search_fields.py` (new) | `apply_search_sync` / `apply_search_async` / `build_direct_search_q` / `build_search_path_plan(definition, paths)` / `SEARCH_MAX_LENGTH` / `LOOKUP_PREFIXES`; `active_search` re-export (canonical definition lands in `utils/connections.py`, Decision 3); the named path-driven permission-plan helper + runner (Decision 13); the lift of the hop visible-row derivation off the filter-set instance (`FilterSet._hop_visible_rows` / `FilterSet._scoped_rows` and their async pre-pass), still called by the filter side (Decision 12); delete the `get_filters` TODO reminder (Decision 1); unit tests for plan shape (declared-prefix, undeclared-remainder and re-entry hop resolution), prefix/duplicate/padding rejection, inactive-input identity, cap error, path-validation raises, permission-plan matrix |
 | 2 | `django_strawberry_framework/types/base.py`, `django_strawberry_framework/types/definition.py`, `django_strawberry_framework/types/finalizer.py`, `tests/types/` | shape validation + `DEFERRED_META_KEYS` → `ALLOWED_META_KEYS` promotion; `search_fields` + frozen search-path-plan definition slots; phase-2.5 `build_search_path_plan` call with the exact owning definition, permission-dispatch plan and declared-prefix hop resolution (Decision 12) built after `filterset_binder` (assign only after all succeed, retry-safe) |
 | 3 | `django_strawberry_framework/utils/connections.py`, `django_strawberry_framework/connection.py`, `django_strawberry_framework/optimizer/extension.py`, `django_strawberry_framework/optimizer/selections.py`, `tests/filters/test_search_fields.py`, `tests/test_connection.py` | `CONNECTION_SEARCH_KWARG` + sidecar-guard extension with the `active_search` presence predicate (defined in `utils/connections.py` by Slice 1 — Decision 3); synthesized `search:` param; sync/async pipeline steps (visibility-aware, permission-gated) running every relational arm through `related_rows_exist` over each hop's visible rows; guard coverage |
 | 4 | `examples/fakeshop/apps/products/schema.py`, the library schema module declaring `GenreType`, `examples/fakeshop/test_query/` | uncomment all four products `search_fields` tuples; add `GenreType.Meta.search_fields = ("name", "books__title")` and the acceptance-only `LoanType` reverse-FK search surface (Decision 7); live HTTP tests per the required-live-case list (products cases in `test_products_api.py` seeded via `seed_data(N)` / `create_users(N)`, library cases in `test_library_api.py` with inline creates); the non-gating PostgreSQL plan-evidence artifact |
@@ -1360,7 +1357,7 @@ implement the original per-action policy.
 
 ## Helper-reuse obligations (DRY)
 
-- `filters/inputs.py::LOOKUP_PREFIXES` is the single prefix vocabulary;
+- `LOOKUP_PREFIXES` (new, in `filters/search.py`) is the single prefix vocabulary;
   declaration validation reads it to reject reserved shortcut syntax,
   never redeclares it.
 - Path classification and arm grouping come from `graph/paths.py`'s
