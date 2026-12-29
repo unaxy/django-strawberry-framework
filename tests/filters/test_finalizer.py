@@ -101,7 +101,7 @@ from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core.cache import caches
 from django.core.exceptions import FieldError
-from django.db import connection
+from django.db import OperationalError, connection
 from django.db.models import (
     BigIntegerField,
     CharField,
@@ -1704,6 +1704,54 @@ def test_an_import_path_naming_a_factory_is_refused_again_on_a_finalize_retry_un
     declaration.filterset = ShelfFilter
     finalize_django_types()
     assert declaration.filterset is ShelfFilter
+
+
+def test_finalize_without_a_database_leaves_copied_form_keys_to_first_use() -> None:
+    """A copied choice filter whose ``queryset=`` callable reads the database builds with none.
+
+    Finalize reads no input from the callable, only the copy's form keys, so a schema imported
+    before its tables exist still builds.
+    """
+    missing = [True]
+
+    def shelves(_request: HttpRequest | None) -> QuerySet[Shelf]:
+        if missing:
+            raise OperationalError("no such table: library_shelf")
+        return Shelf.objects.none()
+
+    class BookFilter(FilterSet):
+        home = ModelChoiceFilter(field_name="shelf", queryset=shelves)
+
+        class Meta:
+            model = Book
+            fields = {"title": ["exact"]}
+
+    class ShelfFilter(FilterSet):
+        books = RelatedFilter(BookFilter, field_name="books")
+
+        class Meta:
+            model = Shelf
+            fields = {"code": ["exact"]}
+
+    class BookType(DjangoType):
+        class Meta:
+            model = Book
+            fields = ("title",)
+
+    class ShelfType(DjangoType):
+        class Meta:
+            model = Shelf
+            fields = ("code",)
+            filterset_class = ShelfFilter
+
+    assert registry.get(Book) is BookType
+    assert registry.get(Shelf) is ShelfType
+    finalize_django_types()
+    missing.clear()
+
+    snapshot = ShelfFilter._expansion_snapshot()
+    assert snapshot is not None
+    assert snapshot.copy_keys == {name: {name} for name in ("books__title", "books__home")}
 
 
 def test_phase_2_5_unregistered_related_filter_target_raises_at_finalize() -> None:

@@ -7,8 +7,11 @@ binds nothing. The shared subpass order is ``types/finalizer.py::_bind_sidecar_s
 
 from __future__ import annotations
 
+from contextlib import suppress
 from functools import partial
 from typing import TYPE_CHECKING
+
+from django.db import Error
 
 from django_strawberry_framework.conf import hide_flat_filters_setting
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -94,6 +97,13 @@ def _audit_unregistered_related_filter_targets(wired: list[type[FilterSet]]) -> 
     """
     hide_flat = bool(hide_flat_filters_setting())
     for _root, filterset_cls, _through in _served_reach(wired):
+        snapshot = filterset_cls._expansion_snapshot()
+        if snapshot is not None:
+            # Built once every set finalize serves has published, so no request on one runs a
+            # copy's form field for its keys. With no database to read (``migrate`` importing
+            # the schema), first use builds them.
+            with suppress(Error):
+                _ = snapshot.copy_keys
         for field_name, declaration in _served_branches(filterset_cls, hide_flat=hide_flat):
             if declaration.filterset is not None:
                 _require_registered_related_target(filterset_cls, field_name, declaration)

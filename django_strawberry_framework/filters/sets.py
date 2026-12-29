@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from functools import partial, reduce
+from functools import cached_property, partial, reduce
 from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
@@ -43,7 +43,7 @@ from django.core.exceptions import (
     FullResultSet,
     ValidationError,
 )
-from django.db import connections, models
+from django.db import Error, connections, models
 from django.db.models import Exists, F, FilteredRelation, OuterRef, Q, Subquery
 from django.db.models import lookups as model_lookups
 from django.db.models.constants import LOOKUP_SEP
@@ -933,7 +933,10 @@ class ExpansionSnapshot:
       package's request pipeline builds defers (``_pipeline_built``).
     - ``copy_keys`` -- each form-data key a deferred copy's widget reads, mapped to
       the copies reading it (``_copy_form_keys``), so a request names a copy by
-      exactly the keys its form field binds (``_named_flat_copies``).
+      exactly the keys its form field binds (``_named_flat_copies``). Built at
+      finalize for the sets it serves
+      (``filters/finalizer.py::_audit_unregistered_related_filter_targets``), else on
+      first read.
     - ``required_own`` -- the names of ``filters`` outside ``deferred_copies`` that
       declare ``required`` (django-filter's ``extra["required"]``, the flag
       graphene-django publishes as a non-null argument): fields of every form the
@@ -961,9 +964,13 @@ class ExpansionSnapshot:
     filters: Mapping[str, Filter]
     routed: frozenset[str]
     deferred_copies: frozenset[str]
-    copy_keys: Mapping[str, frozenset[str]]
     required_own: frozenset[str]
     override_published: frozenset[str]
+
+    @cached_property
+    def copy_keys(self) -> Mapping[str, frozenset[str]]:
+        """Read off the published table, which a copy's form field may itself read back."""
+        return _copy_form_keys(self.filters, self.deferred_copies)
 
 
 def _widget_keys(filter_instance: Filter, name: str) -> list[str]:
@@ -977,10 +984,13 @@ def _widget_keys(filter_instance: Filter, name: str) -> list[str]:
     builds, a consumer ``field`` override included, read on a copy so the class-level
     filter keeps nothing (``filters/base.py::copied_filter``). A field that cannot be
     built here (a callable ``queryset`` resolves only with the request) reads ``name``, the
-    key a single-value widget reads.
+    key a single-value widget reads. A database error says nothing of the widget and is
+    raised, so ``ExpansionSnapshot.copy_keys`` never keeps an answer read during one.
     """
     try:
         widget = read_attr(copied_filter(filter_instance).field, "widget")
+    except Error:
+        raise
     except Exception:  # noqa: BLE001 - consumer field code may raise anything; read the bare name
         return [name]
     return widget_keys(widget, name) or [name]
@@ -2375,23 +2385,19 @@ def _refuse_captured_head(
 
 @dataclass
 class _ExpansionScope:
-    """State shared by every expansion one outermost ``get_filters`` build runs.
+    """State shared by every expansion one ``get_filters`` build runs.
 
     ``surfaces`` holds each inner path's contribution (``FilterSet._filters_along``)
     by the set and the sets on its path (the result depends on nothing else), so a
     set reached along many paths through the same sets is expanded once; ``reached`` holds each
-    set's ``_reachable_filtersets`` id set; ``reentered`` holds the surface of each set
-    read again while its own build runs (``FilterSet.get_filters``), a function of the
-    set and the declarations it reaches alone, so every such read in the build shares
-    one; ``limit`` is the flat-filter limit,
-    read once per build. Keys are object ids: every class on a key stays alive
+    set's ``_reachable_filtersets`` id set; ``limit`` is the flat-filter limit, read once
+    per build. Keys are object ids: every class on a key stays alive
     for the scope, and an id never consults a consumer metaclass ``__eq__``.
     """
 
     limit: int
     surfaces: dict[tuple[int, frozenset[int]], Mapping[str, Filter]]
     reached: dict[int, frozenset[int]]
-    reentered: dict[int, OrderedDict[str, Filter]]
 
 
 def _pipeline_built(
@@ -2419,11 +2425,6 @@ def _pipeline_built(
     return instance
 
 
-_expansion_scope_var: ContextVar[_ExpansionScope | None] = ContextVar(
-    "_expansion_scope_var",
-    default=None,
-)
-
 # The set whose ``get_filters()`` is running over a given surface, and that surface:
 # its own ``FilterSet.get_filters`` answers it meanwhile (``FilterSet._reshape``), so a
 # consumer override's ``super().get_filters()`` receives it.
@@ -2443,30 +2444,6 @@ _generating_key_var: ContextVar[tuple[type[FilterSet], str] | None] = ContextVar
     "_generating_key_var",
     default=None,
 )
-
-
-# The tables of the sets publishing (``FilterSet._publish_filters``), by set id: a read
-# of a set's table while it publishes answers the table being published
-# (``FilterSet._filter_table``).
-_publishing_var: ContextVar[Mapping[int, Mapping[str, Filter]] | None] = ContextVar(
-    "_publishing_var",
-    default=None,
-)
-
-
-@contextmanager
-def _expansion_scope() -> Generator[_ExpansionScope, None, None]:
-    """Enter the outermost build's ``_ExpansionScope``, or reuse the one already entered."""
-    scope = _expansion_scope_var.get()
-    if scope is not None:
-        yield scope
-        return
-    scope = _ExpansionScope(limit=_flat_filter_limit(), surfaces={}, reached={}, reentered={})
-    token = _expansion_scope_var.set(scope)
-    try:
-        yield scope
-    finally:
-        _expansion_scope_var.reset(token)
 
 
 def _flat_filter_limit() -> int:
@@ -3202,9 +3179,8 @@ class FilterSet(
     # object changes, so an inherited or pre-clear table is never read.
     _lookup_table: ClassVar[FilterLookupTable | None] = None
     # Reentry guard around `get_filters`'s build: a call reading this class
-    # again mid-build (a captured-branch check, a projected copy's form field read
-    # while a parent publishes, a second thread) gets the surface built again once
-    # per build, unpublished (`expanded_once`'s `on_reentry`).
+    # again mid-build (a captured-branch check, a second thread) gets the surface built
+    # again, unpublished (`expanded_once`'s `on_reentry`).
     _is_expanding_filters: ClassVar[bool] = False
 
     # The single source for the lifecycle attr names `get_filters` (via
@@ -4040,11 +4016,9 @@ class FilterSet(
         the in-flight result cannot be cached.
 
         A call re-entering this method while the class is mid-build (a
-        captured-branch check whose target reaches back here, a target
-        publishing first whose projected copies read this set's filters for
-        their form fields, or a second thread) returns the same surface, built
-        again once per build (``_ExpansionScope`` ``reentered``) and not
-        published (``expanded_once``'s ``on_reentry``).
+        captured-branch check whose target reaches back here, or a second
+        thread) returns the same surface, built again and not published
+        (``expanded_once``'s ``on_reentry``).
 
         Each call returns a fresh map, as django-filter's does, so an override
         editing its ``super().get_filters()`` result edits its own copy. The
@@ -4080,58 +4054,49 @@ class FilterSet(
                 f"FilterSet needs a concrete model.",
             )
 
-        # A read re-entering the build serves the surface the build's scope already
-        # holds for it: one target publishing reads it once per projected copy.
-        def _reentered() -> OrderedDict[str, Filter]:
-            with _expansion_scope() as scope:
-                kept = scope.reentered.get(id(cls))
-                if kept is None:
-                    kept = scope.reentered[id(cls)] = cls._expand_along((cls,), scope)
-                return kept
+        def _expand() -> OrderedDict[str, Filter]:
+            return cls._expand_along((cls,), _ExpansionScope(_flat_filter_limit(), {}, {}))
 
-        # The whole build shares one scope: the targets it builds and the
-        # captured-branch check below expand inside it too.
         def _build() -> OrderedDict[str, Filter]:
-            with _expansion_scope() as scope:
-                all_filters = cls._expand_along((cls,), scope)
-                if cls._meta.model is not None:
-                    # The metaclass stores ``related_filters`` from
-                    # ``sets_mixins.py::collect_related_declarations`` (``RelatedFilter`` only).
-                    related_filters_val = _own_related_filters(cls)
-                    reject_captured_branches(
-                        cls,
-                        related_filters_val,
-                        family=FilterSet,
-                        related_attr="related_filters",
-                        target_attr="filterset",
-                        reached_paths=_filter_paths,
-                        copies_continue=True,
-                    )
-                    # Publish every target's own filters too, before this set's: a
-                    # projected leaf runs in a child filter set instance, which
-                    # copies the child's published filters, and a target's
-                    # declaration errors surface here. A target still mid-build is
-                    # this expansion's caller and finishes on its own.
-                    for declaration in related_filters_val.values():
-                        target = declaration.filterset
-                        if target is not None and not class_namespace(target).get(
-                            target._lifecycle.guard,
-                        ):
-                            _ = target._filter_table()
-                # TODO(spec-063 Slice 1): Remove this anchor when the dedicated search compiler lands.
-                # Meta.search_fields belongs to DjangoType (spec-063 Decision 1).
-                # Basic search rejects shortcut prefixes (spec-063 Decision 5).
-
-                # The two-condition cache-write gate (own `related_filters` +
-                # no unresolved string lazy targets) is single-sited in
-                # `sets_mixins.should_cache_expansion`.
-                if should_cache_expansion(
+            all_filters = _expand()
+            if cls._meta.model is not None:
+                # The metaclass stores ``related_filters`` from
+                # ``sets_mixins.py::collect_related_declarations`` (``RelatedFilter`` only).
+                related_filters_val = _own_related_filters(cls)
+                reject_captured_branches(
                     cls,
+                    related_filters_val,
+                    family=FilterSet,
                     related_attr="related_filters",
-                    target_slot="_filterset",
-                ):
-                    cls._expanded_filters = all_filters
-                return all_filters
+                    target_attr="filterset",
+                    reached_paths=_filter_paths,
+                    copies_continue=True,
+                )
+                # Publish every target's own filters too, before this set's: a
+                # projected leaf runs in a child filter set instance, which
+                # copies the child's published filters, and a target's
+                # declaration errors surface here. A target still mid-build is
+                # this expansion's caller and finishes on its own.
+                for declaration in related_filters_val.values():
+                    target = declaration.filterset
+                    if target is not None and not class_namespace(target).get(
+                        target._lifecycle.guard,
+                    ):
+                        _ = target._filter_table()
+            # TODO(spec-063 Slice 1): Remove this anchor when the dedicated search compiler lands.
+            # Meta.search_fields belongs to DjangoType (spec-063 Decision 1).
+            # Basic search rejects shortcut prefixes (spec-063 Decision 5).
+
+            # The two-condition cache-write gate (own `related_filters` +
+            # no unresolved string lazy targets) is single-sited in
+            # `sets_mixins.should_cache_expansion`.
+            if should_cache_expansion(
+                cls,
+                related_attr="related_filters",
+                target_slot="_filterset",
+            ):
+                cls._expanded_filters = all_filters
+            return all_filters
 
         # The class-level expansion cache + reentry-guard skeleton is shared with
         # `OrderSet.get_fields` through `sets_mixins.expanded_once`. The
@@ -4142,7 +4107,7 @@ class FilterSet(
             cache_attr=cls._lifecycle.cache,
             guard_attr=cls._lifecycle.guard,
             build=_build,
-            on_reentry=_reentered,
+            on_reentry=_expand,
         )
         # The cached expansion (never a reentrant call's unpublished surface), not
         # yet published: publish it.
@@ -4181,8 +4146,7 @@ class FilterSet(
         (``filters/base.py::refuse_listless_lookup``), and a model-choice filter with no
         queryset (``filters/base.py::refuse_querysetless_choice``) unless the set overrides
         ``__init__``, ``get_form_class`` or ``form``, where its own code can supply one per
-        request. A read of the set's table while it publishes answers the table being
-        published.
+        request.
         """
         reshaped = cls._reshape(expansion)
         table = OrderedDict((name, _declared_as_text(f)) for name, f in reshaped.items())
@@ -4251,14 +4215,6 @@ class FilterSet(
         # The snapshot exposes a READ-ONLY view of the table; the mutable
         # dict is what django-filter needs on ``base_filters``.
         filters = MappingProxyType(table)
-        # A copy's form field may read this set's table back (a projected copy around
-        # a cycle reads its child's, whose own copies read this one's): it reads the
-        # table being published (``_publishing_var``), never publishes it again inside.
-        token = _publishing_var.set({**(_publishing_var.get() or {}), id(cls): filters})
-        try:
-            copy_keys = _copy_form_keys(table, deferred)
-        finally:
-            _publishing_var.reset(token)
         required_own = frozenset(
             name
             for name, f in table.items()
@@ -4268,7 +4224,6 @@ class FilterSet(
             filters=filters,
             routed=frozenset(routed),
             deferred_copies=deferred,
-            copy_keys=copy_keys,
             required_own=required_own,
             override_published=frozenset(
                 n for n, f in reshaped.items() if expansion.get(n) is not f
@@ -4315,14 +4270,10 @@ class FilterSet(
         back into it, or a set with no ``Meta.model`` whose ``RelatedFilter``
         target is still a lazy string) answers its ``get_filters()`` result,
         unpublished, each name read as the published table reads it
-        (``_declared_as_text``); a read while the set publishes answers the
-        table being published (``_publishing_var``).
+        (``_declared_as_text``).
         """
         snapshot = cls._expansion_snapshot()
         if snapshot is None:
-            publishing = _publishing_var.get()
-            if publishing is not None and id(cls) in publishing:
-                return publishing[id(cls)]
             filters = cls.get_filters()
             snapshot = cls._expansion_snapshot()
             if snapshot is None:

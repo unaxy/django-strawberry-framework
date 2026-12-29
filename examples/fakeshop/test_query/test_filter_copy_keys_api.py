@@ -6,12 +6,13 @@ probe stays outside the parent's form when only probe_min is named.
 """
 
 from collections.abc import Mapping
-from typing import TypeVar
+from typing import NoReturn, TypeVar
 
 import pytest
 import strawberry
 from apps.library import models
 from django import forms
+from django.db import OperationalError, connection
 from django.db.models import Model, QuerySet
 from django.http import HttpRequest
 from django_filters import CharFilter
@@ -29,6 +30,7 @@ from django_strawberry_framework import (
     strawberry_config,
 )
 from django_strawberry_framework.filters import FilterSet, RelatedFilter
+from django_strawberry_framework.utils._narrowing import read_attr, require_instance
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 _MOUNT = SchemaMount(__name__, "graphql-copy-keys/")
@@ -245,3 +247,118 @@ def test_a_constructor_removed_copy_never_dispatches_its_filter() -> None:
     payload = _post(_schema("removed-pair", calls), {"issues__pick": ["B", "Missing"]})
     assert payload == _expected(["Closed Review", "Empty Review", "Open Review"]), payload
     assert calls == []
+
+
+class _SliderRangeFilter(DjangoRangeFilter):
+    """A range whose slider maximum is read from the table when its form field is built."""
+
+    @property
+    @override
+    def field(self) -> forms.Field:
+        built = super().field
+        numbers = models.Issue.objects.order_by("-number").values_list("number", flat=True)
+        widget = require_instance(read_attr(built, "widget"), forms.Widget)
+        widget.attrs["data-max"] = str(numbers.first())
+        return built
+
+
+def _floored_schema(*, served: bool, published: bool) -> DjangoSchema:
+    """A set whose constructor supplies its copied range under the key its widget reads.
+
+    ``served`` names it on a type; otherwise only the resolver uses it, its filter table
+    ``published`` already or by the first request.
+    """
+
+    class IssueChild(FilterSet):
+        span = _SliderRangeFilter(field_name="number")
+
+        class Meta:
+            model = models.Issue
+            fields = {"title": ["exact"]}
+
+    class FlooredParent(FilterSet):
+        issues = RelatedFilter(IssueChild, field_name="issues")
+
+        class Meta:
+            model = models.Periodical
+            fields = {"name": ["exact"]}
+
+        def __init__(
+            self,
+            data: Mapping[str, object] | None = None,
+            queryset: QuerySet[models.Periodical] | None = None,
+            *,
+            request: HttpRequest | None = None,
+            prefix: str | None = None,
+        ) -> None:
+            floored = {**(data or {}), "issues__span_min": "2"}
+            super().__init__(floored, queryset, request=request, prefix=prefix)
+
+    class IssueOutput(DjangoType):
+        class Meta:
+            model = models.Issue
+            fields = ("number", "title")
+
+    class PeriodicalOutput(DjangoType):
+        class Meta:
+            model = models.Periodical
+            fields = ("name",)
+            if served:
+                filterset_class = FlooredParent
+
+    def resolve_rows(
+        root: object,
+        info: strawberry.Info[object, object],
+        where: JSON,
+    ) -> QuerySet[models.Periodical]:
+        del root
+        return FlooredParent.apply_sync(where, models.Periodical.objects.order_by("name"), info)
+
+    @strawberry.type
+    class Query:
+        rows: QuerySet[models.Periodical] = strawberry.field(
+            resolver=resolve_rows,
+            graphql_type=list[PeriodicalOutput],
+        )
+
+    finalize_django_types()
+    if published:
+        _ = FlooredParent.get_filters()
+    return DjangoSchema(query=Query, types=[IssueOutput], config=strawberry_config())
+
+
+def _lost_connection(*_call: object) -> NoReturn:
+    raise OperationalError("server closed the connection")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("served", "published"),
+    [(True, True), (False, True), (False, False)],
+    ids=["served", "published", "first-use"],
+)
+def test_a_database_failure_in_the_first_request_drops_no_copied_filter_from_later_ones(
+    *,
+    served: bool,
+    published: bool,
+) -> None:
+    """A request the database fails keeps no answer about the keys a copy's widget reads.
+
+    The floor the constructor adds admits only ``Open Review``, whichever name a request asks.
+    """
+    _world()
+    schema = _floored_schema(served=served, published=published)
+
+    def rows(name: str) -> JSONObject:
+        return _MOUNT.payload(
+            schema,
+            "query($where: JSON!) { rows(where: $where) { name } }",
+            variables={"where": {"name": {"exact": name}}},
+        )
+
+    with connection.execute_wrapper(_lost_connection):
+        failed = rows("Closed Review")
+    assert failed["data"] is None, failed
+
+    assert rows("Closed Review") == {"data": {"rows": []}}
+    assert rows("Open Review") == {"data": {"rows": [{"name": "Open Review"}]}}

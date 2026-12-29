@@ -1593,13 +1593,11 @@ def test_a_cycle_member_override_contributes_only_its_private_published_keys(
 def test_a_cycle_of_projected_copies_publishes_each_set_once_and_reexpands_it_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Around a cycle of projected copies each set publishes once and re-expands once per build.
+    """Around a cycle of projected copies each set publishes once and re-expands at most once.
 
     Every set overrides ``__init__``, so every flat copy is a ``ProjectedChildFilter``
-    whose form field reads its child set's table: publishing a set reads its copies'
-    widget keys, which read the next set's table around the ring and back to the set
-    publishing (served the table being published), and to a set still building (served
-    the surface the build's scope keeps for it).
+    whose form field reads its child set's table: a set's copy keys read the next set's
+    table around the ring and back to its own, each one published already.
     """
 
     class InitFilterSet(FilterSet):
@@ -1640,6 +1638,10 @@ def test_a_cycle_of_projected_copies_publishes_each_set_once_and_reexpands_it_on
 
     assert isinstance(table["desks__shelf__code"], ProjectedChildFilter)
     assert set(table) == _DESK_RING_FILTERS["branch"]
+    assert {name: _snapshot(member).copy_keys for name, member in ring.items()} == {
+        name: {key: {key} for key in keys if "__" in key}
+        for name, keys in _DESK_RING_FILTERS.items()
+    }
     assert {member: publishes.count(member) for member in ring.values()} == dict.fromkeys(
         ring.values(),
         1,
