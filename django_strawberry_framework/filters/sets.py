@@ -5907,6 +5907,40 @@ class FilterSet(
             return python_attr
         return filter_lookup_table(cls).gate_paths.get(python_attr, python_attr)
 
+    @staticmethod
+    def _related_target_label(related_filter: RelatedFilter) -> str:
+        """Return the target-model label a related branch's refusal names.
+
+        The child filterset's model qualified name, or ``"<unresolved>"`` when
+        the child set declares no model (``utils/permissions.py::_set_model``)
+        -- a ``RelatedFilter(None)`` placeholder included. The one derivation
+        of the label both unregistered-target surfaces name, this seed at
+        request time and ``filters/finalizer.py::_require_registered_related_target``
+        at finalize; each surface keeps its own frame and reason around it,
+        because the build names a declaration while the request names an
+        active branch.
+        """
+        child_model = _set_model(related_filter.filterset)
+        return "<unresolved>" if child_model is None else child_model.__qualname__
+
+    @staticmethod
+    def _unregistered_related_target_tail(register_phrase: str) -> str:
+        """Return the rationale and remedy every unregistered-target refusal carries.
+
+        ``register_phrase`` names what the remedy registers: the target label
+        at finalize, ``"the target model"`` at request time, where an
+        unresolved child set has no label worth naming. The one spelling of
+        the tail both surfaces share (``_branch_visibility_seed`` and
+        ``filters/finalizer.py::_require_registered_related_target``), so a
+        wording change to the rationale or the remedy lands once.
+        """
+        return (
+            "The branch's visibility scoping runs the target type's "
+            "get_queryset (spec-027 Decision 8); without a registered type "
+            "it would silently return unfiltered rows. Register a DjangoType "
+            f"for {register_phrase} or remove the RelatedFilter."
+        )
+
     @classmethod
     def _branch_visibility_seed(
         cls,
@@ -5928,22 +5962,17 @@ class FilterSet(
         """
         resolved = cls._branch_target(related_filter)
         if resolved is None:
-            child_filterset = related_filter.filterset
-            child_model = _set_model(child_filterset)
-            target_label = child_model.__qualname__ if is_class(child_model) else "<unresolved>"
             reason = (
-                f"no DjangoType is registered for its target model {target_label}"
-                if child_filterset is not None
+                "no DjangoType is registered for its target model "
+                f"{cls._related_target_label(related_filter)}"
+                if related_filter.filterset is not None
                 else "its target FilterSet could not be resolved"
             )
             raise ConfigurationError(
                 f"FilterSet {cls.__qualname__}: related filter branch "
                 f"{field_name!r} is active in the filter input (nested, or walked by a "
                 f"flat leaf) but {reason}. "
-                "The branch's visibility scoping runs the target type's "
-                "get_queryset (spec-027 Decision 8); skipping it would "
-                "silently return unfiltered rows. Register a DjangoType for "
-                "the target model or remove the RelatedFilter.",
+                f"{cls._unregistered_related_target_tail('the target model')}",
             )
         target_type, child_filterset = resolved
         # A branch's child filterset declares ``Meta.model``.

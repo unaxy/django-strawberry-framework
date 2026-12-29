@@ -18,7 +18,7 @@ from django_strawberry_framework.types.finalizer import (
     _format_orphan_sets_error,
     _SidecarBindingSpec,
 )
-from django_strawberry_framework.utils.permissions import DeclaredHop, _set_model
+from django_strawberry_framework.utils.permissions import DeclaredHop
 
 from .base import (
     ENCODE_ONLY_GLOBALID_STRATEGIES,
@@ -55,22 +55,22 @@ def _require_registered_related_target(
 ) -> None:
     """Refuse ``owner``'s ``field_name`` branch when no type is registered for its target.
 
-    Mirrors the runtime message ``FilterSet._branch_visibility_seed`` raises
-    for the same misconfiguration, so the two surfaces read as one contract.
+    Shares its target label and its rationale-and-remedy tail with the
+    runtime message ``FilterSet._branch_visibility_seed`` raises for the
+    same misconfiguration (``FilterSet._related_target_label``,
+    ``FilterSet._unregistered_related_target_tail``), so the two surfaces
+    read as one contract; each keeps its own frame, because the build names
+    a declaration while the request names an active branch.
     """
     if owner._target_type_for_related_filter(declaration) is not None:
         return
-    child_model = _set_model(declaration.filterset)
-    target = "<unresolved>" if child_model is None else child_model.__qualname__
+    target = owner._related_target_label(declaration)
     raise ConfigurationError(
         f"Cannot finalize Django types: FilterSet "
         f"{owner.__qualname__} declares RelatedFilter "
         f"{field_name!r} targeting {target}, but no "
-        f"DjangoType is registered for that model. The related branch's visibility "
-        f"scoping runs the target type's get_queryset (spec-027 Decision 8); "
-        f"without a registered target the branch would silently return unfiltered "
-        f"rows at request time. Register a DjangoType for {target} or remove "
-        f"the RelatedFilter.",
+        f"DjangoType is registered for that model. "
+        f"{owner._unregistered_related_target_tail(target)}",
     )
 
 

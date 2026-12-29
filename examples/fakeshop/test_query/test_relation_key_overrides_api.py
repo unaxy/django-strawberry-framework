@@ -3214,8 +3214,9 @@ def test_a_related_filter_across_a_split_level_through_refuses_a_branch_with_no_
         "FilterSet ThroughPathFilters: related filter branch 'hop' is active in the filter "
         "input (nested, or walked by a flat leaf) but no DjangoType is registered for its "
         f"target model {target.__name__}. The branch's visibility scoping runs the target "
-        "type's get_queryset (spec-027 Decision 8); skipping it would silently return "
-        "unfiltered rows. Register a DjangoType for the target model or remove the "
+        "type's get_queryset (spec-027 Decision 8); without a registered type it would "
+        "silently return unfiltered rows. Register a DjangoType for the target model or "
+        "remove the "
         "RelatedFilter.",
     ), payload
 

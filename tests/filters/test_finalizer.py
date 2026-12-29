@@ -1748,6 +1748,45 @@ def test_phase_2_5_unregistered_related_filter_target_raises_at_finalize() -> No
     assert "no DjangoType is registered" in msg
 
 
+def test_phase_2_5_unregistered_target_message_names_the_shared_tail() -> None:
+    """The build-time refusal carries the one rationale-and-remedy tail.
+
+    Spelled here independently of the owner: a wording change at
+    ``FilterSet._unregistered_related_target_tail`` that skips this test's
+    spelling fails it, as does the runtime sibling's (``test_sets.py``).
+    """
+
+    class ShelfFilter(FilterSet):
+        class Meta:
+            model = Shelf
+            fields = {"code": ["exact"]}
+
+    class BookFilter(FilterSet):
+        shelf = RelatedFilter(ShelfFilter, field_name="shelf")
+
+        class Meta:
+            model = Book
+            fields = {"title": ["exact"]}
+
+    class BookType(DjangoType):
+        class Meta:
+            model = Book
+            fields = ("id", "title")
+            filterset_class = BookFilter
+
+    assert registry.get(Book) is BookType
+
+    with pytest.raises(ConfigurationError) as exc_info:
+        finalize_django_types()
+    msg = str(exc_info.value)
+    assert (
+        "The branch's visibility scoping runs the target type's get_queryset "
+        "(spec-027 Decision 8); without a registered type it would silently "
+        "return unfiltered rows. Register a DjangoType for Shelf or remove "
+        "the RelatedFilter."
+    ) in msg
+
+
 def test_phase_2_5_unregistered_target_check_walks_transitive_filtersets() -> None:
     """Subpass 2.5 reaches ``RelatedFilter``s on UNWIRED child filtersets.
 

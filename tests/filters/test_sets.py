@@ -18087,6 +18087,53 @@ def test_visibility_unresolved_model_less_child_names_unresolved() -> None:
     assert "<unresolved>" in str(excinfo.value)
 
 
+def test_visibility_unregistered_branch_carries_the_shared_tail() -> None:
+    """Both runtime refusal reasons carry the one rationale-and-remedy tail.
+
+    Spelled here independently of the owner: a wording change at
+    ``FilterSet._unregistered_related_target_tail`` that skips this test's
+    spelling fails it, as does the build-time sibling's (``test_finalizer.py``).
+    """
+
+    class OrphanFilter(FilterSet):
+        class Meta:
+            model = None
+            fields = {"code": ["exact"]}
+
+    class BranchFilter(FilterSet):
+        orphans = RelatedFilter(OrphanFilter, field_name="shelves")
+
+        class Meta:
+            model = library_models.Branch
+            fields = {"name": ["exact"]}
+
+    tail = (
+        "The branch's visibility scoping runs the target type's get_queryset "
+        "(spec-027 Decision 8); without a registered type it would silently "
+        "return unfiltered rows. Register a DjangoType for the target model "
+        "or remove the RelatedFilter."
+    )
+    with pytest.raises(ConfigurationError) as excinfo:
+        BranchFilter._derive_related_visibility_querysets_sync(
+            {"orphans": {"some": {"code": "x"}}},
+            info=None,
+            hop_visibility={},
+        )
+    msg = str(excinfo.value)
+    assert "no DjangoType is registered for its target model <unresolved>" in msg
+    assert tail in msg
+
+    with pytest.raises(ConfigurationError) as placeholder_info:
+        BranchFilter._branch_visibility_seed(
+            "orphans",
+            RelatedFilter(None, field_name="shelves", queryset=library_models.Shelf.objects.all()),
+            None,
+        )
+    placeholder_msg = str(placeholder_info.value)
+    assert "its target FilterSet could not be resolved" in placeholder_msg
+    assert tail in placeholder_msg
+
+
 _BAD_BRANCH = {"branch": {"name": "bad"}}
 
 
