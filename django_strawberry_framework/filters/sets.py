@@ -184,6 +184,7 @@ from django_strawberry_framework.utils.permissions import (
 )
 from django_strawberry_framework.utils.querysets import (
     SyncMisuseError,
+    apply_async_recourse,
     apply_type_visibility_async,
     apply_type_visibility_sync,
     base_queryset,
@@ -324,11 +325,10 @@ from .provenance import (
 #: target type's ``get_queryset`` is ``async def``: a declared hop a nested branch or
 #: a flat leaf walks (``FilterSet._declared_hop_rows``), or a model no declaration
 #: owns (``FilterSet._scoped_rows``).
-_FILTER_ASYNC_RECOURSE = (
-    "A related filter reads its target type's get_queryset; await "
-    "FilterSet.apply_async from an async resolver (a connection field does under "
-    "await schema.execute() or the async view) instead, or redefine get_queryset "
-    "as a sync method."
+_FILTER_ASYNC_RECOURSE = apply_async_recourse(
+    "A related filter reads its target type's get_queryset",
+    "await FilterSet.apply_async from an async resolver (a connection field does "
+    "under await schema.execute() or the async view)",
 )
 
 if TYPE_CHECKING:

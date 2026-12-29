@@ -144,6 +144,7 @@ from .utils.querysets import (
     reject_residual_async_source,
     related_manager_rows,
     selected_order,
+    sync_execute_recourse,
 )
 from .utils.typing import (
     graphql_fields,
@@ -1360,10 +1361,8 @@ def _sidecar_steps(
 #: The ``SyncMisuseError`` recourse ``_pipeline_sync`` appends when the target's
 #: ``get_queryset`` is ``async def``: the field is driven by the synchronous
 #: executor, and the asynchronous one awaits the same hook on every field shape.
-_CONNECTION_ASYNC_RECOURSE = (
-    "A connection field runs its synchronous pipeline under schema.execute_sync(), "
-    "which cannot await an async get_queryset hook; run the operation with await "
-    "schema.execute() (or the async view), or redefine get_queryset as a sync method."
+_CONNECTION_ASYNC_RECOURSE = sync_execute_recourse(
+    "A connection field runs its synchronous pipeline",
 )
 
 

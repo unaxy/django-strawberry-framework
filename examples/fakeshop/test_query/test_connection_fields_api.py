@@ -32,7 +32,6 @@ from django_strawberry_framework import (
     strawberry_config,
 )
 from django_strawberry_framework.connection import (
-    _CONNECTION_ASYNC_RECOURSE,
     DjangoConnectionField,
     _connection_type_cache,
     _connection_type_for,
@@ -641,7 +640,10 @@ def test_sync_http_refuses_an_async_get_queryset_on_the_connection() -> None:
     assert result.errors is not None
     message = (
         "AsyncVisibilitySyncNode.get_queryset returned a coroutine in a sync resolver "
-        f"context. {_CONNECTION_ASYNC_RECOURSE}"
+        "context. A connection field runs its synchronous pipeline under "
+        "schema.execute_sync(), which cannot await an async get_queryset hook; run the "
+        "operation with await schema.execute() (or the async view), or redefine "
+        "get_queryset as a sync method."
     )
     assert [json_str(error, "message") for error in result.errors] == [message]
 

@@ -74,6 +74,7 @@ from django_strawberry_framework.utils.permissions import (
     walk_declared_relation_path,
 )
 from django_strawberry_framework.utils.querysets import (
+    apply_async_recourse,
     apply_type_visibility_async,
     apply_type_visibility_sync,
     model_for,
@@ -116,10 +117,9 @@ _M = TypeVar("_M", bound=models.Model)
 _VisibleRows = Callable[["type[DjangoType]"], "models.QuerySet[models.Model]"]
 
 #: Recourse for an async-only ``get_queryset`` behind a related order term on ``apply_sync``.
-_ORDER_ASYNC_RECOURSE = (
-    "A related order term reads its target type's get_queryset; await "
-    "OrderSet.apply_async from an async resolver instead, or redefine get_queryset "
-    "as a sync method."
+_ORDER_ASYNC_RECOURSE = apply_async_recourse(
+    "A related order term reads its target type's get_queryset",
+    "await OrderSet.apply_async from an async resolver",
 )
 
 

@@ -969,6 +969,37 @@ def sync_pipeline_recourse(flavor_noun: str) -> str:
     )
 
 
+def sync_execute_recourse(subject_clause: str) -> str:
+    """Build the ``SyncMisuseError`` recourse a read seam under ``schema.execute_sync()`` appends.
+
+    The connection field, the list field and the generated relation resolvers refuse an
+    ``async def get_queryset`` under the synchronous executor with the same guidance; only
+    the subject clause naming the seam differs, so each surface's own ``*_ASYNC_RECOURSE``
+    constant is computed from it. NOT used for the Relay node defaults
+    (``types/relay.py::_RELAY_ASYNC_RECOURSE``: the async branch awaits the hook, so the
+    recourse is to invoke them from an async resolver), the write pipelines
+    (``sync_pipeline_recourse``: no ``schema.execute()`` alternative reaches them), or the
+    permission recourses (about the permission hooks, not ``get_queryset``).
+    """
+    return (
+        f"{subject_clause} under schema.execute_sync(), which cannot await an async "
+        "get_queryset hook; run the operation with await schema.execute() (or the async "
+        "view), or redefine get_queryset as a sync method."
+    )
+
+
+def apply_async_recourse(subject_clause: str, async_clause: str) -> str:
+    """Build the ``SyncMisuseError`` recourse a related filter/order sync read appends.
+
+    ``FilterSet.apply_sync`` / ``OrderSet.apply_sync`` read a relation target's
+    ``get_queryset`` synchronously; their ``apply_async`` counterparts are the recourse.
+    Only the subject clause and the ``apply_async`` clause differ (the filter clause notes
+    a connection field reaches it under ``await schema.execute()``), so each set family's
+    own ``*_ASYNC_RECOURSE`` constant is computed from it.
+    """
+    return f"{subject_clause}; {async_clause} instead, or redefine get_queryset as a sync method."
+
+
 def is_async_only_iterable(value: object) -> TypeGuard[AsyncIterable[object]]:
     """Whether ``value`` iterates only asynchronously.
 

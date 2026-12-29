@@ -85,6 +85,7 @@ from django_strawberry_framework.utils.querysets import (
     related_manager_rows,
     related_queryset,
     row_as,
+    sync_execute_recourse,
 )
 from django_strawberry_framework.utils.relations import instance_accessor, is_model_class
 from django_strawberry_framework.utils.typing import definition_backref
@@ -255,11 +256,8 @@ def _loads_with_peers(row: object) -> bool:
 #: The ``SyncMisuseError`` recourse ``_visible_related_object`` / ``_visible_many_rows``
 #: append when a relation target's ``get_queryset`` is ``async def``: the relation is read
 #: by the synchronous executor, and the asynchronous one awaits the same hook.
-_RELATION_ASYNC_RECOURSE = (
-    "A generated relation resolver reads its target type's get_queryset under "
-    "schema.execute_sync(), which cannot await an async get_queryset hook; run the "
-    "operation with await schema.execute() (or the async view), or redefine "
-    "get_queryset as a sync method."
+_RELATION_ASYNC_RECOURSE = sync_execute_recourse(
+    "A generated relation resolver reads its target type's get_queryset",
 )
 
 
