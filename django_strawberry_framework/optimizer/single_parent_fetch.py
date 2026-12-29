@@ -44,7 +44,6 @@ from .join_taxonomy import LateralJoinShape
 from .nested_fetch import (
     NestedConnectionRequest,
     RecognizedFetchQuerySet,
-    _is_window_qual,
     unwindowable_child_queryset_reason,
 )
 from .plans import WINDOW_ROW_NUMBER
@@ -158,7 +157,7 @@ def _fetch_single_parent_rows(queryset: SingleParentWindowQuerySet) -> list[mode
     page = queryset.using(queryset.db).prefetch_related(None)
     page._dst_single_parent_spec = None  # the page runs as the plain queryset it now is
     where = page.query.where
-    where.children = [child for child in where.children if not _is_window_qual(child)]
+    where.children = [c for c in where.children if not read_attr(c, "contains_over_clause")]
     page.query.set_annotation_mask(())
     page.query.set_limits(high=spec.fetch_limit)
     rows = list(page)

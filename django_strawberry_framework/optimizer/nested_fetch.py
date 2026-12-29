@@ -82,9 +82,7 @@ from typing import TYPE_CHECKING, ClassVar, Literal, Protocol, cast
 
 from django.db import models
 from django.db.models import Prefetch, QuerySet
-from django.db.models.expressions import Window
 from django.db.models.query import ModelIterable
-from django.utils.tree import Node
 from typing_extensions import override
 
 from django_strawberry_framework.conf import NESTED_CONNECTION_STRATEGY_KEY, settings
@@ -199,7 +197,7 @@ def _split_parent_in(
     """Split a fetch-time WHERE into ``(parent ids, residue)`` around the window quals.
 
     The root must be a non-negated ``AND``; each child is a window-range qual
-    (``_is_window_qual``, skipped), the first prefetch ``__in`` lookup on the
+    (``contains_over_clause``, skipped), the first prefetch ``__in`` lookup on the
     parent link ``column`` / ``table`` (``_parent_in_values``), or residue - an
     extra consumer, visibility or keyset filter, a second IN, an expression rhs.
     Returns ``(None, [])`` for any other root and ``None`` ids when no IN
@@ -210,7 +208,7 @@ def _split_parent_in(
     parent_ids: list[object] | None = None
     residue: _NodeChildren = []
     for child in where.children:
-        if _is_window_qual(child):
+        if read_attr(child, "contains_over_clause"):
             continue
         if parent_ids is None:
             parent_ids = _parent_in_values(child, column=column, table=table)
@@ -220,18 +218,6 @@ def _split_parent_in(
     return parent_ids, residue
 
 
-def _is_window_qual(node: object) -> bool:
-    """Return whether the predicate is a window lookup or a non-negated subtree of them.
-
-    For example, every leaf of the nested ``(range) OR rn = 1`` marker
-    filter carries a ``Window`` expression as its ``lhs``. ``_window_state``
-    gathers them for the comparison with the planned ones.
-    """
-    if isinstance(node, Node):
-        return not node.negated and all(_is_window_qual(sub) for sub in node.children)
-    return isinstance(getattr(node, "lhs", None), Window)
-
-
 def _window_state(query: Query) -> tuple[dict[str, object], list[object]]:
     """Return the annotations and the window-range quals of ``query``, as Django compares them.
 
@@ -239,7 +225,8 @@ def _window_state(query: Query) -> tuple[dict[str, object], list[object]]:
     changed, dropped, added or duplicated bound, a replaced window and an extra annotation
     each read unequal. The dict is a copy, so annotating ``query`` later leaves it alone.
     """
-    return dict(query.annotations), [c for c in query.where.children if _is_window_qual(c)]
+    quals: list[object] = [c for c in query.where.children if read_attr(c, "contains_over_clause")]
+    return dict(query.annotations), quals
 
 
 def _parent_in_values(node: object, *, column: str, table: str) -> list[object] | None:

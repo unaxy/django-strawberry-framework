@@ -65,6 +65,7 @@ from ._link_models import (
 )
 
 if TYPE_CHECKING:
+    from django_strawberry_framework.utils.relations import RelationKind
     from django_strawberry_framework.utils.typing import ModelField
 
 
@@ -89,7 +90,6 @@ def test_from_django_field_scalar() -> None:
     fm = FieldMeta.from_django_field(name_field)
     assert fm.name == "name"
     assert fm.is_relation is False
-    assert fm.many_to_many is False
     assert fm.nullable is False
     assert fm.related_model is None
     assert fm.target_pk_name is None
@@ -115,13 +115,12 @@ def test_from_django_field_forward_fk() -> None:
     assert fm.attname == "category_id"
     assert fm.target_pk_name == "id"
     assert fm.fk_id_elision_eligible is True
-    assert fm.many_to_many is False
-    assert fm.one_to_many is False
+    assert fm.relation_kind == "forward_single"
     assert fm.nullable is False
 
 
 def test_from_django_field_reverse_fk() -> None:
-    """Reverse FK (one_to_many) is detected correctly."""
+    """Reverse FK is detected correctly."""
     # Category.items is the reverse side of Item.category
     items_field = None
     for f in Category._meta.get_fields():
@@ -131,7 +130,7 @@ def test_from_django_field_reverse_fk() -> None:
     assert items_field is not None
     fm = FieldMeta.from_django_field(items_field)
     assert fm.is_relation is True
-    assert fm.one_to_many is True
+    assert fm.relation_kind == "reverse_many_to_one"
     assert fm.target_pk_name == "id"
     assert fm.fk_id_elision_eligible is False
     # Many-side metadata forces false even though Django's reverse
@@ -172,7 +171,7 @@ def test_from_django_field_reverse_many_to_many() -> None:
     assert reverse_m2m_field is not None
     fm = FieldMeta.from_django_field(reverse_m2m_field)
     assert fm.is_relation is True
-    assert fm.many_to_many is True
+    assert fm.relation_kind == "many"
     assert fm.related_model is Book
     assert fm.target_pk_name == "id"
     assert fm.fk_id_elision_eligible is False
@@ -181,14 +180,13 @@ def test_from_django_field_reverse_many_to_many() -> None:
 
 
 def test_from_django_field_many_to_many() -> None:
-    """M2M forward field sets many_to_many=True, is_relation=True, related_model."""
+    """M2M forward field classifies ``"many"`` and carries its related model."""
     genres_field = Book._meta.get_field("genres")
     fm = FieldMeta.from_django_field(genres_field)
     assert fm.name == "genres"
     assert fm.is_relation is True
-    assert fm.many_to_many is True
+    assert fm.relation_kind == "many"
     assert fm.related_model is Genre
-    assert fm.one_to_many is False
     assert fm.one_to_one is False
     assert fm.target_pk_name == "id"
     assert fm.fk_id_elision_eligible is False
@@ -258,29 +256,18 @@ def test_from_django_field_django_52_m2m_shape_stamps_attname_none() -> None:
     )
     fm = FieldMeta.from_django_field(_as_field(double))
     assert fm.attname is None
-    assert fm.many_to_many is True
+    assert fm.relation_kind == "many"
 
 
 def test_from_django_field_generic_relation() -> None:
-    """A ``GenericRelation`` populates the content-type / object-id slots and classifies generic.
-
-    The duck-typed detector reads the two slots as non-``None`` (never
-    ``hasattr``, since a slotted ``FieldMeta`` always carries them), so the
-    snapshot must classify identically to the raw ``GenericRelation`` -
-    ``"generic"``, many-side.
-    """
+    """A ``GenericRelation`` classifies ``"generic"``, many-side."""
     tags_field = Branch._meta.get_field("tags")
     fm = FieldMeta.from_django_field(tags_field)
     assert fm.name == "tags"
     assert fm.is_relation is True
     assert fm.related_model is TaggedItem
-    assert fm.content_type_field_name == "content_type"
-    assert fm.object_id_field_name == "object_id"
     assert fm.relation_kind == "generic"
     assert fm.is_many_side is True
-    # A non-generic field leaves both slots ``None`` (the fallback the detector
-    # must NOT read as generic).
-    assert FieldMeta.from_django_field(Book._meta.get_field("genres")).object_id_field_name is None
 
 
 def test_from_django_field_one_to_one() -> None:
@@ -309,7 +296,7 @@ def test_from_django_field_reverse_one_to_one_is_nullable() -> None:
     assert fm.name == "card"
     assert fm.is_relation is True
     assert fm.one_to_one is True
-    assert fm.auto_created is True
+    assert fm.relation_kind == "reverse_one_to_one"
     assert fm.target_pk_name == "id"
     assert fm.fk_id_elision_eligible is False
     assert fm.nullable is True
@@ -391,59 +378,26 @@ def test_fk_id_elision_edge_cases() -> None:
     assert fm_comp.fk_id_elision_eligible is False
 
 
-def test_is_many_side_pins_every_relation_kind() -> None:
-    """``is_many_side`` is ``True`` for many-side kinds and ``False`` otherwise.
-
-    Pins the delegation to ``utils.relations.is_many_side_relation_kind`` for
-    every value of ``RelationKind`` directly, rather than indirectly via the
-    ``nullable`` short-circuits exercised by the ``from_django_field`` cases.
-    """
-    forward_m2m = FieldMeta(name="forward_m2m", is_relation=True, many_to_many=True)
-    reverse_fk = FieldMeta(
-        name="reverse_fk",
-        is_relation=True,
-        one_to_many=True,
-        auto_created=True,
-    )
-    reverse_o2o = FieldMeta(
-        name="reverse_o2o",
-        is_relation=True,
-        one_to_one=True,
-        auto_created=True,
-    )
-    forward_single = FieldMeta(name="forward_single", is_relation=True)
-    reverse_generic = FieldMeta(name="reverse_generic", is_relation=True, auto_created=True)
-    generic = FieldMeta(
-        name="generic",
-        is_relation=True,
-        one_to_many=True,
-        content_type_field_name="content_type",
-        object_id_field_name="object_id",
-    )
-
-    assert forward_m2m.relation_kind == "many"
-    assert forward_m2m.is_many_side is True
-
-    assert reverse_fk.relation_kind == "reverse_many_to_one"
-    assert reverse_fk.is_many_side is True
-
-    assert reverse_o2o.relation_kind == "reverse_one_to_one"
-    assert reverse_o2o.is_many_side is False
-
-    assert forward_single.relation_kind == "forward_single"
-    assert forward_single.is_many_side is False
-
-    assert reverse_generic.relation_kind == "reverse_generic"
-    assert reverse_generic.is_many_side is False
-
-    assert generic.relation_kind == "generic"
-    assert generic.is_many_side is True
+@pytest.mark.parametrize(
+    ("kind", "many_side"),
+    [
+        ("many", True),
+        ("generic", True),
+        ("reverse_many_to_one", True),
+        ("reverse_one_to_one", False),
+        ("reverse_generic", False),
+        ("forward_single", False),
+    ],
+)
+def test_is_many_side_pins_every_relation_kind(kind: "RelationKind", *, many_side: bool) -> None:
+    """``is_many_side`` is ``True`` for many-side kinds and ``False`` otherwise."""
+    assert FieldMeta(name="relation", relation_kind=kind).is_many_side is many_side
 
 
 def test_relation_kind_is_classified_once_per_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Reads reuse the kind stored at construction; a replacement classifies its own flags."""
+    """Reads use the stored kind, a replacement's own included, and never classify again."""
     forward = FieldMeta.from_django_field(Item._meta.get_field("category"))
-    reverse = replace(forward, one_to_many=True)
+    reverse = replace(forward, relation_kind="reverse_many_to_one")
     monkeypatch.setattr(field_meta, "relation_kind", pytest.fail)
     assert (forward.relation_kind, forward.is_many_side) == ("forward_single", False)
     assert forward.source_link_attnames == ("category_id",)
@@ -611,8 +565,6 @@ def test_from_django_field_mti_parent_link_is_forward_single_and_non_null() -> N
     fm = FieldMeta.from_django_field(parent_link)
     assert fm.is_relation is True
     assert fm.one_to_one is True
-    assert fm.auto_created is True
-    assert fm.concrete is True
     assert fm.related_model is Venue
     assert fm.relation_kind == "forward_single"
     assert fm.is_many_side is False

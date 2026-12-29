@@ -64,7 +64,7 @@ RelationKind: TypeAlias = Literal[
 
 
 def relation_bool(field: object, name: str, *, default: bool = False) -> bool:
-    """Read one relation flag off a Django field (or ``FieldMeta``); absent or ``None`` is ``default``."""
+    """Read one relation flag off a Django field; absent or ``None`` is ``default``."""
     value: bool | None = getattr(field, name, default)
     return default if value is None else value
 
@@ -146,12 +146,8 @@ def relation_kind(field: object) -> RelationKind:
 
     if many_to_many:
         return "many"
-    # A ``GenericRelation`` (and a ``FieldMeta`` snapshot of one) is detected
-    # duck-typed BEFORE the ``one_to_many`` arm below. The
-    # ``getattr(..., None) is not None`` form (not ``hasattr``) is load-bearing:
-    # ``FieldMeta`` is a slotted dataclass that ALWAYS carries the two slots, so
-    # ``hasattr`` would misclassify every ``FieldMeta`` as ``"generic"`` - only a
-    # genuine ``GenericRelation`` populates the slots with real field names.
+    # A ``GenericRelation`` reports ``one_to_many`` too, so its two field names are
+    # read before that arm.
     if content_type_field_name is not None and object_id_field_name is not None:
         return "generic"
     if one_to_many:

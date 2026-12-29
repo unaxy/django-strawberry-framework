@@ -56,7 +56,6 @@ from django_strawberry_framework.optimizer.lateral_fetch import (
 from django_strawberry_framework.optimizer.nested_fetch import (
     NestedConnectionRequest,
     _deduplicate_parent_ids,
-    _is_window_qual,
     _parent_in_values,
     _window_state,
 )
@@ -949,7 +948,9 @@ def _without_window_quals(queryset: LateralQuerySet) -> LateralQuerySet:
     """``queryset`` with the planned row-number bound dropped from its WHERE."""
     clone = queryset.all()
     where = clone.query.where
-    where.children = [child for child in where.children if not _is_window_qual(child)]
+    where.children = [
+        child for child in where.children if not read_attr(child, "contains_over_clause")
+    ]
     return clone
 
 
@@ -996,7 +997,7 @@ def test_extract_returns_none_for_unrecognized_shapes(
 
     Includes the shared window-state guard: a leaf whose ``lhs``
     is the planned ``Window`` annotation but whose bound / multiplicity differs
-    from the captured plan is caught here even though ``_is_window_qual`` would
+    from the captured plan is caught here even though ``contains_over_clause`` would
     structurally accept it - the recognizer must execute the range it PLANNED, not
     an arbitrary row-number predicate the ORM query was mutated into.
     """

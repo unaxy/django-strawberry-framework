@@ -106,7 +106,6 @@ from .nested_fetch import (
     WINDOWED_STRATEGY,
     NestedConnectionRequest,
     RecognizedFetchQuerySet,
-    _is_window_qual,
     _parent_in_values,
     attach_windowed_prefetch,
     unwindowable_child_queryset_reason,
@@ -411,7 +410,7 @@ class LateralPrefetchStrategy:
             # The window-range quals aside, the windowed body's WHERE is the scope or
             # seek it planned (Django's prefetch ``__in`` arrives at fetch time).
             where = queryset.query.where.children
-            planned_where = tuple(child for child in where if not _is_window_qual(child))
+            planned_where = tuple(c for c in where if not read_attr(c, "contains_over_clause"))
             return LateralQuerySet.rebind(queryset, replace(spec, planned_where=planned_where))
 
         # The shared windowed floor (``attach_windowed_prefetch``) with the

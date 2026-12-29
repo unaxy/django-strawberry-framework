@@ -11,10 +11,11 @@ the window and the remedy, one row per surface, sync with the optimizer installe
 (the shipped ``/graphql/``) and without it (the library schema mounted at
 ``/graphql-test/`` with no extension), and async. The same seal refuses a windowed
 ``FilterSet.apply_sync`` result, a windowed source a consumer ``resolver=`` hands the
-visibility boundary, a windowed cascade root or target and a windowed ``Prefetch`` child,
-and a ``Meta.select_for_update = False`` update locates and decodes relation ids through
-it too. A sliced windowed hook is refused as ``sliced`` where the seal refuses slices. A
-window the hook selects but never compares, and a windowed ``union()`` branch, are served.
+visibility boundary, a windowed cascade root or target, a windowed ``Prefetch`` child and a
+windowed default manager's rows below a nested connection, and a
+``Meta.select_for_update = False`` update locates and decodes relation ids through it too. A
+sliced windowed hook is refused as ``sliced`` where the seal refuses slices. A window the
+hook selects but never compares, and a windowed ``union()`` branch, are served.
 The remedy it names, ranking in a subquery
 (``queryset.filter(pk__in=<ranked rows>.values("pk"))``), is served on each surface as the
 ranked rows narrowed by the request, with and without the optimizer.
@@ -41,7 +42,7 @@ from apps.library.filters_genre import GenreFilter
 from asgiref.sync import sync_to_async
 from config import schema as project_schema
 from django.db import connection
-from django.db.models import F, Model, Prefetch, QuerySet, Window
+from django.db.models import F, Manager, Model, Prefetch, QuerySet, Window
 from django.db.models.functions import RowNumber, Substr
 from django.db.models.lookups import Exact
 from django.test import override_settings
@@ -74,8 +75,10 @@ from django_strawberry_framework import (
     finalize_django_types,
     strawberry_config,
 )
+from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.testing.relay import global_id_for
+from django_strawberry_framework.utils._narrowing import class_namespace, instance_state
 from tests._idioms import PingQuery
 
 #: Opens the error policy's pass-through gate so a refusal's message reaches the wire.
@@ -133,9 +136,14 @@ def _post_editions(
     return response_json(response)
 
 
-async def _post_async(query: str, variables: JSONObject | None) -> JSONObject:
-    """Post to the shipped schema over its async view."""
-    with _MOUNT.serving(project_schema.schema, **_ERROR_POLICY_PASS_THROUGH):
+async def _post_async(
+    query: str,
+    variables: JSONObject | None,
+    *,
+    schema: DjangoSchema | None = None,
+) -> JSONObject:
+    """Post to ``schema``, or the shipped one, over the async view."""
+    with _MOUNT.serving(schema or project_schema.schema, **_ERROR_POLICY_PASS_THROUGH):
         res = await AsyncTestClient().query(
             query,
             variables,
@@ -944,6 +952,176 @@ def test_a_windowed_resolver_source_is_refused_before_the_hook_runs(*, optimizer
             _WINDOW_RANK,
         ),
     }
+
+
+#: What the refusal of a relation's own rows opens with.
+_MANAGED_SUBJECT = "apply_type_visibility for ManagedBookType got a source queryset that"
+
+
+def _managed_books_schema(
+    monkeypatch: pytest.MonkeyPatch,
+    body: Callable[[QuerySet[models.Book]], QuerySet[models.Book]],
+    *,
+    optimizer: bool,
+) -> DjangoSchema:
+    """A schema whose types declare no hook, over a ``Book`` default manager answering ``body``."""
+
+    class ManagedBooks(Manager[models.Book]):
+        @override
+        def get_queryset(self) -> QuerySet[models.Book]:
+            return body(super().get_queryset())
+
+    manager = ManagedBooks()
+    manager.model = models.Book
+    manager.name = "_default_manager"
+    monkeypatch.setitem(vars(models.Book._meta), "default_manager", manager)
+    # Django caches each relation's manager class, built over the default manager's class.
+    for owner in (models.Shelf, models.Genre):
+        cached = instance_state(class_namespace(owner)["books"])
+        monkeypatch.setitem(cached, "related_manager_cls", None)
+        del cached["related_manager_cls"]
+
+    class ManagedBookType(DjangoType):
+        class Meta:
+            model = models.Book
+            fields = ("id", "title")
+            interfaces = (relay.Node,)
+
+    class ManagedShelfType(DjangoType):
+        class Meta:
+            model = models.Shelf
+            fields = ("id", "code", "books")
+            interfaces = (relay.Node,)
+            relation_shapes = {"books": "connection"}
+
+    class ManagedGenreType(DjangoType):
+        class Meta:
+            model = models.Genre
+            fields = ("id", "name", "books")
+            interfaces = (relay.Node,)
+            relation_shapes = {"books": "connection"}
+
+    @strawberry.type
+    class Query:
+        shelves: list[ManagedShelfType] = DjangoListField(ManagedShelfType)
+        genres: list[ManagedGenreType] = DjangoListField(ManagedGenreType)
+
+    assert registry.get(models.Book) is ManagedBookType
+    finalize_django_types()
+    extension = DjangoOptimizerExtension()
+    return DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: extension] if optimizer else [],
+    )
+
+
+def _seed_owners(owners: int) -> None:
+    """Three books on each of ``owners`` shelves, each shelf's books in a genre of its own."""
+    branch = models.Branch.objects.create(name="Central", city="Boston")
+    for owner in range(owners):
+        shelf = models.Shelf.objects.create(code=f"S-{owner}", topic="Fiction", branch=branch)
+        genre = models.Genre.objects.create(name=f"G-{owner}")
+        for word in _WORDS[:3]:
+            genre.books.add(models.Book.objects.create(title=f"{word}-{owner}", shelf=shelf))
+
+
+_MANAGED_PAGES = pytest.mark.parametrize(
+    ("relation", "owners"),
+    [
+        pytest.param("shelves", 1, id="fk-one-parent"),
+        pytest.param("shelves", 2, id="fk-two-parents"),
+        pytest.param("genres", 1, id="m2m-one-parent"),
+        pytest.param("genres", 2, id="m2m-two-parents"),
+    ],
+)
+
+
+@_OPTIMIZER
+@_MANAGED_PAGES
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_a_windowed_default_manager_is_refused_below_a_connection(
+    monkeypatch: pytest.MonkeyPatch,
+    relation: str,
+    owners: int,
+    *,
+    optimizer: bool,
+) -> None:
+    """A manager that keeps rows by a window is refused, never paged through a window of our own."""
+    _seed_owners(owners)
+    schema = _managed_books_schema(
+        monkeypatch,
+        lambda rows: _first_overall(rows, "title"),
+        optimizer=optimizer,
+    )
+
+    with _MOUNT.serving(schema, **_ERROR_POLICY_PASS_THROUGH):
+        response = post_graphql(
+            f"{{ {relation} {{ booksConnection(first: 2) {{ edges {{ node {{ title }} }} }} }} }}",
+            url="/graphql-test/",
+        )
+
+    payload = response_json(response)
+    assert "errors" in payload, payload
+    assert _messages(payload) == {
+        _refusal(_MANAGED_SUBJECT, "Book", "an inline Window expression"),
+    }
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+async def test_a_windowed_default_manager_is_refused_below_a_connection_over_the_async_view(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The async view refuses the same page with the same text."""
+    await sync_to_async(_seed_owners)(1)
+    schema = _managed_books_schema(
+        monkeypatch,
+        lambda rows: _first_overall(rows, "title"),
+        optimizer=True,
+    )
+
+    payload = await _post_async(
+        "{ shelves { booksConnection(first: 2) { edges { node { title } } } } }",
+        None,
+        schema=schema,
+    )
+
+    assert "errors" in payload, payload
+    assert _messages(payload) == {
+        _refusal(_MANAGED_SUBJECT, "Book", "an inline Window expression"),
+    }
+
+
+@_OPTIMIZER
+@_MANAGED_PAGES
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_the_named_remedy_in_a_default_manager_is_served_below_a_connection(
+    monkeypatch: pytest.MonkeyPatch,
+    relation: str,
+    owners: int,
+    *,
+    optimizer: bool,
+) -> None:
+    """A manager that ranks in a ``pk__in`` subquery pages the one book it ranks first."""
+    _seed_owners(owners)
+    schema = _managed_books_schema(
+        monkeypatch,
+        lambda rows: rows.filter(pk__in=_first_overall(rows, "title").values("pk")),
+        optimizer=optimizer,
+    )
+
+    with _MOUNT.serving(schema, **_ERROR_POLICY_PASS_THROUGH):
+        response = post_graphql(
+            f"{{ {relation} {{ booksConnection(first: 2) {{ edges {{ node {{ title }} }} }} }} }}",
+            url="/graphql-test/",
+        )
+
+    first = {"booksConnection": {"edges": [{"node": {"title": "Aurora-0"}}]}}
+    empty: dict[str, object] = {"booksConnection": {"edges": []}}
+    assert response_json(response) == {"data": {relation: [first, empty][:owners]}}
 
 
 @_OPTIMIZER

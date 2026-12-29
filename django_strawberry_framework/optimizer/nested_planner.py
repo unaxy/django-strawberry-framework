@@ -964,7 +964,13 @@ def _window_base_queryset(
         target_definition=target_definition,
         seed=seed,
     )
-    return base_queryset if unwindowable_child_queryset_reason(base_queryset) is None else None
+    if unwindowable_child_queryset_reason(base_queryset) is not None:
+        return None
+    # A window filter reads the rows beside it, so no page window can join it: the
+    # per-parent read refuses it (spec-045 Decision 5).
+    if base_queryset.query.where.contains_over_clause:
+        return None
+    return base_queryset
 
 
 def _ordered_window_rows(

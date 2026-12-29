@@ -538,7 +538,8 @@ The seal / row-survival matrix (run in full only in GitHub Actions, per `AGENTS.
   and the async view.
 - [`examples/fakeshop/test_query/test_window_visibility_api.py`][window-visibility-tests]
   — the `windowed` refusal on every read and write surface (optimizer on and off,
-  async), at every message site, a sliced windowed hook, the served controls (a
+  async), at every message site, a windowed default manager below a nested connection, a
+  sliced windowed hook, the served controls (a
   windowed `union()` branch, a selected but uncompared window) and the remedy; the
   `distinct_on` refusal on the same surfaces with its masked client error, the served
   controls (plain `distinct()`, a resolver source's own `DISTINCT ON`, a `DISTINCT ON`

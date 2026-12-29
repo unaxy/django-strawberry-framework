@@ -11,7 +11,6 @@ from the Django descriptor that owns them.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from dataclasses import field as dataclass_field
 from typing import TYPE_CHECKING, cast
 
 from django.db import models
@@ -33,7 +32,6 @@ from django_strawberry_framework.utils.relations import (
     relation_bool,
     relation_kind,
     relation_link,
-    relation_name,
 )
 
 if TYPE_CHECKING:
@@ -49,9 +47,6 @@ class FieldMeta:
         name: The Django field's ``name`` as declared, in any letter case; the
             key of ``DjangoTypeDefinition.field_map``.
         is_relation: Whether the field is a relation.
-        many_to_many: ``True`` for M2M fields.
-        one_to_many: Django's flag for reverse FK and forward
-            ``GenericRelation`` descriptors.
         one_to_one: ``True`` for OneToOne fields (forward or reverse).
         nullable: ``False`` for many-side relations, including forward
             ``GenericRelation``. ``True`` for reverse one-to-one, where the
@@ -96,8 +91,6 @@ class FieldMeta:
             multi-table child, which ``select_related`` never follows.
         prefetchable: ``False`` for a relation Django's prefetch matches by another
             key than its link's (``_loads_as_key``). Its rows are read per parent.
-        auto_created: Django's auto-created flag. ``True`` for reverse
-            descriptors and concrete MTI parent links.
         accessor_name: The attribute name relation rows are reached
             through on a model INSTANCE
             (``django_strawberry_framework/utils/relations.py::instance_accessor``).
@@ -109,34 +102,15 @@ class FieldMeta:
             because ``FieldMeta`` carries no ``get_accessor_name`` to ask live.
             ``None`` only on hand-built instances; ``from_django_field`` always
             populates it.
-        concrete: Django's flag of that name, which Django 5.2 also sets on
-            a forward M2M that stores no column. Distinguishes an auto-created
-            MTI parent link from a reverse ``OneToOneRel`` when this snapshot
-            is classified by ``relation_kind``.
-        content_type_field_name: For a ``contenttypes`` ``GenericRelation``,
-            the name of the child model's content-type FK
-            (``getattr(field, "content_type_field_name", None)``); ``None``
-            for every other field shape. Populated so ``relation_kind`` sees
-            the same ``"generic"`` classification whether it is handed the raw
-            ``GenericRelation`` or this ``FieldMeta`` snapshot of it (the
-            duck-typed detector reads non-``None`` slots, not ``hasattr``).
-        object_id_field_name: For a ``GenericRelation``, the name of the child
-            model's object-id column (``getattr(field, "object_id_field_name",
-            None)``); ``None`` otherwise. The optimizer partitions the
-            windowed prefetch by this column's attname.
         link_table: The table Django's prefetch reads a many-to-many row's
             parent from, by its bare name; ``None`` for every other relation.
-        relation_kind: The kind the slots above classify as
-            (``django_strawberry_framework/utils/relations.py::relation_kind``),
-            computed at construction because the walker reads it several times
-            per relation; ``dataclasses.replace`` classifies the replacement.
+        relation_kind: The kind ``utils/relations.py::relation_kind`` gives the Django
+            field, stored because the walker reads it several times per relation.
 
     """
 
     name: str
     is_relation: bool = False
-    many_to_many: bool = False
-    one_to_many: bool = False
     one_to_one: bool = False
     nullable: bool = False
     related_model: type[models.Model] | None = None
@@ -147,17 +121,9 @@ class FieldMeta:
     source_target_attnames: tuple[str, ...] = ()
     joinable: bool = True
     prefetchable: bool = True
-    auto_created: bool = False
     accessor_name: str | None = None
-    concrete: bool = False
-    content_type_field_name: str | None = None
-    object_id_field_name: str | None = None
     link_table: str | None = None
-    relation_kind: RelationKind = dataclass_field(init=False, repr=False, compare=False)
-
-    def __post_init__(self) -> None:
-        """Store the kind the constructor's flags classify as."""
-        object.__setattr__(self, "relation_kind", relation_kind(self))
+    relation_kind: RelationKind = "forward_single"
 
     @property
     def is_many_side(self) -> bool:
@@ -237,8 +203,6 @@ class FieldMeta:
         return cls(
             name=field.name,
             is_relation=is_relation,
-            many_to_many=is_m2m,
-            one_to_many=relation_bool(field, "one_to_many"),
             one_to_one=relation_bool(field, "one_to_one"),
             nullable=nullable,
             related_model=related_model,
@@ -277,11 +241,8 @@ class FieldMeta:
             # Django reads a many-to-many link's columns by name, and a generic relation's
             # rows by the row's own key whichever model declares it.
             prefetchable=is_m2m or kind == "generic" or not misread,
-            auto_created=relation_bool(field, "auto_created"),
             accessor_name=instance_accessor(field),
-            concrete=relation_bool(field, "concrete"),
-            content_type_field_name=relation_name(field, "content_type_field_name"),
-            object_id_field_name=relation_name(field, "object_id_field_name"),
+            relation_kind=kind,
         )
 
 
