@@ -1,17 +1,23 @@
-"""Live HTTP tests for multipart codecs, form encodings and the GET query-string decode."""
+"""Live HTTP tests for multipart codecs, form encodings and the GET query-string decode.
+
+A form's encoding is judged when the view takes the request, so one a project middleware
+assigns after the boundary middleware's own check is refused too.
+"""
 
 from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 
 import pytest
 import strawberry
 from django.http import HttpRequest, HttpResponse, HttpResponseBase
-from django.test import AsyncClient, Client, override_settings
+from django.middleware.csrf import get_token
+from django.test import AsyncClient, Client, RequestFactory, override_settings
 from django.test.client import encode_multipart
 from django.urls import URLPattern, path
+from django.utils.deprecation import MiddlewareMixin
 
 from django_strawberry_framework import DjangoSchema
 from django_strawberry_framework.views import AsyncDjangoGraphQLView, DjangoGraphQLView
@@ -52,11 +58,37 @@ class EncodingMiddleware:
         return self.get_response(request)
 
 
+class LateEncodingMiddleware(MiddlewareMixin):
+    """A project middleware that assigns the encoding once the URL has resolved."""
+
+    def process_view(
+        self,
+        request: HttpRequest,
+        _callback: Callable[..., HttpResponseBase],
+        _callback_args: tuple[object, ...],
+        _callback_kwargs: dict[str, object],
+    ) -> None:
+        request.encoding = "iso-8859-1"
+
+
+class BodyReadingMiddleware(MiddlewareMixin):
+    """A project middleware that reads the body on the way in, as a signature check does."""
+
+    def process_request(self, request: HttpRequest) -> None:
+        _ = request.body
+
+
+_CSRF_ENTRY = "django.middleware.csrf.CsrfViewMiddleware"
+_LATE_ENTRY = f"{__name__}.LateEncodingMiddleware"
+_READING_ENTRY = f"{__name__}.BodyReadingMiddleware"
+
+
 @contextlib.contextmanager
 def _mounted(
     effective: object = _UNCHANGED,
     *,
     default_charset: str = "utf-8",
+    chain: Sequence[str] = (f"{__name__}.EncodingMiddleware", _BOUNDARY_ENTRY),
 ) -> Generator[None, None, None]:
     previous_patterns = list(urlpatterns)
     previous_encoding = _ENCODING["effective"]
@@ -75,7 +107,7 @@ def _mounted(
     try:
         with override_settings(
             ROOT_URLCONF=__name__,
-            MIDDLEWARE=[f"{__name__}.EncodingMiddleware", _BOUNDARY_ENTRY],
+            MIDDLEWARE=list(chain),
             DEFAULT_CHARSET=default_charset,
         ):
             yield
@@ -95,14 +127,31 @@ async def _response(
     body: bytes,
     content_type: str,
     method: str = "POST",
+    enforce_csrf: bool = False,
 ) -> HttpResponse:
+    """Send one body with the CSRF cookie and its token, checked where ``enforce_csrf`` asks."""
     url = "/graphql-codec/async/" if is_async else "/graphql-codec/sync/"
-    if is_async:
+    client = (AsyncClient if is_async else Client)(enforce_csrf_checks=enforce_csrf)
+    client.cookies["csrftoken"] = csrf_token = get_token(RequestFactory().get(url))
+    headers = {"X-CSRFToken": csrf_token}
+    if isinstance(client, AsyncClient):
         # raw-envelope exemption: the body's bytes and declared codec are the subject.
-        response = await AsyncClient().generic(method, url, data=body, content_type=content_type)
+        response = await client.generic(
+            method,
+            url,
+            data=body,
+            content_type=content_type,
+            headers=headers,
+        )
     else:
         # raw-envelope exemption: the body's bytes and declared codec are the subject.
-        response = Client().generic(method, url, data=body, content_type=content_type)
+        response = client.generic(
+            method,
+            url,
+            data=body,
+            content_type=content_type,
+            headers=headers,
+        )
     assert isinstance(response, HttpResponse)
     return response
 
@@ -112,6 +161,7 @@ async def _multipart_response(
     is_async: bool,
     declared: str | None,
     value: str = _VALUE,
+    enforce_csrf: bool = False,
 ) -> HttpResponse:
     operations = json.dumps(
         {
@@ -124,6 +174,7 @@ async def _multipart_response(
         is_async=is_async,
         body=encode_multipart(_BOUNDARY, {"operations": operations, "map": "{}"}),
         content_type=_declaring(_FORM_TYPE, declared),
+        enforce_csrf=enforce_csrf,
     )
 
 
@@ -209,6 +260,47 @@ async def test_the_declaration_and_the_actual_form_decoder_must_each_be_utf8(
     with _mounted(effective):
         response = await _multipart_response(is_async=is_async, declared=declared)
         _assert_response(response, accepted=accepted)
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("declared", [None, "utf-8"], ids=["undeclared", "declared-utf8"])
+@pytest.mark.parametrize(
+    "chain",
+    [
+        pytest.param([_LATE_ENTRY], id="no-boundary-entry"),
+        pytest.param([_BOUNDARY_ENTRY, _LATE_ENTRY], id="no-csrf-entry"),
+        pytest.param([_BOUNDARY_ENTRY, _LATE_ENTRY, _CSRF_ENTRY], id="before-csrf"),
+        pytest.param([_BOUNDARY_ENTRY, _CSRF_ENTRY, _LATE_ENTRY], id="after-csrf"),
+        pytest.param(
+            [
+                _READING_ENTRY,
+                _BOUNDARY_ENTRY,
+                _CSRF_ENTRY,
+                _LATE_ENTRY,
+            ],
+            id="after-csrf-body-read",
+        ),
+    ],
+)
+async def test_an_encoding_assigned_after_the_chains_check_is_refused(
+    chain: list[str],
+    declared: str | None,
+    *,
+    is_async: bool,
+) -> None:
+    """A form Django would decode as Latin-1 is ``400`` wherever the encoding was assigned.
+
+    A ``process_view`` listed after the boundary entry runs once the chain has judged the
+    form, so the view judges the encoding again before it reads the operation. The CSRF
+    check is enforced, so a chain that lists it has already parsed the form by then.
+    """
+    with _mounted(chain=chain):
+        response = await _multipart_response(
+            is_async=is_async,
+            declared=declared,
+            enforce_csrf=True,
+        )
+        _assert_response(response, accepted=False)
 
 
 #: Django's ``DEFAULT_CHARSET`` beside the encoding a project middleware assigned.

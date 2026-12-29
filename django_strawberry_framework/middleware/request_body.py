@@ -220,9 +220,9 @@ class GraphQLRequestBodyBoundaryMiddleware(MiddlewareMixin):
         recognized as the mount whose attributes it copies; see the module
         docstring). Running ``setup`` before the boundary is load-bearing: a
         consumer subclass may derive request-local boundary state there, and when
-        that mount's callback runs with the same URL arguments, it dispatches this
-        instance without checking again. A refusal becomes the same ``text/plain``
-        response upstream's ``dispatch`` produces for the identical
+        that mount's callback first runs with the same URL arguments, it dispatches this
+        instance without measuring the body again. A refusal becomes the same
+        ``text/plain`` response upstream's ``dispatch`` produces for the identical
         ``HTTPException``, so a client cannot tell from the response which side of
         the CSRF check refused it.
 

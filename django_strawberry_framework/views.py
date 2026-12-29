@@ -399,15 +399,17 @@ class _RequestBodyBoundaryMixin(BaseView[HttpRequest]):
     #: handling there. An instance attribute: Django builds one view per request.
     _parsing_query_params: bool = False
 
-    #: Only this instance's successful check of this request can be reused.
+    #: The request whose size this instance has passed; only that measurement is reused.
     #: Middleware may have prepared a different mount for the same request.
     _checked_boundary_request: HttpRequest | None = None
 
     def _enforce_request_boundary(self, request: HttpRequest) -> None:
-        """Run the pre-CSRF, pre-parse boundary, once per view instance and request.
+        """Run the pre-CSRF, pre-parse boundary: the size once per instance, the encoding every time.
 
         The size gate goes first because it is the only check that must run before anything
-        else has touched the body; the encoding check reads headers only.
+        else has touched the body. The encoding check reads headers only, and is judged again
+        because a ``process_view`` after the chain's run can assign ``request.encoding``
+        (spec-046 Decision 17).
 
         The middleware chain runs this on the view it prepares and ``run`` runs it again, so a
         body measured there is not measured twice. A wrapper may dispatch a different mount: that
@@ -415,11 +417,10 @@ class _RequestBodyBoundaryMixin(BaseView[HttpRequest]):
         this way: ``run`` always takes that step, and Django's own ``csrf_processing_done`` makes
         a second check a no-op.
         """
-        if self._checked_boundary_request is request:
-            return
-        self._enforce_request_body_limit(request)
+        if self._checked_boundary_request is not request:
+            self._enforce_request_body_limit(request)
+            self._checked_boundary_request = request
         self._enforce_utf8_encoding(request)
-        self._checked_boundary_request = request
 
     def _enforce_request_body_limit(self, request: HttpRequest) -> None:
         """Raise ``HTTPException(413)`` when the request body exceeds the cap.

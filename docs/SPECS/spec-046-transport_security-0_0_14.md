@@ -2072,7 +2072,8 @@ satisfied by another one falling through to it.
    performed, and the declaration must never be allowed to mask that. Validating the
    declaration *instead* would let a client choose which value was checked while Django decoded
    with the other one — and because a Latin-1 decode never fails, requirement 3 could not see
-   the substitution either.
+   the substitution either. It is also checked when the view takes the request, not only where
+   the boundary middleware ran, because a later middleware's `process_view` may assign it.
 2. **A declared top-level `charset`, when present, must canonicalize to UTF-8 as well.**
    Requirement 1 does not imply this and cannot. Django consults the declaration exactly
    **once**, at `HttpRequest._set_content_type_params`, which promotes a *usable* `charset` onto
@@ -2175,7 +2176,12 @@ its own: it reaches the limit, the refusal statuses and the wire reasons by inst
 resolved view exactly as `View.as_view` does, so the limit it applies is the recognized
 mount's own `max_request_body_bytes`. An `HTTPException` becomes the same `text/plain` response upstream's
 `dispatch` produces, so a client cannot tell from the response which side of the CSRF check
-refused it.
+refused it. When the view it prepared serves the request, that view does not measure the body
+again. A view built instead, for another mount a wrapper routes to, for other URL arguments or for a
+second call of the mount, measures it for itself. Either one judges the encoding again, from headers
+alone, since a later `process_view` may have assigned `request.encoding`
+([Decision 17](#decision-17--multipart-control-fields-stay-django-parsed-behind-a-strict-loss-detection-guard),
+`examples/fakeshop/test_query/test_transport_encoding_api.py::test_an_encoding_assigned_after_the_chains_check_is_refused`).
 
 Install it **immediately before the project's own CSRF entry**, by the full leaf dotted path
 `django_strawberry_framework.middleware.request_body.GraphQLRequestBodyBoundaryMiddleware` —
@@ -3124,7 +3130,8 @@ live, real multipart requests, **both** package views):
     would decode with is UTF-8; a `DEFAULT_CHARSET` reconfigured away from UTF-8 with no
     declaration → `400`; the same reconfiguration **with** a declared `charset=utf-8` →
     success, because Django genuinely decodes that form as UTF-8; and a consumer-middleware
-    `request.encoding` assignment that a declared `charset=utf-8` must not mask → `400`.
+    `request.encoding` assignment that a declared `charset=utf-8` must not mask → `400`, also
+    from a `process_view` listed after the boundary middleware, with and without a CSRF entry.
     Each refusal is paired with the otherwise-identical request that executes normally, so no
     row can pass on a boundary that refuses everything. Both package views, since the guard's
     sync and async delegates are different code paths, except the `\uXXXX`-escape success, which

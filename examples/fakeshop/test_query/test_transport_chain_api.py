@@ -11,8 +11,9 @@ One set of rows counts what a request costs behind the boundary entry, on either
 either view, beside a middleware of one transport only and with the entry listed twice: one
 view set up, one CSRF check, and no parse of a form over the cap. The rest hold what a
 project may do around a mount: call it twice, serve it in a task or thread of its own, call a
-second mount before or after it, exempt it from CSRF, keep the token in the session, or
-refuse from the context hook. Two overlapping requests never read each other's boundary.
+second mount before or after it, exempt it from CSRF, keep the token in the session,
+dispatch its view twice, or refuse from the context hook. A form of another encoding is
+refused before the CSRF entry parses it. Two overlapping requests never read each other's boundary.
 """
 
 from __future__ import annotations
@@ -469,6 +470,29 @@ class _AsyncRecordingView(AsyncDjangoGraphQLView[object, None]):
         _SETUPS.append(request.path)
 
 
+class _RepeatingView(DjangoGraphQLView[object, None]):
+    """A mount whose view answers with its second dispatch of the request, as a retry does."""
+
+    @override
+    def dispatch(self, request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
+        _ = super().dispatch(request, *args, **kwargs)
+        return super().dispatch(request, *args, **kwargs)
+
+
+class _AsyncRepeatingView(AsyncDjangoGraphQLView[object, None]):
+    """The async twin of :class:`_RepeatingView`."""
+
+    @override
+    async def dispatch(
+        self,
+        request: HttpRequest,
+        *args: object,
+        **kwargs: object,
+    ) -> HttpResponseBase:
+        _ = await super().dispatch(request, *args, **kwargs)
+        return await super().dispatch(request, *args, **kwargs)
+
+
 #: The cap ``setup`` gives the first view of a request, then the second.
 _NARROWING_CAPS = (8 * _CAP, _CAP)
 
@@ -779,6 +803,14 @@ def _mounted(chain: list[str]) -> Generator[None, None, None]:
         path("graphql-chain/async-exempt/", csrf_exempt(async_callback)),
         path("graphql-chain/sync-refusing/", _RefusingView.as_view(schema=schema)),
         path("graphql-chain/async-refusing/", _AsyncRefusingView.as_view(schema=schema)),
+        path(
+            "graphql-chain/sync-repeating/",
+            _RepeatingView.as_view(schema=schema, max_request_body_bytes=_CAP),
+        ),
+        path(
+            "graphql-chain/async-repeating/",
+            _AsyncRepeatingView.as_view(schema=schema, max_request_body_bytes=_CAP),
+        ),
         path("graphql-chain/sync-twice/", _twice_sync(_NarrowingView.as_view(schema=schema))),
         path(
             "graphql-chain/async-twice/",
@@ -884,6 +916,7 @@ async def _upload_response(
     query: str = "{ ping }",
     headers: Mapping[str, str] | None = None,
     session: SessionStore | None = None,
+    charset: str | None = None,
 ) -> HttpResponse:
     """Post a form through one server's handler, a thread serving the sync one.
 
@@ -899,6 +932,8 @@ async def _upload_response(
     sent = {**(headers or {}), **({"X-CSRFToken": csrf_token} if token else {})}
     body = _upload_body(oversized=oversized, query=query)
     content_type = f"multipart/form-data; boundary={_BOUNDARY}"
+    if charset is not None:
+        content_type += f"; charset={charset}"
     if isinstance(client, AsyncClient):
         # raw-envelope exemption: multipart framing, token headers and declared body size.
         response = await client.generic(
@@ -1397,6 +1432,56 @@ async def test_a_request_behind_the_boundary_is_set_up_and_checked_once(
         )
         counted = _counted(response)
     assert counted == expected
+
+
+@_TRANSPORTS
+@_SERVERS
+async def test_a_form_of_another_encoding_is_refused_before_csrf_parses_it(
+    *,
+    is_async_server: bool,
+    is_async: bool,
+) -> None:
+    """The boundary entry judges the encoding too, so a tokenless Latin-1 form is ``400``.
+
+    Left to the view, which judges it again, the refusal would come after the CSRF entry had
+    parsed the form and answered ``403``. The same form without the charset is the ``tokenless`` row of
+    ``test_a_request_behind_the_boundary_is_set_up_and_checked_once``.
+    """
+    with _mounted([_BOUNDARY_ENTRY, _RECORDING_ENTRY]):
+        response = await _upload_response(
+            _path(is_async=is_async, shape="recorded"),
+            is_async_server=is_async_server,
+            token=False,
+            charset="iso-8859-1",
+        )
+        counted = _counted(response)
+    assert counted == _Counted(400, parses=0, checks=0, setups=1)
+
+
+@_TRANSPORTS
+@pytest.mark.parametrize(
+    ("padding", "status"),
+    [pytest.param(0, 200, id="within-cap"), pytest.param(2 * _CAP, 413, id="over-cap")],
+)
+async def test_a_body_dispatched_twice_is_refused_twice(
+    padding: int,
+    status: int,
+    *,
+    is_async: bool,
+) -> None:
+    """A view that dispatches one request twice refuses an over-cap body both times.
+
+    Only a body that passed is not measured again, so the second dispatch never serves what
+    the first one refused.
+    """
+    with _mounted([]):
+        response = await _json_response(
+            is_async=is_async,
+            shape="repeating",
+            token=True,
+            padding=padding,
+        )
+    assert response.status_code == status
 
 
 @_TRANSPORTS
