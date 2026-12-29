@@ -123,6 +123,7 @@ def test_strawberry_config_default_scalar_map_includes_bigint() -> None:
     assert BigInt in cfg.scalar_map
     assert isinstance(cfg.scalar_map[BigInt], ScalarDefinition)
     assert cfg.scalar_map[BigInt].name == "BigInt"
+    assert cfg.scalar_map[BigInt].name == BigInt.__name__
 
 
 @pytest.mark.parametrize("extra_scalar_map", [None, {}], ids=["none", "empty"])

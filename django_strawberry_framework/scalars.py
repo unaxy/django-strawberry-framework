@@ -121,8 +121,10 @@ def _serialize_bigint(value: object) -> str:
 
 BigInt = NewType("BigInt", int)
 
+# The wire name derives from the ``NewType`` name above: one spelling owns
+# both the Python identity and the GraphQL scalar name.
 _BIGINT_SCALAR_DEFINITION: ScalarDefinition = strawberry.scalar(
-    name="BigInt",
+    name=BigInt.__name__,
     serialize=_serialize_bigint,
     parse_value=_parse_bigint,
 )
