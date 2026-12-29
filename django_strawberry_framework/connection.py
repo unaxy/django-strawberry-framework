@@ -608,7 +608,9 @@ def _resolve_last_page(
     ``before`` cursor, so the database returns the page's rows alone, under the same
     cursors. The engine then answers ``hasPreviousPage`` for the bounded slice (any row
     before it), so the flag is set to what the unbounded page reports: whether ``last``
-    trimmed a row at or past ``start``. A selected ``totalCount`` is the same count.
+    trimmed a row at or past ``start``. ``hasNextPage`` is ``False``, since the page ends where
+    the list does: a ``start`` past the count crosses that ``before``, which the engine answers
+    ``True`` for before strawberry-graphql 0.345.3. A selected ``totalCount`` is the same count.
 
     Django drops the ordering before it counts, so an order joining a to-many relation
     returns more rows than ``count()`` says. The engine's overfetched row
@@ -623,6 +625,7 @@ def _resolve_last_page(
 
     def _finish(conn: _ConnectionT, total: int, end: int) -> _ConnectionT:
         conn.page_info.has_previous_page = end - start > last
+        conn.page_info.has_next_page = False
         if want_count:
             setattr(conn, _TOTAL_COUNT_ATTR, total)
         return conn

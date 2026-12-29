@@ -38,6 +38,9 @@ from graphql_client import (
     json_str,
     saved_pk,
 )
+from strawberry.relay.utils import SliceMetadata, to_base64
+
+from tests._info import unread_info
 
 #: The page size a connection serves when a request names none (``relay_max_results``).
 _PAGE_CAP = 100
@@ -61,7 +64,7 @@ def _offset_page(
     """Cut the page of an offset connection: both cursors are positions in ``rows``.
 
     A page holding ``before`` ends there, one without ends at the list's end. A page whose
-    cursors cross is empty, with neither neighbour.
+    cursors cross is empty, and its flags are the installed engine's.
     """
     name, count = size or ("first", _PAGE_CAP)
     start = 0 if after is None else after + 1
@@ -73,8 +76,24 @@ def _offset_page(
     else:
         end = start + count if before is None else min(start + count, before)
     if end < start:
-        return [], False, False
+        return [], *_crossed_flags(start, end)
     return rows[start:end], start > 0, len(rows) > end
+
+
+def _crossed_flags(start: int, end: int) -> tuple[bool, bool]:
+    """``hasPreviousPage`` and ``hasNextPage`` of the empty page from ``start`` back to ``end``.
+
+    From strawberry-graphql 0.345.3 on the engine reads crossed cursors as the slice ``0:0``,
+    with neither neighbour. Before it the page keeps its ``start``, and ``ListConnection`` reads
+    a next page off ``expected + 1`` fetched rows, which no rows are when ``expected`` is ``-1``.
+    """
+    engine_slice = SliceMetadata.from_arguments(
+        unread_info(),
+        after=to_base64("arrayconnection", start - 1),
+        before=to_base64("arrayconnection", end),
+        max_results=_PAGE_CAP,
+    )
+    return engine_slice.start > 0, engine_slice.expected == -1
 
 
 def _keyset_page(

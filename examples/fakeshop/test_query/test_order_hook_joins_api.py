@@ -143,6 +143,10 @@ _OPTIMIZER = pytest.mark.parametrize("optimizer", [True, False], ids=["optimized
 _SIZES = pytest.mark.parametrize("books", [6, 18])
 
 
+def _shelves_in_key_order(_root: object, _info: object) -> QuerySet[models.Shelf]:
+    return models.Shelf.objects.order_by("pk")
+
+
 def _schema(hook: _Hook, *, optimizer: bool, keyset: bool = False) -> DjangoSchema:
     """Books and genres whose sets order both ways across ``Book.genres``, books under ``hook``.
 
@@ -212,7 +216,8 @@ def _schema(hook: _Hook, *, optimizer: bool, keyset: bool = False) -> DjangoSche
         books: DjangoConnection[BookType] = DjangoConnectionField(BookType)
         book_list: list[BookType] = DjangoListField(BookType)
         genres: DjangoConnection[GenreType] = DjangoConnectionField(GenreType)
-        shelves: list[ShelfType] = DjangoListField(ShelfType)
+        # Ordered, since ``_read_page`` pages the books of the first shelf.
+        shelves: list[ShelfType] = DjangoListField(ShelfType, resolver=_shelves_in_key_order)
 
     finalize_django_types()
     extension = DjangoOptimizerExtension()

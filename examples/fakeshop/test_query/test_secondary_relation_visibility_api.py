@@ -1106,7 +1106,8 @@ def test_rows_a_resolver_prefetches_are_served_as_the_published_types(
 ) -> None:
     """A resolver's own ``Prefetch`` keeps its rows and order, whichever model it is over.
 
-    The hook still narrows them, as its own model's rows, in the resolver's statements.
+    The hook still narrows them, as its own model's rows, in the resolver's statements. A plain
+    lookup promises no order, so its many side is compared sorted.
     """
     _seed_published(1)
     published = _published_over(model, hooked=hooked)
@@ -1139,6 +1140,10 @@ def test_rows_a_resolver_prefetches_are_served_as_the_published_types(
         kept = [city for city in kept if city != "restricted"]
     elif seed == "lookup":
         kept = [*kept, "restricted"]
+    if seed == "lookup":
+        kept.sort()
+        for shelf in json_list(payload, "data", "rows"):
+            json_list(shelf, "altBranches").sort(key=str)
     assert json_list(payload, "data", "rows") == [
         {
             "code": city,
