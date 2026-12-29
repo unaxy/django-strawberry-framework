@@ -31,6 +31,11 @@ from django_strawberry_framework.utils._narrowing import (
     require_instance,
 )
 from django_strawberry_framework.utils._queryset_private import mark_scoped, unshared_lookups
+from django_strawberry_framework.utils.connections import (
+    PAGINATION_KWARGS,
+    connection_sidecar_inputs_from_kwargs,
+    has_connection_sidecar_kwargs,
+)
 from django_strawberry_framework.utils.querysets import (
     _COMBINED_WHAT,
     _LIST_RELATION_CHILD_POLICY,
@@ -411,7 +416,7 @@ class _Row:
     ``Prefetch`` has a ``base`` queryset; one a multi-table link leads to is ``linked``.
 
     ``others`` holds the rows each other relation leads to, with the ``ways`` that select it,
-    each with what it asks for (``_asked``) if it passes arguments; ``behind`` tells that one
+    each with what it asks for (``_asked``) if it takes arguments; ``behind`` tells that one
     came back to a row, and ``trail`` holds the one-to-ones they took.
 
     The first row tells whether any path comes back to a row (``taken_back``), whether the
@@ -589,9 +594,22 @@ def _selected_columns(
 
 
 def _asked(selection: FieldSelection) -> tuple[object, ...]:
-    """Return the arguments a field passes, with those passed anywhere beneath it."""
+    """Return the page and the sidecar a connection asks for, with what is asked beneath it.
+
+    Each is fixed by the document and the variables that key a cached plan (spec-033
+    Decision 7), so requests that share a plan are answered alike. A field that does not
+    declare every page argument is no connection, and the planner reads none of its own.
+    """
+    passed = python_arguments(selection)
+    page: dict[str, object] = {}
+    sidecar: object = None
+    if passed.keys() >= PAGINATION_KWARGS:
+        page = {name: passed[name] for name in PAGINATION_KWARGS if passed[name] is not None}
+        if has_connection_sidecar_kwargs(passed):
+            read = sidecar_variable_text(selection)
+            sidecar = read or connection_sidecar_inputs_from_kwargs(passed)
     below = [_asked(sel) for sel in included_field_selections(selection.selections)]
-    return selection.name, python_arguments(selection), [ask for ask in below if ask[1] or ask[2]]
+    return selection.name, page, sidecar, [ask for ask in below if any(ask[1:])]
 
 
 def _takes_prefetch(

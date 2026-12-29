@@ -3,8 +3,8 @@
 The holder graph omits the target visibility hook that fakeshop's BookType carries
 unless a case names one: the cases compare a consumer's planned window with its
 per-parent pipeline under the same published field names. A row one query reaches
-twice serves each connection its own page, both planned on that row unless they pass
-arguments: the way back is then a JOIN or, behind a type's ``get_queryset``, a ``Prefetch``
+twice serves each connection its own page, both planned on that row unless they ask for
+unlike pages: the way back is then a JOIN or, behind a type's ``get_queryset``, a ``Prefetch``
 that Django skips. One optimizer
 instance installed on several schemas plans each schema's window under that
 schema's own ``relay_max_results``, and the members of a union selecting differently
@@ -125,6 +125,7 @@ def _pass_through_errors() -> Iterator[None]:
 def _exec(
     schema: strawberry.Schema,
     query: str,
+    variables: dict[str, object] | None = None,
     *,
     expect_errors: bool = False,
 ) -> GraphQLResponse:
@@ -132,6 +133,7 @@ def _exec(
     with _MOUNT.serving(schema):
         result = TestClient().query(
             query,
+            variables=variables,
             assert_no_errors=False,
             url="/graphql-relation-connections/",
         )
@@ -748,6 +750,125 @@ def test_the_same_page_on_two_paths_leaves_what_the_way_back_selects_beside_it_o
     assert len(captured) == 2, captured.captured_queries
 
 
+@strawberry.type
+class _Mark:
+    """What a loan's own field that takes an ``orderBy`` answers."""
+
+    text: str
+
+
+def _echoing_patrons_schema(*, strategy: str | None = "windowed") -> DjangoSchema:
+    """``patrons`` whose loans repeat their note as often as the consumer's own argument says."""
+
+    def echo(self: Loan, times: int) -> str:
+        return self.note * times
+
+    def since(self: Loan, after: list[int]) -> str:
+        return f"{self.note} {after}"
+
+    def marked(self: Loan, order_by: int) -> _Mark:
+        return _Mark(text=f"{self.note} {order_by}")
+
+    _ = _make_type(
+        "LoanType",
+        Loan,
+        ("id", "note"),
+        namespace_extra={
+            "echo": strawberry.field(resolver=echo),
+            "since": strawberry.field(resolver=since),
+            "marked": strawberry.field(resolver=marked),
+        },
+    )
+    _ = _make_type("CardType", MembershipCard, ("id", "patron"))
+    _ = _make_type("ProfileType", PatronProfile, ("postal_code",))
+    fields = (
+        "name",
+        "card",
+        "loans",
+        "profile",
+    )
+    patron_type = _make_type("PatronType", Patron, fields)
+    return _strict_list_schema("patrons", patron_type, strategy)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "own",
+    ["echo(times: ${})", "since(after: [${}])", "marked(orderBy: ${}) {{ text }}"],
+)
+@pytest.mark.parametrize("order", [("alike", "unlike"), ("unlike", "alike")], ids="-then-".join)
+def test_a_consumers_own_argument_decides_no_plan(own: str, order: tuple[str, str]) -> None:
+    """Two paths ask for one page, so the profile behind the way back is joined.
+
+    What the loans' own field is asked changes no statement, on a plan of the request's own
+    or on the one the request before it cached.
+    """
+    _seed_patrons_with_cards()
+    for patron in Patron.objects.all():
+        _ = PatronProfile.objects.create(patron=patron, postal_code=f"z-{patron.name}")
+    page = f"loansConnection(first: 2) {{{{ edges {{{{ node {{{{ note {own} }}}} }}}} }}}}"
+    query = (
+        "query($row: Int!, $back: Int!) { patrons { name "
+        f"{page.format('row')} card {{ patron {{ "
+        f"{page.format('back')} profile {{ postalCode }} }} }} }} }}"
+    )
+    asked: dict[str, dict[str, object]] = {
+        "alike": {"row": 1, "back": 1},
+        "unlike": {"row": 1, "back": 2},
+    }
+    unplanned = _echoing_patrons_schema(strategy=None)
+    expected = [_exec(unplanned, query, asked[one]).data for one in order]
+    registry.clear()
+
+    planned = _echoing_patrons_schema()
+    with CaptureQueriesContext(db_connection) as captured:
+        served = [_exec(planned, query, asked[one]).data for one in order]
+
+    assert served == expected
+    assert len(captured) == 4, captured.captured_queries
+
+
+@pytest.mark.django_db
+def test_unlike_filters_below_a_connection_leave_the_page_beside_them_one_batch(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Only the filtered connection of each path is read per parent, never its unfiltered alias."""
+    _seed_patrons_with_cards()
+    paths = [
+        f"loansConnection(first: 2) {{ edges {{ node {{ book {{ "
+        f'x: loansConnection(filter: {{ note: {{ exact: "{note}" }} }}) {{ {_LOAN_EDGES} }} '
+        f"y: loansConnection(first: 1) {{ {_LOAN_EDGES} }} }} }} }} }}"
+        for note in ("p1-0", "p2-0")
+    ]
+    query = _two_pages(*paths)
+
+    def build(*, strategy: str | None = "windowed") -> DjangoSchema:
+        class LoanNoteFilter(FilterSet):
+            class Meta:
+                model = Loan
+                fields = {"note": ["exact"]}
+
+        _ = _make_type(
+            "LoanType",
+            Loan,
+            ("id", "note", "book"),
+            meta_extra={"filterset_class": LoanNoteFilter},
+        )
+        _ = _make_type("BookType", Book, ("id", "loans"))
+        _ = _make_type("CardType", MembershipCard, ("id", "patron"))
+        patron_type = _make_type("PatronType", Patron, ("name", "card", "loans"))
+        return _strict_list_schema("patrons", patron_type, strategy, strictness="warn")
+
+    expected = _exec(build(strategy=None), query)
+    registry.clear()
+
+    result = _exec(build(), query)
+
+    assert result.data == expected.data
+    reported = [message for message in caplog.messages if "N+1" in message]
+    assert len(reported) == 12, reported
+
+
 #: The tickets of a venue on two paths: below one, the badge leads back to the venue, below
 #: the other, a desk extends it.
 _TICKETS_ON_TWO_PATHS = (
@@ -1321,7 +1442,7 @@ def test_a_window_read_twice_answers_each_page_with_what_it_selects(
 
 @pytest.mark.django_db
 def test_a_page_only_the_way_back_over_a_hooked_patron_asks_for_is_one_batch() -> None:
-    """Arguments part two paths to a relation, not the only one, whose page the row then holds."""
+    """Unlike pages part two paths to a relation, not the only one, whose page the row then holds."""
     _seed_patrons_with_cards()
     query = f"{{ patrons {{ card {{ patron {{ loansConnection(first: 1) {{ {_LOAN_EDGES} }} }} }} }} }}"
     expected = _exec(_returning_patrons_schema(strategy=None, hooked=True), query)

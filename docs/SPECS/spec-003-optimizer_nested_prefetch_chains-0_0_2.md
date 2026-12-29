@@ -109,7 +109,7 @@ One plan cannot serve all paths in the cases below. Each path is then planned by
 - A relation selected further below has a `Prefetch` hint, and either it is selected behind the way back or a path follows a relation that is the primary key of one of the rows, or a member of it, to that hint. The row Django reads again for that key holds the rows that hint leaves out.
 - The way back publishes the row as another type, whose hook and fields are its own.
 - A multi-table link is among the rows. Django copies the parent's loaded columns to the child it joins, and reads the rest again.
-- Two paths select one relation with unlike arguments, their own or those of a field beneath a connection, or the level below has to be planned apart.
+- Two paths ask one connection, or one beneath it, for unlike pages or with unlike `filter` or `order_by` arguments, or the level below has to be planned apart. Sidecar arguments that read a variable are alike only when their text is, so what the paths ask is fixed by the document and the variables that key the plan (`docs/SPECS/spec-033-connection_optimizer-0_0_9.md` Decision 7). The arguments of a consumer's own field that is no connection part no paths.
 
 Paths planned apart still share the columns of each row they read, so a column read behind the way back is no deferred load. That holds for the rows of a foreign key or a list that several paths select, and for a row published as another type. A row that a path reads without naming a column of it loads whole there too. Two rows are left as their own path selects them where a path over the relation named here meets a `get_queryset` or a `Prefetch` hint:
 

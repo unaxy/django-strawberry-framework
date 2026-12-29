@@ -84,6 +84,7 @@ from django_strawberry_framework.utils._queryset_private import (
 from django_strawberry_framework.utils.connections import (
     CONNECTION_FILTER_KWARG,
     CONNECTION_ORDER_KWARG,
+    PAGINATION_KWARGS,
     is_supplied,
     resolve_relay_max_results,
 )
@@ -176,24 +177,6 @@ _MAX_PLAN_CACHE_SIZE = 256
 _STRICTNESS_MODES = {mode: mode for mode in ("off", "warn", "raise")}
 
 
-# The Python names of the Relay pagination arguments whose variable-supplied
-# values must key the plan cache when they appear on a NON-ROOT field node (the
-# planner bakes those resolved values into windowed prefetch querysets, so two
-# requests differing only in a nested ``first: $n`` value need distinct cached
-# plans -- spec-033 Decision 7). The document names them by the wire names the
-# executing schema published them under (``_SchemaCacheRecord.pagination_wire_names``). Single
-# source of truth for the family; a future ``search:`` extension
-# would extend it here, not re-spell it inline.
-_PAGINATION_PARAMETERS = frozenset(
-    {
-        "first",
-        "last",
-        "before",
-        "after",
-    },
-)
-
-
 class _SchemaCacheRecord(NamedTuple):
     """What the plan cache reads off one executable schema, built once per schema."""
 
@@ -222,7 +205,7 @@ def _schema_cache_record(schema: "GraphQLSchema") -> _SchemaCacheRecord:
 
     The pagination and sidecar wire names are read back off the published field
     maps: an argument whose declaration's Python name (``published_python_name``)
-    is one of ``_PAGINATION_PARAMETERS`` or a sidecar's (``filter`` / ``order_by``) gives
+    is one of ``PAGINATION_KWARGS`` or a sidecar's (``filter`` / ``order_by``) gives
     the name a client sends it under, so a converter renaming ``first`` keys the
     renamed variable and a converter swapping ``first`` and ``last`` keys both.
     Each set spans every field, which keeps the collection a superset by name
@@ -247,7 +230,7 @@ def _schema_cache_record(schema: "GraphQLSchema") -> _SchemaCacheRecord:
         _SchemaCacheRecord(
             token=object(),
             pagination_wire_names=frozenset(
-                wire for wire, python in published if python in _PAGINATION_PARAMETERS
+                wire for wire, python in published if python in PAGINATION_KWARGS
             ),
             sidecar_wire_names=frozenset(
                 wire

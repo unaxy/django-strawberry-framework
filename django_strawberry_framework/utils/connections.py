@@ -51,6 +51,17 @@ _SuppliedT = TypeVar("_SuppliedT")
 CONNECTION_FILTER_KWARG = "filter"
 CONNECTION_ORDER_KWARG = "order_by"
 
+#: The Relay pagination arguments' Python names. A nested connection's plan bakes their
+#: values, so on a non-root field they key the plan cache (spec-033 Decision 7).
+PAGINATION_KWARGS = frozenset(
+    {
+        "first",
+        "last",
+        "before",
+        "after",
+    },
+)
+
 #: Rows overfetched to detect another row in the fetch direction. A window probe
 #: answers ``hasNextPage``. A materialized keyset page uses the extra row for
 #: ``hasNextPage`` in forward order or ``hasPreviousPage`` in backward order.
