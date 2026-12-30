@@ -5,10 +5,11 @@ HTTP: a windowed hint under a lateral extension default emits no
 ``CROSS JOIN LATERAL``, and a lateral hint under a windowed default emits one.
 SQLite rows pin the auto fallback's window SQL, a per-field windowed hint
 that wins over a refusing extension default (OVER cannot come from the
-default), a ``.distinct()`` child that refuses the window, a ``Prefetch``
-hint on a connection field refused instead of silently dropped, a default
-manager whose rows change between requests, and an unhashable custom-scalar
-variable that still shares one plan-cache identity across requests.
+default), an extension's own strategy planning connections at every depth, a
+``.distinct()`` child that refuses the window, a ``Prefetch`` hint on a
+connection field refused instead of silently dropped, a default manager whose
+rows change between requests, and an unhashable custom-scalar variable that
+still shares one plan-cache identity across requests.
 """
 
 import logging
@@ -31,7 +32,7 @@ from apps.products import services
 from apps.products.models import Category
 from debug_toolbar.toolbar import debug_toolbar_urls
 from django.db import connection
-from django.db.models import Manager, QuerySet
+from django.db.models import Manager, Prefetch, QuerySet
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from graphql_client import (
@@ -56,6 +57,7 @@ from django_strawberry_framework import (
 )
 from django_strawberry_framework.optimizer import logger as optimizer_logger
 from django_strawberry_framework.optimizer.nested_fetch import (
+    WINDOWED_STRATEGY,
     NestedConnectionRequest,
     StrategySelection,
 )
@@ -495,6 +497,93 @@ def test_per_field_strategy_hint_windowed_emits_over_when_the_default_refuses(
     assert any("OVER (" in sql and "PARTITION BY" in sql for sql in book_sql), book_sql
     windowed = [sql for sql in book_sql if "OVER (" in sql]
     assert len(windowed) == 1, book_sql
+
+
+class _RecordingStrategy:
+    """A windowed extension default that names the relations it plans; its truth value is false."""
+
+    name = "recording"
+
+    def __init__(self) -> None:
+        self.planned: list[str] = []
+
+    def __bool__(self) -> bool:
+        return False
+
+    def plan(self, request: NestedConnectionRequest, plan: OptimizationPlan) -> bool:
+        self.planned.append(request.relation_field_name)
+        return WINDOWED_STRATEGY.plan(request, plan)
+
+
+_PAGED_BOOKS = "booksConnection(first: 1) { edges { node { title } } }"
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize(
+    ("selection", "lookups", "planned"),
+    [
+        (
+            f"shelvesConnection(first: 1) {{ edges {{ node {{ code {_PAGED_BOOKS} }} }} }}",
+            [],
+            ["books", "shelves"],
+        ),
+        (f"shelves {{ code {_PAGED_BOOKS} }}", [], ["books"]),
+        # The view's own ``Prefetch`` supplies the shelves, so the plan is walked a second time.
+        (
+            "shelvesConnection(first: 1) { edges { node { code } } }",
+            [Prefetch("shelves", queryset=Shelf.objects.filter(topic="Strategy"))],
+            ["shelves"] * 2,
+        ),
+    ],
+    ids=["below-a-connection", "below-a-list", "over-a-supplied-relation"],
+)
+def test_the_extension_strategy_plans_every_nested_connection(
+    monkeypatch: pytest.MonkeyPatch,
+    selection: str,
+    lookups: list[Prefetch[str]],
+    planned: list[str],
+) -> None:
+    """The extension's strategy plans a connection at any depth, whatever its truth value."""
+    for name in ("one", "two"):
+        branch = Branch.objects.create(name=name, city="Boston")
+        shelf = Shelf.objects.create(code=f"{name}-shelf", topic="Strategy", branch=branch)
+        Book.objects.create(title=f"{name}-book", shelf=shelf)
+    registry.clear()
+    make_django_type("RecordedBookType", Book, ("id", "title"))
+    make_django_type("RecordedShelfType", Shelf, ("id", "code", "books"))
+    branch_type = make_django_type(
+        "RecordedBranchType",
+        Branch,
+        ("id", "name", "shelves"),
+        meta_extra={"relation_shapes": {"shelves": "both"}},
+    )
+    finalize_django_types()
+
+    def resolve_branches(_root: object, _info: object) -> QuerySet[Branch]:
+        return Branch.objects.order_by("pk").prefetch_related(*lookups)
+
+    query_type = strawberry.type(
+        type(
+            "RecordedStrategyQuery",
+            (),
+            {
+                "__annotations__": {"branches": list[branch_type]},
+                "branches": DjangoListField(branch_type, resolver=resolve_branches),
+            },
+        ),
+    )
+    strategy = _RecordingStrategy()
+    schema = build_strategy_schema(query_type, strategy, schema_class=DjangoSchema)
+    monkeypatch.setattr(_MOUNT, "schema", schema)
+
+    response = TestClient().query(f"{{ branches {{ name {selection} }} }}")
+
+    assert [json_str(row, "name") for row in json_list(response.data, "branches")] == [
+        "one",
+        "two",
+    ]
+    assert strategy.planned == planned
 
 
 @pytest.mark.django_db

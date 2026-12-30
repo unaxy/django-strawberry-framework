@@ -14,10 +14,9 @@ each has a frame of its own, bound around every resolver of the event
 operations without an optimizer cannot inherit an enclosing operation's declarations.
 
 The frame is here rather than in ``extension.py`` because its readers cannot
-import that module: the walker, the selection adapter and the nested-fetch
-strategy are all below the extension in the dependency order, and none owns a
-``ContextVar`` of its own for state whose lifetime is the extension's to
-decide.
+import that module: the selection adapter and the resolvers are below the
+extension in the dependency order, and neither owns a ``ContextVar`` of its own
+for state whose lifetime is the extension's to decide.
 """
 
 from __future__ import annotations
@@ -51,7 +50,6 @@ if TYPE_CHECKING:
     from django_strawberry_framework.types.base import DjangoType
 
     from .extension import DjangoOptimizerExtension
-    from .nested_fetch import NestedConnectionStrategy
     from .plans import OptimizationPlan, PlannedWindow
 
     #: One variable value frozen for the plan-cache key
@@ -91,7 +89,6 @@ __all__ = (
     "DST_OPTIMIZER_PLAN",
     "DST_OPTIMIZER_PLANNED",
     "DST_OPTIMIZER_STRICTNESS",
-    "active_nested_strategy",
     "active_optimizer",
     "active_strictness",
     "begin_execution_frame",
@@ -137,9 +134,6 @@ _NO_KEYS: frozenset[object] = frozenset()
 #:   the instance-bound plan cache (spec-030 Decision 11). Its presence is also
 #:   the sole "an optimizer is running here" signal, which is why it belongs to
 #:   the frame rather than beside it.
-#: - ``strategy`` is that instance's nested-connection fetch strategy, published
-#:   for the walker, which cannot import the extension module (the dependency
-#:   points the other way; see ``nested_fetch.py::active_strategy``).
 #: - ``strictness`` is armed for the whole operation before any planning runs,
 #:   so a relation the walker never planned - including one on an operation it
 #:   could not plan at all - is still visible to ``types/resolvers.py``'s N+1
@@ -223,7 +217,6 @@ class _ExecutionFrame:
     runner: object | None
     publishes_to_context: bool
     optimizer: DjangoOptimizerExtension | None
-    strategy: NestedConnectionStrategy | None
     strictness: str | None
     holders: int = 0
     scoped_relations: set[object] = field(default_factory=set)
@@ -275,7 +268,6 @@ def new_execution_frame(
     *,
     nested: bool,
     optimizer: DjangoOptimizerExtension | None = None,
-    strategy: NestedConnectionStrategy | None = None,
     strictness: str | None = None,
 ) -> _ExecutionFrame:
     """Build the frame of an execution that starts here, bound by none yet.
@@ -290,7 +282,6 @@ def new_execution_frame(
         runner=operation_scope(),
         publishes_to_context=not (nested or (enclosing is not None and enclosing.holders > 0)),
         optimizer=optimizer,
-        strategy=strategy,
         strictness=strictness,
     )
 
@@ -334,12 +325,6 @@ def active_optimizer() -> DjangoOptimizerExtension | None:
     """Return the extension instance running this execution, or ``None`` outside one."""
     frame = _active_frame()
     return None if frame is None else frame.optimizer
-
-
-def active_nested_strategy() -> NestedConnectionStrategy | None:
-    """Return the nested-connection strategy this execution planned with, or ``None``."""
-    frame = _active_frame()
-    return None if frame is None else frame.strategy
 
 
 def active_strictness() -> str | None:

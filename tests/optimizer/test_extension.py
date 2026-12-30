@@ -3263,7 +3263,6 @@ def test_optimizer_context_all_exports() -> None:
         "DST_OPTIMIZER_PLAN",
         "DST_OPTIMIZER_PLANNED",
         "DST_OPTIMIZER_STRICTNESS",
-        "active_nested_strategy",
         "active_optimizer",
         "active_strictness",
         "begin_execution_frame",

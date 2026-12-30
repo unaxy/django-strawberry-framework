@@ -60,11 +60,6 @@ from django_strawberry_framework.keyset import (
     order_fingerprint,
 )
 from django_strawberry_framework.optimizer import logger
-from django_strawberry_framework.optimizer._context import (
-    begin_execution_frame,
-    end_execution_frame,
-    new_execution_frame,
-)
 from django_strawberry_framework.optimizer.extension import mutation_payload_child_selections
 from django_strawberry_framework.optimizer.field_meta import FieldMeta
 from django_strawberry_framework.optimizer.join_taxonomy import (
@@ -5245,30 +5240,27 @@ def test_refusing_nested_fetch_strategy_leaves_selection_unplanned() -> None:
         return False
 
     refusing = _HookStrategy(name="refuse-all", hook=decline_after_mutation)
-    frame = begin_execution_frame(new_execution_frame({}, nested=False, strategy=refusing))
-    try:
-        types = _connection_relay_types()
-        genre_model, genre_type = types["Genre"]
-        plan = plan_optimizations(
-            [
-                _conn_sel(
-                    "booksConnection",
-                    node_selections=[_sel("title")],
-                    arguments={"first": 3},
-                ),
-            ],
-            genre_model,
-            info=_fake_info(),
-            source_type=genre_type,
-        )
-        assert plan.prefetch_related == ()
-        assert plan.planned_resolver_keys == ()
-        assert plan.select_related == ()
-        assert plan.only_fields == ()
-        assert plan.fk_id_elisions == ()
-        assert plan.cacheable is True
-    finally:
-        end_execution_frame(frame)
+    types = _connection_relay_types()
+    genre_model, genre_type = types["Genre"]
+    plan = plan_optimizations(
+        [
+            _conn_sel(
+                "booksConnection",
+                node_selections=[_sel("title")],
+                arguments={"first": 3},
+            ),
+        ],
+        genre_model,
+        info=_fake_info(),
+        source_type=genre_type,
+        strategy=refusing,
+    )
+    assert plan.prefetch_related == ()
+    assert plan.planned_resolver_keys == ()
+    assert plan.select_related == ()
+    assert plan.only_fields == ()
+    assert plan.fk_id_elisions == ()
+    assert plan.cacheable is True
 
 
 def test_accepting_nested_fetch_strategy_merges_candidate_exactly_once() -> None:
@@ -5279,30 +5271,27 @@ def test_accepting_nested_fetch_strategy_merges_candidate_exactly_once() -> None
         return True
 
     accepting = _HookStrategy(name="accept-all", hook=accept_after_mutation)
-    frame = begin_execution_frame(new_execution_frame({}, nested=False, strategy=accepting))
-    try:
-        types = _connection_relay_types()
-        genre_model, genre_type = types["Genre"]
-        plan = plan_optimizations(
-            [
-                _conn_sel(
-                    "booksConnection",
-                    node_selections=[_sel("title")],
-                    arguments={"first": 3},
-                ),
-            ],
-            genre_model,
-            info=_fake_info(),
-            source_type=genre_type,
-        )
-        assert plan.select_related.count("accepted_select") == 1
-        assert plan.prefetch_related.count("accepted_prefetch") == 1
-        assert plan.only_fields.count("accepted_only") == 1
-        assert plan.fk_id_elisions.count("accepted_elision") == 1
-        assert plan.planned_resolver_keys.count("accepted_planned") == 1
-        assert plan.cacheable is False
-    finally:
-        end_execution_frame(frame)
+    types = _connection_relay_types()
+    genre_model, genre_type = types["Genre"]
+    plan = plan_optimizations(
+        [
+            _conn_sel(
+                "booksConnection",
+                node_selections=[_sel("title")],
+                arguments={"first": 3},
+            ),
+        ],
+        genre_model,
+        info=_fake_info(),
+        source_type=genre_type,
+        strategy=accepting,
+    )
+    assert plan.select_related.count("accepted_select") == 1
+    assert plan.prefetch_related.count("accepted_prefetch") == 1
+    assert plan.only_fields.count("accepted_only") == 1
+    assert plan.fk_id_elisions.count("accepted_elision") == 1
+    assert plan.planned_resolver_keys.count("accepted_planned") == 1
+    assert plan.cacheable is False
 
 
 def test_raising_nested_fetch_strategy_leaves_parent_byte_identical() -> None:
@@ -5316,44 +5305,41 @@ def test_raising_nested_fetch_strategy_leaves_parent_byte_identical() -> None:
         raise RuntimeError("strategy exploded")
 
     raising = _HookStrategy(name="raise-all", hook=raise_after_mutation)
-    frame = begin_execution_frame(new_execution_frame({}, nested=False, strategy=raising))
-    try:
-        types = _connection_relay_types()
-        genre_type = types["Genre"][1]
-        definition = registry.get_definition(genre_type)
-        assert definition is not None
-        parent = OptimizationPlan(
-            select_related=["existing-select"],
-            prefetch_related=["existing-prefetch"],
-            only_fields=["existing-only"],
-            fk_id_elisions=["existing-elision"],
-            planned_resolver_keys=["existing-key"],
-            cacheable=False,
+    types = _connection_relay_types()
+    genre_type = types["Genre"][1]
+    definition = registry.get_definition(genre_type)
+    assert definition is not None
+    parent = OptimizationPlan(
+        select_related=["existing-select"],
+        prefetch_related=["existing-prefetch"],
+        only_fields=["existing-only"],
+        fk_id_elisions=["existing-elision"],
+        planned_resolver_keys=["existing-key"],
+        cacheable=False,
+        strategy=raising,
+    )
+    before = parent.finalize()
+
+    with pytest.raises(RuntimeError, match="strategy exploded"):
+        _plan_connection_relation(
+            _conn_sel(
+                "booksConnection",
+                node_selections=[_sel("title")],
+                arguments={"first": 3},
+            ),
+            definition,
+            relation_field_name="books",
+            field_map=definition.field_map,
+            plan=parent,
+            prefix="",
+            lookup_prefix="",
+            info=_fake_info(),
+            runtime_prefixes=((),),
+            type_cls=genre_type,
+            model=Genre,
         )
-        before = parent.finalize()
 
-        with pytest.raises(RuntimeError, match="strategy exploded"):
-            _plan_connection_relation(
-                _conn_sel(
-                    "booksConnection",
-                    node_selections=[_sel("title")],
-                    arguments={"first": 3},
-                ),
-                definition,
-                relation_field_name="books",
-                field_map=definition.field_map,
-                plan=parent,
-                prefix="",
-                lookup_prefix="",
-                info=_fake_info(),
-                runtime_prefixes=((),),
-                type_cls=genre_type,
-                model=Genre,
-            )
-
-        assert parent.finalize() == before
-    finally:
-        end_execution_frame(frame)
+    assert parent.finalize() == before
 
 
 def test_connection_custom_get_queryset_builds_base_child_queryset_once() -> None:
@@ -5462,33 +5448,45 @@ def test_lateral_strategy_plans_a_lateral_queryset_through_the_walker() -> None:
     lateral backend attaches its spec-carrying queryset and the plan records
     the resolver identities exactly as the windowed default would.
     """
-    frame = begin_execution_frame(new_execution_frame({}, nested=False, strategy=LATERAL_STRATEGY))
-    try:
-        types = _connection_relay_types()
-        genre_model, genre_type = types["Genre"]
-        plan = plan_optimizations(
-            [
-                _conn_sel(
-                    "booksConnection",
-                    node_selections=[_sel("title")],
-                    arguments={"first": 3},
-                ),
-            ],
-            genre_model,
-            info=_fake_info(),
-            source_type=genre_type,
-        )
-        (entry,) = plan.prefetch_related
-        assert isinstance(entry, Prefetch)
-        assert isinstance(entry.queryset, LateralQuerySet)
-        assert WINDOW_ROW_NUMBER in entry.queryset.query.annotations
-        spec = entry.queryset._dst_lateral_spec
-        assert spec is not None
-        assert spec.parent_link_table == "library_book_genres"
-        assert spec.parent_link_field.column == "genre_id"
-        assert plan.planned_resolver_keys == ("GenreType.books@field.booksConnection",)
-    finally:
-        end_execution_frame(frame)
+    types = _connection_relay_types()
+    genre_model, genre_type = types["Genre"]
+    plan = plan_optimizations(
+        [
+            _conn_sel(
+                "booksConnection",
+                node_selections=[_sel("title")],
+                arguments={"first": 3},
+            ),
+        ],
+        genre_model,
+        info=_fake_info(),
+        source_type=genre_type,
+        strategy=LATERAL_STRATEGY,
+    )
+    (entry,) = plan.prefetch_related
+    assert isinstance(entry, Prefetch)
+    assert isinstance(entry.queryset, LateralQuerySet)
+    assert WINDOW_ROW_NUMBER in entry.queryset.query.annotations
+    spec = entry.queryset._dst_lateral_spec
+    assert spec is not None
+    assert spec.parent_link_table == "library_book_genres"
+    assert spec.parent_link_field.column == "genre_id"
+    assert plan.planned_resolver_keys == ("GenreType.books@field.booksConnection",)
+
+
+def test_a_plan_without_a_strategy_windows_its_connection() -> None:
+    """A direct ``plan_optimizations`` caller that names no strategy gets the windowed one."""
+    genre_model, genre_type = _connection_relay_types()["Genre"]
+    plan = plan_optimizations(
+        [_conn_sel("booksConnection", node_selections=[_sel("title")], arguments={"first": 3})],
+        genre_model,
+        info=_fake_info(),
+        source_type=genre_type,
+    )
+    (entry,) = _prefetches(plan.prefetch_related)
+    assert entry.queryset is not None
+    assert WINDOW_ROW_NUMBER in entry.queryset.query.annotations
+    assert not isinstance(entry.queryset, LateralQuerySet)
 
 
 _UNSAFE_CHILD_SHAPES: list[tuple[Callable[[QuerySet[Model]], QuerySet[Model]], str]] = [
@@ -5516,47 +5514,44 @@ def test_unsafe_child_queryset_left_unplanned_under_both_strategies(
     sees the per-parent access - identically under both built-in strategies.
     """
     strategy = resolve_strategy(strategy_name)
-    frame = begin_execution_frame(new_execution_frame({}, nested=False, strategy=strategy))
-    try:
 
-        class BookType(DjangoType):
-            class Meta:
-                model = Book
-                fields = ("id", "title")
-                interfaces = (relay.Node,)
+    class BookType(DjangoType):
+        class Meta:
+            model = Book
+            fields = ("id", "title")
+            interfaces = (relay.Node,)
 
-            @classmethod
-            @override
-            def get_queryset(cls, queryset: QuerySet[Book], info: object) -> QuerySet[Model]:
-                return shape(queryset)
+        @classmethod
+        @override
+        def get_queryset(cls, queryset: QuerySet[Book], info: object) -> QuerySet[Model]:
+            return shape(queryset)
 
-        assert registry.get(Book) is BookType
+    assert registry.get(Book) is BookType
 
-        class GenreType(DjangoType):
-            class Meta:
-                model = Genre
-                fields = ("id", "name", "books")
-                interfaces = (relay.Node,)
+    class GenreType(DjangoType):
+        class Meta:
+            model = Genre
+            fields = ("id", "name", "books")
+            interfaces = (relay.Node,)
 
-        finalize_django_types()
-        plan = plan_optimizations(
-            [
-                _conn_sel(
-                    "booksConnection",
-                    node_selections=[_sel("title")],
-                    arguments={"first": 3},
-                ),
-            ],
-            Genre,
-            info=raw_info_of(make_info()),
-            source_type=GenreType,
-        )
-        assert not any(
-            getattr(pf, "to_attr", None) == "_dst_books_connection" for pf in plan.prefetch_related
-        ), reason
-        assert plan.planned_resolver_keys == (), reason
-    finally:
-        end_execution_frame(frame)
+    finalize_django_types()
+    plan = plan_optimizations(
+        [
+            _conn_sel(
+                "booksConnection",
+                node_selections=[_sel("title")],
+                arguments={"first": 3},
+            ),
+        ],
+        Genre,
+        info=raw_info_of(make_info()),
+        source_type=GenreType,
+        strategy=strategy,
+    )
+    assert not any(
+        getattr(pf, "to_attr", None) == "_dst_books_connection" for pf in plan.prefetch_related
+    ), reason
+    assert plan.planned_resolver_keys == (), reason
 
 
 @pytest.mark.parametrize("strategy_name", ["windowed", "lateral"])
@@ -5569,52 +5564,47 @@ def test_combined_child_queryset_is_planned_as_its_primary_key_set(strategy_name
     strategies instead of being left to the per-parent fallback.
     """
     strategy = resolve_strategy(strategy_name)
-    frame = begin_execution_frame(new_execution_frame({}, nested=False, strategy=strategy))
-    try:
 
-        class BookType(DjangoType):
-            class Meta:
-                model = Book
-                fields = ("id", "title")
-                interfaces = (relay.Node,)
+    class BookType(DjangoType):
+        class Meta:
+            model = Book
+            fields = ("id", "title")
+            interfaces = (relay.Node,)
 
-            @classmethod
-            @override
-            def get_queryset(cls, queryset: QuerySet[Book], info: object) -> QuerySet[Book]:
-                return queryset.filter(title="a").union(queryset.filter(title="b"))
+        @classmethod
+        @override
+        def get_queryset(cls, queryset: QuerySet[Book], info: object) -> QuerySet[Book]:
+            return queryset.filter(title="a").union(queryset.filter(title="b"))
 
-        assert registry.get(Book) is BookType
+    assert registry.get(Book) is BookType
 
-        class GenreType(DjangoType):
-            class Meta:
-                model = Genre
-                fields = ("id", "name", "books")
-                interfaces = (relay.Node,)
+    class GenreType(DjangoType):
+        class Meta:
+            model = Genre
+            fields = ("id", "name", "books")
+            interfaces = (relay.Node,)
 
-        finalize_django_types()
-        plan = plan_optimizations(
-            [
-                _conn_sel(
-                    "booksConnection",
-                    node_selections=[_sel("title")],
-                    arguments={"first": 3},
-                ),
-            ],
-            Genre,
-            info=raw_info_of(make_info()),
-            source_type=GenreType,
-        )
-        windows = [
-            pf
-            for pf in _prefetches(plan.prefetch_related)
-            if pf.to_attr == "_dst_books_connection"
-        ]
-        assert len(windows) == 1
-        assert windows[0].queryset is not None
-        assert windows[0].queryset.query.combinator is None
-        assert plan.planned_resolver_keys
-    finally:
-        end_execution_frame(frame)
+    finalize_django_types()
+    plan = plan_optimizations(
+        [
+            _conn_sel(
+                "booksConnection",
+                node_selections=[_sel("title")],
+                arguments={"first": 3},
+            ),
+        ],
+        Genre,
+        info=raw_info_of(make_info()),
+        source_type=GenreType,
+        strategy=strategy,
+    )
+    windows = [
+        pf for pf in _prefetches(plan.prefetch_related) if pf.to_attr == "_dst_books_connection"
+    ]
+    assert len(windows) == 1
+    assert windows[0].queryset is not None
+    assert windows[0].queryset.query.combinator is None
+    assert plan.planned_resolver_keys
 
 
 def test_plan_rejects_to_attr_prefetch_hint_on_generated_relation() -> None:

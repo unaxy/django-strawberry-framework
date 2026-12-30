@@ -288,6 +288,7 @@ class TestOptimizationPlanMerge:
             "rows_apart",
             "window_fetches",
             "supplied",
+            "strategy",
         }
         assert {item.name for item in fields(OptimizationPlan)} == (
             full | metadata | derived | construction

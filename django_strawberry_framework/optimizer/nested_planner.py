@@ -60,8 +60,8 @@ from . import logger
 from .hints import hint_is_skip
 from .join_taxonomy import RelationJoinDescriptor, classify_relation_join
 from .nested_fetch import (
+    WINDOWED_STRATEGY,
     NestedConnectionRequest,
-    active_strategy,
     resolve_strategy,
     unwindowable_child_queryset_reason,
 )
@@ -1223,6 +1223,7 @@ def plan_connection_relation(
     sub_plan = OptimizationPlan(
         introduce_projection=parent.introduce_projection,
         window_fetches=parent.window_fetches,
+        strategy=parent.strategy,
     )
     child_queryset = build_prefetch_child_queryset_from_base(
         SimpleNamespace(selections=node_selections),
@@ -1352,13 +1353,15 @@ def plan_connection_relation(
     # recommendation would apply to each accepted key. The bounded emission
     # cache deduplicates the shape while it is resident, even when a custom
     # queryset causes the plan to be rebuilt on each request.
-    # ``OptimizerHint.strategy(name)`` overrides the active extension's default
-    # (``nested_fetch.py::active_strategy``) for this one field; the name was
-    # validated through ``nested_fetch.py::resolve_strategy`` at
-    # ``Meta.optimizer_hints`` build time, so resolving it cannot raise. The knob
-    # is schema-static, so it never enters the plan cache key.
+    # ``OptimizerHint.strategy(name)`` overrides the extension's strategy, which the
+    # parent plan carries, for this one field; the name was validated through
+    # ``nested_fetch.py::resolve_strategy`` at ``Meta.optimizer_hints`` build time, so
+    # resolving it cannot raise. The knob is schema-static, so it never enters the plan
+    # cache key.
     name = hint.nested_strategy if hint is not None else None
-    strategy = active_strategy() if name is None else resolve_strategy(name)
+    strategy = parent.strategy if name is None else resolve_strategy(name)
+    if strategy is None:
+        strategy = WINDOWED_STRATEGY
     planned_keys: list[str | None] = []
     for resp_key, bounds, window_seek in keyed_windows:
         range_plan = window_range_plan(

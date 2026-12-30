@@ -21,11 +21,6 @@ from typing_extensions import override
 
 from django_strawberry_framework import DjangoOptimizerExtension
 from django_strawberry_framework.exceptions import ConfigurationError
-from django_strawberry_framework.optimizer._context import (
-    begin_execution_frame,
-    end_execution_frame,
-    new_execution_frame,
-)
 from django_strawberry_framework.optimizer.hints import OptimizerHint
 from django_strawberry_framework.optimizer.lateral_fetch import LATERAL_STRATEGY
 from django_strawberry_framework.optimizer.nested_fetch import (
@@ -34,7 +29,6 @@ from django_strawberry_framework.optimizer.nested_fetch import (
     NestedConnectionRequest,
     WindowedPrefetchStrategy,
     _builtin_strategies,
-    active_strategy,
     is_plain_queryset,
     resolve_strategy,
     unwindowable_child_queryset_reason,
@@ -346,52 +340,6 @@ def test_optimizer_hint_strategy_accepts_and_drives_a_consumer_instance() -> Non
     request = _books_request()
     assert resolve_strategy(hint.nested_strategy).plan(request, plan) is True
     assert planned == [request]
-
-
-def test_active_strategy_defaults_windowed_and_reads_the_execution_frame() -> None:
-    """Direct ``plan_optimizations`` callers get windowed; executions get the published one."""
-    assert active_strategy() is WINDOWED_STRATEGY
-    custom = _ConsumerStrategy(name="custom", verdict=True)
-    frame = begin_execution_frame(new_execution_frame({}, nested=False, strategy=custom))
-    try:
-        assert active_strategy() is custom
-    finally:
-        end_execution_frame(frame)
-    assert active_strategy() is WINDOWED_STRATEGY
-
-
-def test_active_strategy_preserves_falsey_consumer_strategy() -> None:
-    """A valid strategy whose truth value is false must remain active."""
-
-    class FalseyStrategy:
-        name = "falsey"
-
-        def __bool__(self) -> bool:
-            return False
-
-        def plan(self, _request: NestedConnectionRequest, _plan: OptimizationPlan) -> bool:
-            return True
-
-    custom = FalseyStrategy()
-    frame = begin_execution_frame(new_execution_frame({}, nested=False, strategy=custom))
-    try:
-        assert active_strategy() is custom
-    finally:
-        end_execution_frame(frame)
-
-
-def test_on_execute_publishes_instance_strategy() -> None:
-    """``on_execute`` publishes the instance's strategy for the walker's lifetime."""
-    custom = _ConsumerStrategy(name="custom", verdict=True)
-    extension = DjangoOptimizerExtension(nested_connection_strategy=custom)
-    hook = extension.on_execute()
-    next(hook)  # enter the execution window
-    try:
-        assert active_strategy() is custom
-    finally:
-        with pytest.raises(StopIteration):
-            next(hook)  # exit; the finally block resets the ContextVar
-    assert active_strategy() is WINDOWED_STRATEGY
 
 
 def test_unwindowable_child_queryset_reason_matrix() -> None:

@@ -43,8 +43,8 @@ over and may install its single-parent wrapper.
 An already-planned lateral wrapper chooses at fetch time using the queryset's
 effective database alias, including explicit ``.using(...)`` and router choices.
 It runs its stored ORM window when the alias or queryset state rules out
-lateral SQL. The walker reads the active strategy from the extension's
-execution frame. Direct ``plan_optimizations`` calls use the windowed default.
+lateral SQL. The extension hands its strategy to ``plan_optimizations``, whose
+other callers get the windowed default.
 
 Nested connection indexing
 --------------------------
@@ -100,7 +100,6 @@ from django_strawberry_framework.utils._queryset_private import super_clone_quer
 from django_strawberry_framework.utils.connections import WindowRangePlan, window_range_plan
 from django_strawberry_framework.utils.lazy import unwrap_lazy_object
 
-from ._context import active_nested_strategy
 from .plans import (
     OptimizationPlan,
     append_prefetch_unique,
@@ -580,15 +579,3 @@ def resolve_strategy(value: object) -> NestedConnectionStrategy:
         f"nested_connection_strategy must be a strategy name, 'auto', or an object "
         f"with a plan(request, plan) method; got {introspection.kind(value)}.",
     )
-
-
-def active_strategy() -> NestedConnectionStrategy:
-    """Return the strategy the current execution planned with; windowed by default.
-
-    Published on the execution frame by ``DjangoOptimizerExtension``
-    for the walker, which cannot import the extension module (the dependency
-    points the other way). Outside a managed execution there is no strategy to
-    read and the default answers, which is what an unmanaged caller gets.
-    """
-    strategy = active_nested_strategy()
-    return strategy if strategy is not None else WINDOWED_STRATEGY

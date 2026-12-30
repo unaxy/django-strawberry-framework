@@ -136,6 +136,8 @@ if TYPE_CHECKING:
     )
     from django_strawberry_framework.utils.typing import ModelField
 
+    from .nested_fetch import NestedConnectionStrategy
+
     #: One connection order entry both ``QuerySet.order_by`` and a ``Window``'s
     #: ``order_by`` accept: a string ref, an ``F``, or an expression (``OrderBy``,
     #: ``Lower(...)``, ...).
@@ -475,6 +477,11 @@ class OptimizationPlan:
     """
     supplied: SuppliedRows | None = None
     """What the queryset this plan is walked for supplies to its windows (``supplied_rows``)."""
+    strategy: NestedConnectionStrategy | None = None
+    """The fetch strategy of the plan's nested connections, ``None`` for the windowed default.
+
+    Every child plan is built with its parent's; a field's hint overrides it.
+    """
 
     finalized_fk_id_elisions: frozenset[str] | None = None
     """Frozen membership set for ``fk_id_elisions`` after ``finalize()``."""

@@ -110,6 +110,7 @@ if TYPE_CHECKING:
     from django_strawberry_framework.utils._queryset_private import PrefetchLookup
     from django_strawberry_framework.utils.typing import ConcreteField, ModelField
 
+    from .nested_fetch import NestedConnectionStrategy
     from .plans import SuppliedRows
     from .selections import ConvertedSelection, FieldSelection
 
@@ -122,6 +123,7 @@ def plan_optimizations(
     source_type: type[DjangoType] | None = None,
     rows_apart: bool = False,
     supplied: SuppliedRows | None = None,
+    strategy: NestedConnectionStrategy | None = None,
 ) -> OptimizationPlan:
     """Walk the selection tree and produce an ``OptimizationPlan``.
 
@@ -133,6 +135,7 @@ def plan_optimizations(
     parent publishes the relation as (``nested_planner.py::_resolve_relation_target``).
     ``rows_apart`` is the plan's own (``plans.py::OptimizationPlan``).
     ``supplied`` names the rows the root queryset's own lookups supply (``plans.py::supplied_rows``).
+    ``strategy`` fetches the nested connections (``plans.py::OptimizationPlan``).
     """
     # The operation decides once, here, whether the plan may introduce a
     # projection: only a ``QUERY`` (or a walk with no resolve info) turns a
@@ -143,7 +146,7 @@ def plan_optimizations(
     # optimizer's making. The plan carries the flag (cached with the plan under a
     # key that already names the operation), and every ``Prefetch`` child plan and
     # scalar-only connection window reads it from its parent plan.
-    plan = OptimizationPlan(rows_apart=rows_apart, supplied=supplied)
+    plan = OptimizationPlan(rows_apart=rows_apart, supplied=supplied, strategy=strategy)
     plan.introduce_projection = info is None or info.operation.operation is OperationType.QUERY
     _walk_selections(
         selected_fields,
@@ -1115,6 +1118,7 @@ def _build_prefetch_child_queryset_from_base(
     child_plan = OptimizationPlan(
         introduce_projection=parent_plan.introduce_projection,
         window_fetches=parent_plan.window_fetches,
+        strategy=parent_plan.strategy,
         rows_apart=parent_plan.rows_apart or lookups_fill_rows(base_queryset),
         supplied=supplied_rows(
             base_queryset,

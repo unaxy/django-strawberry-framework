@@ -793,7 +793,6 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
             {} if state is None else state.stashes,
             nested=operation_is_nested(),
             optimizer=self,
-            strategy=self.nested_connection_strategy,
             strictness=self.strictness,
         )
 
@@ -828,9 +827,9 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         """Open this execution's frame, and close it however the operation ends.
 
         One frame carries everything the execution publishes to itself - this
-        instance, its nested-fetch strategy and strictness, the stash store, the
-        planned-relation keys and the three per-execution memos - because all of
-        them end together (``_context.py::_ExecutionFrame``).
+        instance, its strictness, the stash store, the planned-relation keys and
+        the three per-execution memos - because all of them end together
+        (``_context.py::_ExecutionFrame``).
         """
         # ``execution_context.context`` is the same object resolvers see as
         # ``info.context`` (Strawberry wires both to ``context_value``), and it
@@ -1137,6 +1136,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
                 source_type=target_type,
                 rows_apart=plan.rows_apart,
                 supplied=supplied,
+                strategy=self.nested_connection_strategy,
             )
         # Before the diffing, which can move an entry into a consumer ``Prefetch``.
         lookups = unshared_lookups(plan.prefetch_related)
@@ -1238,6 +1238,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
             info=info,
             source_type=origin,
             rows_apart=cache_key[-1],
+            strategy=self.nested_connection_strategy,
         )
         if plan.cacheable and len(self._plan_cache) >= _MAX_PLAN_CACHE_SIZE:
             # LRU eviction: drop the least-recently-used quarter at once to
