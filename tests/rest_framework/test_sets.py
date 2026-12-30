@@ -660,6 +660,35 @@ def test_same_named_serializers_collide_naming_both_mutations_and_the_first_shap
     assert f"serializer: {__name__}.{second_serializer.__qualname__}\n" in rebuilt
 
 
+def test_same_named_mutations_over_two_serializers_collide_naming_both() -> None:
+    """Two mutations sharing a class name share a ``data:`` slot, and the refusal names both."""
+    declare_products_primaries()
+    first_serializer = _item_serializer()
+
+    class RenamedItemSerializer(ModelSerializerBase[product_models.Item]):
+        class Meta:
+            model = product_models.Item
+            fields = ("name", "category")
+
+    class First:
+        class CreateItem(SerializerMutation):
+            class Meta:
+                serializer_class = first_serializer
+                operation = "create"
+
+    class Second:
+        class CreateItem(SerializerMutation):
+            class Meta:
+                serializer_class = RenamedItemSerializer
+                operation = "create"
+
+    assert (
+        "'CreateItemData' is materialized by two distinct SerializerMutation input classes: "
+        f"the input of {__name__}.{First.CreateItem.__qualname__} vs "
+        f"the input of {__name__}.{Second.CreateItem.__qualname__}."
+    ) in _finalize_refusal()
+
+
 # ---------------------------------------------------------------------------
 # build_input create-required guard (Meta.injected_fields is the only subtraction)
 # ---------------------------------------------------------------------------

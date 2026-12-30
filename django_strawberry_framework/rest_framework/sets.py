@@ -519,15 +519,17 @@ class SerializerMutation(DjangoMutation):
             )
             return dedupe_serializer_input_shape(input_cls, shape)
 
-        input_cls = build_and_stash_input(
+        def _materialize(name: str, input_cls: type[object], owner: str) -> None:
+            materialize_serializer_input_class(name, input_cls, owner)
+            # The ``data:`` reference names this mutation's slot (``input_type_name``).
+            materialize_serializer_input_class(serializer_input_slot(cls), input_cls, owner)
+
+        return build_and_stash_input(
             cls,
             build=_build,
-            materialize=materialize_serializer_input_class,
+            materialize=_materialize,
             specs_of=lambda shape: list(shape.field_specs),
         )
-        # The ``data:`` reference names this mutation's slot (``input_type_name``).
-        materialize_serializer_input_class(serializer_input_slot(cls), input_cls)
-        return input_cls
 
     @classmethod
     @override
