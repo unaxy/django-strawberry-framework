@@ -372,7 +372,7 @@ bind that materializes the auth payloads.
   [`auth/mutations.py`][auth-mutations] (`login_mutation` / `logout_mutation` /
   `register_mutation`, the permission holders, the synthesized `Register` rider, the
   session resolver bodies, the declaration ledger and `bind_auth_mutations()`),
-  `auth/queries.py` (`current_user` and its `CurrentUserAlias` namespace), and
+  `auth/queries.py` (`current_user`), and
   [`auth/sessions.py`][auth-sessions] (the private transport classification,
   missing-session pre-check, per-scope lock and session-engine capability layer).
   `auth/__init__.py` re-exports the four factories; the package root
@@ -403,8 +403,8 @@ bind that materializes the auth payloads.
   generated type-name scopes), and the declaration registries are **full-clear-only**
   rows ([`mutations/sets.py`][mutations-sets] #"register_subsystem_clear(clear_mutation_registry",
   [`forms/sets.py`][forms-sets] #"register_subsystem_clear(clear_form_mutation_registry").
-  The auth **declaration** ledger follows that latter path; only the `current_user`
-  alias namespace adds a `before_bind=True` row
+  The auth **declaration** ledger follows that latter path, and the auth package adds no
+  `before_bind=True` row
   ([Decision 9](#decision-9--bind-lifecycle-a-declaration-ledger--bind_auth_mutations-at-phase-25--registered-clear-rows)).
 - **The fakeshop example demonstrates it.** The schema-only `apps/accounts/` app
   declares the example `UserType` over `auth.User` and the four auth fields;
@@ -781,8 +781,7 @@ The subpackage `django_strawberry_framework/auth/`:
   "Register"`, [Decision 6](#decision-6--register_mutation-rides-djangomutation-a-narrow-create-over-get_user_model-with-password-hashing--not-a-fourth-flavor)),
   the fixed-surface permission holders, the sync / async session resolver bodies,
   the declaration ledger, and `bind_auth_mutations()`.
-- `auth/queries.py` — `current_user()`, its resolver body, and the
-  `CurrentUserAlias` namespace.
+- `auth/queries.py` — `current_user()` and its resolver body.
 - [`auth/sessions.py`][auth-sessions] — the module-private transport-classification and
   session-capability layer the `login` / `logout` state machines open on. It is
   deliberately not re-exported (neither `auth/__init__.py` nor the package root
@@ -1324,7 +1323,7 @@ user's primary type is not resolved, so — exactly as
 and assigns it onto its dispatcher (`_resolve.__signature__`,
 [`mutations/fields.py`][mutations-fields]) — the `current_user()` factory injects a
 return annotation of
-`Optional[Annotated["CurrentUserAlias", strawberry.lazy("django_strawberry_framework.auth.queries")]]`
+`Optional[Annotated["CurrentUserAlias", strawberry.lazy("django_strawberry_framework.mutations.inputs")]]`
 onto its dispatcher resolver. **That `Annotated[…, strawberry.lazy(…)]` return ref is
 built by the shared [`_lazy_ref`][mutations-fields]`(type_name, module_path)` helper** —
 the same builder [`DjangoMutationField`][glossary-djangomutationfield] uses for its
@@ -1342,15 +1341,14 @@ honest across `mutations/` and `auth/`, [`_lazy_ref`][mutations-fields] and
 `build_lazy_field_signature` (which builds the `__signature__`
 each dispatcher is assigned) are shared machinery in
 [`mutations/fields.py`][mutations-fields] rather than re-spelled in `auth/`.
-**The `"CurrentUserAlias"` slot is owned by a
-[`make_input_namespace`][utils-inputs]`("django_strawberry_framework.auth.queries",
-"AuthMutation")` trio, not a hand-rolled `setattr` / `delattr` pair** (Helper-reuse
+**The `"CurrentUserAlias"` slot lives in the `mutations.inputs` namespace, beside the auth
+payloads, not in a namespace of its own** (Helper-reuse
 D13): `bind_auth_mutations()` pins the
-alias by calling that trio's `materialize_fn("CurrentUserAlias", primary_type)` — which
+alias with `materialize_mutation_input_class("CurrentUserAlias", primary_type)` — which
 sets the module global through the blessed [`materialize_generated_input_class`][utils-inputs]
-parked-global path — and the trio's `clear_fn` empties the ledger. Because that `clear_fn`
-is the alias namespace's pre-bind [`register_subsystem_clear`][registry] row, the ledger is
-empty before each re-materialize, so a *different* `UserType` class object on a reload's
+parked-global path. That namespace's `clear_fn` is its pre-bind
+[`register_subsystem_clear`][registry] row, so the ledger is
+empty before each re-materialize, and a *different* `UserType` class object on a reload's
 second finalize does not trip the distinct-class collision guard. Strawberry resolves the
 lazy ref to the concrete `UserType` at schema build and the SDL reads `me: UserType`.
 `login` / `logout` attach their `LoginPayload` / `LogoutPayload` return refs the same way,
@@ -1469,9 +1467,9 @@ factories cannot resolve types eagerly; they follow the exact
   dispatcher resolver carries an **injected `__signature__`** — the
   same mechanism [`DjangoMutationField`][glossary-djangomutationfield] uses
   ([`mutations/fields.py`][mutations-fields] `_resolve.__signature__`) — with the return annotation a `strawberry.lazy`
-  forward-ref into the package namespaces: `"LoginPayload"` / `"LogoutPayload"` in the
-  `mutations.inputs` module path (where `build_payload_type` materializes), and the
-  `current_user` `"CurrentUserAlias"` in `auth.queries` (set to the resolved primary
+  forward-ref into the `mutations.inputs` module path: `"LoginPayload"` /
+  `"LogoutPayload"` (which `build_payload_type` builds), and the
+  `current_user` `"CurrentUserAlias"` (set to the resolved primary
   type at bind — [Decision 7](#decision-7--current_user-returns-the-session-actor-nullable-and-does-not-re-run-get_queryset)).
   Injecting the signature (rather than a static annotation) is required precisely
   because the user primary type is unresolved at class-body time.
@@ -1557,14 +1555,11 @@ them**:
   ([Decision 6](#decision-6--register_mutation-rides-djangomutation-a-narrow-create-over-get_user_model-with-password-hashing--not-a-fourth-flavor)
   / [Edge cases](#edge-cases-and-constraints)).
 - The **emit** artifacts follow the pre-bind phase: `LoginPayload` / `LogoutPayload`
+  and the `current_user` alias
   ride the **existing** `mutations.inputs` `before_bind=True` row (no new
   row — importing `auth/mutations.py` transitively imports `mutations/inputs.py`,
-  whose row self-registers when that owning module is imported). The **only**
-  auth-owned `before_bind=True` row is
-  the `current_user` generated-alias namespace in `auth/queries.py` — a genuine
-  emit ledger whose `clear_fn` is the one the
-  [`make_input_namespace`][utils-inputs] trio returns (Decision 7's D13 reuse of the
-  parked-global lifecycle), self-registered when `auth/__init__.py` imports `queries`.
+  whose row self-registers when that owning module is imported). The auth package owns
+  no `before_bind=True` row.
 - A factory call **after** finalization raises
   [`ConfigurationError`][glossary-configurationerror] (the standing
   declare-after-finalize rule).
@@ -1814,7 +1809,7 @@ Rationale companion: [Decision 12][rationale-d12].
 | Slice | Files | Tests |
 | --- | --- | --- |
 | 1 — auth substrate + `login` / `logout`, earned live | `auth/__init__.py` (the four re-exports), [`auth/mutations.py`][auth-mutations] (`login_mutation` / `logout_mutation`, the `_make_permission_holder` holders reusing `check_permission` / `authorize_or_raise` by call, the declaration ledger and its full-clear-only [`register_subsystem_clear`][registry] row, `bind_auth_mutations()`, the `_make_auth_field` dispatcher, the split sync / async session bodies and their Channels twins), [`auth/sessions.py`][auth-sessions] (`classify_transport`, `require_session`, `scope_session_lock`, the capability predicates), [`types/finalizer.py`][types-finalizer] (the `loaded_attr` reach to `bind_auth_mutations()` after the pre-bind reset loop, before `bind_mutations()`), `examples/fakeshop/apps/accounts/` (the schema-only app: `UserType` over `auth.User`, the auth `Query` / `Mutation`), [`config/schema.py`][config-schema] + [`config/settings.py`][config-settings] (compose + install the app), [`schema_reload.py`][schema-reload] (the `"apps.accounts.schema"` `_PROJECT_APP_SCHEMA_MODULES` row) | **Primary: `test_query/test_auth_api.py`** (login happy path + session cookie, the session-key branches, the failed-login envelope classes, logout round trip + anonymous logout, the sessionless refusals, CSRF, the complete-reload fixture). **Internals: `tests/auth/test_mutations.py`** (ledger lifecycle, bind arms, post-finalize raise, dispatch spies, async-permission `SyncMisuseError`, gate variants on throwaway schemas, session-store failure injection, the Channels / WebSocket transport) + **`tests/auth/test_sessions.py`** (classification, capability, the per-scope lock) |
-| 2 — `register` + `current_user`, earned live | [`auth/mutations.py`][auth-mutations] (`register_mutation`, `derive_register_fields`, the cached `Register` rider with its `RegisterInput` name seam and its `resolve_register_sync` entry, the password-aware `_register_write_step` over `run_model_write`), `auth/queries.py` (`current_user`, its holder, the `CurrentUserAlias` namespace trio and its pre-bind `register_subsystem_clear` row), the shared seams it rides in [`mutations/inputs.py`][mutations-inputs] (the `EXCLUDED` kind via `mutation_input_field_specs(…, excluded_attrs=…)`) and [`mutations/resolvers.py`][mutations-resolvers] (`run_model_write` and the four-tuple `_model_decode_step`), `examples/fakeshop/apps/accounts/schema.py` (`register` + `me`) | **Primary: `test_query/test_auth_api.py`** (register → login → `me` → logout round trip with hashed storage, duplicate-username / weak-password / surrogate / decode-failure envelopes, anonymous `me: null`, the anonymity classification, the SDL shapes, the async mount, the strictness holder). **Internals: `tests/auth/test_mutations.py` + `tests/auth/test_queries.py`** (factory cache identity, reload-idempotence, the register / current-user arms, `derive_register_fields`, the exclusion seam, decode / write defense-in-depth, a register over a username-keyed user model raced by a competing account, alias lifecycle, the Channels adapter's absent user, gated `me`) |
+| 2 — `register` + `current_user`, earned live | [`auth/mutations.py`][auth-mutations] (`register_mutation`, `derive_register_fields`, the cached `Register` rider with its `RegisterInput` name seam and its `resolve_register_sync` entry, the password-aware `_register_write_step` over `run_model_write`), `auth/queries.py` (`current_user`, its holder), the shared seams it rides in [`mutations/inputs.py`][mutations-inputs] (the `EXCLUDED` kind via `mutation_input_field_specs(…, excluded_attrs=…)`) and [`mutations/resolvers.py`][mutations-resolvers] (`run_model_write` and the four-tuple `_model_decode_step`), `examples/fakeshop/apps/accounts/schema.py` (`register` + `me`) | **Primary: `test_query/test_auth_api.py`** (register → login → `me` → logout round trip with hashed storage, duplicate-username / weak-password / surrogate / decode-failure envelopes, anonymous `me: null`, the anonymity classification, the SDL shapes, the async mount, the strictness holder). **Internals: `tests/auth/test_mutations.py` + `tests/auth/test_queries.py`** (factory cache identity, reload-idempotence, the register / current-user arms, `derive_register_fields`, the exclusion seam, decode / write defense-in-depth, a register over a username-keyed user model raced by a competing account, alias lifecycle, the Channels adapter's absent user, gated `me`) |
 | 3 — docs | [`docs/GLOSSARY.md`][glossary], [`docs/README.md`][docs-readme], [`README.md`][readme], [`TODAY.md`][today], [`docs/TREE.md`][tree] | — |
 
 The small footprint is the dividend of riding the foundation: no new
@@ -1883,15 +1878,17 @@ so each carries a source comment at its site.
   `__signature__`) are shared machinery in
   [`mutations/fields.py`][mutations-fields]
   ([Decision 7](#decision-7--current_user-returns-the-session-actor-nullable-and-does-not-re-run-get_queryset) / [Decision 9](#decision-9--bind-lifecycle-a-declaration-ledger--bind_auth_mutations-at-phase-25--registered-clear-rows)).
-- [ ] **D13** — the `CurrentUserAlias` namespace is owned by a
+- [ ] **D13** — the `CurrentUserAlias` rides the `mutations.inputs`
   [`make_input_namespace`][utils-inputs] trio (its `materialize_fn` pins the alias, its
-  `clear_fn` is the `register_subsystem_clear` row); no hand-rolled `setattr` / `delattr`
+  `clear_fn` is the `register_subsystem_clear` row); no namespace of its own and no
+  hand-rolled `setattr` / `delattr`
   ([Decision 7](#decision-7--current_user-returns-the-session-actor-nullable-and-does-not-re-run-get_queryset) / [Decision 9](#decision-9--bind-lifecycle-a-declaration-ledger--bind_auth_mutations-at-phase-25--registered-clear-rows)).
 - [ ] **D14** — the auth declaration ledger is a
   [`DeclarationRegistry`][write-mixins]`("AuthMutation")` instance; every call
   records there via `.register`, at one site (`_declare_auth_surface`)
   ([Decision 9](#decision-9--bind-lifecycle-a-declaration-ledger--bind_auth_mutations-at-phase-25--registered-clear-rows)).
-- [ ] **D15** — the current_user alias's `register_subsystem_clear` row carries
+- [ ] **D15** — the `mutations.inputs` `register_subsystem_clear` row, which clears the
+  auth payloads and the current_user alias, carries
   `before_bind=True`; the auth declaration ledger's row carries no `before_bind`,
   beside the mutation / form declaration clears
   ([Decision 9](#decision-9--bind-lifecycle-a-declaration-ledger--bind_auth_mutations-at-phase-25--registered-clear-rows)).
@@ -2119,7 +2116,7 @@ so each carries a source comment at its site.
   clears — no `before_bind`,
   [Decision 9](#decision-9--bind-lifecycle-a-declaration-ledger--bind_auth_mutations-at-phase-25--registered-clear-rows))
   AND the mutation declaration ledger; the pre-bind reset separately drains the emit
-  ledgers (`mutations.inputs` + the `current_user` alias). The consumer's
+  ledger (`mutations.inputs`, the `current_user` alias included). The consumer's
   re-declaration records fresh ones — a new holder for each of `login` / `logout` / `me`
   and a new `Register` rider, since the drained ledger caches none
   — and phase 2.5 rebuilds the emit artifacts, so a second finalize reconstructs the
@@ -2241,8 +2238,8 @@ schemas (below).
 **Package-internal (`tests/auth/`, mirrored, internals only):**
 
 - ledger mechanics: record / dedupe; the **declaration** ledger clears via its
-  full-clear-only row (no `before_bind`) while the **emit** ledgers
-  (`mutations.inputs` + the `current_user` alias) clear via the pre-bind reset —
+  full-clear-only row (no `before_bind`) while the **emit** ledger
+  (`mutations.inputs`, the `current_user` alias included) clears via the pre-bind reset —
   declarations **survive** the pre-bind reset (the retry contract) and a re-finalize
   rebuilds the emit artifacts; the **reload-idempotence cycle** —
   finalize → `registry.clear()` → re-declare → finalize, asserting `register` and

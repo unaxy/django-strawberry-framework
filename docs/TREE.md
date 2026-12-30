@@ -220,7 +220,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 ├── write_mixins.py               # Lifecycle machinery shared by the write-flavor ``Mutation`` families.
 ├── auth/    # Opt-in session-auth field factories.
 │   ├── mutations.py              # Session-auth mutation factories + the phase-2.5 auth bind.
-│   ├── queries.py                # The ``current_user()`` query-field factory + its return-alias namespace.
+│   ├── queries.py                # The ``current_user()`` query-field factory.
 │   └── sessions.py               # The auth session boundary: transport classification, session pre-check, scope lock, capability.
 ├── extensions/    # Strawberry schema extensions supplied by django-strawberry-framework.
 │   ├── debug.py                  # ``DjangoDebugExtension`` - Django query-log SQL and execution exceptions in the response.
@@ -361,7 +361,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 ├── aggregates/    # planned by TODO-BETA-065-0.1.3 - Declarative AggregateSet output types with related, permissioned, selection-aware sync/async statistics.
 ├── auth/    # Opt-in session-auth field factories.
 │   ├── mutations.py              # Session-auth mutation factories + the phase-2.5 auth bind.
-│   ├── queries.py                # The ``current_user()`` query-field factory + its return-alias namespace.
+│   ├── queries.py                # The ``current_user()`` query-field factory.
 │   └── sessions.py               # The auth session boundary: transport classification, session pre-check, scope lock, capability.
 ├── extensions/    # Strawberry schema extensions supplied by django-strawberry-framework.
 │   ├── debug.py                  # ``DjangoDebugExtension`` - Django query-log SQL and execution exceptions in the response.

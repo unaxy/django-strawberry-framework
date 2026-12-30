@@ -30,7 +30,6 @@ from django_strawberry_framework import (
     DjangoType,
     finalize_django_types,
 )
-from django_strawberry_framework.auth import queries as auth_queries
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet, filter_input_type
 from django_strawberry_framework.filters import inputs as filter_inputs
@@ -369,7 +368,6 @@ def test_an_input_namespace_registers_its_clear_as_a_pre_bind_row_under_its_owne
     clears = (
         mutation_inputs.clear_mutation_input_namespace,
         form_inputs.clear_form_input_namespace,
-        auth_queries.clear_current_user_alias_namespace,
         filter_inputs.clear_filter_input_namespace,
         order_inputs.clear_order_input_namespace,
     )

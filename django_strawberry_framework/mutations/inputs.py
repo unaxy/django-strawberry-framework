@@ -1,9 +1,10 @@
 """Generated mutation-input namespace and the payload wrapper.
 
-The phase-2.5 bind publishes the generated model inputs, and every write flavor's payload, as
-globals of this module, where ``strawberry.lazy(...)`` references find them.
-``utils/inputs.py::make_input_namespace`` states their lifecycle. spec-036 Decision 6 owns the
-column mapping, with spec-037 Decision 6 for file columns, and spec-036 Decision 7 the payload.
+The phase-2.5 bind publishes the generated model inputs, every write flavor's payload and
+``current_user``'s return alias as globals of this module, where ``strawberry.lazy(...)``
+references find them. ``utils/inputs.py::make_input_namespace`` states their lifecycle.
+spec-036 Decision 6 owns the column mapping, with spec-037 Decision 6 for file columns, and
+spec-036 Decision 7 the payload.
 """
 
 from __future__ import annotations

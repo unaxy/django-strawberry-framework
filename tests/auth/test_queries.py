@@ -24,16 +24,14 @@ from strawberry import relay
 
 from django_strawberry_framework import DjangoSchema, DjangoType, finalize_django_types
 from django_strawberry_framework.auth import current_user
-from django_strawberry_framework.auth import queries as auth_queries
-from django_strawberry_framework.auth.mutations import _declared_auth_surface
-from django_strawberry_framework.auth.queries import (
+from django_strawberry_framework.auth.mutations import (
     CURRENT_USER_ALIAS_NAME,
-    _current_user_alias_names,
-    clear_current_user_alias_namespace,
+    _declared_auth_surface,
 )
 from django_strawberry_framework.exceptions import ConfigurationError
+from django_strawberry_framework.mutations import inputs as mutation_inputs
 from django_strawberry_framework.mutations.inputs import _materialized_names
-from django_strawberry_framework.registry import iter_subsystem_clears
+from django_strawberry_framework.utils._narrowing import read_attr
 from tests.auth._helpers import _session_request
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
@@ -112,10 +110,8 @@ def _channels_context(scope: dict[str, object]) -> dict[str, _FakeChannelsReques
 _ME_Q = "{ me { username } }"
 
 
-def test_alias_namespace_rides_make_input_namespace_and_the_pre_bind_row() -> None:
-    """The alias is a ``make_input_namespace``-owned emit artifact with a pre-bind row."""
-    assert clear_current_user_alias_namespace in iter_subsystem_clears(before_bind=True)
-
+def test_the_bind_publishes_the_alias_beside_the_payloads() -> None:
+    """The alias is a ``mutations.inputs`` artifact, which that module's pre-bind row clears."""
     user_type = _declare_user_type()
 
     @strawberry.type
@@ -123,18 +119,14 @@ def test_alias_namespace_rides_make_input_namespace_and_the_pre_bind_row() -> No
         me = current_user()
 
     finalize_django_types()
-    # The bind pinned the resolved user primary as this module's parked global
-    # (the ``strawberry.lazy`` target) through the trio's materializer.
-    assert auth_queries.CurrentUserAlias is user_type
-    assert _current_user_alias_names == {CURRENT_USER_ALIAS_NAME: user_type}
+    assert read_attr(mutation_inputs, CURRENT_USER_ALIAS_NAME) is user_type
+    assert _materialized_names == {CURRENT_USER_ALIAS_NAME: user_type}
 
 
 def test_current_user_only_bind_emits_no_login_logout_payloads() -> None:
     """The surface-keyed bind: a me-only schema materializes the alias and nothing else."""
     _me_schema()
-    assert "LoginPayload" not in _materialized_names
-    assert "LogoutPayload" not in _materialized_names
-    assert CURRENT_USER_ALIAS_NAME in _current_user_alias_names
+    assert set(_materialized_names) == {CURRENT_USER_ALIAS_NAME}
 
 
 def test_current_user_only_schema_without_user_type_raises_its_own_arm() -> None:

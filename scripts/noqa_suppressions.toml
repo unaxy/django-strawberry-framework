@@ -11,7 +11,6 @@
 "django_strawberry_framework/auth/mutations.py::_channels_logout" = { PLC0415 = 1 }
 "django_strawberry_framework/auth/mutations.py::_django_http_login_establish" = { B904 = 1, BLE001 = 1 }
 "django_strawberry_framework/auth/mutations.py::_undo_login_in_worker" = { B904 = 1, BLE001 = 1 }
-"django_strawberry_framework/auth/mutations.py::bind_auth_mutations" = { PLC0415 = 1 }
 "django_strawberry_framework/connection.py::DjangoConnectionField" = { N802 = 1 }
 "django_strawberry_framework/connection.py::_connection_arguments" = { PLC0415 = 1 }
 "django_strawberry_framework/consumers.py::DjangoWebSocketHostValidator.__call__" = { PLC0415 = 1, TRY401 = 1 }

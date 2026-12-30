@@ -19,9 +19,8 @@ Lifecycle (Decision 9): the auth **declaration** ledger below is a
 ``DeclarationRegistry`` instance cleared by ``TypeRegistry.clear()`` only
 (an owner-registered callback without the ``before_bind`` phase flag, so the
 finalizer cannot drain declarations before this module's bind reads them). The **emit** artifacts ride
-the pre-bind seam: ``LoginPayload`` / ``LogoutPayload`` ride the
-``mutations.inputs`` row, which that module registers, and the ``current_user``
-alias namespace rides ``auth/queries.py``'s own row. The ledger is ALSO the
+the pre-bind seam: ``LoginPayload`` / ``LogoutPayload`` and the ``current_user``
+alias ride the ``mutations.inputs`` row, which that module registers. The ledger is ALSO the
 holders' / rider's same-args cache and conflict state: draining it drains the
 cache, so a post-``registry.clear()`` re-declaration with different
 ``permission_classes`` mints a fresh holder / rider instead of tripping a stale
@@ -221,6 +220,9 @@ _USER_TYPED_SURFACES = (_LOGIN_SURFACE, _REGISTER_SURFACE, _CURRENT_USER_SURFACE
 # name through the standard machinery.
 _LOGIN_PAYLOAD_BASE_NAME = "Login"
 _LOGOUT_PAYLOAD_BASE_NAME = "Logout"
+# The global the bind publishes the user primary under and ``current_user``'s return
+# annotation names; the SDL reads the type's own name (``me: UserType``).
+CURRENT_USER_ALIAS_NAME = "CurrentUserAlias"
 
 # surface key -> the consumer-facing factory name the errors cite: every surface's
 # ``permission_classes`` and second-declaration errors, and the bind's missing user
@@ -1369,9 +1371,9 @@ def bind_auth_mutations() -> None:
     ``current_user``) was declared, so a logout-only schema binds with no user
     type registered at all and a partial schema emits no orphan sibling payloads.
     Payload materialization rides the ONE ``build_payload_type`` builder + the
-    existing ``mutations.inputs`` emit ledger; the ``current_user`` return
-    alias rides the ``auth.queries`` ``make_input_namespace`` trio. Everything lands
-    before ``strawberry.Schema(...)`` resolves the fields' lazy forward-refs.
+    existing ``mutations.inputs`` emit ledger, which holds the ``current_user``
+    return alias too. Everything lands before ``strawberry.Schema(...)`` resolves
+    the fields' lazy forward-refs.
     """
     # The auth ledger records only fixed-surface holders and the register rider,
     # each carrying its surface key and the bind's two output slots.
@@ -1412,12 +1414,11 @@ def bind_auth_mutations() -> None:
     current_user_holder = by_surface.get(_CURRENT_USER_SURFACE)
     if current_user_holder is not None:
         current_user_holder._primary_type = primary
-        # Function-local import: ``queries`` imports this module, so the edge back
-        # must stay lazy.
-        from .queries import CURRENT_USER_ALIAS_NAME, materialize_current_user_alias  # noqa: PLC0415 - import cycle
-
         # A ``current_user`` holder is user-typed, so ``primary`` was resolved above.
-        materialize_current_user_alias(CURRENT_USER_ALIAS_NAME, require_class(primary, DjangoType))
+        materialize_mutation_input_class(
+            CURRENT_USER_ALIAS_NAME,
+            require_class(primary, DjangoType),
+        )
     # ``register`` needs no auth-side emit work: the rider is an ordinary
     # ``DjangoMutation``, so ``bind_mutations()`` (next in the pinned order)
     # materializes its ``RegisterInput`` / ``RegisterPayload``; this bind's
