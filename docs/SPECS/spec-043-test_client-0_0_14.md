@@ -34,8 +34,9 @@ The package subclasses it once, in the private generic base
 `django_strawberry_framework/testing/client.py::_GraphQLTestClientBase`, which
 owns everything both colors share: endpoint resolution, the Django-shaped
 `request()` (JSON POST, multipart when `files=` is provided, a keyword-only
-`url=` routing one call), the body/multipart builder (the base's cannot express
-nested input-object uploads, Decision 9), and the decode-to-`Response` tail.
+`url=` routing one call), the body/multipart builder (inside an input object the
+base's looks for files only in the first field, Decision 9), and the
+decode-to-`Response` tail.
 `TestClient` and `AsyncTestClient` are siblings over that base (Decision 8),
 each owning its own `query()` (the signature and return type both differ from
 the base's, Decision 5) and its `login()` context manager. The typed
@@ -87,10 +88,8 @@ Skim these [`docs/GLOSSARY.md`][glossary] entries first:
   exists so `Upload`-scalar mutations drive through the helper (Decision 9).
 - [Live-first coverage mandate][glossary-live-first-coverage-mandate] — the
   rule Decision 11 applies: the request-driving coverage lives in the live
-  tier; `tests/testing/test_client.py` covers only what a live request cannot
-  pin (endpoint-resolution precedence against recording transports, the
-  assertion helpers' failure directions, the owned builder's map rule, the
-  surface guards).
+  tier; `tests/testing/test_client.py` covers only what a live request cannot,
+  or need not, pin.
 - [Schema reload discipline][glossary-schema-reload-discipline] — the live
   request-driving tests inherit [`test_query/conftest.py`][test-query-conftest]'s
   autouse reload through
@@ -172,11 +171,11 @@ Each top-level item maps to one commit / PR.
         upload, the async client, and the unittest family end to end
         (Decision 11, [Test plan](#test-plan)).
   - [ ] `tests/testing/test_client.py` — the **DB-free** package-tier tests
-        for only what a live request cannot pin: endpoint-resolution
-        precedence, both mixin assertion-helper FAILURE directions against
-        canned responses, the owned builder's map rule, the
-        transport-selection contracts, and the collection guard + export
-        surface (Decision 11).
+        for only what a live request cannot, or need not, pin:
+        endpoint-resolution precedence, both mixin assertion-helper FAILURE
+        directions against canned responses, the owned builder's map rule with
+        its `files={}` and `operation_name=""` cases, the transport-selection
+        contracts, and the collection guard + export surface (Decision 11).
   - [ ] Every new symbol carries its docstring (the [`docs/TREE.md`][tree]
         render fails on a missing module docstring).
 - [ ] **Slice 2 — the live tier on the client**
@@ -188,7 +187,7 @@ Each top-level item maps to one commit / PR.
         flows use `.login(...)` or the wrapped `client`.
   - [ ] The documented exemption: a test whose **subject is the raw HTTP
         envelope** (an arbitrary-label multipart `operations` / `map`
-        envelope, malformed bodies, content-type negotiation, GET) keeps its
+        envelope, malformed bodies, content-type probes, GET) keeps its
         raw post with a comment naming the exemption;
         `examples/fakeshop/graphql_client.py::post_graphql_raw` is the shared
         raw-envelope helper (Decision 11).
@@ -602,10 +601,10 @@ Consumer-visible behavior:
   which does not sniff the header). Deliberately **not** wrapped: the raise
   happens before the `Response` is built, the failing `HttpResponse` is a
   local of Django's `_parse_json` frame (the runner's traceback renders it
-  with its status), and the captured `django.request` log names the path; the
+  with its status), and for a 404 the captured `django.request` log names the path; the
   exception message itself names only the `Content-Type`. The `query()`
-  docstring names the two usual causes (endpoint typo; `TESTING_ENDPOINT` not
-  matching the project's URLconf). Pinned live on both colors
+  docstring names the usual causes (endpoint typo; `TESTING_ENDPOINT` not
+  matching the project's URLconf; a CSRF refusal). A wrong endpoint is pinned live on both colors
   ([Test plan](#test-plan) scenario 11).
 - **A malformed `DJANGO_STRAWBERRY_FRAMEWORK` settings value** (non-mapping) —
   [`ConfigurationError`][glossary-configurationerror] from
@@ -805,9 +804,9 @@ class Response(strawberry.test.client.Response, Generic[_ResponseT]):
 The `response` field is what lets every consumer of the raw flavor use the
 typed one: the graphene mixin's `assertResponseNoErrors` asserts HTTP 200
 (needs `status_code`); the package's own live suites assert session cookies,
-response headers, and status codes around GraphQL calls (the
-[`graphql_client.py`][graphql-client] helpers return `Response.response` for
-exactly that). The typed shape is a strict superset of both upstream flavors:
+response headers, and status codes around GraphQL calls
+(`examples/fakeshop/graphql_client.py::post_graphql` returns `Response.response`
+for exactly that). The typed shape is a strict superset of both upstream flavors:
 `res.data` / `res.errors` / `res.extensions` for the strawberry-django
 migrant, `res.response.<anything>` for the graphene migrant. The clients
 always populate `response`; assert on fields, never on whole `Response`
@@ -1004,27 +1003,28 @@ and [`test_client_api.py`][test-client-api], [`test_products_api.py`][test-produ
 and [`test_uploads_api.py`][test-uploads-api] carry the targeted rows — the
 JSON happy path, both errors directions, `operation_name` dispatch, `login()`
 in both colors, multipart in both colors, the non-JSON transport error in both
-colors, and the unittest family end to end. The async request tests seed
-through sync fixtures under `django_db(transaction=True)` (the executor-thread SQLite
-visibility constraint) so no ORM work runs in the event loop.
+colors, and the unittest family end to end. An `async def` test that uses the database
+runs under `django_db(transaction=True)` (the executor-thread SQLite visibility
+constraint) and does any seeding off the event loop.
 
 `tests/testing/test_client.py` owns only what a live request cannot (or need
 not) pin, and is **entirely DB-free** — no schema reload, no `seed_data`, no
-request to the fakeshop schema (its recording transports are real Django test
-clients routed to a local canned view):
+request to the fakeshop schema (its posts are real Django test-client requests
+routed to a local view that answers with what it received):
 
 - **Endpoint-resolution precedence** (per-call > constructor > class attr >
-  settings key > default), proven against recording transports so a
+  settings key > default), read off the path the local view received, so a
   mis-resolved target cannot pass on a 404 body; the live tier proves the
   mixin rungs end-to-end against a probe URLconf besides.
 - **Both mixin assertion helpers' FAILURE directions** against canned
   `Response` objects (their PASSING directions ride the live unittest tests).
 - **The owned builder's map rule** — the uniform path-keyed rule (the
-  top-level and list-index shapes no fakeshop mutation takes), `files={}` as
+  list-index shape no fakeshop mutation takes), `files={}` as
   a JSON post, and the `operation_name=""`-is-sent contract.
 - **The transport-selection contracts and the surface guards** — an explicit
-  falsy transport is kept, the async default is a `django.test.AsyncClient`,
-  `__test__ = False`, and the export surface.
+  falsy transport is kept, the mixin posts through the test case's own client,
+  the async default is a `django.test.AsyncClient`, `__test__ = False`, and the
+  export surface.
 
 **The live-tier conversion rule.** A live test posts raw only when the raw
 envelope is its subject (an arbitrary-label multipart `operations` / `map`
@@ -1110,8 +1110,8 @@ Reuse is named per item, and deliberate *non*-reuse carries its reason.
   ([Decision 8](#decision-8--async-shape-asynctestclient-is-a-sibling-of-testclient-over-one-shared-base)).
 - [ ] **D-N4** (non-reuse) — the body build and multipart file map do **not**
   reuse the base's `_build_body` / `_build_multipart_file_map`: the base's
-  builder returns an empty map for nested input-object uploads and carries no
-  `operationName` (Decisions 5 and 9).
+  builder carries no `operationName` and, inside an input object, looks for files
+  only in the first field (Decisions 5 and 9).
 
 ## Edge cases and constraints
 
@@ -1148,9 +1148,9 @@ Reuse is named per item, and deliberate *non*-reuse carries its reason.
   `response.content` directly for multipart posts; `Response.response` carries
   the same `HttpResponse` either way, so status/header assertions are uniform
   across JSON and multipart calls.
-- **`AsyncTestClient` + the ORM.** Async tests reaching the view mark
-  `django_db(transaction=True)` (or seed through a `transactional_db` sync
-  fixture) and rely on [`tests/_db_connections.py`][tests-db-connections]'s connection
+- **`AsyncTestClient` + the ORM.** Async tests that use the database mark
+  `django_db(transaction=True)` (or request the `transactional_db` fixture)
+  and rely on [`tests/_db_connections.py`][tests-db-connections]'s connection
   hygiene, as every async DB test does.
 - **`operationName`** is omitted for `None` and sent verbatim otherwise, `""`
   included (Decision 6).
@@ -1188,9 +1188,10 @@ run under the live tier's autouse schema reload and seed with `seed_data` /
    same document with no `operation_name` executes the first operation on
    this Strawberry endpoint
    (`examples/fakeshop/test_query/test_products_api.py::test_operation_name_dispatch_via_test_client`).
-   `tests/testing/test_client.py::test_build_body_sends_empty_operation_name_instead_of_dropping_it`
-   inspects the envelope directly for omission with `None` and transmission
-   of an explicit `""`.
+   `tests/testing/test_client.py::test_empty_operation_name_is_sent_instead_of_dropped`
+   pins transmission of an explicit `""`, and
+   `tests/testing/test_client.py::test_empty_files_dict_is_a_plain_json_post`,
+   which compares the whole body, omission with `None`.
 4. **`login()` scoping.** A write-auth-gated `createItem`: denied anonymous,
    succeeds inside `with client.login(user_with_perm):`, denied again after the
    block, on one client instance —
@@ -1208,16 +1209,16 @@ run under the live tier's autouse schema reload and seed with `seed_data` /
    (a lazy translation string under Django's default, a value a configured
    encoder renders) —
    `examples/fakeshop/test_query/test_client_api.py::test_multipart_variables_encode_with_the_wrapped_clients_json_encoder`.
-   The top-level and list-index shapes are package-tier,
-   `tests/testing/test_client.py::test_build_body_map_rule_is_uniform_across_path_shapes`;
+   The list-index shape is package-tier,
+   `tests/testing/test_client.py::test_map_rule_is_uniform_across_path_shapes`;
    `files={}` as a plain JSON post is
    `tests/testing/test_client.py::test_empty_files_dict_is_a_plain_json_post`.
 
 **Endpoint resolution (package-tier, DB-free):**
 
 6. **Default.**
-   `tests/testing/test_client.py::test_default_endpoint_is_graphql_with_trailing_slash`
-   — `TestClient().path == "/graphql/"` with no settings key.
+   `TestClient().path == "/graphql/"` with no settings key, the second half of the
+   next row.
 7. **Settings key.**
    `tests/testing/test_client.py::test_settings_key_sets_the_endpoint_and_the_default_restores_after_override`
    — under `override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"TESTING_ENDPOINT":
@@ -1228,16 +1229,14 @@ run under the live tier's autouse schema reload and seed with `seed_data` /
    `tests/testing/test_client.py::test_constructor_path_outranks_the_settings_key`
    (constructor > settings; the base's inherited `url` mirrors `path`) and
    `tests/testing/test_client.py::test_per_call_url_outranks_the_constructor_and_never_persists`
-   (a recording stand-in for the wrapped Django client records each `post`
-   target: `/percall/` for the overridden call, `/constructor/` for the next,
-   `self.path` unchanged). The stand-in replaces the **transport**, never
-   `request()`, so the real `request()` selects the target the row reads. The
-   mixin:
-   `tests/testing/test_client.py::test_mixin_query_delegates_to_the_test_cases_own_client`
+   (the local view answers with the path it received: `/percall/` for the
+   overridden call, `/constructor/` for the next, `self.path` unchanged). The
+   mixin, on real `SimpleTestCase` classes:
+   `tests/testing/test_client.py::MixinEndpointTests.test_mixin_query_delegates_to_the_test_cases_own_client`
    (posts through `self.client`, default rung) and one row per rung —
-   `tests/testing/test_client.py::test_mixin_class_attr_rung_beats_the_settings_key_and_the_default`,
-   `tests/testing/test_client.py::test_mixin_per_call_url_rung_beats_the_class_attr`,
-   `tests/testing/test_client.py::test_mixin_settings_rung_applies_when_the_class_attr_is_unset`.
+   `tests/testing/test_client.py::MixinClassAttrEndpointTests.test_mixin_class_attr_rung_beats_the_settings_key_and_the_default`,
+   `tests/testing/test_client.py::MixinClassAttrEndpointTests.test_mixin_per_call_url_rung_beats_the_class_attr`,
+   `tests/testing/test_client.py::MixinEndpointTests.test_mixin_settings_rung_applies_when_the_class_attr_is_unset`.
 
 **The async client (live, in [`test_client_api.py`][test-client-api]):**
 
@@ -1264,12 +1263,12 @@ the transport error:**
 
 11. **`GraphQLTestCase` end-to-end.** `GraphQLTestCaseEndToEndTests` — a seeded
     `self.query(...)` passes `assertResponseNoErrors`
-    (`examples/fakeshop/test_query/test_client_api.py::test_seeded_query_via_self_client_passes_no_errors`);
+    (`examples/fakeshop/test_query/test_client_api.py::GraphQLTestCaseEndToEndTests.test_seeded_query_via_self_client_passes_no_errors`);
     an invalid query returns rather than raising, then passes
     `assertResponseHasErrors`
-    (`examples/fakeshop/test_query/test_client_api.py::test_invalid_query_returns_instead_of_raising_then_has_errors`);
+    (`examples/fakeshop/test_query/test_client_api.py::GraphQLTestCaseEndToEndTests.test_invalid_query_returns_instead_of_raising_then_has_errors`);
     a per-call `self.query(..., url="/alt/")` reaches the alternate endpoint
-    (`examples/fakeshop/test_query/test_client_api.py::test_per_call_url_routes_to_the_probe_endpoint`)
+    (`examples/fakeshop/test_query/test_client_api.py::GraphQLTestCaseEndToEndTests.test_per_call_url_routes_to_the_probe_endpoint`)
     — and
     `examples/fakeshop/test_query/test_client_api.py::GraphQLTestCaseClassAttrEndpointTests.test_class_attr_endpoint_hits_the_real_view`
     pins the `GRAPHQL_URL = "/alt/"` rung. Both endpoint rows run against a
@@ -1312,13 +1311,10 @@ the transport error:**
 
     - the transport is selected by presence, not truthiness —
       `tests/testing/test_client.py::test_clients_preserve_an_explicit_falsy_transport`
-      (both colors),
+      (both colors), and
       `tests/testing/test_client.py::test_async_client_defaults_to_djangos_async_transport`
       (the async default arm is a `django.test.AsyncClient`, never the sync
-      client), and
-      `tests/testing/test_client.py::test_async_client_posts_a_real_query_through_a_falsy_transport`
-      (one awaited request through a `__bool__`-falsy and an empty-`__len__`
-      transport).
+      client).
 
     `_GraphQLTestClientBase._finish_response` has no row of its own: it sits on
     the only path either color's `query()` takes, so every request-driving row

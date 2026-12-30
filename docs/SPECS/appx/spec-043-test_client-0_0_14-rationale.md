@@ -215,9 +215,9 @@ Spec: [Decision 9][d9].
 **Alternatives rejected.**
 
 - **Infer file paths from the `variables` structure** (the base's approach — walk the dict, guess
-  folders, number lists). That heuristic is exactly what returns an empty map for nested input
-  objects; an explicit path-keyed `files=` is unambiguous, trivially recursive, and self-documents
-  where each file lands.
+  folders, number lists). Inside an input object that heuristic looks only in the first field; an
+  explicit path-keyed `files=` is unambiguous, trivially recursive, and self-documents where each
+  file lands.
 - **Copy `format="multipart"` verbatim.** Knowingly shipping an inert kwarg that implies a DRF
   client is in play misleads every future reader; the borrow is of behavior, not typos.
 - **Explicit `content_type=MULTIPART_CONTENT`.** It states the intent, but Django's test client
@@ -263,8 +263,8 @@ Spec: [Decision 11][d11].
 - **Switch only one representative live file.** A partial move leaves two idioms in the tree
   indefinitely, which is worse for readers than either.
 - **Mock-based unit tests for `request()`.** Real fakeshop requests are available in-process; mock
-  only when the real path is impossible. The package tier's recording transports replace the
-  wrapped Django client, never `request()` itself, so the real target selection is what they read.
+  only when the real path is impossible. The package tier posts through the real
+  `request()` to a local view that answers with what it received.
 - **A "custom-view plumbing" exemption class for raw posts.** A raw post whose only reason was
   per-file plumbing meets no wire-shape class and goes through the client (with `path=` / `url=`
   for a test-owned mount); a declared exemption that is false forecloses the next reader's
@@ -313,10 +313,12 @@ Spec: [Risks and open questions][risks].
   request-driving tests fail loudly under a refreshed lock and the fix tracks upstream's change.
   *Fallback:* pin the reshaped pieces locally — `_decode` is small enough to own too if it ever
   moves.
-- **Async DB tests joining a suite with known async-connection hazards.** *Preferred:* the
-  `AsyncTestClient` rows mark `django_db(transaction=True)`, seed through sync
-  fixtures, and follow `tests/_db_connections.py`'s existing hygiene. *Fallback:* a
-  surfaced flake is fixed at source in that plugin, never by weakening `-W error`.
+- **Async DB tests joining a suite with known async-connection hazards.** *Preferred:* an
+  `async def` row that uses the database through `AsyncTestClient` marks
+  `django_db(transaction=True)`, does any seeding off the event loop, and follows
+  `tests/_db_connections.py`'s existing hygiene.
+  *Fallback:* a surfaced flake is fixed at source in that plugin, never by weakening
+  `-W error`.
 - **The mixin's flipped `assert_no_errors=False` default.** *Preferred:* each flavor matches its
   own upstream's behavior (the property that keeps both migrations' error handling unchanged); both
   docstrings state the other's default. *Fallback:* if real-world confusion outweighs migration

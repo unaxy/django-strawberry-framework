@@ -1,50 +1,38 @@
 """DB-free test-client tests for endpoints, multipart bodies, responses, mixin assertions, and exports.
 
-Placement per spec-043 Decision 11 and the live-first split: every
-case that drives a real ``/graphql/`` request (the sync raising direction on a
-live invalid selection, the ``AsyncTestClient`` paths, and the unittest family
-end to end) lives in ``examples/fakeshop/test_query/test_client_api.py`` so it is
-earned live per the ``test_query/README.md`` coverage rule. This file owns only
-what a live request cannot (or need not) pin:
+Placement per spec-043 Decision 11 and the live-first split: the client cases that
+post to fakeshop's own ``/graphql/`` live in ``examples/fakeshop/test_query/``, in
+``test_client_api.py``, ``test_products_api.py`` and ``test_uploads_api.py``. This
+file owns only what a live request cannot (or need not) pin:
 
 - the endpoint-resolution precedence ladder (per-call > constructor > class attr
-  > settings key > default), proven against recording transports;
+  > settings key > default);
 - the owned builder's uniform path-keyed map rule;
-- ``files={}`` staying a plain JSON post;
+- ``files={}`` staying a plain JSON post, and ``operation_name=""`` being sent;
 - the assertion helpers' FAILURE directions against canned responses (their
   PASSING directions ride the live unittest tests);
-- the mixin's ``self.client`` delegation and endpoint rungs against a recording
-  client;
+- the mixin's ``self.client`` delegation and endpoint rungs;
+- the wrapped client: an explicit falsy one kept, an ``AsyncClient`` by default for the async one;
 - the ``__test__ = False`` collection guard and the export surface.
 
-``login()`` logout-on-exception is live in
-``examples/fakeshop/test_query/test_client_api.py`` (sync and async); the
-clean-exit sync bracket stays in ``test_products_api.py``.
-
 Every test here is DB-free: no schema reload, no ``seed_data``, no database row.
-The recording transports are real ``django.test.Client`` / ``AsyncClient``
-subclasses, so each post is a real request through Django's own handler, routed
-by this module's ``urlpatterns`` (its own ``ROOT_URLCONF``, no middleware) to a
-local view that answers with the canned JSON payload the transport attached.
+Each post is a real request through Django's own handler, routed by this module's
+``urlpatterns`` (its own ``ROOT_URLCONF``, no middleware) to a local view that
+answers with what it received.
 """
 
 from __future__ import annotations
 
 import json
 import unittest
-from collections import UserDict
-from collections.abc import Callable, Iterator, Mapping
-from types import MappingProxyType
-from typing import TYPE_CHECKING
+from collections.abc import Iterator
 
 import pytest
-from django.http import HttpRequest, HttpResponse, JsonResponse
-from django.http.response import HttpResponseBase
-from django.test import AsyncClient, Client, override_settings
-from django.test.client import MULTIPART_CONTENT
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.http import HttpRequest, JsonResponse
+from django.test import AsyncClient, Client, SimpleTestCase, override_settings
 from django.urls import re_path
 from graphql import GraphQLFormattedError
-from typing_extensions import override
 
 import django_strawberry_framework
 from django_strawberry_framework import testing as testing_root
@@ -54,181 +42,34 @@ from django_strawberry_framework.testing import (
     Response,
     TestClient,
 )
-from django_strawberry_framework.utils._narrowing import read_attr
 from tests._idioms import json_at, json_loads
 
-if TYPE_CHECKING:
-    from django.test.client import _MonkeyPatchedASGIResponse, _MonkeyPatchedWSGIResponse
-    from django_stubs_ext import StrOrPromise
 
-# ---------------------------------------------------------------------------
-# Recording transports: real Django test clients whose ``post`` records its
-# target, so TARGET SELECTION and body shape are read off what the package's own
-# ``request()`` chose, and the canned answer comes from a local view rather than
-# the fakeshop schema. The recording stops at the transport seam deliberately -
-# one that overrode ``request()`` would re-implement the selection under test.
-# Every test in this file is DB-free.
-# ---------------------------------------------------------------------------
-
-
-_CANNED_PAYLOAD_HEADER = "X-Canned-Payload"
-_DEFAULT_PAYLOAD: dict[str, object] = {"data": {"ok": True}}
-
-
-def _canned_view(request: HttpRequest) -> HttpResponse:
-    """Answer every request with the JSON payload the recording client attached."""
-    return JsonResponse(json.loads(request.headers.get(_CANNED_PAYLOAD_HEADER, "{}")))
+def _echo_view(request: HttpRequest) -> JsonResponse:
+    """Answer with the request's path, probe header, content type, body and file names."""
+    multipart = request.content_type == "multipart/form-data"
+    return JsonResponse(
+        {
+            "data": {
+                "path": request.path,
+                "probe": request.headers.get("X-Probe"),
+                "content_type": request.content_type,
+                "body": request.POST.dict() if multipart else json.loads(request.body),
+                "files": {name: str(upload) for name, upload in request.FILES.items()},
+            },
+        },
+    )
 
 
-#: This module is its own ``ROOT_URLCONF``: every path reaches the canned view.
-urlpatterns = [re_path(r"^.*$", _canned_view)]
+#: This module is its own ``ROOT_URLCONF``: every path reaches the echo view.
+urlpatterns = [re_path(r"^.*$", _echo_view)]
 
 
 @pytest.fixture(autouse=True)
-def _canned_transport_urlconf() -> Iterator[None]:
-    """Route the real Django clients below to ``_canned_view`` with no middleware in the way."""
+def _echo_urlconf() -> Iterator[None]:
+    """Route every request to ``_echo_view`` with no middleware in the way."""
     with override_settings(ROOT_URLCONF=__name__, MIDDLEWARE=[]):
         yield
-
-
-class _RecordingDjangoClient(Client):
-    """A real ``django.test.Client`` recording ``post`` targets.
-
-    The transport-level seam: it is the wrapped Django client, so the URL it
-    records is the one the real ``TestClient.request`` chose, and the response it
-    returns is a genuine one from Django's own request pipeline. A double that
-    overrode ``request()`` itself would re-implement the selection under test and
-    could never detect a change to it.
-    """
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.posts: list[tuple[str, dict[str, object]]] = []
-        self.responses: list[HttpResponseBase] = []
-
-    @override
-    def post(
-        self,
-        path: StrOrPromise,
-        data: object = None,
-        content_type: str = MULTIPART_CONTENT,
-        follow: bool = False,
-        secure: bool = False,
-        *,
-        headers: Mapping[str, str] | None = None,
-        query_params: Mapping[object, object] | None = None,
-        **extra: object,
-    ) -> _MonkeyPatchedWSGIResponse:
-        self.posts.append(
-            (str(path), {"data": data, "content_type": content_type, "headers": headers}),
-        )
-        response = super().post(
-            path,
-            data,
-            content_type,
-            follow,
-            secure,
-            headers={**(headers or {}), _CANNED_PAYLOAD_HEADER: json.dumps(_DEFAULT_PAYLOAD)},
-            query_params=query_params,
-            **extra,
-        )
-        self.responses.append(response)
-        return response
-
-
-class _RecordingAsyncTransport(AsyncClient):
-    """A real ``django.test.AsyncClient`` whose awaited ``post`` records its target."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.posts: list[tuple[str, dict[str, object]]] = []
-        self.responses: list[HttpResponseBase] = []
-
-    @override
-    async def post(
-        self,
-        path: StrOrPromise,
-        data: object = None,
-        content_type: str = MULTIPART_CONTENT,
-        follow: bool = False,
-        secure: bool = False,
-        *,
-        headers: Mapping[str, str] | None = None,
-        query_params: Mapping[object, object] | None = None,
-        **extra: object,
-    ) -> _MonkeyPatchedASGIResponse:
-        self.posts.append(
-            (str(path), {"data": data, "content_type": content_type, "headers": headers}),
-        )
-        response = await super().post(
-            path,
-            data,
-            content_type,
-            follow,
-            secure,
-            headers={**(headers or {}), _CANNED_PAYLOAD_HEADER: json.dumps(_DEFAULT_PAYLOAD)},
-            query_params=query_params,
-            **extra,
-        )
-        self.responses.append(response)
-        return response
-
-
-class _FalsySyncClient(_RecordingDjangoClient):
-    """Falsy through ``__bool__``."""
-
-    def __bool__(self) -> bool:
-        return False
-
-
-class _BoolFalsyAsyncTransport(_RecordingAsyncTransport):
-    """Falsy through ``__bool__``."""
-
-    def __bool__(self) -> bool:
-        return False
-
-
-class _LenFalsyAsyncTransport(_RecordingAsyncTransport):
-    """Falsy through an empty ``__len__`` - the other spelling of falsiness."""
-
-    def __len__(self) -> int:
-        return 0
-
-
-class _MixinProbe(GraphQLTestMixin):
-    """A custom mixin host for testing Django client delegation and endpoint selection.
-
-    It declares the host surface the mixin is typed against: the Django client slot and the
-    three unittest assertions the helpers call.
-    """
-
-    client: Client
-
-    def __init__(self) -> None:
-        self.client = _RecordingDjangoClient()
-
-    def assertEqual(  # noqa: N802 - unittest host method name
-        self,
-        first: object,
-        second: object,
-        msg: object = None,
-    ) -> None:
-        """Fail unless ``first == second``."""
-        assert first == second, msg
-
-    def assertIsNone(self, obj: object, msg: object = None) -> None:  # noqa: N802 - unittest host method name
-        """Fail unless ``obj is None``."""
-        assert obj is None, msg
-
-    def assertTrue(self, expr: object, msg: object = None) -> None:  # noqa: N802 - unittest host method name
-        """Fail unless ``expr`` is truthy."""
-        assert expr, msg
-
-
-class _AltProbe(_MixinProbe):
-    """A mixin probe pinning its endpoint by class attribute (rung 3)."""
-
-    GRAPHQL_URL: str | None = "/classattr/"
 
 
 # ---------------------------------------------------------------------------
@@ -236,17 +77,12 @@ class _AltProbe(_MixinProbe):
 # ---------------------------------------------------------------------------
 
 
-def test_default_endpoint_is_graphql_with_trailing_slash() -> None:
-    """No settings key -> ``"/graphql/"`` (fakeshop's mount, slash kept)."""
-    assert TestClient().path == "/graphql/"
-
-
 def test_settings_key_sets_the_endpoint_and_the_default_restores_after_override() -> None:
     """The ``TESTING_ENDPOINT`` key is read at construction, on both clients.
 
     The second half pins that the ``conf.py`` settings read is live: after the
-    override exits, a fresh client is back on the default - nothing is baked
-    in at import.
+    override exits, a fresh client is back on the ``"/graphql/"`` default (fakeshop's
+    mount, slash kept) - nothing is baked in at import.
     """
     with override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"TESTING_ENDPOINT": "/alt/"}):
         assert TestClient().path == "/alt/"
@@ -270,129 +106,84 @@ def test_constructor_path_outranks_the_settings_key() -> None:
 def test_per_call_url_outranks_the_constructor_and_never_persists() -> None:
     """Per-call rung: ``query(url=)`` wins for ONE request; ``self.path`` is untouched.
 
-    Driven through the real ``TestClient.request``: the recording transport
-    is the wrapped Django client, so the URL it records is the one
-    ``request()`` itself selected, not one the test re-derived. The overridden
-    call posts to ``/percall/`` with the caller's headers forwarded, the
-    ``Response`` wraps the very response the transport returned, the stored
-    ``path`` is unchanged afterward (the non-persistence guarantee), and the
-    next un-overridden call falls back to the constructor path.
+    The overridden call reaches ``/percall/`` with the caller's header, the
+    ``Response`` carries that request's own raw response, and the next un-overridden
+    call falls back to the constructor path.
     """
-    transport = _RecordingDjangoClient()
-    client = TestClient("/constructor/", client=transport)
+    client = TestClient("/constructor/")
 
     res = client.query("{ ok }", url="/percall/", headers={"X-Probe": "per-call"})
-    assert [url for url, _ in transport.posts] == ["/percall/"]
-    assert transport.posts[0][1]["headers"] == {"X-Probe": "per-call"}
-    assert client.path == "/constructor/"
     assert isinstance(res, Response)
-    assert res.data == {"ok": True}
-    assert read_attr(res, "response") is transport.responses[0]
+    assert json_at(res.data, "path") == "/percall/"
+    assert json_at(res.data, "probe") == "per-call"
+    assert res.response.wsgi_request.path == "/percall/"
+    assert client.path == "/constructor/"
 
-    client.query("{ ok }")
-    assert [url for url, _ in transport.posts] == ["/percall/", "/constructor/"]
+    assert json_at(client.query("{ ok }").data, "path") == "/constructor/"
 
 
 # ---------------------------------------------------------------------------
-# The owned builder's uniform map rule.
+# The owned builder: the JSON body and the uniform map rule.
 # ---------------------------------------------------------------------------
 
 
 def test_empty_files_dict_is_a_plain_json_post() -> None:
-    """``files={}`` is falsy on every switch: JSON body, JSON content type, JSON decode.
+    """``files={}`` posts the plain JSON body, never a multipart or mixed envelope.
 
-    The three ``files`` gates (body build, content-type selection, decode mode)
-    all use truthiness, so an empty dict cannot produce the mixed envelope of a
-    multipart body posted as JSON.
+    The whole body is compared, so an ``operation_name`` left at ``None`` sends no
+    ``operationName`` key either.
     """
-    transport = _RecordingDjangoClient()
-    res = TestClient(client=transport).query("{ ok }", variables={"a": 1}, files={})
+    res = TestClient().query("{ ok }", variables={"a": 1}, files={})
 
-    url, kwargs = transport.posts[0]
-    assert url == "/graphql/"
-    assert kwargs["content_type"] == "application/json"
-    assert kwargs["data"] == {"query": "{ ok }", "variables": {"a": 1}}  # no operations/map
-    assert res.data == {"ok": True}
+    assert json_at(res.data, "content_type") == "application/json"
+    assert json_at(res.data, "body") == {"query": "{ ok }", "variables": {"a": 1}}
 
 
-def test_build_body_map_rule_is_uniform_across_path_shapes() -> None:
-    """The owned builder's one rule - ``map[key] = ["variables." + key]`` - for every shape.
+def test_empty_operation_name_is_sent_instead_of_dropped() -> None:
+    """An explicit ``operation_name=""`` reaches the endpoint as an empty ``operationName``."""
+    res = TestClient().query("{ ok }", operation_name="")
+    assert json_at(res.data, "body") == {"query": "{ ok }", "operationName": ""}
 
-    The nested input-object shape is earned live (``test_uploads_api.py``); no
-    fakeshop mutation takes a TOP-LEVEL ``Upload`` variable or a list of them,
-    so the top-level and list-index paths are pinned here against the builder
-    directly, alongside ``operationName`` landing INSIDE the JSON-encoded
-    ``operations`` field.
+
+def test_map_rule_is_uniform_across_path_shapes() -> None:
+    """One rule, ``map[path] = ["variables." + path]``, for a variable, a field and a list index.
+
+    No fakeshop mutation takes a list of uploads, so the list-index path is pinned here,
+    beside the other two; ``operationName`` lands INSIDE the JSON-encoded ``operations``
+    field.
     """
-    client = TestClient()
-    f_top, f_nested, f_listed = object(), object(), object()
-
-    body = client._build_body(
-        "mutation Up($file: Upload!, $data: SpecInput!, $tags: [Upload!]!) { up }",
-        {"file": None, "data": {"image": None}, "tags": [None, None]},
-        {"file": f_top, "data.image": f_nested, "tags.0": f_listed},
-        "Up",
+    document = "mutation Up($file: Upload!, $data: SpecInput!, $tags: [Upload!]!) { up }"
+    variables = {"file": None, "data": {"image": None}, "tags": [None, None]}
+    res = TestClient().query(
+        document,
+        variables,
+        files={
+            "file": SimpleUploadedFile("top", b"1"),
+            "data.image": SimpleUploadedFile("nested", b"2"),
+            "tags.0": SimpleUploadedFile("listed", b"3"),
+        },
+        operation_name="Up",
     )
 
-    assert isinstance(body["operations"], str)
-    operations = json_loads(body["operations"])
-    assert json_at(operations, "operationName") == "Up"
-    assert json_at(operations, "variables") == {
-        "file": None,
-        "data": {"image": None},
-        "tags": [None, None],
+    operations = json_at(res.data, "body", "operations")
+    assert isinstance(operations, str)
+    assert json_loads(operations) == {
+        "query": document,
+        "operationName": "Up",
+        "variables": variables,
     }
-    assert isinstance(body["map"], str)
-    assert json.loads(body["map"]) == {
+    file_map = json_at(res.data, "body", "map")
+    assert isinstance(file_map, str)
+    assert json_loads(file_map) == {
         "file": ["variables.file"],
         "data.image": ["variables.data.image"],
         "tags.0": ["variables.tags.0"],
     }
-    # The file parts ride the body under their path keys, identity-preserved.
-    assert body["file"] is f_top
-    assert body["data.image"] is f_nested
-    assert body["tags.0"] is f_listed
-
-
-@pytest.mark.parametrize("wrap", [MappingProxyType, UserDict], ids=["mappingproxy", "userdict"])
-def test_build_body_multipart_accepts_a_non_dict_variables_mapping(
-    wrap: Callable[[dict[str, object]], Mapping[str, object]],
-) -> None:
-    """A non-``dict`` ``Mapping`` for ``variables=`` encodes like a ``dict``.
-
-    ``query()`` annotates ``variables`` as ``Mapping[str, object]``, so a
-    ``MappingProxyType`` or ``UserDict`` is a valid call: the builder copies it
-    to a plain ``dict`` the JSON-encoded ``operations`` field carries, and the
-    map rule holds.
-    """
-    upload = object()
-    body = TestClient()._build_body(
-        "mutation($file: Upload!) { up }",
-        wrap({"file": None}),
-        {"file": upload},
-        None,
-    )
-
-    assert isinstance(body["operations"], str)
-    assert json.loads(body["operations"])["variables"] == {"file": None}
-    assert isinstance(body["map"], str)
-    assert json.loads(body["map"]) == {"file": ["variables.file"]}
-    assert body["file"] is upload
-
-
-def test_build_body_sends_empty_operation_name_instead_of_dropping_it() -> None:
-    """Preserve an explicit empty operation name in the JSON envelope.
-
-    The builder omits ``operationName`` for ``None``. Inspect the envelope
-    directly because the endpoint can treat a missing key and null alike.
-    """
-    client = TestClient()
-
-    with_empty = client._build_body("{ x }", None, None, "")
-    assert with_empty["operationName"] == ""
-
-    absent = client._build_body("{ x }", None, None, None)
-    assert "operationName" not in absent
+    assert json_at(res.data, "files") == {
+        "file": "top",
+        "data.image": "nested",
+        "tags.0": "listed",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -401,9 +192,9 @@ def test_build_body_sends_empty_operation_name_instead_of_dropping_it() -> None:
 
 
 def test_clients_carry_the_pytest_collection_guard() -> None:
-    """``__test__ is False`` on both ``Test*``-named classes.
+    """``__test__ is False`` on both clients.
 
-    Without the guard, pytest collects the imported class as a suite and warns -
+    Without the guard, pytest collects the imported ``TestClient`` as a suite and warns -
     a hard failure under the repo's ``-W error`` posture the moment any test
     module imports the client.
     """
@@ -411,57 +202,31 @@ def test_clients_carry_the_pytest_collection_guard() -> None:
     assert AsyncTestClient.__test__ is False
 
 
-@pytest.mark.parametrize("client_class", [TestClient, AsyncTestClient])
-def test_clients_preserve_an_explicit_falsy_transport(
-    client_class: type[TestClient | AsyncTestClient],
-) -> None:
+class _FalsyClient(Client):
+    """A Django test client that is falsy."""
+
+    def __bool__(self) -> bool:
+        return False
+
+
+class _FalsyAsyncClient(AsyncClient):
+    """A Django async test client that is falsy."""
+
+    def __bool__(self) -> bool:
+        return False
+
+
+def test_clients_preserve_an_explicit_falsy_transport() -> None:
     """An explicitly supplied client is selected by presence, not truthiness."""
-    if client_class is TestClient:
-        supplied = _FalsySyncClient()
-        client = TestClient(client=supplied)
-    else:
-        supplied = _BoolFalsyAsyncTransport()
-        client = AsyncTestClient(client=supplied)
-    assert client.client is supplied
+    supplied = _FalsyClient()
+    assert TestClient(client=supplied).client is supplied
+    supplied_async = _FalsyAsyncClient()
+    assert AsyncTestClient(client=supplied_async).client is supplied_async
 
 
 def test_async_client_defaults_to_djangos_async_transport() -> None:
-    """With no transport supplied, the async twin builds an ``AsyncClient``, not a sync one.
-
-    The default arm of the async selection: the awaited ``post`` the async
-    ``query()`` relies on exists only on Django's async client, so a sync
-    ``Client`` here would await a plain ``HttpResponse``.
-    """
-    client = AsyncTestClient()
-    assert isinstance(client.client, AsyncClient)
-    assert not isinstance(client.client, Client)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "transport_class",
-    [_BoolFalsyAsyncTransport, _LenFalsyAsyncTransport],
-    ids=["bool_falsy", "len_falsy"],
-)
-async def test_async_client_posts_a_real_query_through_a_falsy_transport(
-    transport_class: type[_RecordingAsyncTransport],
-) -> None:
-    """A falsy async transport carries a real awaited operation, whichever way it is falsy.
-
-    Presence, not truthiness, pinned behaviourally rather than by identity: the
-    awaited request has to land on the supplied transport. A truthiness
-    fallback would build a fresh ``AsyncClient`` and post the operation
-    somewhere the test cannot observe, and falsiness has two spellings
-    (``__bool__`` and an empty ``__len__``) that a presence check ignores alike.
-    """
-    transport = transport_class()
-    client = AsyncTestClient("/async/", client=transport)
-
-    res = await client.query("{ ok }")
-
-    assert [url for url, _ in transport.posts] == ["/async/"]
-    assert res.data == {"ok": True}
-    assert read_attr(res, "response") is transport.responses[0]
+    """With no transport supplied, the async twin builds an ``AsyncClient``, not a sync one."""
+    assert isinstance(AsyncTestClient().client, AsyncClient)
 
 
 @pytest.mark.parametrize(
@@ -499,61 +264,42 @@ def test_export_surface_is_the_testing_root_not_the_package_root(name: str) -> N
 
 
 # ---------------------------------------------------------------------------
-# Mixin mechanics (the ``self.client`` delegation and endpoint rungs 3-5,
-# proven against the recording client; the rungs are proven end-to-end live).
+# Mixin mechanics: the ``self.client`` delegation and the endpoint rungs.
 # ---------------------------------------------------------------------------
 
 
-def test_mixin_query_delegates_to_the_test_cases_own_client() -> None:
-    """The mixin's delegate ``TestClient`` posts through ``self.client``, JSON-typed.
+class MixinEndpointTests(GraphQLTestMixin, SimpleTestCase):
+    """``GRAPHQL_URL`` unset: the default and the settings key, through the case's own client."""
 
-    The state-free contract: the mixin reads only ``self.client`` and its own
-    class attributes, so login/cookie state configured on the case's client
-    applies to every ``self.query(...)`` call.
-    """
-    probe = _MixinProbe()
-    res = probe.query("{ ok }")
+    def test_mixin_query_delegates_to_the_test_cases_own_client(self) -> None:
+        """The post is JSON, to the default endpoint, with the header ``self.client`` carries."""
+        self.client = Client(headers={"X-Probe": "case"})
+        res = self.query("{ ok }")
+        assert isinstance(res, Response)
+        assert json_at(res.data, "probe") == "case"
+        assert json_at(res.data, "path") == "/graphql/"
+        assert json_at(res.data, "content_type") == "application/json"
 
-    assert isinstance(probe.client, _RecordingDjangoClient)
-    url, kwargs = probe.client.posts[0]
-    assert url == "/graphql/"  # rung 5: the default, GRAPHQL_URL unset
-    assert kwargs["content_type"] == "application/json"
-    assert isinstance(res, Response)
-    assert res.data == {"ok": True}
-
-
-def test_mixin_class_attr_rung_beats_the_settings_key_and_the_default() -> None:
-    """Rung 3 through the mixin: ``GRAPHQL_URL`` outranks the settings key and the default.
-
-    One rung per node id, so a rung that stops working is distinguishable from
-    its neighbours rather than hidden behind whichever assertion fires first.
-    """
-    alt = _AltProbe()
-    with override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"TESTING_ENDPOINT": "/settings/"}):
-        alt.query("{ ok }")
-    assert isinstance(alt.client, _RecordingDjangoClient)
-    assert alt.client.posts[-1][0] == "/classattr/"
+    def test_mixin_settings_rung_applies_when_the_class_attr_is_unset(self) -> None:
+        """The settings key is read at call time, so an override inside a test applies."""
+        with override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"TESTING_ENDPOINT": "/settings/"}):
+            res = self.query("{ ok }")
+        assert json_at(res.data, "path") == "/settings/"
 
 
-def test_mixin_per_call_url_rung_beats_the_class_attr() -> None:
-    """Rung 1 through the mixin: a per-call ``url=`` outranks ``GRAPHQL_URL``."""
-    alt = _AltProbe()
-    alt.query("{ ok }", url="/percall/")
-    assert isinstance(alt.client, _RecordingDjangoClient)
-    assert alt.client.posts[-1][0] == "/percall/"
+class MixinClassAttrEndpointTests(GraphQLTestMixin, SimpleTestCase):
+    """``GRAPHQL_URL`` set: it outranks the settings key, and a per-call ``url=`` outranks it."""
 
+    GRAPHQL_URL: str | None = "/classattr/"
 
-def test_mixin_settings_rung_applies_when_the_class_attr_is_unset() -> None:
-    """Rung 4 through the mixin: the settings key, read at call time.
+    def test_mixin_class_attr_rung_beats_the_settings_key_and_the_default(self) -> None:
+        with override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"TESTING_ENDPOINT": "/settings/"}):
+            res = self.query("{ ok }")
+        assert json_at(res.data, "path") == "/classattr/"
 
-    The mixin constructs its delegate per call, so a settings override observed
-    mid-class applies (the read is at call time, not import time).
-    """
-    plain = _MixinProbe()
-    with override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"TESTING_ENDPOINT": "/settings/"}):
-        plain.query("{ ok }")
-    assert isinstance(plain.client, _RecordingDjangoClient)
-    assert plain.client.posts[-1][0] == "/settings/"
+    def test_mixin_per_call_url_rung_beats_the_class_attr(self) -> None:
+        res = self.query("{ ok }", url="/percall/")
+        assert json_at(res.data, "path") == "/percall/"
 
 
 # ---------------------------------------------------------------------------
@@ -608,8 +354,9 @@ class AssertionHelperFailureDirectionTests(GraphQLTestMixin, unittest.TestCase):
 
     def test_assert_response_has_errors_fails_on_a_clean_response(self) -> None:
         res = self._canned(errors=None, data={"__typename": "Query"})
-        with pytest.raises(AssertionError):
+        with pytest.raises(AssertionError) as ctx:
             self.assertResponseHasErrors(res)
+        assert "__typename" in str(ctx.value)
 
     def test_assert_response_has_errors_fails_with_custom_msg(self) -> None:
         res = self._canned(errors=None, data={"__typename": "Query"})

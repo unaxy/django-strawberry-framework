@@ -18,9 +18,9 @@ soft-dependency machinery, spec-043 Decision 5), reusing its ``_decode``, the
 ``Response`` field schema, and the abstract ``request()`` seam. The package
 owns the sync and async ``query()`` orchestration (both gain ``operation_name=``
 and a per-call ``url=`` and return the package :class:`Response` carrying the
-raw ``HttpResponse``) and the body/multipart builder (the base's
-``_build_multipart_file_map`` returns an empty map for nested input-object
-uploads and carries no ``operationName``, spec-043 Decision 9).
+raw ``HttpResponse``) and the body/multipart builder (the base's sends no
+``operationName`` and, inside an input object, looks for files only in the
+first field, spec-043 Decision 9).
 
 Endpoint precedence, highest first (spec-043 Decision 7): per-call
 ``query(..., url=...)`` > constructor ``TestClient(path=...)`` > class-attr
@@ -250,8 +250,8 @@ class _GraphQLTestClientBase(BaseGraphQLTestClient, Generic[_ClientT]):
 
         Package-owned, shadowing the base's ``_build_body`` (spec-043
         Decision 9): the base cannot send ``operationName`` at all, and its
-        ``_build_multipart_file_map`` folder heuristic returns an empty map
-        for nested input-object uploads. Here the ``files=`` contract carries
+        ``_build_multipart_file_map``, inside an input object, looks for files
+        only in the first field. Here the ``files=`` contract carries
         each file's variable path explicitly (a variable, input field or list index).
         The path is also the multipart part name unless it is an envelope key:
         ``operations`` and ``map`` get a separate part name. ``operationName`` is injected before
@@ -269,8 +269,8 @@ class _GraphQLTestClientBase(BaseGraphQLTestClient, Generic[_ClientT]):
         if variables:
             body["variables"] = dict(variables)
 
-        # Truthiness, matching the ``files`` switches in ``query()`` and
-        # ``request()``: ``files={}`` is a JSON post, never a mixed envelope.
+        # Truthiness, matching the ``files`` switches in ``request()`` and
+        # ``_finish_response()``: ``files={}`` is a JSON post, never a mixed envelope.
         if not files:
             return body
 
@@ -356,11 +356,11 @@ class TestClient(_GraphQLTestClientBase[Client]):
                 files={"data.attachment": f1, "data.image": f2},
             )
 
-        A transport-level misconfiguration (an endpoint typo, or a
-        ``TESTING_ENDPOINT`` that does not match the project's URLconf) is not
-        wrapped: the JSON decode is Django's ``response.json()``, which raises
-        ``ValueError`` naming the non-JSON ``Content-Type`` of the 404/HTML
-        body; ``json.JSONDecodeError`` surfaces only when the header *is* JSON
+        A non-JSON reply (from an endpoint typo, a ``TESTING_ENDPOINT`` that
+        does not match the project's URLconf, or a CSRF refusal) is not wrapped:
+        the JSON decode is Django's ``response.json()``, which raises
+        ``ValueError`` naming the reply's ``Content-Type``;
+        ``json.JSONDecodeError`` surfaces only when the header *is* JSON
         but the body is malformed (or on the multipart decode path, which does
         not sniff the header).
         """

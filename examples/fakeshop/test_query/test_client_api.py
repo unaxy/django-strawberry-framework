@@ -1,10 +1,10 @@
 """Live GraphQL HTTP acceptance tests for the ``testing`` package's test-client family.
 
 The request-driving half of ``testing/client.py``'s coverage: every case here
-posts through Django's real fakeshop URLconf (the live ``/graphql/`` endpoint or
-an intentional missing-endpoint probe) using the package's own ``TestClient`` /
-``AsyncTestClient`` / ``GraphQLTestCase`` family. Responses assert transport status,
-payloads, authentication changes and the errors raised for invalid requests.
+posts through fakeshop's URLconf, or this module's, which adds two probe mounts
+to it, using the package's own ``TestClient`` / ``AsyncTestClient`` /
+``GraphQLTestCase`` family. Responses assert transport status, payloads,
+authentication changes and the errors raised for invalid requests.
 
 Covered live here: the ``assert_no_errors=True`` raising direction on a real
 invalid selection; ``Response.extensions`` decoded from a holder mount's
@@ -16,20 +16,18 @@ source-level non-JSON ``ValueError`` from a real 404 on both transport colors;
 the ``AsyncTestClient`` happy path (awaited transport, shared decode), its
 ``login()`` bracket including logout when the block raises, and its nested
 two-file multipart upload (the async color of ``test_uploads_api.py``'s sync
-upload, so the DoD's "multipart ... on both clients" is earned live on both);
-the sync ``login()`` exception-logout twin (the clean-exit sync bracket and
-``operation_name`` dispatch stay in ``test_products_api.py``); and the unittest
-family end to end (``self.query(...)``, both assertion helpers' PASSING
+upload); the sync ``login()`` exception-logout twin (the clean-exit sync bracket
+and ``operation_name`` dispatch stay in ``test_products_api.py``); and the
+unittest family end to end (``self.query(...)``, both assertion helpers' PASSING
 directions, the per-call and ``GRAPHQL_URL`` endpoint rungs against a real
 view, and the ``TransactionTestCase`` combination).
 
-The async tests that reach the GraphQL view carry ``django_db(transaction=True)``:
+The async tests that use the database carry ``django_db(transaction=True)``:
 ``django.test.AsyncClient`` runs the sync view on asgiref's executor thread,
 whose separate SQLite connection cannot see rows seeded inside a
 non-transactional test's uncommitted transaction; seeding happens in a sync
-fixture (not the async body) so the ORM work never runs in the event loop and
-raises ``SynchronousOnlyOperation``. The missing-endpoint probe stops at
-Django's 404 handler and needs no database.
+fixture, since ``seed_data`` in the async body would raise
+``SynchronousOnlyOperation``.
 """
 
 from collections import UserDict
@@ -216,8 +214,8 @@ def test_wrong_configured_endpoint_surfaces_django_non_json_decode_error() -> No
     """A ``TESTING_ENDPOINT`` typo stays Django's source-level non-JSON ``ValueError``.
 
     The client deliberately does not replace the transport failure with a
-    framework exception: Django's real 404 response is HTML, so
-    ``HttpResponse.json()`` names its ``text/html`` content type. This pins the
+    framework exception: Django's real 404 response is HTML, so the test client's
+    ``response.json()`` names its ``text/html`` content type. This pins the
     public troubleshooting contract against the live URLconf.
     """
     with (
@@ -237,8 +235,8 @@ def test_query_sends_a_non_dict_variables_mapping(
     """A ``MappingProxyType`` / ``UserDict`` for ``variables=`` reaches the server as JSON.
 
     ``query()`` accepts any ``Mapping[str, object]``; the builder copies it to a
-    plain ``dict`` before encoding. With two seeded items, exactly one edge back
-    proves the ``first`` variable arrived rather than being dropped.
+    plain ``dict`` before encoding. Several seeded items are visible, so exactly one
+    edge back proves the ``first`` variable arrived rather than being dropped.
     """
     seed_data(2)
     res = TestClient().query(_ITEMS_QUERY, variables=wrap({"first": 1}))

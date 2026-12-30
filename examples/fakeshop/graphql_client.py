@@ -9,14 +9,14 @@ simple callers terse while letting variable-driven and custom-client tests use t
 envelope.
 
 The JSON path routes through the package's own
-:class:`django_strawberry_framework.testing.TestClient` (spec-043), so
-every live suite's ordinary GraphQL post shares the one body-builder / decode
-path instead of re-spelling the ``json.dumps`` + content-type + envelope-split
-boilerplate. The functions return the raw ``HttpResponse`` (the client stashes
-it on ``Response.response``), so call sites read ``.status_code`` /
-``.json()`` directly. ``post_graphql_raw`` deliberately stays a
-raw ``client.post`` - its subject is the raw request envelope (malformed bodies,
-content-type negotiation), which ``TestClient`` exists to abstract away.
+:class:`django_strawberry_framework.testing.TestClient`, so every live suite's
+ordinary GraphQL post shares the one body-builder / decode path instead of
+re-spelling the ``json.dumps`` + content-type + envelope-split boilerplate.
+``post_graphql`` and ``assert_graphql_data`` return the raw ``HttpResponse``
+(the client keeps it on ``Response.response``), so call sites read
+``.status_code`` / ``.json()`` directly. ``post_graphql_raw`` deliberately stays
+a raw ``client.post`` - its subject is the raw request envelope (hand-built or
+malformed bodies), which ``TestClient`` exists to abstract away.
 :class:`SchemaMount` is the holder-schema mount a module builds its schema for.
 """
 
@@ -519,7 +519,7 @@ def post_graphql_raw(
     Deliberately a raw ``client.post`` (not ``TestClient``): the subject is the
     wire envelope itself - a hand-built or malformed body - which the client's
     body-builder would otherwise replace. This is the documented raw-envelope
-    exemption (spec-043).
+    exemption (spec-043 Decision 11).
     """
     graphql_client = client or Client()
     return graphql_client.post(
