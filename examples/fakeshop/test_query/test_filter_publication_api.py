@@ -1807,6 +1807,79 @@ def test_a_filter_every_request_installs_runs_as_each_requests_actor(
     assert refused or _shelf_codes(anonymous) == []
 
 
+def _remove_the_name(filters: dict[str, Filter]) -> None:
+    del filters["name"]
+
+
+def _swap_the_name(filters: dict[str, Filter]) -> None:
+    filters["name"] = CharFilter(field_name="city")
+
+
+def _install_a_city(own: FilterSet) -> None:
+    own.filters["city"] = CharFilter(field_name="city")
+
+
+def _merge_a_city(own: FilterSet) -> None:
+    own.filters |= {"city": CharFilter(field_name="city")}
+
+
+def _change_for_the_public(
+    install: Callable[[FilterSet], None],
+    change: Callable[[dict[str, Filter]], None],
+) -> Callable[[FilterSet], None]:
+    """Edit ``self.filters`` by another name, after an install and a read of the form."""
+
+    def edit(own: FilterSet) -> None:
+        filters = own.filters
+        install(own)
+        own.form.fields["name"].help_text = "edited"
+        if not _is_staff(own.request):
+            change(filters)
+
+    return edit
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("install", "change", "public"),
+    [
+        (_install_a_city, _remove_the_name, None),
+        (_merge_a_city, _remove_the_name, None),
+        (_install_a_city, _swap_the_name, {"shelves": {"edges": []}}),
+    ],
+    ids=["removed", "removed-after-a-merge", "swapped"],
+)
+@pytest.mark.parametrize(
+    "where",
+    [
+        '{ branch: { name: { exact: "North" } } }',
+        '{ branchName: { exact: "North" } }',
+        '{ or: [{ branchName: { exact: "North" } }] }',
+    ],
+    ids=["nested", "flat", "arm"],
+)
+def test_a_constructor_edits_its_filters_by_another_name_after_reading_the_form(
+    where: str,
+    install: Callable[[FilterSet], None],
+    change: Callable[[dict[str, Filter]], None],
+    public: JSONObject | None,
+    transport: str,
+) -> None:
+    """Copying an installed filter leaves the set the table its constructor is editing."""
+    services.create_users(1)
+    _seed_two_shelves()
+    schema = _edited_schema(_change_for_the_public(install, change), on="EditedBranchFilter")
+
+    staff, anonymous = (
+        _post(schema, _shelves_where(where), transport=transport, clients=clients)
+        for clients in _viewer_clients()
+    )
+
+    assert _shelf_codes(staff) == ["North-1"]
+    assert anonymous["data"] == public
+
+
 @pytest.mark.django_db(transaction=True)
 def test_overlapping_requests_run_one_installed_filter_each_as_its_own_actor() -> None:
     """Each request builds its set, then waits in the visibility hook until the other has too."""

@@ -3321,6 +3321,7 @@ class FilterSet(
     _copied_filters: OrderedDict[str, Filter]
     _copy_source: Mapping[str, Filter]
     _filters_settled: bool = True
+    _table_assigned: bool = False
     # The flat copies a pipeline-built instance's data does not name: never on
     # its bound form (``get_form_class``) and never run (``_apply_flat_leaves``).
     _unnamed_copies: frozenset[str] = frozenset()
@@ -3460,6 +3461,10 @@ class FilterSet(
     # keeps its read and write. It rejects a property for the attribute
     @filters.setter
     def filters(self, value: OrderedDict[str, Filter]) -> None:  # pyright: ignore[reportIncompatibleVariableOverride]
+        # django-filter assigns the set's own table first; a later one may be every request's.
+        state = instance_state(self)
+        if value is not state.get("_copied_filters"):
+            self._table_assigned = "_copied_filters" in state
         self._copied_filters = value
         self._filters_settled = True
 
@@ -3484,7 +3489,8 @@ class FilterSet(
         """Hold a bound copy of each unbound filter a subclass put on ``self.filters``.
 
         django-filter binds only the filters it copied. An installed object, or the table it was
-        assigned in, may be one every request shares, so neither is written to: the copy is
+        assigned in, may be one every request shares, so neither is written to. The set's own
+        table takes the copies, as a constructor may still edit it by another name. A copy is
         the deep one a declared filter gets (``filters/base.py::copied_declared_filter``), with
         this set and its request kept as they are where the filter holds them.
         """
@@ -3494,7 +3500,9 @@ class FilterSet(
             return
         model = require(self.queryset, is_queryset).model
         shared: dict[int, object] = {id(self): self, id(self.request): self.request}
-        self._copied_filters = OrderedDict(held)
+        if self._table_assigned:
+            self._copied_filters = OrderedDict(held)
+            self._table_assigned = False
         for name in installed:
             copied = copied_declared_filter(held[name], type(self), name, shared=shared)
             _bind_filter(copied, self, model)

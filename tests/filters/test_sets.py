@@ -10954,6 +10954,25 @@ def test_a_table_every_set_is_assigned_is_copied_whole_and_never_written() -> No
 
 
 @pytest.mark.django_db
+def test_the_copy_of_an_assigned_table_is_the_sets_own_to_edit() -> None:
+    """Once the shared table is copied, later copies go into that one table."""
+    table = OrderedDict[str, Filter](code=CharFilter(field_name="code"))
+
+    class ReassignedTableFilter(_InstallingFilter):
+        @override
+        def install(self) -> None:
+            self.filters = table
+            _ = self.get_form_class()
+            filters = self.filters
+            filters["topic"] = CharFilter(field_name="topic")
+            _ = self.get_form_class()
+            del filters["code"]
+
+    assert list(ReassignedTableFilter(data={}).filters) == ["topic"]
+    assert list(table) == ["code"]
+
+
+@pytest.mark.django_db
 def test_declared_hop_rows_threads_parent_db_alias() -> None:
     """A declared hop's visibility base is pinned to the parent request's DB alias.
 

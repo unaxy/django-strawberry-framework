@@ -11,7 +11,7 @@ those from the 2026-12-25 spec sweep from 1201, and those from [`docs/bug_hunt/b
 from 1236. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 338 to do.
+Progress: 0 done, 340 to do.
 
 ## From dry-0_0_15_3
 
