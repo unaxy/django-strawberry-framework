@@ -4,8 +4,7 @@ Companion to [`spec-019-consumer_overrides_scalar-0_0_6.md`][spec-019]. The spec
 
 ## [Decision 1 — Annotation-only scalar override collection][spec-019-d1]
 
-- **Separate comprehensions per corner rejected.** The annotated and the assigned names take the same relation/scalar split over two name sets, so `django_strawberry_framework/types/base.py::_partition_by_relation` owns it and both collection sites call it. One comprehension per corner would write one rule four times.
-- **`field.is_relation is False` rejected.** The `not` form is bool-coercion-safe.
+- **Separate comprehensions per corner rejected.** The annotated and the assigned names take the same relation/scalar split, so `django_strawberry_framework/types/base.py::DjangoType.__init_subclass__` builds the set of relation names once and each corner is one set operation with it. One comprehension per corner would write one rule four times.
 
 ## [Decision 2 — `consumer_authored_fields` union shape][spec-019-d2]
 

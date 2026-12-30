@@ -746,13 +746,8 @@ def _mirror_check(type_cls: type[DjangoType], field_name: str, *, expected: bool
     """
     definition = type_cls.__django_strawberry_definition__
     field = next(f for f in definition.selected_fields if f.name == field_name)
-    predicted = _is_suppressed_relay_pk(
-        definition.origin,
-        definition.interfaces,
-        definition.model,
-        field,
-        definition.consumer_authored_fields,
-    )
+    authored = field.name in definition.consumer_authored_fields
+    predicted = not authored and _is_suppressed_relay_pk(definition, field)
     built_absent = field.name not in definition.origin.__annotations__
     assert predicted is expected, f"{type_cls.__name__}.{field_name}: predictor {predicted}"
     assert built_absent is expected, f"{type_cls.__name__}.{field_name}: built {built_absent}"

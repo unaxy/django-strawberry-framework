@@ -32,5 +32,5 @@ def make_definition(
         optimizer_hints={},
         has_custom_get_queryset=False,
         cursor_field=cursor_field,
-        relation_connections=relation_connections,
+        relation_connections=relation_connections or {},
     )

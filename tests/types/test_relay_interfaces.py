@@ -35,7 +35,6 @@ from django_strawberry_framework.registry import registry
 from django_strawberry_framework.types import base as types_base
 from django_strawberry_framework.types import relay as types_relay
 from django_strawberry_framework.types.base import (
-    _build_annotations,
     _validate_interfaces,
 )
 from django_strawberry_framework.types.definition import DjangoTypeDefinition
@@ -406,20 +405,14 @@ def test_relay_node_strips_django_id_annotation() -> None:
     (``test_relay_genre_type_emits_node_interface_and_global_id_live`` and
     ``test_mixed_relay_and_non_relay_no_interface_bleed_live``).
     """
-    fields = tuple(Category._meta.get_fields())
 
     class _Host(DjangoType):
         class Meta:
             model = Category
             fields = ("id", "name")
+            interfaces = (relay.Node,)
 
-    synthesized = _build_annotations(
-        _Host,
-        fields,
-        source_model=Category,
-        meta_name=None,
-        interfaces=(relay.Node,),
-    )
+    synthesized = _Host.__annotations__
     assert "id" not in synthesized
     # Control: a non-pk scalar still receives its synthesized annotation so
     # the suppression is scoped to the primary key, not to all scalars.
@@ -449,20 +442,13 @@ def test_extended_node_interface_subclass_suppresses_id_annotation() -> None:
     class CustomNode(relay.Node):
         pass
 
-    fields = tuple(Category._meta.get_fields())
-
     class _Host(DjangoType):
         class Meta:
             model = Category
             fields = ("id", "name")
+            interfaces = (CustomNode,)
 
-    synthesized = _build_annotations(
-        _Host,
-        fields,
-        source_model=Category,
-        meta_name=None,
-        interfaces=(CustomNode,),
-    )
+    synthesized = _Host.__annotations__
     assert "id" not in synthesized
     assert "name" in synthesized
 
@@ -474,20 +460,13 @@ def test_non_relay_type_keeps_id_int() -> None:
     types must surface here. The ``interfaces=()`` default keeps the plain
     synthesized ``id: int``.
     """
-    fields = tuple(Category._meta.get_fields())
 
     class _Host(DjangoType):
         class Meta:
             model = Category
             fields = ("id", "name")
 
-    synthesized = _build_annotations(
-        _Host,
-        fields,
-        source_model=Category,
-        meta_name=None,
-        interfaces=(),
-    )
+    synthesized = _Host.__annotations__
     assert "id" in synthesized
     assert synthesized["id"] is int
 
@@ -1580,20 +1559,13 @@ def test_direct_relay_node_inheritance_suppresses_id_annotation() -> None:
     isolate the direct-inheritance branch from the ``Meta.interfaces``
     branch.
     """
-    fields = tuple(Category._meta.get_fields())
 
     class _Host(DjangoType, relay.Node):
         class Meta:
             model = Category
             fields = ("id", "name")
 
-    synthesized = _build_annotations(
-        _Host,
-        fields,
-        source_model=Category,
-        meta_name=None,
-        interfaces=(),
-    )
+    synthesized = _Host.__annotations__
     assert "id" not in synthesized
     # Non-pk scalars still receive their synthesized annotations.
     assert "name" in synthesized

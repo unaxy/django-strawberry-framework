@@ -69,7 +69,8 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet
 from django_strawberry_framework.orders import OrderSet
 from django_strawberry_framework.registry import registry
-from django_strawberry_framework.types.base import _build_annotations, resolves_itself
+from django_strawberry_framework.types.base import resolves_itself
+from django_strawberry_framework.types.converters import convert_field_output
 from django_strawberry_framework.utils._narrowing import (
     class_namespace,
     dict_of,
@@ -2042,8 +2043,28 @@ def test_annotation_only_scalar_override_populates_definition_metadata() -> None
     assert definition.consumer_assigned_scalar_fields == frozenset()
 
 
-def test_annotation_only_scalar_override_does_not_emit_synthesized_annotation() -> None:
-    """``_build_annotations``'s synthesized dict skips the overridden field."""
+def test_annotation_only_scalar_override_does_not_emit_synthesized_annotation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``_build_annotations`` never converts the overridden column.
+
+    The consumer's annotation is merged last, so the class's own annotations read the same
+    whether the conversion was skipped or overwritten: the conversions are recorded.
+    """
+    converted: list[str] = []
+
+    def recording(
+        field: models.Field[object, object],
+        type_name: str,
+        **options: object,
+    ) -> object:
+        converted.append(field.name)
+        return object_result(convert_field_output, field, type_name, **options)
+
+    monkeypatch.setattr(
+        "django_strawberry_framework.types.base.convert_field_output",
+        recording,
+    )
 
     class CategoryType(DjangoType):
         description: int
@@ -2052,16 +2073,8 @@ def test_annotation_only_scalar_override_does_not_emit_synthesized_annotation() 
             model = Category
             fields = ("id", "name", "description")
 
-    definition = CategoryType.__django_strawberry_definition__
-    synthesized = _build_annotations(
-        CategoryType,
-        definition.selected_fields,
-        source_model=Category,
-        meta_name=definition.name,
-        consumer_authored_fields=definition.consumer_authored_fields,
-        interfaces=definition.interfaces,
-    )
-    assert "description" not in synthesized
+    assert CategoryType.__annotations__["description"] is int
+    assert converted == ["id", "name"]
 
 
 # ---------------------------------------------------------------------------
@@ -2111,16 +2124,7 @@ def test_auto_annotation_emits_synthesized_annotation() -> None:
             model = Category
             fields = ("id", "name", "description")
 
-    definition = CategoryType.__django_strawberry_definition__
-    synthesized = _build_annotations(
-        CategoryType,
-        definition.selected_fields,
-        source_model=Category,
-        meta_name=definition.name,
-        consumer_authored_fields=definition.consumer_authored_fields,
-        interfaces=definition.interfaces,
-    )
-    assert synthesized["name"] is str
+    assert CategoryType.__annotations__["name"] is str
 
 
 def test_auto_annotation_on_relation_field_synthesizes_relation() -> None:

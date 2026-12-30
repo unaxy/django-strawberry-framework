@@ -100,10 +100,9 @@ class DjangoTypeDefinition:
           ``connection.py::_connection_type_for`` to decide whether to
           emit the per-target ``<TypeName>Connection`` carrying the
           opt-in ``totalCount`` field.
-        - ``relation_shapes`` is the normalized ``Meta.relation_shapes`` value
-          (``dict[str, str] | None``, values in ``{"list", "connection",
-          "both"}``) normalized by ``types/base.py::_validate_relation_shapes``
-          (plus the stage-2 target validator
+        - ``relation_shapes`` is the ``Meta.relation_shapes`` value (values in ``{"list",
+          "connection", "both"}``; empty when unset) normalized by
+          ``types/base.py::_validate_relation_shapes`` (plus the stage-2 target validator
           ``_validate_relation_shape_targets``), populated by
           ``DjangoType.__init_subclass__`` (spec-032 Decision 7); consumed by
           the ``finalize_django_types()`` Phase-2.5 relation-as-Connection
@@ -176,8 +175,8 @@ class DjangoTypeDefinition:
     # ``None`` (offset cursors); set means KEYSET-MODE. Shape validated at class
     # creation (``types/base.py::_validate_cursor_field``), columns at finalization.
     cursor_field: tuple[str, ...] | None = None
-    relation_shapes: dict[str, str] | None = None
-    relation_connections: dict[str, str] | None = None
+    relation_shapes: dict[str, str] = field(default_factory=dict)
+    relation_connections: dict[str, str] = field(default_factory=dict)
     globalid_strategy: GlobalIDStrategy | None = None
     # Finalization classification (spec-031 Decision 10), set once by the Phase-2.5
     # typename-resolver install as its re-entrancy guard; ``None`` means not a

@@ -51,6 +51,7 @@ from django.test.utils import isolate_apps, register_lookup
 from django_strawberry_framework import (
     DjangoMutation,
     DjangoType,
+    auto,
     finalize_django_types,
 )
 from django_strawberry_framework.exceptions import (
@@ -255,7 +256,6 @@ def test_relation_kind_classifies_a_visible_reverse_generic_rel_as_reverse_gener
     assert is_forward_single_relation(field) is False
     assert snapshot.relation_kind == "reverse_generic"
     assert snapshot.is_many_side is False
-    assert snapshot.link_carrier_attnames == ("object_id",)
     assert snapshot.source_link_attnames == ("object_id",)
     hop = classify_path(RpGenericTag, "holder__title").hops[0]
     assert (hop.kind, hop.many_side, hop.target_model) == (
@@ -2286,6 +2286,18 @@ def _through_key_type(root: type[Model], endpoint: type[Model], relation: str) -
     _ = type("ThroughPathRootRows", (DjangoType,), {"Meta": meta})
 
 
+def _through_key_type_marking_auto(
+    root: type[Model],
+    endpoint: type[Model],
+    relation: str,
+) -> None:
+    """Declare that ``DjangoType`` with ``auto`` on a column it does not select, refused later."""
+    del endpoint
+    meta = type("Meta", (), {"model": root, "fields": ("name", relation)})
+    namespace = {"Meta": meta, "__annotations__": {"key_a": auto}}
+    _ = type("ThroughPathRootRows", (DjangoType,), namespace)
+
+
 def _through_key_mutation(root: type[Model], endpoint: type[Model], relation: str) -> None:
     """Declare a create ``DjangoMutation`` over ``root`` writing ``relation`` and finalize."""
     del endpoint
@@ -2313,6 +2325,7 @@ _THROUGH_KEY_DECLARERS = {
     "generated": _generated_through_key_filter,
     "related": _related_through_key_branch,
     "type": _through_key_type,
+    "type-marking-auto": _through_key_type_marking_auto,
     "mutation": _through_key_mutation,
 }
 
@@ -2370,6 +2383,7 @@ _THROUGH_KEY_DECLARERS = {
             for shape in ("one-column-target", "one-column-source")
             for direction, surface in (
                 ("forward", "type"),
+                ("forward", "type-marking-auto"),
                 ("reverse", "generated"),
                 ("forward", "related"),
                 ("forward", "mutation"),
@@ -2393,9 +2407,10 @@ def test_a_through_key_that_is_no_foreign_key_is_refused_where_the_relation_is_d
     """A ``ForeignObject`` through key: no generated key, type, branch or mutation input builds.
 
     ``django_strawberry_framework/utils/relations.py::m2m_through_link_fields`` refuses a
-    through key that is no ``ForeignKey``, naming the relation and the key read first. The
-    refusal is raised by the set's, type's or mutation's class creation, by ``get_filters()``
-    or by ``finalize_django_types()``, before any schema or view exists, so no request
+    through key that is no ``ForeignKey``, naming the relation and the key read first, ahead of
+    an ``auto`` on a column the type does not select. The refusal is raised by the set's,
+    type's or mutation's class creation, by ``get_filters()`` or by
+    ``finalize_django_types()``, before any schema or view exists, so no request
     expresses it; a walk over such a key refused while a request runs is
     ``examples/fakeshop/test_query/test_relation_key_overrides_api.py::test_a_walk_over_a_through_key_that_is_no_foreign_key_is_refused_when_it_runs``.
     """

@@ -46,6 +46,9 @@ query shape, off the SQL the request emitted:
 - A consumer ``Prefetch("venue")`` over the multi-table child ``LendingDesk`` is not sealed
   through the ``Venue`` type's hook: its statement runs as written, and each ticket's venue is
   read through the hook, sync and async.
+- A badge read from a desk or a kiosk leads back to that row as its venue: a ``leadTicket``
+  the venue type's own resolver answers is not joined there either. A kiosk's inherited
+  ``venuePtr`` loads the venues, each joined with its lead ticket, in one statement.
 - ``CirculationDesk``, one model carrying every relation kind: its reverse
   ``children`` / ``profile`` resolve, and its cascade scoped to ``branch`` /
   ``shelf`` serves rows despite the generic foreign key a full walk refuses.
@@ -139,9 +142,11 @@ from graphql_client import (
     post_lock_reread_shapes,
     response_json,
     select_tables_after_last_delete,
+    statement_counts,
     statement_shapes,
     statement_shapes_after_last_delete,
     table_reads,
+    tables_named,
 )
 from strategy_schemas import make_django_type
 from strawberry import relay
@@ -4572,6 +4577,25 @@ _VENUE_READERS = {
 }
 
 
+def _desks_schema(desk_type: type[DjangoType]) -> DjangoSchema:
+    """List ``desk_type``'s rows as ``desks``, any unplanned read of a relation an error."""
+    query = strawberry.type(
+        type(
+            "Query",
+            (),
+            {"__annotations__": {"desks": list[desk_type]}, "desks": DjangoListField(desk_type)},
+        ),
+    )
+    finalize_django_types()
+    extension = DjangoOptimizerExtension(strictness="raise")
+    return DjangoSchema(
+        query=query,
+        config=strawberry_config(),
+        extensions=[lambda: extension],
+        error_policy={"enabled": False},
+    )
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.parametrize("reader", _VENUE_READERS)
@@ -4601,21 +4625,7 @@ def test_a_parent_link_whose_key_alone_is_selected_is_loaded_once(
         meta_extra={"optimizer_hints": shape.hints},
         namespace_extra=own if shape.hints else {},
     )
-    query = strawberry.type(
-        type(
-            "Query",
-            (),
-            {"__annotations__": {"desks": list[desk_type]}, "desks": DjangoListField(desk_type)},
-        ),
-    )
-    finalize_django_types()
-    extension = DjangoOptimizerExtension(strictness="raise")
-    schema = DjangoSchema(
-        query=query,
-        config=strawberry_config(),
-        extensions=[lambda: extension],
-        error_policy={"enabled": False},
-    )
+    schema = _desks_schema(desk_type)
     for number in range(desks):
         _ = models.LendingDesk.objects.create(name=f"desk {number}", window_count=number)
     sql = record_compiled_sql()
@@ -4630,3 +4640,149 @@ def test_a_parent_link_whose_key_alone_is_selected_is_loaded_once(
         "library_lendingdesk": 1,
         "library_venue": 1,
     }
+
+
+def _drafted_ticket(root: models.Venue) -> object:
+    return models.RepairTicket(code=f"draft for {root.name}")
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize("desk_model", [models.LendingDesk, models.SelfServeDesk])
+@pytest.mark.parametrize("executor", ["sync", "async"])
+@pytest.mark.parametrize("desks", [2, 5])
+def test_the_way_back_to_a_child_row_plans_no_relation_its_parent_type_answers(
+    desk_model: type[models.LendingDesk],
+    executor: str,
+    desks: int,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The venue behind a desk's badge is read off the desk, its ``leadTicket`` still its type's."""
+    ticket_type = make_django_type("LinkTicket", models.RepairTicket, ("code",), node=False)
+    drafted = strawberry.field(resolver=_drafted_ticket, graphql_type=ticket_type)
+    _ = make_django_type(
+        "LinkVenue",
+        models.Venue,
+        ("name", "lead_ticket"),
+        node=False,
+        namespace_extra={"lead_ticket": drafted},
+    )
+    _ = make_django_type("LinkBadge", models.VenueBadge, ("code", "venue"), node=False)
+    desk_type = make_django_type("LinkDesk", desk_model, ("name", "venuebadge"), node=False)
+    schema = _desks_schema(desk_type)
+    for number in range(desks):
+        desk = desk_model.objects.create(name=f"desk {number}")
+        _ = models.VenueBadge.objects.create(code=f"b-{number}", venue=desk)
+    sql = record_compiled_sql()
+
+    document = "{ desks { name venuebadge { code venue { name leadTicket { code } } } } }"
+    payload = _branch_reads(schema, document, executor)
+
+    assert payload == {
+        "data": {
+            "desks": [
+                {
+                    "name": f"desk {number}",
+                    "venuebadge": {
+                        "code": f"b-{number}",
+                        "venue": {
+                            "name": f"desk {number}",
+                            "leadTicket": {"code": f"draft for desk {number}"},
+                        },
+                    },
+                }
+                for number in range(desks)
+            ],
+        },
+    }
+    assert statement_counts(sql) == {desk_model._meta.db_table: 1}
+    assert tables_named(sql, "library_repairticket") == []
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize("executor", ["sync", "async"])
+@pytest.mark.parametrize("desks", [2, 5])
+def test_the_way_back_to_a_child_row_loads_a_generated_relations_columns_with_the_row(
+    executor: str,
+    desks: int,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """Only the venue behind the badge selects the ticket's ``code``; the desk's statement loads it."""
+    _ = make_django_type("LinkTicket", models.RepairTicket, ("code", "venue"), node=False)
+    _ = make_django_type("LinkVenue", models.Venue, ("id", "lead_ticket"), node=False)
+    _ = make_django_type("LinkBadge", models.VenueBadge, ("venue",), node=False)
+    desk_type = make_django_type(
+        "LinkDesk",
+        models.LendingDesk,
+        ("lead_ticket", "venuebadge"),
+        node=False,
+    )
+    schema = _desks_schema(desk_type)
+    keys: list[int | None] = []
+    for number in range(desks):
+        desk = models.LendingDesk.objects.create(name=f"desk {number}")
+        _ = models.VenueBadge.objects.create(code=f"b-{number}", venue=desk)
+        desk.lead_ticket = models.RepairTicket.objects.create(code=f"t-{number}", venue=desk)
+        desk.save()
+        keys.append(desk.pk)
+    sql = record_compiled_sql()
+
+    desk_side = "leadTicket { venue { id } }"
+    document = f"{{ desks {{ {desk_side} venuebadge {{ venue {{ leadTicket {{ code }} }} }} }} }}"
+    payload = _branch_reads(schema, document, executor)
+
+    assert payload == {
+        "data": {
+            "desks": [
+                {
+                    "leadTicket": {"venue": {"id": pk}},
+                    "venuebadge": {"venue": {"leadTicket": {"code": f"t-{number}"}}},
+                }
+                for number, pk in enumerate(keys)
+            ],
+        },
+    }
+    assert statement_counts(sql) == {"library_lendingdesk": 1}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize("executor", ["sync", "async"])
+@pytest.mark.parametrize("desks", [2, 5])
+def test_a_grandchilds_inherited_parent_link_loads_the_parents_in_one_statement(
+    executor: str,
+    desks: int,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """``venuePtr``, which ``LendingDesk`` declares, joins no kiosk, whatever the number of kiosks."""
+    _ = make_django_type("LinkTicket", models.RepairTicket, ("code",), node=False)
+    _ = make_django_type("LinkVenue", models.Venue, ("name", "lead_ticket"), node=False)
+    desk_type = make_django_type(
+        "LinkKiosk",
+        models.SelfServeDesk,
+        ("kiosk_code", "venue_ptr"),
+        node=False,
+    )
+    schema = _desks_schema(desk_type)
+    for number in range(desks):
+        desk = models.SelfServeDesk.objects.create(name=f"desk {number}", kiosk_code=f"k-{number}")
+        desk.lead_ticket = models.RepairTicket.objects.create(code=f"t-{number}", venue=desk)
+        desk.save()
+    sql = record_compiled_sql()
+
+    document = "{ desks { kioskCode venuePtr { name leadTicket { code } } } }"
+    payload = _branch_reads(schema, document, executor)
+
+    assert payload == {
+        "data": {
+            "desks": [
+                {
+                    "kioskCode": f"k-{number}",
+                    "venuePtr": {"name": f"desk {number}", "leadTicket": {"code": f"t-{number}"}},
+                }
+                for number in range(desks)
+            ],
+        },
+    }
+    assert statement_counts(sql) == {"library_selfservedesk": 1, "library_venue": 1}

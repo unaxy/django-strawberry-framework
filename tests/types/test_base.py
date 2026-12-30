@@ -736,6 +736,49 @@ def test_relation_shapes_validation_matrix(
     assert expected in str(excinfo.value)
 
 
+_WRONG_TARGETS: tuple[tuple[str, object, str], ...] = (
+    (
+        "nullable_overrides",
+        ("nope", "never"),
+        "Category.Meta.nullable_overrides/required_overrides names unknown fields: ['never', 'nope']",
+    ),
+    (
+        "filesystem_path_fields",
+        ("name", "description"),
+        "Category.Meta filesystem_path_fields names 'description', which is not a FileField",
+    ),
+    (
+        "relation_shapes",
+        {"name": "list"},
+        "Category.Meta.relation_shapes names non-relation field 'name'",
+    ),
+)
+
+
+@pytest.mark.parametrize("fixed", range(len(_WRONG_TARGETS)))
+def test_the_first_meta_key_with_a_wrong_target_is_refused_and_leaves_nothing(fixed: int) -> None:
+    """Of several wrong keys the first is reported, and the class can be declared again."""
+    wrong = _WRONG_TARGETS[fixed:]
+    fields = (
+        "id",
+        "name",
+        "description",
+        "items",
+    )
+    meta = {"model": Category, "fields": fields, "interfaces": (relay.Node,)}
+    named = {key: value for key, value, _message in wrong}
+    # ``id`` would be refused too, by a check that comes after the keys'.
+    body = {"Meta": type("Meta", (), {**meta, **named}), "__annotations__": {"id": int}}
+
+    with pytest.raises(ConfigurationError) as refused:
+        _ = type("TwiceWrong", (DjangoType,), body)
+
+    assert str(refused.value).startswith(wrong[0][2])
+    assert registry.get(Category) is None
+    declared = type("TwiceWrong", (DjangoType,), {"Meta": type("Meta", (), meta)})
+    assert registry.get(Category) is declared
+
+
 def test_relation_shapes_on_consumer_annotated_relation_raises() -> None:
     """An explicit key naming a consumer-ANNOTATED relation raises at type creation.
 

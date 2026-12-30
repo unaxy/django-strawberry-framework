@@ -117,7 +117,7 @@ Each top-level item maps to one commit / PR.
       `_FileSystemPathFields` mixin, composed into two public
       `DjangoFilePathType` / `DjangoImagePathType`; `convert_field_output` takes
       `expose_filesystem_path=`. `types/base.py`: the `Meta.filesystem_path_fields`
-      snapshot, its validation, and the frozenset threaded into `_build_annotations`.
+      snapshot, its validation, and the frozenset `_build_annotations` reads.
 - [ ] **Slice 2 — the debug extension fails closed and bounds its payload**
       `extensions/debug.py`: the keyword-only `allow_unsafe_production` acknowledgement,
       the `settings.DEBUG` gate that makes the extension inert, the one warning, and the six
@@ -190,7 +190,7 @@ What this card builds on:
   `SuspiciousFileOperation` propagate; `name` is read directly.
 - `types/base.py` validates [`Meta.nullable_overrides`][glossary-metanullable_overrides]
   and [`Meta.required_overrides`][glossary-metarequired_overrides] in the `_ValidatedMeta`
-  snapshot and threads both as frozensets into `_build_annotations`.
+  snapshot, where `_build_annotations` reads both as frozensets.
 - `resource_policy.py` + `conf.py::resource_policy_setting()` are the shape for "one frozen
   policy dataclass, one thin settings reader, one resolve function with a three-level
   precedence ladder"; both policies delegate that contract to
@@ -473,7 +473,7 @@ Threading mirrors [`Meta.nullable_overrides`][glossary-metanullable_overrides] a
    relation target is refused too, since a `ForeignKey` / M2M has no file to publish).
    The first two reuse `_selected_meta_targets`, so their consumer-visible shape matches
    every other `Meta.*` target key; the last two are this key's own domain checks.
-3. The frozenset threads into `types/base.py::_build_annotations` and on into
+3. `types/base.py::_build_annotations` reads the frozenset and answers
    `types/converters.py::convert_field_output(..., expose_filesystem_path=...)`, whose only
    job is to pick the path-bearing sibling type from a single mapping
    (`DjangoImageType -> DjangoImagePathType`, `DjangoFileType -> DjangoFilePathType`).
@@ -1070,7 +1070,7 @@ constants look like they want a setting.
 | Slice | Files | Delta |
 |---|---|---|
 | 1 | `types/converters.py` | `path` moves to `_FileSystemPathFields`; `DjangoFilePathType` / `DjangoImagePathType`; the safe-to-path type mapping; `convert_field_output(..., expose_filesystem_path=…)`. |
-| 1 | `types/base.py` | `filesystem_path_fields` in the `_ValidatedMeta` snapshot and the `Meta`-key allowlist; the four-failure validation pass; the frozenset threaded into `_build_annotations`. |
+| 1 | `types/base.py` | `filesystem_path_fields` in the `_ValidatedMeta` snapshot and the `Meta`-key allowlist; the four-failure validation pass; the frozenset `_build_annotations` reads. |
 | 1 | `__init__.py`, `types/__init__.py` | Exports for the two public opt-in output types. |
 | 2 | `extensions/debug.py` | `__init__(*, allow_unsafe_production=False)`; the operation-start `settings.DEBUG` gate and its single warning; the six caps, `_TRUNCATION_MARKER`, and the one shared truncation/admission helper (`_apply_payload_caps`) that `_build_payload` runs over the serialized SQL and exception rows before the payload is stashed. |
 | 3 | `error_policy.py` | `ErrorPolicy`, `DEFAULT_ERROR_POLICY`, `resolve_error_policy`, `new_correlation_id`. |

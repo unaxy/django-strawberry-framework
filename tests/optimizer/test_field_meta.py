@@ -684,8 +684,6 @@ def test_from_django_field_stamps_reverse_link_columns(row: str) -> None:
         "Category": Category,
     }[owner]
     meta = FieldMeta.from_django_field(model._meta.get_field(field_name))
-    assert meta.link_carrier_attnames == ()
-    assert meta.source_target_attnames == targets
     assert meta.source_link_attnames == targets
 
 
@@ -711,8 +709,6 @@ def test_from_django_field_stamps_forward_link_carriers(
     """
     model = {"Item": Item, "LnkColumnChild": LnkColumnChild, "LnkSlugChild": LnkSlugChild}[owner]
     meta = FieldMeta.from_django_field(model._meta.get_field(field_name))
-    assert meta.link_carrier_attnames == carriers
-    assert meta.source_target_attnames == ()
     assert meta.source_link_attnames == carriers
 
 
@@ -724,7 +720,6 @@ def test_from_django_field_stamps_generic_foreign_key_carriers() -> None:
     """
     meta = FieldMeta.from_django_field(TaggedItem._meta.get_field("content_object"))
     assert meta.relation_kind == "forward_single"
-    assert meta.link_carrier_attnames == ("content_type_id", "object_id")
     assert meta.source_link_attnames == ("content_type_id", "object_id")
     assert meta.joinable is False
 
@@ -738,7 +733,6 @@ def test_from_django_field_multi_column_forward_foreign_object_has_no_single_tar
     assert meta.relation_kind == "forward_single"
     assert meta.attname is None
     assert meta.fk_id_elision_eligible is False
-    assert meta.link_carrier_attnames == ("p_tenant", "p_code")
     assert meta.source_link_attnames == ("p_tenant", "p_code")
 
 
@@ -780,8 +774,6 @@ def test_from_django_field_stamps_m2m_through_source_targets(
         "GlossaryCategory": GlossaryCategory,
     }[owner]
     meta = FieldMeta.from_django_field(model._meta.get_field(field_name))
-    assert meta.link_carrier_attnames == ()
-    assert meta.source_target_attnames == source_targets
     assert meta.source_link_attnames == source_targets
 
 
@@ -970,5 +962,5 @@ def test_prefetchable_where_two_parents_share_a_parent() -> None:
 
     meta = FieldMeta.from_django_field(LongReview._meta.get_field("remarks"), LongReview)
     assert meta.prefetchable
-    assert meta.source_target_attnames == ()
+    assert meta.source_link_attnames == ()
     assert Remark._meta.get_field("article").related_model is Article

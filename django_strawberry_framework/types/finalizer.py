@@ -347,7 +347,7 @@ def _audit_inherited_fields(own: DjangoTypeDefinition, published: list[Strawberr
         parent = read_attr(read_attr(field, "origin"), "__django_strawberry_definition__", None)
         if not isinstance(parent, DjangoTypeDefinition) or parent is own:
             continue
-        generated = {*parent.field_map, *(parent.relation_connections or ())}
+        generated = {*parent.field_map, *parent.relation_connections}
         generated -= parent.consumer_authored_fields
         base = inherited_field(parent.origin, field.python_name)
         if field.python_name not in generated or (base is not None and base[1] is field):
@@ -355,7 +355,7 @@ def _audit_inherited_fields(own: DjangoTypeDefinition, published: list[Strawberr
         if field.python_name not in own.consumer_authored_fields:
             inherited.append(f"{parent.origin.__name__}.{field.python_name}")
             # What ``Meta.fields`` selects to generate the field, unless ``own`` cannot.
-            selected = (parent.relation_connections or {}).get(field.python_name)
+            selected = parent.relation_connections.get(field.python_name)
             if (selected or field.python_name) not in selectable or (
                 selected in own.consumer_authored_fields
             ):
@@ -645,24 +645,6 @@ def _suppress_relation_list_form(type_cls: type[DjangoType], name: str) -> None:
         delattr(type_cls, name)
 
 
-def _record_relation_connection(
-    definition: DjangoTypeDefinition,
-    generated: str,
-    name: str,
-) -> None:
-    """Record the walker-readable ``generated -> relation field name`` mapping.
-
-    Lazily initializes ``definition.relation_connections`` to ``{}`` and sets
-    the entry. Idempotent (a plain dict assignment), so the re-entrancy
-    ``continue`` branch (a prior partial finalize re-running Phase 2.5) records
-    the slot just as the first-attach branch does - the walker reads the same
-    mapping either way (spec-033 Decision 3).
-    """
-    if definition.relation_connections is None:
-        definition.relation_connections = {}
-    definition.relation_connections[generated] = name
-
-
 def _register_relation_connection_teardown(
     type_cls: type[DjangoType],
     definition: DjangoTypeDefinition,
@@ -696,10 +678,7 @@ def _register_relation_connection_teardown(
         if current is field_obj or current is generated_resolver:
             delattr(type_cls, generated)
 
-        if definition.relation_connections is not None:
-            _ = definition.relation_connections.pop(generated, None)
-            if not definition.relation_connections:
-                definition.relation_connections = None
+        _ = definition.relation_connections.pop(generated, None)
         # The class's own annotations dict as it stands now, read through the
         # descriptor: Phase 3 (``strawberry.type``) can replace the dict the
         # synthesis read, and Python 3.14 (PEP 649) keeps it outside the class
@@ -792,7 +771,7 @@ def _synthesize_relation_connections() -> None:
     for type_cls, definition in _unfinalized_definitions():
         if not implements_relay_node(type_cls):
             continue
-        shapes = definition.relation_shapes or {}
+        shapes = definition.relation_shapes
         for field in definition.selected_fields:
             name = field.name
             if not definition.field_map[name].is_many_side:
@@ -858,7 +837,7 @@ def _synthesize_relation_connections() -> None:
                 # first-attach branch performs below (spec-033 Decision 3,
                 # re-entrancy path). ``registry.clear()`` removes this field
                 # through its registered identity-safe teardown instead.
-                _record_relation_connection(definition, generated, name)
+                definition.relation_connections[generated] = name
                 continue
             inherited = inherited_field(type_cls, generated)
             owner = (
@@ -935,7 +914,7 @@ def _synthesize_relation_connections() -> None:
             # consumer-authored, which ``continue`` above before reaching here)
             # correctly record nothing. The walker reads this slot to recognize
             # and window-plan the nested connection (see ``types/definition.py``).
-            _record_relation_connection(definition, generated, name)
+            definition.relation_connections[generated] = name
             if shape == "connection":
                 # Remove the generated list form before Phase 3 freezes the
                 # annotation set (spec-032 Edge cases): the Phase-1 resolved

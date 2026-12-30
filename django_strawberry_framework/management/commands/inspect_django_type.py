@@ -219,20 +219,15 @@ def _published_cells(
         # Strawberry sees a private annotation written as a string only once it evaluates it,
         # so the field stays on the type and the schema build drops it.
         own = None
-    connections = definition.relation_connections or {}
+    connections = definition.relation_connections
     connection = next(
         (f for f in published.fields if connections.get(f.python_name) == field.name),
         None,
     )
-    if _is_suppressed_relay_pk(
-        definition.origin,
-        definition.interfaces,
-        definition.model,
-        field,
-        # A consumer annotation keeps the key its own row only when it publishes a field:
-        # beside a private one (``relay.NodeID[...]``) the interface's ``id`` stands.
-        frozenset() if own is None else definition.consumer_authored_fields,
-    ):
+    # A consumer annotation keeps the key its own row only when it publishes a field:
+    # beside a private one (``relay.NodeID[...]``) the interface's ``id`` stands.
+    generated = own is None or field.name not in definition.consumer_authored_fields
+    if generated and _is_suppressed_relay_pk(definition, field):
         field_type, label = GlobalID, "relay.Node id"
     elif connection is not None and field.name not in definition.origin.__annotations__:
         # Connection-only: the type annotates no field of the relation's own name, so one it
@@ -301,10 +296,7 @@ def _converter_label(
         ):
             sources.append("annotation")
         # A relation assigned a field with no resolver keeps its options in ``relation_options``.
-        if name in definition.relation_options or name in (
-            definition.consumer_assigned_scalar_fields
-            | definition.consumer_assigned_relation_fields
-        ):
+        if name in definition.relation_options or definition.field_map[name].consumer_assigned:
             sources.append("strawberry.field")
         kind = "relation" if field.is_relation else "scalar"
         return f"consumer {' + '.join(sources)} ({kind})"

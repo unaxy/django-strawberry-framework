@@ -120,7 +120,6 @@ from django_strawberry_framework.types.definition import (
     DjangoTypeDefinition,
     _class_has_custom_id_resolver,
 )
-from django_strawberry_framework.types.finalizer import _record_relation_connection
 from django_strawberry_framework.utils._narrowing import (
     instance_state,
     is_list,
@@ -137,7 +136,6 @@ from django_strawberry_framework.utils.connections import (
     ConnectionWindowBounds,
 )
 from django_strawberry_framework.utils.querysets import _COMBINED_WHAT
-from tests._definition import make_definition
 from tests._idioms import as_django_type, instances_of, saved_pk
 from tests._info import make_info, raw_info_of
 
@@ -3114,22 +3112,6 @@ def test_relation_connections_slot_records_nothing_for_suppressed_shapes() -> No
     assert not genre_def.relation_connections
 
 
-def test_record_relation_connection_is_idempotent() -> None:
-    """``_record_relation_connection`` lazily inits the slot and is idempotent.
-
-    The re-entrancy branch (a partial-finalize rerun) and the first-attach
-    branch share this writer; an idempotent dict assignment means the rerun
-    records the same mapping the first attach did (spec-033 Decision 3).
-    """
-    definition = make_definition(Genre)
-    assert definition.relation_connections is None
-    _record_relation_connection(definition, "books_connection", "books")
-    assert definition.relation_connections == {"books_connection": "books"}
-    # Idempotent re-write (the marker-``continue`` branch path).
-    _record_relation_connection(definition, "books_connection", "books")
-    assert definition.relation_connections == {"books_connection": "books"}
-
-
 def test_relation_connections_slot_recorded_on_partial_finalize_rerun(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3166,7 +3148,7 @@ def test_relation_connections_slot_recorded_on_partial_finalize_rerun(
     assert genre_def.relation_connections == {"books_connection": "books"}
     # Wipe it and re-run with Phase 3 restored: the marker-``continue`` branch
     # must re-record the slot rather than skip it.
-    genre_def.relation_connections = None
+    genre_def.relation_connections.clear()
     monkeypatch.setattr(strawberry, "type", real_strawberry_type)
     finalize_django_types()
     assert genre_def.relation_connections == {"books_connection": "books"}

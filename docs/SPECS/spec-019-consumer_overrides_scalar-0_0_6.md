@@ -32,10 +32,10 @@ Project conventions to follow:
 Each top-level item maps to one commit in the [Implementation plan](#implementation-plan).
 
 - [ ] Slice 1: Track annotation-only scalar overrides on `DjangoTypeDefinition`
-  - [ ] In `django_strawberry_framework/types/base.py::DjangoType.__init_subclass__` (consumer-field collection block beginning with `consumer_annotations = dict(cls.__annotations__)`), collect `consumer_annotated_scalar_fields` parallel to `consumer_annotated_relation_fields`: the same `consumer_annotations` mapping, filtered on `not field.is_relation` instead of `field.is_relation`. (See [Decision 1](#decision-1--annotation-only-scalar-override-collection).)
+  - [ ] In `django_strawberry_framework/types/base.py::DjangoType.__init_subclass__` (the consumer-field collection block), collect `consumer_annotated_scalar_fields` parallel to `consumer_annotated_relation_fields`: the same annotated names, without the relations instead of with only them. (See [Decision 1](#decision-1--annotation-only-scalar-override-collection).)
   - [ ] `django_strawberry_framework/types/definition.py::DjangoTypeDefinition` carries `consumer_annotated_scalar_fields: frozenset[str] = frozenset()` in the **grouped-by-style** order (Decision 3): annotated-relation, annotated-scalar, assigned-relation, assigned-scalar.
-  - [ ] The set is unioned into `consumer_authored_fields` at `django_strawberry_framework/types/base.py::DjangoType.__init_subclass__ #"consumer_authored_fields = frozenset"`. The scalar branch of `_build_annotations` short-circuits on `consumer_authored_fields` membership, so synthesis is skipped for annotation-only scalars, and the post-merge line at `django_strawberry_framework/types/base.py::DjangoType.__init_subclass__ #"cls.__annotations__ = {**synthesized, **consumer_annotations}"` leaves the consumer's annotation untouched.
-  - [ ] The set is passed to `DjangoTypeDefinition` at the registration call site (`django_strawberry_framework/types/base.py::DjangoType.__init_subclass__ #"definition = DjangoTypeDefinition("`).
+  - [ ] The set is part of `consumer_authored_fields`, built at `django_strawberry_framework/types/base.py::DjangoType.__init_subclass__ #"consumer_authored_fields=frozenset("`. `_build_annotations` short-circuits on `consumer_authored_fields` membership, so synthesis is skipped for annotation-only scalars, and the post-merge line at `django_strawberry_framework/types/base.py::DjangoType.__init_subclass__ #"cls.__annotations__ = {**synthesized, **consumer_annotations}"` leaves the consumer's annotation untouched.
+  - [ ] The set is passed to `DjangoTypeDefinition` where the definition is built (`django_strawberry_framework/types/base.py::DjangoType.__init_subclass__ #"definition = DjangoTypeDefinition("`).
   - [ ] **Module-scope helpers for the Relay guard**, in `django_strawberry_framework/types/base.py` **above** `DjangoType`'s class definition. The guard body calls `_id_annotation_is_relay_node_id(cls)`, which uses `_NODEID_STRING_RE` — both exist at module scope when the guard executes. Full bodies in [Decision 7](#decision-7--relay-id-override-collision)'s code block.
     - [ ] `_NODEID_STRING_RE = re.compile(r"(?:^|\.)NodeID\[")` — module-scope (compiled once per process).
     - [ ] `def _id_annotation_is_relay_node_id(cls: "type[DjangoType]") -> bool:` reading `cls.__annotations__["id"]` directly and dispatching on `isinstance(raw, str)` — string form to the regex, resolved form to `typing.get_origin(raw) is Annotated and any(isinstance(arg, NodeIDPrivate) for arg in typing.get_args(raw))`.
@@ -46,7 +46,7 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
   - [ ] Tests in `tests/types/test_definition_order.py` (the override-contract host, home of the relation-override tests and `test_assigned_scalar_field_override_keeps_consumer_resolver`), plus the live `/graphql/` tier for the SDL a real query observes:
     - [ ] `test_annotation_only_scalar_field_override_wins_over_synthesized` (the headline test): declare a `DjangoType` with a Django `CharField` selected and a consumer annotation `description: int` shadowing it. Pre-finalize, assert `cls.__annotations__["description"] is int`. Post-finalize, assert the same — and assert the Strawberry definition's field type matches the consumer's annotation, not the auto-synthesized `str`.
     - [ ] `test_annotation_only_scalar_override_populates_definition_metadata`: assert `definition.consumer_annotated_scalar_fields == frozenset({"description"})`, `definition.consumer_authored_fields >= frozenset({"description"})`, and `definition.consumer_assigned_scalar_fields == frozenset()` (annotation-only, no assignment).
-    - [ ] `test_annotation_only_scalar_override_does_not_emit_synthesized_annotation`: assert the synthesized annotations dict returned by `_build_annotations` does NOT contain `"description"` for the override case. (Pins that the short-circuit fires; without this we could still merge consumer-over-synthesized but the side-effect of double-walking the field path could regress later.)
+    - [ ] `test_annotation_only_scalar_override_does_not_emit_synthesized_annotation`: assert `_build_annotations` converts every other selected column and NOT `description`. (Pins that the short-circuit fires; without this we could still merge consumer-over-synthesized but the side-effect of double-walking the field path could regress later.)
     - [ ] `examples/fakeshop/test_query/test_scalars_api.py::test_override_specimen_consumer_field_overrides_resolve_over_http` (live tier): `OverriddenScalarSpecimenType` in `examples/fakeshop/apps/scalars/schema.py` carries an annotation-only widening override (`quantity`, an `IntegerField` annotated as nullable `Float`) and an annotation escape hatch over an unsupported column (`token`); the test resolves them over `/graphql/` after [`finalize_django_types`][glossary-finalize-django-types]`()` and introspects the SDL (`quantity: Float`). Pins the end-to-end contract: the override survives `strawberry.type(...)` decoration.
     - [ ] **Converter-bypass regressions (four tests).** The short-circuit skips `convert_field_output(...)` (and so `convert_scalar(...)`) for the overridden field, which means every converter-side validation and side effect is bypassed for that field. The bypass is the intended consumer-authoritative contract (see [Decision 7a](#decision-7a--converter-validation-bypass)), but it needs explicit tests so future readers understand the surface and so converter changes do not silently re-introduce validation against an overridden field:
       - [ ] `test_annotation_override_of_unsupported_scalar_field_type_is_allowed`: uses the `_FakeUnsupportedField(models.Field)` fixture in `tests/types/test_definition_order.py`, a one-line `Field` subclass whose MRO has no `SCALAR_MAP` match. Declare a `DjangoType` selecting that field. Without the override, `convert_scalar` raises [`ConfigurationError`][glossary-configurationerror]. With a consumer `myfield: str` annotation (or `int` — any Strawberry-supported scalar annotation; **NOT** `bytes`, which Strawberry's schema-construction pass rejects as an unexpected Python type and would create a false failure unrelated to the bypass contract), assert: (a) no error is raised at class-creation time, (b) `definition.consumer_annotated_scalar_fields` contains the field name, and (c) `finalize_django_types()` succeeds. The consumer's override is the recourse for unsupported scalars; [`Meta.exclude`][glossary-metaexclude] is still the recourse for "drop the field entirely".
@@ -68,7 +68,7 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
 - [ ] Slice 2: One home for the override matrix
   - [ ] `tests/types/test_base.py` carries no copy of the four-corner matrix and no skipped placeholder for one; the matrix lives in `tests/types/test_definition_order.py` and the live tier. The file-column overrides are tested in `tests/types/test_base.py` (`docs/SPECS/spec-037-upload_file_image_mapping-0_0_11.md`). (See [Decision 5](#decision-5--test-placement-and-the-skipped-tests-fate).)
 - [ ] Slice 3: Document the four-corner override contract in `_consumer_assigned_fields`'s docstring
-  - [ ] The four-corner override matrix (`relation × annotation`, `relation × assigned`, `scalar × annotation`, `scalar × assigned`) is symmetric and complete. The `_consumer_assigned_fields` docstring at `django_strawberry_framework/types/base.py::_consumer_assigned_fields` names the parallel `consumer_annotated_relation_fields` / `consumer_annotated_scalar_fields` collection sites in `__init_subclass__`, the four `consumer_*_fields` sets on `DjangoTypeDefinition`, and the single `consumer_authored_fields` short-circuit in `_build_annotations`. Documentation only.
+  - [ ] The four-corner override matrix (`relation × annotation`, `relation × assigned`, `scalar × annotation`, `scalar × assigned`) is symmetric and complete. The `_consumer_assigned_fields` docstring at `django_strawberry_framework/types/base.py::_consumer_assigned_fields` names the four `consumer_*_fields` sets on `DjangoTypeDefinition`, and the single `consumer_authored_fields` short-circuit in `_build_annotations`. Documentation only.
 - [ ] Slice 4: Version at `0.0.6`
   - [ ] `django_strawberry_framework/__init__.py` `__version__` (the single version source) carries the bump to `0.0.6`; `tests/base/test_init.py::test_version` compares the installed distribution metadata with it and holds no version literal. The `0.0.6` line carries `DONE-016-0.0.6`, `DONE-017-0.0.6`, `DONE-018-0.0.6`, and this card; the bump is one change for the release.
 - [ ] Slice 5: Docs and board
@@ -97,7 +97,7 @@ This spec collects a `consumer_annotated_scalar_fields` set parallel to `consume
 
 - Collect `consumer_annotated_scalar_fields` in `DjangoType.__init_subclass__`, parallel to `consumer_annotated_relation_fields`.
 - Carry `consumer_annotated_scalar_fields: frozenset[str] = frozenset()` on `DjangoTypeDefinition`.
-- Union the set into `consumer_authored_fields` so the scalar-branch short-circuit in `_build_annotations` fires for the annotation-only override path.
+- Union the set into `consumer_authored_fields` so the short-circuit in `_build_annotations` fires for the annotation-only override path.
 - Pin the **converter-validation-bypass contract** for overridden scalar fields ([Decision 7a](#decision-7a--converter-validation-bypass)): consumer annotation overrides are authoritative, so `convert_scalar`'s unsupported-field-type rejection, grouped-choices rejection, `ArrayField` shape rejection, `null=True` widening, and choice-enum registration are all bypassed for an overridden field. Annotation override is a parallel recourse to [`Meta.exclude`][glossary-metaexclude] for unsupported scalar fields.
 - Add the **Relay `id` collision guard** ([Decision 7](#decision-7--relay-id-override-collision)): raise [`ConfigurationError`][glossary-configurationerror] from `__init_subclass__` when the consumer authors an `id` entry (annotation or assigned `StrawberryField`) on a Relay-Node-shaped type, unless the annotation is a `relay.NodeID[...]` marker. Detection reads `cls.__annotations__["id"]` directly and dispatches on the value's shape — a token-shaped regex (`(?:^|\.)NodeID\[`) for the string form, the `Annotated[T, NodeIDPrivate]` marker for the resolved form. Replaces the downstream Strawberry-side `ValueError` at `strawberry.Schema(...)` construction.
 - Keep the override matrix in one home (Decision 5).
@@ -119,45 +119,34 @@ Each Decision below states the contract. The alternatives each one rejected, and
 
 ### Decision 1 — Annotation-only scalar override collection
 
-Symmetric to the relation collection. One call to the shared `_partition_by_relation` helper returns both sets:
+Symmetric to the relation collection. The annotated names and the assigned ones are each collected once and split by one set, the selected relations' names:
 
 ```python
-# django_strawberry_framework/types/base.py::DjangoType.__init_subclass__
-consumer_annotations = dict(cls.__annotations__)
-consumer_annotated_relation_fields, consumer_annotated_scalar_fields = (
-    _partition_by_relation(fields, consumer_annotations.keys() - auto_annotated_fields)
-)
-
-
-# django_strawberry_framework/types/base.py::_partition_by_relation (body)
-named = [field for field in fields if field.name in names]
-return (
-    frozenset(field.name for field in named if field.is_relation),
-    frozenset(field.name for field in named if not field.is_relation),
-)
+# django_strawberry_framework/types/base.py::DjangoType.__init_subclass__ (abridged)
+consumer_annotations = {
+    name: annotation
+    for name, annotation in own_annotations.items()
+    if name not in auto_annotated_fields
+}
+annotated = field_map.keys() & consumer_annotations.keys()
+relations = {field.name for field in fields if field.is_relation}
+...
+consumer_annotated_relation_fields=frozenset(annotated & relations | relation_options.keys()),
+consumer_annotated_scalar_fields=frozenset(annotated - relations),
 ```
 
-Both sets come from the same `fields` tuple and the same names; the only difference is the `field.is_relation` polarity. The two sets are disjoint by construction. `_consumer_assigned_fields` splits the assigned names through the same helper.
+Both sets come from the same names, one kept to `relations` and one without them, so they are disjoint by construction. The names `_consumer_assigned_fields` returns are split the same way.
 
-Subtracting `auto_annotated_fields` keeps an `auto`-typed annotation — a request for the model-inferred type, not a consumer override — out of `consumer_authored_fields`.
+Leaving `auto_annotated_fields` out keeps an `auto`-typed annotation — a request for the model-inferred type, not a consumer override — out of `consumer_authored_fields`.
 
 ### Decision 2 — `consumer_authored_fields` union shape
 
-A single `consumer_authored_fields` frozenset is the short-circuit input to `_build_annotations`, built at `django_strawberry_framework/types/base.py::DjangoType.__init_subclass__ #"consumer_authored_fields = frozenset"`:
+A single `consumer_authored_fields` frozenset is the short-circuit input to `_build_annotations`, built at `django_strawberry_framework/types/base.py::DjangoType.__init_subclass__ #"consumer_authored_fields=frozenset("` from the annotated and the assigned names, so it is the union of the four corners:
 
 ```python
 # django_strawberry_framework/types/base.py::DjangoType.__init_subclass__
-consumer_authored_fields = frozenset(
-    {
-        *consumer_annotated_relation_fields,
-        *consumer_annotated_scalar_fields,
-        *consumer_assigned_relation_fields,
-        *consumer_assigned_scalar_fields,
-    },
-)
+consumer_authored_fields=frozenset(annotated | assigned.keys()),
 ```
-
-Order inside the set literal does not matter (frozenset is unordered). The line ordering keeps relations and scalars adjacent — relations first, then scalars, within each (annotated, assigned) pair.
 
 `_build_annotations` needs only the union: it does not distinguish between the four corners. The same union is read by three validators as well — `_validate_nullability_override_targets`, `_validate_filesystem_path_targets`, and `_validate_relation_shape_targets` — each of which needs exactly the same "did the consumer author this name" question answered. One union is the shape every consumer of it wants.
 
@@ -174,28 +163,27 @@ consumer_assigned_relation_fields: frozenset[str] = frozenset()
 consumer_assigned_scalar_fields: frozenset[str] = frozenset()
 ```
 
-The field is read by the Slice 1 tests and by the `inspect_django_type` management command, which labels a consumer-authored field's row from the four sets and `relation_options` (`django_strawberry_framework/management/commands/inspect_django_type.py::_converter_label`). Annotation synthesis routes through the unified `consumer_authored_fields`. Two relation sets are also read on their own: `consumer_assigned_relation_fields` by resolver attachment and the optimizer walker, and `consumer_annotated_relation_fields` by `django_strawberry_framework/types/definition.py::DjangoTypeDefinition.published_relation_target`. The four-corner sets are the introspection surface and a tested contract that the package will not silently change the bucketing.
+The field is read by the Slice 1 tests and by the `inspect_django_type` management command, which labels a consumer-authored field's row from the two annotated sets, `relation_options` and the field's own `FieldMeta.consumer_assigned` (`django_strawberry_framework/management/commands/inspect_django_type.py::_converter_label`). Annotation synthesis routes through the unified `consumer_authored_fields`. Two relation sets are also read on their own: `consumer_assigned_relation_fields` by resolver attachment, and `consumer_annotated_relation_fields` by `django_strawberry_framework/types/definition.py::DjangoTypeDefinition.published_relation_target`. The optimizer walker asks the two assigned sets through the field's own record, `FieldMeta.consumer_assigned`, which `__init_subclass__` writes with them. The four-corner sets are the introspection surface and a tested contract that the package will not silently change the bucketing.
 
 ### Decision 4 — `_build_annotations` body stays unchanged
 
-The scalar branch in `django_strawberry_framework/types/base.py::_build_annotations` needs nothing override-specific beyond the membership test:
+`django_strawberry_framework/types/base.py::_build_annotations` needs nothing override-specific beyond the membership test, made once for relations and scalars alike:
 
 ```python
-# django_strawberry_framework/types/base.py::_build_annotations (scalar branch, abridged)
-else:
-    if field.name in consumer_authored_fields:
-        # A consumer-assigned ``StrawberryField`` (or annotation) on a
-        # scalar column wins over the auto-synthesized annotation.
+# django_strawberry_framework/types/base.py::_build_annotations (abridged)
+for field in definition.selected_fields:
+    if field.name in definition.consumer_authored_fields:
+        # The consumer's annotation or assigned ``StrawberryField`` wins over synthesis.
         continue
-    if _is_suppressed_relay_pk(
-        cls, interfaces, source_model, field, consumer_authored_fields
-    ):
-        continue
-    # ... per-field nullability override tri-state -> force_nullable ...
-    annotations[field.name] = convert_field_output(field, type_name, ...)
+    if ...:  # a relation: the pending sentinel
+    else:
+        if _is_suppressed_relay_pk(definition, field):
+            continue
+        # ... per-field nullability override tri-state -> force_nullable ...
+        annotations[field.name] = convert_field_output(field, type_name, ...)
 ```
 
-The inline comment names "annotation" in parallel with "assigned `StrawberryField`": the one short-circuit covers both, and the annotation-only path is reached purely by the upstream collection adding annotation-only scalars to `consumer_authored_fields`.
+The one short-circuit covers an annotation and an assigned `StrawberryField`, and the annotation-only path is reached purely by the upstream collection adding annotation-only scalars to `consumer_authored_fields`.
 
 ### Decision 5 — Test placement and the skipped test's fate
 
@@ -212,16 +200,16 @@ The four-corner override matrix lives in `tests/types/test_definition_order.py` 
 
 ### Decision 6 — Why `_consumer_assigned_fields` stays the way it is
 
-`_consumer_assigned_fields` (`django_strawberry_framework/types/base.py::_consumer_assigned_fields`) takes the class and the selected fields, looks each field name up in the class's own namespace, and buckets the assigned `StrawberryField` instances into a (relation, scalar) tuple; any other class attribute shadowing a selected field raises `ConfigurationError`. The function does NOT walk `consumer_annotations` — that is the parallel job of the annotation-collection lines in `django_strawberry_framework/types/base.py::DjangoType.__init_subclass__`. Symmetric responsibility split:
+`_consumer_assigned_fields` (`django_strawberry_framework/types/base.py::_consumer_assigned_fields`) takes the class and the selected fields, looks each field name up in the class's own namespace, and returns the assigned `StrawberryField` instances by name; any other class attribute shadowing a selected field raises `ConfigurationError`. The function does NOT walk the annotations — that is the parallel job of the annotation-collection lines in `django_strawberry_framework/types/base.py::DjangoType.__init_subclass__`. Symmetric responsibility split:
 
-- `_consumer_assigned_fields` reads `cls.__dict__` → produces `(consumer_assigned_relation_fields, consumer_assigned_scalar_fields)`. `__init_subclass__` then moves a relation assigned with a declared type and no resolver of its own to the annotated set (`spec-010-foundation-0_0_4.md`'s options override).
-- The annotation-collection lines read `cls.__annotations__` → produce `(consumer_annotated_relation_fields, consumer_annotated_scalar_fields)`.
+- `_consumer_assigned_fields` reads `cls.__dict__` → produces the names of `consumer_assigned_relation_fields` and `consumer_assigned_scalar_fields`. `__init_subclass__` counts a relation assigned with a declared type and no resolver of its own as annotated instead (`spec-010-foundation-0_0_4.md`'s options override).
+- The annotation-collection lines read `cls.__annotations__` → produce the names of `consumer_annotated_relation_fields` and `consumer_annotated_scalar_fields`.
 
 The two sources are independent: a consumer can write `description: int` annotation-only, OR `description = strawberry.field(...)` assigned, OR both — the four-corner matrix treats them as separate input channels, and the annotation collection is the parallel of `_consumer_assigned_fields`, not an extension of it.
 
 ### Decision 7 — Relay `id` override collision
 
-`_build_annotations` processes each selected field in two ordered checks: first the consumer-authored short-circuit (`if field.name in consumer_authored_fields: continue`), then the `relay.Node` pk-suppression check (`if _is_suppressed_relay_pk(...): continue`). The ordering matters: a consumer who writes an `id: int` annotation on a Relay-Node-shaped type lands `"id"` in `cls.__annotations__`, the consumer-authored short-circuit fires in the scalar branch, and the loop continues. The pk-suppression branch never executes for that field name. The merge at `django_strawberry_framework/types/base.py::DjangoType.__init_subclass__ #"cls.__annotations__ = {**synthesized, **consumer_annotations}"` then writes the consumer's `id: int` annotation onto `cls.__annotations__`.
+`_build_annotations` processes each selected field in two ordered checks: first the consumer-authored short-circuit (`if field.name in definition.consumer_authored_fields: continue`), then the `relay.Node` pk-suppression check (`if _is_suppressed_relay_pk(...): continue`). The ordering matters: a consumer who writes an `id: int` annotation on a Relay-Node-shaped type lands `"id"` in `cls.__annotations__`, the consumer-authored short-circuit fires, and the loop continues. The pk-suppression branch never executes for that field name. The merge at `django_strawberry_framework/types/base.py::DjangoType.__init_subclass__ #"cls.__annotations__ = {**synthesized, **consumer_annotations}"` then writes the consumer's `id: int` annotation onto `cls.__annotations__`.
 
 Without a guard the downstream behavior is broken in a way that surfaces far from the source: `finalize_django_types()` runs to completion (the `_build_annotations` skip is cooperative with the consumer override); `strawberry.Schema(query=Query, types=[ThatType])` then fails inside Strawberry's schema-validation pass with a `ValueError` because `Node.id` is `ID!` (the interface contract) while the concrete type's `id` is `Int!`. The error originates from Strawberry's interface-compliance check, not from any `DjangoType` code path — the user's traceback points at `strawberry/schema/schema.py` rather than at `types/base.py`, and the message ("Interface field Node.id expects type ID! but ImplementingType.id is type Int!.") leaves the consumer to reverse-engineer the connection back to their `DjangoType` declaration.
 
@@ -342,11 +330,11 @@ Slice 1 holds the code and its tests (collection + definition field + guard); Sl
 
 ## Edge cases and constraints
 
-- **`Meta.fields = "__all__"` interaction.** When [`Meta.fields`][glossary-metafields] is unspecified or `"__all__"`, every concrete Django field is selected. A consumer annotation that shadows any one of them — relation or scalar — lands in `consumer_authored_fields` under this card. With [`Meta.exclude`][glossary-metaexclude], a name listed in `Meta.exclude` is filtered out of `fields` upstream of the collection, so `django_strawberry_framework/types/base.py::_partition_by_relation` never sees it. (Verify by reading `django_strawberry_framework/types/base.py::_select_fields`.)
+- **`Meta.fields = "__all__"` interaction.** When [`Meta.fields`][glossary-metafields] is unspecified or `"__all__"`, every concrete Django field is selected. A consumer annotation that shadows any one of them — relation or scalar — lands in `consumer_authored_fields` under this card. With [`Meta.exclude`][glossary-metaexclude], a name listed in `Meta.exclude` is filtered out of `fields` upstream of the collection, which never sees it. (Verify by reading `django_strawberry_framework/types/base.py::_select_fields`.)
 - **`relay.Node` `id` collision.** Pinned as a behavior contract, not a flagged edge case — see [Decision 7](#decision-7--relay-id-override-collision). A consumer who writes `id: <non-NodeID-type>`, a non-NodeID stringified annotation (e.g. `id: "MissingType"`), a NodeID-lookalike string (e.g. `id: "NotNodeID[int]"`, rejected by the token-shaped regex), or assigns any `id = <StrawberryField>` on a Relay-Node-shaped type raises [`ConfigurationError`][glossary-configurationerror] at `__init_subclass__` time. The annotation-side errors point at `relay.NodeID[...]` as the supported escape hatch; the assigned-side error points at three alternatives — `relay.NodeID[<pk_type>]`, `@classmethod resolve_id`, and the **resolver-backed sibling-field workaround** (`@strawberry.field(description="…") def display_id(self) -> strawberry.ID: return str(self.pk)`; the metadata-only `display_id: ID = strawberry.field(description="…")` form is NOT recommended because it would build but fail at query time). The guard is narrow: `id: relay.NodeID[int]` passes in direct form, in resolved-string end-to-end form, in unresolved-NodeID-shaped-string guard-only form, and alongside any number of unresolvable sibling annotations (detection reads only `cls.__annotations__["id"]`, so no other annotation can influence the verdict); non-`id` consumer scalar overrides on Relay-Node-shaped types pass (no `Node.id` collision); inherited `id` annotations on a subclass slip past the guard at class-creation time AND are silently handled by `_build_annotations`'s pk-suppression branch — Strawberry applies the Relay-supplied `id: ID!` and `resolve_id_attr()` falls back to `"pk"`, so schema construction succeeds (the guard does not walk the MRO). The eleven Slice 1 Relay-collision tests pin the reject + accept + inheritance-handled paths: `test_consumer_id_annotation_on_relay_node_type_raises`, `test_consumer_id_annotation_on_direct_relay_node_subclass_raises`, `test_consumer_id_assigned_strawberry_field_on_relay_node_type_raises`, `test_consumer_id_unresolved_non_nodeid_string_on_relay_node_type_raises`, `test_consumer_id_typo_lookalike_nodeid_string_on_relay_node_type_raises`, `test_consumer_id_relay_nodeid_annotation_on_relay_node_type_is_accepted`, `test_consumer_id_resolved_string_relay_nodeid_annotation_on_relay_node_type_is_accepted_end_to_end`, `test_consumer_id_unresolved_nodeid_shaped_string_on_relay_node_type_passes_guard_only`, `test_consumer_id_resolved_relay_nodeid_with_unresolved_sibling_annotation_is_accepted`, `test_consumer_non_id_scalar_override_on_relay_node_type_is_accepted`, and `test_inherited_id_annotation_on_relay_node_subclass_is_handled_by_pk_suppression`.
 - **Choice-enum fields.** Pinned as a behavior contract, not a flagged edge case — see [Decision 7a](#decision-7a--converter-validation-bypass). A consumer annotation `status: MyEnum` on a `choices=`-bearing column bypasses `convert_choices_to_enum` entirely; `registry.get_enum(model, field_name)` returns `None` for the overridden field. Two `DjangoType`s on the same model where one overrides and one does not get the fresh enum from the non-overriding type alone. `test_annotation_override_of_grouped_choices_field_is_allowed` pins the **single-type** bypass; `test_annotation_override_does_not_populate_shared_enum_cache_for_co_resident_types` pins the **cross-type** cache behavior — the non-overriding co-resident type populates the cache, the overriding type's GraphQL surface uses the consumer's annotation.
 - **Inheritance.** Inherited consumer annotations on a base `DjangoType` subclass are NOT in the subclass's own `cls.__annotations__` (Python returns only the class's own annotations dict). A subclass that inherits from a base with `description: int` and adds `class Meta: model = Category` sees `cls.__annotations__ = {}` at `__init_subclass__` time and the collection misses the inherited override. This matches the relation-annotation behavior (which also walks `cls.__annotations__` and also misses inherited annotations). It is not a bug; it is the same "per-subclass declaration" contract as relations. The [`Scalar field override semantics`][glossary-scalar-field-override-semantics] entry documents its Relay `id` case.
-- **Mutable-default-argument hazard.** `consumer_authored_fields: frozenset[str] = _NO_FIELD_NAMES` is the default-argument shape in `_build_annotations`'s signature. `_NO_FIELD_NAMES` is an empty `frozenset`, which is immutable, so the default is safe. The `consumer_annotated_scalar_fields: frozenset[str] = frozenset()` field on `DjangoTypeDefinition` uses the same pattern — `DjangoTypeDefinition` is a `@dataclass`, where mutable defaults must use `field(default_factory=...)`, but `frozenset()` is immutable so the bare default is allowed. The `frozenset()` literal matches the siblings.
+- **Mutable-default hazard.** `DjangoTypeDefinition` is a `@dataclass`, where mutable defaults must use `field(default_factory=...)`; `consumer_annotated_scalar_fields: frozenset[str] = frozenset()` is immutable, so the bare default is allowed. The `frozenset()` literal matches the siblings.
 - **`finalize_django_types()` interaction.** Annotation-only overrides land in `cls.__annotations__` at `__init_subclass__` time (before finalize). [`finalize_django_types`][glossary-finalize-django-types]`()` does not re-read `cls.__annotations__` for the override-routing decision — its phases read the override sets recorded on the definition, resolve only the relations still carrying the pending sentinel, and decorate with `strawberry.type(...)` last. The Strawberry decorator reads `cls.__annotations__` to build `__strawberry_definition__.fields`; the consumer's annotation is what is in the dict, so the resulting Strawberry field type matches the consumer's override. This is the end-to-end contract `examples/fakeshop/test_query/test_scalars_api.py::test_override_specimen_consumer_field_overrides_resolve_over_http` pins.
 
 ## Test strategy
@@ -359,7 +347,7 @@ The Slice 1 test cluster has 19 tests total.
 
 - `test_annotation_only_scalar_field_override_wins_over_synthesized` — **pre-finalize annotation contents.** Assert `cls.__annotations__[field_name]` is the consumer's type immediately after `__init_subclass__`.
 - `test_annotation_only_scalar_override_populates_definition_metadata` — **`consumer_*_fields` introspection.** Assert the `consumer_annotated_scalar_fields` set on `DjangoTypeDefinition` contains exactly the overridden name, that `consumer_authored_fields` contains it (transitively, via the union), and that `consumer_assigned_scalar_fields` does NOT (because the override is annotation-only).
-- `test_annotation_only_scalar_override_does_not_emit_synthesized_annotation` — **`_build_annotations` skip.** Assert the synthesized annotations dict that `_build_annotations` returns does NOT contain the override-field key. Whitebox-but-stable: the synthesized dict is what feeds the post-merge line at `django_strawberry_framework/types/base.py::DjangoType.__init_subclass__ #"cls.__annotations__ = {**synthesized, **consumer_annotations}"`, so its shape is the contract under test.
+- `test_annotation_only_scalar_override_does_not_emit_synthesized_annotation` — **`_build_annotations` skip.** Record the columns `_build_annotations` converts and assert the overridden one is not among them. Whitebox-but-stable: the merge puts the consumer's annotation last either way, so the class's own annotations cannot tell a skipped conversion from an overwritten one.
 - `examples/fakeshop/test_query/test_scalars_api.py::test_override_specimen_consumer_field_overrides_resolve_over_http` — **end-to-end over `/graphql/`.** Resolve the fakeshop `OverriddenScalarSpecimenType` override columns and introspect the SDL; the annotation-only `quantity` override surfaces as the consumer's nullable `Float`.
 
 **Four converter-bypass tests** — pin the bypass contract from [Decision 7a](#decision-7a--converter-validation-bypass):

@@ -100,7 +100,7 @@ class DjangoTypeDefinition:
     # resolver of its own also suppresses generated resolver attachment. One
     # with a type and no resolver sits in the annotated view, its field in
     # `relation_options`. The union is the single
-    # short-circuit `_build_annotations` reads on both its relation and its
+    # short-circuit `_build_annotations` reads, ahead of its relation and its
     # scalar branch.
     consumer_authored_fields: frozenset[str] = frozenset()
     consumer_annotated_relation_fields: frozenset[str] = frozenset()
@@ -227,31 +227,18 @@ def __init_subclass__(cls, **kwargs):
     #    annotated (a name in cls.__annotations__, `auto` excluded) or
     #    assigned (a StrawberryField in cls.__dict__), split relation /
     #    scalar, plus their union.
-    consumer_annotations = dict(cls.__annotations__)
-    # relation names in consumer_annotations
-    consumer_annotated_relation_fields = ...
-    # scalar names in consumer_annotations
-    consumer_annotated_scalar_fields = ...
-    consumer_assigned_relation_fields, consumer_assigned_scalar_fields = (
-        _consumer_assigned_fields(cls, fields)
-    )
-    # An assigned relation field with a type and no resolver of its own moves
-    # to the annotated set, its options kept.
+    assigned = _consumer_assigned_fields(cls, fields)  # name -> StrawberryField
+    consumer_annotations = ...  # the class's own annotations, `auto` names left out
+    annotated = field_map.keys() & consumer_annotations.keys()
+    relations = {f.name for f in fields if f.is_relation}
+    # An assigned relation field with a type and no resolver of its own counts
+    # as annotated, its options kept.
     relation_options = ...
-    consumer_authored_fields = frozenset({...})  # union of the four
-    # 7. Build annotations. Scalars convert immediately. Every
-    #    auto-synthesized relation defers UNCONDITIONALLY — the target's
-    #    registration state at this moment is not consulted — writing
-    #    PendingRelationAnnotation in its place.
-    #    A consumer-authored name is left alone on either branch.
-    synthesized = _build_annotations(
-        cls,
-        fields,
-        source_model=meta.model,
-        consumer_authored_fields=consumer_authored_fields,
-        ...,
-    )
-    # 8. Build the definition.
+    # The optimizer reads this one bit off the record it already holds.
+    for name in assigned.keys() - relation_options.keys():
+        field_map[name] = replace(field_map[name], consumer_assigned=True)
+    # 7. Build the definition. The checks of the `Meta` keys that name fields
+    #    read it, with the validated Meta, before it is registered.
     definition = DjangoTypeDefinition(
         origin=cls,
         model=meta.model,
@@ -261,9 +248,15 @@ def __init_subclass__(cls, **kwargs):
         field_map=field_map,
         optimizer_hints=optimizer_hints,
         has_custom_get_queryset=has_custom_get_queryset,
-        consumer_authored_fields=consumer_authored_fields,
+        consumer_authored_fields=frozenset(annotated | assigned.keys()),
         ...,  # the four split sets, then the later specs' slots
     )
+    # 8. Build annotations. Scalars convert immediately. Every
+    #    auto-synthesized relation defers UNCONDITIONALLY — the target's
+    #    registration state at this moment is not consulted — writing
+    #    PendingRelationAnnotation in its place.
+    #    A consumer-authored name is left alone, relation or scalar.
+    synthesized = _build_annotations(definition, validated)
     # 9. Register, so finalization finds the type. One atomic call:
     #    a registration whose definition failed to attach must not be
     #    observable (see "TypeRegistry extensions").

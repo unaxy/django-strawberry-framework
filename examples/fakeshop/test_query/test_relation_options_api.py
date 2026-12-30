@@ -12,12 +12,16 @@ The control is the same schema with every relation annotated alone: a redeclared
 the control's rows from the control's own statements, on both executors, with the optimizer
 (under ``strictness="raise"``) and without it, at two sizes.
 
+A relation the consumer's own resolver answers is the consumer's: nothing beneath it is planned,
+a one-to-one back to its desk included, unless ``Meta.optimizer_hints`` names it, and then the
+model's primary type is what the plan reads.
+
 A column published by an interface or by the type's own annotation, which ``Meta.fields`` leaves
 out, is read in the statement that loads its row.
 """
 
 from collections.abc import Awaitable, Callable
-from typing import NamedTuple, TypeAlias
+from typing import Annotated, NamedTuple, TypeAlias
 
 import pytest
 import strawberry
@@ -37,6 +41,7 @@ from graphql_client import (
     tables_named,
 )
 from strategy_schemas import make_django_type
+from strawberry import relay
 from strawberry.extensions import FieldExtension
 from strawberry.permission import BasePermission
 from strawberry.types import Info, get_object_definition
@@ -47,6 +52,7 @@ from django_strawberry_framework import (
     DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
+    OptimizerHint,
     finalize_django_types,
     strawberry_config,
 )
@@ -223,6 +229,7 @@ def _publish(
     optimizer: bool,
     interfaces: tuple[type[object], ...] = (),
     unnamed: tuple[str, ...] = (),
+    hints: dict[str, OptimizerHint] | None = None,
 ) -> DjangoSchema:
     """Serve desks of a type with these annotations and assigned fields.
 
@@ -233,7 +240,7 @@ def _publish(
         models.CirculationDesk,
         ("name", *(n for n in dict.fromkeys([*annotations, *assigned]) if n not in unnamed)),
         node=False,
-        meta_extra={"interfaces": interfaces},
+        meta_extra={"interfaces": interfaces, "optimizer_hints": hints or {}},
         namespace_extra={"__annotations__": annotations, **assigned},
     )
 
@@ -399,6 +406,35 @@ def test_a_redeclared_relation_publishes_its_description() -> None:
         for field in json_list(payload, "data", "__type", "fields")
     }
     assert published == {"name": None, **dict.fromkeys(_KINDS, "What this desk shows.")}
+
+
+def test_a_redeclared_to_many_relation_of_a_relay_type_publishes_its_list_alone() -> None:
+    """``graphql_type=`` alone makes the relation the consumer's: no connection takes its place."""
+    _ = _seed(2)
+    registry.clear()
+    genre_type = make_django_type("GenreType", models.Genre, ("id", "name"))
+    kinds = object_result(
+        strawberry.field,
+        description="What this desk lends.",
+        graphql_type=list[genre_type],
+    )
+    schema = _publish({}, {"genres": kinds}, optimizer=True, interfaces=(relay.Node,))
+
+    payload = _MOUNT.payload(
+        schema,
+        '{ __type(name: "DeskType") { fields { name description } } desks { genres { name } } }',
+    )
+
+    published = {
+        json_at(field, "name"): json_at(field, "description")
+        for field in json_list(payload, "data", "__type", "fields")
+    }
+    assert published.keys() == {"id", "name", "genres"}
+    assert published["genres"] == "What this desk lends."
+    assert json_at(payload, "data", "desks") == [
+        {"genres": [{"name": f"hidden genre {index}"}, {"name": f"open genre {index}"}]}
+        for index in range(2)
+    ]
 
 
 @pytest.mark.parametrize(
@@ -582,15 +618,257 @@ def test_a_relation_with_a_resolver_of_its_own_is_the_consumers(
     assert statement_counts(sql) == {"library_circulationdesk": 1}
 
 
+def _own_profile(root: models.CirculationDesk) -> object:
+    return root.profile
+
+
+def _answered_profile_schema(hints: dict[str, OptimizerHint], **answered: object) -> DjangoSchema:
+    """Desks whose own resolver answers ``profile``, which leads back to its desk."""
+    registry.clear()
+    profile_type = make_django_type(
+        "DeskProfileType",
+        models.DeskProfile,
+        ("code", "desk"),
+        node=False,
+    )
+    return _publish(
+        {"profile": optional_annotation(profile_type), "object_id": int | None},
+        {"profile": object_result(strawberry.field, resolver=_own_profile), **answered},
+        optimizer=True,
+        hints=hints,
+    )
+
+
+_WAY_BACK = "{ desks { name profile { code desk { objectId } } } }"
+
+
+def test_the_way_back_from_a_relation_the_consumer_answers_is_not_planned(
+    record_compiled_sql: RecordCompiledSql,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The desk's statement loads no column only its own way back selects, and strictness says so."""
+    _ = _seed(2)
+    schema = _answered_profile_schema({})
+
+    payload, sql = _read("sync", schema, record_compiled_sql(), _WAY_BACK)
+
+    assert payload["data"] == {
+        "desks": [{"name": f"desk {index}", "profile": None} for index in range(2)],
+    }
+    assert [json_at(error, "path") for error in json_list(payload, "errors")] == [
+        [
+            "desks",
+            index,
+            "profile",
+            "desk",
+        ]
+        for index in range(2)
+    ]
+    assert "Unplanned N+1: desk (its row deferred a selected column)" in caplog.text
+    (desks,) = tables_named(sql, "library_circulationdesk")
+    assert '"object_id"' not in desks
+
+
+def _name_length(root: models.CirculationDesk) -> int:
+    return len(root.name)
+
+
+def test_a_deferred_column_the_consumer_answers_is_no_unplanned_read(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The desk behind ``profile`` has no ``object_id`` loaded, and the resolver reads none."""
+    _ = _seed(2)
+    own = object_result(strawberry.field, resolver=_name_length)
+    schema = _answered_profile_schema({}, object_id=own)
+
+    payload, sql = _read("sync", schema, record_compiled_sql(), _WAY_BACK)
+
+    assert payload == {
+        "data": {
+            "desks": [
+                {
+                    "name": f"desk {index}",
+                    "profile": {
+                        "code": f"{'hidden' if index else 'open'} profile {index}",
+                        "desk": {"objectId": 6},
+                    },
+                }
+                for index in range(2)
+            ],
+        },
+    }
+    assert not any('"object_id"' in text for text in tables_named(sql, "library_circulationdesk"))
+
+
+@pytest.mark.parametrize(
+    ("hint", "statements"),
+    [
+        (OptimizerHint(), {"library_circulationdesk": 1}),
+        (OptimizerHint.select_related(), {"library_circulationdesk": 1}),
+        (
+            OptimizerHint.prefetch_related(),
+            {"library_circulationdesk": 1, "library_deskprofile": 1},
+        ),
+    ],
+    ids=["empty", "select", "prefetch"],
+)
+@_EXECUTOR
+@_DESKS
+def test_a_hinted_relation_the_consumer_answers_loads_the_row_it_leads_back_to(
+    record_compiled_sql: RecordCompiledSql,
+    *,
+    hint: OptimizerHint,
+    statements: dict[str, int],
+    executor: str,
+    desks: int,
+) -> None:
+    """A resolver may answer another desk's profile, so the desk behind it is joined for itself."""
+    _ = _seed(desks)
+    for desk in models.CirculationDesk.objects.filter(profile=None):
+        _ = models.DeskProfile.objects.create(code=f"late profile {desk.pk}", desk=desk)
+    _ = models.CirculationDesk.objects.update(object_id=7)
+    schema = _answered_profile_schema({"profile": hint})
+
+    payload, sql = _read(executor, schema, record_compiled_sql(), _WAY_BACK)
+
+    stored = models.DeskProfile.objects.order_by("desk").select_related("desk")
+    assert payload == {
+        "data": {
+            "desks": [
+                {
+                    "name": profile.desk.name,
+                    "profile": {"code": profile.code, "desk": {"objectId": 7}},
+                }
+                for profile in stored
+            ],
+        },
+    }
+    assert statement_counts(sql) == statements
+    assert sum(text.count('JOIN "library_circulationdesk"') for text in sql) == 1
+
+
+def _branch_types() -> tuple[type[DjangoType], type[DjangoType]]:
+    """The primary branch type, showing every row, and a secondary one hiding the open rows."""
+    registry.clear()
+    branch_type = make_django_type(
+        "BranchType",
+        models.Branch,
+        ("id", "name"),
+        node=False,
+        meta_extra={"primary": True},
+    )
+    closed_type = _target("ClosedBranchType", _KINDS["branch"], hides="open", primary=False)
+    return branch_type, closed_type
+
+
+def _own_branch(root: models.CirculationDesk) -> object:
+    return root.branch
+
+
+@pytest.mark.parametrize(
+    ("hint", "statements"),
+    [
+        (OptimizerHint(), {"library_circulationdesk": 1}),
+        (OptimizerHint.prefetch_related(), {"library_circulationdesk": 1, "library_branch": 1}),
+    ],
+    ids=["empty", "prefetch"],
+)
+@_EXECUTOR
+def test_a_hinted_relation_answered_as_a_secondary_type_is_planned_as_the_primary(
+    record_compiled_sql: RecordCompiledSql,
+    *,
+    hint: OptimizerHint,
+    statements: dict[str, int],
+    executor: str,
+) -> None:
+    """The resolver finds the rows the primary type shows: the secondary's hook never runs."""
+    _ = _seed(3)
+    _primary, closed_type = _branch_types()
+    own = object_result(
+        strawberry.field,
+        resolver=_own_branch,
+        graphql_type=optional_annotation(closed_type),
+    )
+    schema = _publish({}, {"branch": own}, optimizer=True, hints={"branch": hint})
+
+    payload, sql = _read(
+        executor,
+        schema,
+        record_compiled_sql(),
+        "{ desks { branch { __typename name } } }",
+    )
+
+    names = ["open branch 0", "hidden branch 1", "open branch 2"]
+    assert payload == {
+        "data": {
+            "desks": [
+                {"branch": {"__typename": "ClosedBranchType", "name": name}} for name in names
+            ],
+        },
+    }
+    assert statement_counts(sql) == statements
+
+
+@_EXECUTOR
 @_OPTIMIZER
-def test_a_redeclared_relation_follows_the_secondary_type_it_names(*, optimizer: bool) -> None:
-    """The type the annotation names decides which rows show, not the model's primary type."""
+def test_a_relation_the_consumer_answers_may_be_a_union_with_a_hooked_member(
+    *,
+    executor: str,
+    optimizer: bool,
+) -> None:
+    """No generated read skips the member's ``get_queryset``, so the type finalizes and answers."""
+    _ = _seed(2)
+    branch_type, closed_type = _branch_types()
+
+    def own_branch(root: models.CirculationDesk) -> object:
+        return strawberry.cast(closed_type, models.Branch(name=f"branch of {root.name}"))
+
+    either = Annotated[branch_type | closed_type, strawberry.union("AnyBranch")]
+    schema = _publish(
+        {"branch": optional_annotation(either)},
+        {"branch": object_result(strawberry.field, resolver=own_branch)},
+        optimizer=optimizer,
+    )
+
+    payload, _sql = _read(
+        executor,
+        schema,
+        [],
+        "{ desks { name branch { __typename ... on ClosedBranchType { name } } } }",
+    )
+
+    assert payload == {
+        "data": {
+            "desks": [
+                {
+                    "name": f"desk {index}",
+                    "branch": {
+                        "__typename": "ClosedBranchType",
+                        "name": f"branch of desk {index}",
+                    },
+                }
+                for index in range(2)
+            ],
+        },
+    }
+
+
+@pytest.mark.parametrize("typed_by", ["annotation", "field"])
+@_OPTIMIZER
+def test_a_redeclared_relation_follows_the_secondary_type_it_names(
+    *,
+    typed_by: str,
+    optimizer: bool,
+) -> None:
+    """The type the relation is given decides which rows show, not the model's primary type."""
     _ = _seed(3)
     _ = _targets()
     closed_type = _target("ClosedBranchType", _KINDS["branch"], hides="open", primary=False)
+    shown = optional_annotation(closed_type)
+    typed: dict[str, object] = {"graphql_type": shown} if typed_by == "field" else {}
     schema = _publish(
-        {"branch": optional_annotation(closed_type)},
-        {"branch": object_result(strawberry.field, description="A closed branch.")},
+        {} if typed else {"branch": shown},
+        {"branch": object_result(strawberry.field, description="A closed branch.", **typed)},
         optimizer=optimizer,
     )
 

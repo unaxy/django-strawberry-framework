@@ -43,6 +43,7 @@ import re
 import typing
 from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from dataclasses import replace
 from typing import (
     TYPE_CHECKING,
     Annotated,
@@ -290,7 +291,7 @@ def _validate_relation_shapes(
     value: object,
     *,
     relay_shaped: bool,
-) -> dict[str, str] | None:
+) -> dict[str, str]:
     """Validate ``Meta.relation_shapes`` shape AND the Relay-Node requirement (spec-032 Decision 7).
 
     The shape stage of the relation-shapes validation flow, structurally modeled on
@@ -314,7 +315,7 @@ def _validate_relation_shapes(
     relation-as-Connection synthesis.
     """
     if value is None:
-        return None
+        return {}
     model_name = model.__name__
     if not is_dict(value):
         raise ConfigurationError(
@@ -664,24 +665,18 @@ class DjangoType:
         # Python 3.14 defers annotations, so a plain read raises on one naming a class
         # defined later; this format returns that one as a forward reference.
         own_annotations: Mapping[str, object] = get_annotations(cls, format=Format.FORWARDREF)
-        consumer_annotations = dict(own_annotations)
         # ``field: auto`` is the "declare-but-infer" marker (the fifth corner of the
         # override surface): the field is written as a class annotation for
         # readability / IDE visibility / co-location with sibling overrides, but its
         # GraphQL type is synthesized from the Django field exactly as bare
         # ``Meta.fields`` selection would. Selection still belongs to ``Meta.fields`` -
         # an ``auto`` annotation never adds a field - so an ``auto`` name that is not
-        # selected is a configuration error. Annotation-only ``auto`` names are routed
-        # back into synthesis (excluded from the consumer-authored union below and
-        # dropped from ``consumer_annotations`` so the synthesized annotation wins the
-        # final merge); an ``auto`` name that ALSO carries an assigned
-        # ``strawberry.field`` keeps the assignment-override path (``auto`` loses to a
-        # real override).
-        auto_annotated_fields = frozenset(
-            name
-            for name, annotation in consumer_annotations.items()
-            if _is_auto_annotation(annotation)
-        )
+        # selected is a configuration error. The ``auto`` names are routed back into synthesis:
+        # they are left out of what the consumer annotated, so the synthesized annotation wins
+        # the final merge.
+        auto_annotated_fields = {
+            name for name, annotation in own_annotations.items() if _is_auto_annotation(annotation)
+        }
         unselected_auto = sorted(auto_annotated_fields - field_map.keys())
         if unselected_auto:
             raise ConfigurationError(
@@ -690,20 +685,12 @@ class DjangoType:
                 "model-inferred; it does not add fields. Add the name to Meta.fields (or "
                 'Meta.fields = "__all__"), or remove the annotation.',
             )
-        consumer_annotated_relation_fields, consumer_annotated_scalar_fields = (
-            _partition_by_relation(fields, consumer_annotations.keys() - auto_annotated_fields)
-        )
-        consumer_assigned_relation_fields, consumer_assigned_scalar_fields = (
-            _consumer_assigned_fields(cls, fields)
-        )
+        assigned = _consumer_assigned_fields(cls, fields)
         # ``auto`` (model-inferred type) cannot combine with an assigned
         # ``strawberry.field`` (custom resolver / type): the annotation supplies no
         # type for the overlap idiom, so the pair is contradictory. Reject it rather
         # than silently leaving the field typed ``Any``.
-        assigned_auto = sorted(
-            auto_annotated_fields
-            & (consumer_assigned_relation_fields | consumer_assigned_scalar_fields),
-        )
+        assigned_auto = sorted(auto_annotated_fields & assigned.keys())
         if assigned_auto:
             raise ConfigurationError(
                 f"{type_name}: fields both annotated `auto` and assigned a "
@@ -712,58 +699,57 @@ class DjangoType:
                 "strawberry.field(...)` for a typed resolver override, or drop the "
                 "assignment to keep the inferred type.",
             )
+        consumer_annotations = {
+            name: annotation
+            for name, annotation in own_annotations.items()
+            if name not in auto_annotated_fields
+        }
+        annotated = field_map.keys() & consumer_annotations.keys()
+        relations = {field.name for field in fields if field.is_relation}
         # An assigned relation field with a declared type and no resolver of its own is an
         # annotation override that keeps its options: the generated resolver serves it.
         relation_options = {
             name: field
-            for name in consumer_assigned_relation_fields
-            if isinstance(field := class_namespace(cls)[name], StrawberryField)
+            for name, field in assigned.items()
+            if name in relations
             and not resolves_itself(field)
-            and (name in consumer_annotated_relation_fields or field.type_annotation is not None)
+            and (name in annotated or field.type_annotation is not None)
         }
-        consumer_annotated_relation_fields |= frozenset(relation_options)
-        consumer_assigned_relation_fields -= frozenset(relation_options)
-        # Annotation-only ``auto`` fields defer to synthesis: drop their ``auto``
-        # sentinel so ``{**synthesized, **consumer_annotations}`` below resolves them to
-        # the model-inferred annotation rather than ``Any``.
-        for name in auto_annotated_fields:
-            _ = consumer_annotations.pop(name, None)
-        # Four-corner consumer-override contract: relation/scalar x annotation/
-        # assignment. Full enumeration of the contract lives on the
-        # ``_consumer_assigned_fields`` docstring; this union is the single
-        # short-circuit input read by ``_build_annotations`` to skip
-        # auto-synthesis for any consumer-authored name on either branch.
-        consumer_authored_fields = frozenset(
-            {
-                *consumer_annotated_relation_fields,
-                *consumer_annotated_scalar_fields,
-                *consumer_assigned_relation_fields,
-                *consumer_assigned_scalar_fields,
-            },
-        )
-        relay_shaped = _is_relay_shaped(cls, validated.interfaces)
-        _validate_nullability_override_targets(
+        for name in assigned.keys() - relation_options.keys():
+            field_map[name] = replace(field_map[name], consumer_assigned=True)
+        definition = DjangoTypeDefinition(
+            origin=cls,
             model=model,
-            selected_fields=fields,
-            consumer_authored_fields=consumer_authored_fields,
-            relay_shaped=relay_shaped,
-            nullable_overrides=validated.nullable_overrides,
-            required_overrides=validated.required_overrides,
-        )
-        _validate_filesystem_path_targets(
-            model=model,
-            selected_fields=fields,
-            consumer_authored_fields=consumer_authored_fields,
-            filesystem_path_fields=validated.filesystem_path_fields,
-        )
-        _validate_relation_shape_targets(
-            model=model,
-            relation_shapes=validated.relation_shapes,
+            name=validated.name,
+            description=validated.description,
             selected_fields=fields,
             field_map=field_map,
-            consumer_authored_fields=consumer_authored_fields,
+            optimizer_hints=optimizer_hints,
+            has_custom_get_queryset=has_custom_get_queryset,
+            # The four corners of the override contract (``_consumer_assigned_fields``) and
+            # their union, the one short-circuit ``_build_annotations`` reads.
+            consumer_authored_fields=frozenset(annotated | assigned.keys()),
+            consumer_annotated_relation_fields=frozenset(
+                annotated & relations | relation_options.keys(),
+            ),
+            consumer_annotated_scalar_fields=frozenset(annotated - relations),
+            consumer_assigned_relation_fields=frozenset(
+                assigned.keys() & relations - relation_options.keys(),
+            ),
+            consumer_assigned_scalar_fields=frozenset(assigned.keys() - relations),
+            relation_options=relation_options,
+            interfaces=validated.interfaces,
+            filterset_class=validated.filterset_class,
+            orderset_class=validated.orderset_class,
+            connection=validated.connection,
+            cursor_field=validated.cursor_field,
+            globalid_strategy=validated.globalid_strategy,
+            relation_shapes=validated.relation_shapes,
         )
-        if relay_shaped:
+        _validate_nullability_override_targets(definition, validated)
+        _validate_filesystem_path_targets(definition, validated)
+        _validate_relation_shape_targets(definition)
+        if _is_relay_shaped(cls, validated.interfaces):
             has_id_assignment = isinstance(class_namespace(cls).get("id"), StrawberryField)
             has_id_annotation = "id" in own_annotations
             if has_id_assignment:
@@ -802,14 +788,8 @@ class DjangoType:
             if (
                 selected_id is not None
                 and not model._meta.is_composite_pk
-                and "id" not in consumer_authored_fields
-                and not _is_suppressed_relay_pk(
-                    cls,
-                    validated.interfaces,
-                    model,
-                    selected_id,
-                    consumer_authored_fields,
-                )
+                and "id" not in definition.consumer_authored_fields
+                and not _is_suppressed_relay_pk(definition, selected_id)
             ):
                 raise ConfigurationError(
                     f"{type_name}: {model.__name__}.id is a relation or holds another value than "
@@ -819,40 +799,7 @@ class DjangoType:
                     "and publish its value under another name with a resolver-backed field if "
                     "you need it; or remove relay.Node from Meta.interfaces.",
                 )
-        synthesized = _build_annotations(
-            cls,
-            fields,
-            source_model=model,
-            meta_name=validated.name,
-            consumer_authored_fields=consumer_authored_fields,
-            interfaces=validated.interfaces,
-            nullable_overrides=validated.nullable_overrides,
-            required_overrides=validated.required_overrides,
-            filesystem_path_fields=validated.filesystem_path_fields,
-        )
-        definition = DjangoTypeDefinition(
-            origin=cls,
-            model=validated.model,
-            name=validated.name,
-            description=validated.description,
-            selected_fields=tuple(fields),
-            field_map=field_map,
-            optimizer_hints=optimizer_hints,
-            has_custom_get_queryset=has_custom_get_queryset,
-            consumer_authored_fields=consumer_authored_fields,
-            consumer_annotated_relation_fields=consumer_annotated_relation_fields,
-            consumer_annotated_scalar_fields=consumer_annotated_scalar_fields,
-            consumer_assigned_relation_fields=consumer_assigned_relation_fields,
-            consumer_assigned_scalar_fields=consumer_assigned_scalar_fields,
-            relation_options=relation_options,
-            interfaces=validated.interfaces,
-            filterset_class=validated.filterset_class,
-            orderset_class=validated.orderset_class,
-            connection=validated.connection,
-            cursor_field=validated.cursor_field,
-            globalid_strategy=validated.globalid_strategy,
-            relation_shapes=validated.relation_shapes,
-        )
+        synthesized = _build_annotations(definition, validated)
         registry.register(definition, primary=validated.primary)
         cls.__annotations__ = {**synthesized, **consumer_annotations}
         cls.__django_strawberry_definition__ = definition
@@ -1010,57 +957,45 @@ def _normalize_sequence_spec(meta: object, key: str) -> tuple[str, ...] | None:
 def _consumer_assigned_fields(
     cls: type[DjangoType],
     fields: "tuple[ModelField, ...]",
-) -> tuple[frozenset[str], frozenset[str]]:
-    """Return (relation, scalar) names assigned to explicit Strawberry field objects.
+) -> dict[str, StrawberryField]:
+    """Return the Strawberry field the class body assigns to each selected field it names.
 
-    One of four collection sites that together pin the consumer-override
-    contract for ``DjangoType``. The four corners are:
+    ``__init_subclass__`` splits these and the annotated names by relation and scalar into the
+    four corners of the consumer-override contract for ``DjangoType``:
 
     - **relation x annotation** - ``consumer_annotated_relation_fields``,
-      collected at ``DjangoType.__init_subclass__`` by walking
-      ``cls.__annotations__`` for names that match a selected relation
-      field. Honours a consumer-written ``items: list["AdminItemType"]``-
-      style annotation.
-    - **relation x assigned** - ``consumer_assigned_relation_fields``,
-      this function's first return value. Honours a consumer-written
-      ``items = strawberry.field(resolver=...)`` assignment on a relation
-      column. ``__init_subclass__`` moves one with a type and no resolver of
-      its own to the annotation corner, its options in ``relation_options``.
-    - **scalar x annotation** - ``consumer_annotated_scalar_fields``,
-      collected in the same ``__init_subclass__`` walk. Honours a
-      consumer-written ``description: int``-style annotation override on
-      a scalar column.
-    - **scalar x assigned** - ``consumer_assigned_scalar_fields``, this
-      function's second return value. Honours a consumer-written
-      ``description = strawberry.field(resolver=...)`` assignment on a
-      scalar column.
+      honours a consumer-written ``items: list["AdminItemType"]``-style annotation.
+    - **relation x assigned** - ``consumer_assigned_relation_fields``, honours a
+      consumer-written ``items = strawberry.field(resolver=...)``. One with a type and no
+      resolver of its own counts as annotated, its options in ``relation_options``.
+    - **scalar x annotation** - ``consumer_annotated_scalar_fields``, honours a
+      consumer-written ``description: int``.
+    - **scalar x assigned** - ``consumer_assigned_scalar_fields``, honours a consumer-written
+      ``description = strawberry.field(resolver=...)``.
 
-    The four sets are stored on ``DjangoTypeDefinition`` as the
-    introspection surface. Their union, ``consumer_authored_fields``, is
-    the single short-circuit input that ``_build_annotations`` reads at
-    its relation branch and its scalar branch to skip auto-synthesis for
-    any name the consumer authored.
+    The four sets are stored on ``DjangoTypeDefinition`` as the introspection surface. Their
+    union, ``consumer_authored_fields``, is the single short-circuit input that
+    ``_build_annotations`` reads.
 
-    Walks every selected Django field, not just relations. A consumer
-    who writes ``name = strawberry.field(resolver=...)`` on a scalar
-    column gets the same treatment as the relation case: their
-    Strawberry field object is preserved and ``_build_annotations``
-    skips synthesizing an annotation for that name. Any non-
-    ``StrawberryField`` shadow of a Django field name raises the same
-    ``ConfigurationError`` shape so the failure mode is consistent
-    across scalar and relation columns. A field a base class assigns is no
-    override: ``types/finalizer.py::_audit_base_class_fields`` owns it.
+    Any non-``StrawberryField`` shadow of a selected field, scalar or relation, raises. A field
+    a base class assigns is no override: ``types/finalizer.py::_audit_base_class_fields`` owns
+    it.
     """
     namespace = class_namespace(cls)
+    assigned: dict[str, StrawberryField] = {}
     for field in fields:
-        if field.name in namespace and not isinstance(namespace[field.name], StrawberryField):
+        if field.name not in namespace:
+            continue
+        value = namespace[field.name]
+        if not isinstance(value, StrawberryField):
             kind = "relation" if field.is_relation else "scalar"
             raise ConfigurationError(
                 f"{cls.__name__}.{field.name} shadows a Django {kind} field with an unsupported "
                 "class attribute. Use a type annotation for type overrides, or use "
                 "strawberry.field(resolver=...) / @strawberry.field for resolver overrides.",
             )
-    return _partition_by_relation(fields, namespace.keys())
+        assigned[field.name] = value
+    return assigned
 
 
 # The extensions ``relay.connection()`` and ``relay.node()`` resolve their field with.
@@ -1095,18 +1030,6 @@ def resolves_itself(field: StrawberryField) -> bool:
     """Whether ``field`` has a resolver of its own: a function, or Strawberry's Relay lookup."""
     return read_attr(field, "base_resolver") is not None or any(
         type(extension) in _RESOLVING_EXTENSIONS for extension in field.extensions
-    )
-
-
-def _partition_by_relation(
-    fields: "tuple[ModelField, ...]",
-    names: AbstractSet[str],
-) -> tuple[frozenset[str], frozenset[str]]:
-    """Return the ``(relation, scalar)`` split of the selected ``fields`` named in ``names``."""
-    named = [field for field in fields if field.name in names]
-    return (
-        frozenset(field.name for field in named if field.is_relation),
-        frozenset(field.name for field in named if not field.is_relation),
     )
 
 
@@ -1260,7 +1183,7 @@ class _ValidatedMeta(NamedTuple):
     connection: dict[str, bool] | None
     cursor_field: tuple[str, ...] | None
     globalid_strategy: "GlobalIDStrategy | None"
-    relation_shapes: dict[str, str] | None
+    relation_shapes: dict[str, str]
     nullable_overrides: frozenset[str]
     required_overrides: frozenset[str]
     filesystem_path_fields: frozenset[str]
@@ -1588,36 +1511,27 @@ def _validate_optimizer_hints(
 
 
 def _selected_meta_targets(
+    definition: DjangoTypeDefinition,
     *,
-    model: type[models.Model],
-    selected_fields: "tuple[ModelField, ...]",
     attr: str,
     targets: AbstractSet[str],
     named: str,
     entry: str,
-) -> "tuple[dict[str, ModelField], list[str]]":
-    """Run the shared unknown/excluded Meta-target guards; return ``(selected_by_name, sorted)``.
+) -> "list[tuple[str, ModelField]]":
+    """Return the selected fields a ``Meta`` key names, sorted; refuse an unknown or unselected one.
 
-    The unknown/excluded half shared by every ``Meta`` key that targets a set
-    of field names on the type (spec-029 Decision 8 / spec-032 Decision 7 /
-    spec-048 Decision 2): reject names unknown to the model (via the shared
-    ``_refuse_unknown_fields`` keyed on ``attr`` so the consumer-visible
-    shape matches the ``Meta.fields`` / ``Meta.exclude`` typo guards), then
-    reject names not in the selected set (``named`` is the key and its verb as
-    the message spells them, ``entry`` what the consumer drops). Returns the
-    ``{name: field}`` selected map and the sorted target names; the
-    domain-specific per-name checks (consumer-authored, non-relation, Relay-pk,
-    file/image column, many-side) stay in the caller, which iterates the
-    returned names.
-
-    Keeping the unknown-vs-excluded distinction here means a future ``Meta.*``
-    target feature inherits both guards without re-deriving the model-wide vs
-    selected name sets.
+    The half shared by every ``Meta`` key that targets field names on the type (spec-029
+    Decision 8 / spec-032 Decision 7 / spec-048 Decision 2): reject names unknown to the model
+    (``_refuse_unknown_fields`` keyed on ``attr``, so the message matches the ``Meta.fields`` /
+    ``Meta.exclude`` typo guards), then names not in the selected set (``named`` is the key and
+    its verb as the message spells them, ``entry`` what the consumer drops). The per-name checks
+    (consumer-authored, non-relation, Relay-pk, file/image column, many-side) stay in the caller.
     """
+    model = definition.model
     model_field_names = {f.name for f in model._meta.get_fields()}
     _refuse_unknown_fields(model=model, attr=attr, names=targets, available=model_field_names)
-    selected_by_name = {f.name: f for f in selected_fields}
-    excluded = sorted(targets - set(selected_by_name))
+    selected_by_name = {f.name: f for f in definition.selected_fields}
+    excluded = sorted(targets - selected_by_name.keys())
     if excluded:
         raise ConfigurationError(
             f"{model.__name__}.{named} fields not in the selected set: {excluded}. "
@@ -1625,87 +1539,53 @@ def _selected_meta_targets(
             "(excluded via Meta.exclude or absent from a subset Meta.fields); "
             f"select the field or drop the {entry}.",
         )
-    return selected_by_name, sorted(targets)
+    return [(name, selected_by_name[name]) for name in sorted(targets)]
 
 
 def _validate_nullability_override_targets(
-    *,
-    model: type[models.Model],
-    selected_fields: "tuple[ModelField, ...]",
-    consumer_authored_fields: frozenset[str],
-    relay_shaped: bool,
-    nullable_overrides: frozenset[str],
-    required_overrides: frozenset[str],
+    definition: DjangoTypeDefinition,
+    validated: _ValidatedMeta,
 ) -> None:
     """Reject every illegal ``nullable_overrides`` / ``required_overrides`` target.
 
-    The target-validation stage of the override flow (spec-029 Decision 8). Runs in
-    ``__init_subclass__`` AFTER ``_select_fields`` + ``consumer_authored_fields``
-    + the Relay-shape check, so the selected fields, the consumer-override set,
-    and the Relay-pk identity all exist. The shape check + both-sets collision
-    already ran earlier in ``_validate_meta``; this helper only validates the
-    union of the two normalized sets against the model and selected fields.
+    The target-validation stage of the override flow (spec-029 Decision 8): it needs the
+    selected fields and what the consumer authored, so it runs on the assembled definition.
+    The shape check + both-sets collision already ran in ``_validate_meta``; this helper only
+    validates the union of the two normalized sets against the model and selected fields.
 
-    Two distinct name sets are derived as separate error paths so the
-    ``Meta.exclude`` contract is not collapsed into "unknown": the model-wide
-    names (``model._meta.get_fields()``) gate the *unknown-field* path, and the
-    selected-field names gate the *excluded / not-selected* path. The unknown
-    path routes through ``_refuse_unknown_fields`` so its consumer-visible
-    shape matches the ``Meta.fields`` / ``Meta.exclude`` / ``Meta.optimizer_hints``
-    typo guards.
-
-    Check order: unknown -> excluded -> consumer-authored -> Relay-pk ->
-    relation. The last three operate on selected, known fields, so they run
-    only after the first two have confirmed the name exists and is selected.
-    Relay-pk precedes relation so a name that is both - a relation pk such as
-    ``OneToOneField(primary_key=True)`` on a Relay-shaped type - is reported
-    with the Relay reason rather than the relation one. Every failure raises
-    ``ConfigurationError`` at type-creation time naming the offending field.
-
-    Args:
-        model: The Django model the type wraps; ``model._meta.get_fields()``
-            defines the valid-field surface (unknown-field path) and, through
-            ``utils/relations.py::holds_row_primary_key``, the Relay-suppressed pk.
-        selected_fields: The Meta-filtered Django field objects from
-            ``_select_fields`` - defines the selected name set (excluded path)
-            and supplies ``field.is_relation`` for the relation-reject path.
-        consumer_authored_fields: The four-corner consumer-override union; a
-            name here already controls its own nullability via the annotation /
-            ``strawberry.field`` assignment, so an override on it is rejected.
-        relay_shaped: Whether the type participates in the Relay ``Node``
-            interface; when ``True`` the suppressed pk's nullability is the
-            interface's contract and cannot be overridden.
-        nullable_overrides: Normalized ``Meta.nullable_overrides`` frozenset.
-        required_overrides: Normalized ``Meta.required_overrides`` frozenset.
+    Check order: unknown -> excluded (``_selected_meta_targets``) -> consumer-authored ->
+    Relay-pk -> relation. Relay-pk precedes relation so a name that is both - a relation pk
+    such as ``OneToOneField(primary_key=True)`` on a Relay-shaped type - is reported with the
+    Relay reason rather than the relation one.
 
     Raises:
         ConfigurationError: any target is unknown / excluded / consumer-authored
             / the Relay-suppressed pk / a relation field.
 
     """
-    selected_by_name, sorted_targets = _selected_meta_targets(
-        model=model,
-        selected_fields=selected_fields,
+    model = definition.model
+    relay_shaped = _is_relay_shaped(definition.origin, definition.interfaces)
+    for name, field in _selected_meta_targets(
+        definition,
         attr="nullable_overrides/required_overrides",
-        targets=nullable_overrides | required_overrides,
+        targets=validated.nullable_overrides | validated.required_overrides,
         named="Meta nullable_overrides/required_overrides name",
         entry="override",
-    )
-    for name in sorted_targets:
-        if name in consumer_authored_fields:
+    ):
+        if name in definition.consumer_authored_fields:
             raise ConfigurationError(
                 f"{model.__name__}.Meta nullable_overrides/required_overrides names "
                 f"consumer-authored field {name!r}; a consumer annotation or strawberry.field "
                 "assignment already controls its nullability. Drop the override and control "
                 "nullability through the annotation instead.",
             )
-        if relay_shaped and holds_row_primary_key(selected_by_name[name], model):
+        if relay_shaped and holds_row_primary_key(field, model):
             raise ConfigurationError(
                 f"{model.__name__}.Meta nullable_overrides/required_overrides names the "
                 f"Relay-Node-suppressed pk {name!r}; the pk's nullability is the relay.Node "
                 "interface's contract (id: ID!), not the column's, and cannot be overridden.",
             )
-        if selected_by_name[name].is_relation:
+        if field.is_relation:
             raise ConfigurationError(
                 f"{model.__name__}.Meta nullable_overrides/required_overrides names relation "
                 f"field {name!r}; nullability overrides apply to non-relation "
@@ -1716,20 +1596,13 @@ def _validate_nullability_override_targets(
 
 
 def _validate_filesystem_path_targets(
-    *,
-    model: type[models.Model],
-    selected_fields: "tuple[ModelField, ...]",
-    consumer_authored_fields: frozenset[str],
-    filesystem_path_fields: frozenset[str],
+    definition: DjangoTypeDefinition,
+    validated: _ValidatedMeta,
 ) -> None:
     """Reject every illegal ``Meta.filesystem_path_fields`` target (spec-048 Decision 2).
 
     Stage 2 of the opt-in's validation, the structural sibling of
-    ``_validate_nullability_override_targets``: it runs in
-    ``__init_subclass__`` after ``_select_fields`` and the consumer-override
-    union exist, and reuses ``_selected_meta_targets`` for the shared
-    unknown-name and not-selected guards so the consumer-visible error shape
-    matches every other ``Meta.*`` target key.
+    ``_validate_nullability_override_targets``.
 
     The key names the columns whose absolute server filesystem path the schema
     publishes, so an unnoticed no-op is the failure mode that matters: a name
@@ -1740,36 +1613,27 @@ def _validate_filesystem_path_targets(
     already owns the field's output type, so the opt-in could not take effect)
     and a non-file column (no path exists to publish).
 
-    Args:
-        model: The Django model the type wraps.
-        selected_fields: The Meta-filtered Django field objects from
-            ``_select_fields``.
-        consumer_authored_fields: The four-corner consumer-override union.
-        filesystem_path_fields: The normalized ``Meta.filesystem_path_fields``
-            frozenset.
-
     Raises:
         ConfigurationError: any target is unknown / not selected /
             consumer-authored / not a file or image column.
 
     """
-    selected_by_name, sorted_targets = _selected_meta_targets(
-        model=model,
-        selected_fields=selected_fields,
+    model = definition.model
+    for name, field in _selected_meta_targets(
+        definition,
         attr="filesystem_path_fields",
-        targets=filesystem_path_fields,
+        targets=validated.filesystem_path_fields,
         named="Meta filesystem_path_fields names",
         entry="opt-in",
-    )
-    for name in sorted_targets:
-        if name in consumer_authored_fields:
+    ):
+        if name in definition.consumer_authored_fields:
             raise ConfigurationError(
                 f"{model.__name__}.Meta filesystem_path_fields names consumer-authored field "
                 f"{name!r}; a consumer annotation or strawberry.field assignment already owns "
                 "that field's output type, so the opt-in would have no effect. Drop the opt-in "
                 "and expose the path from the consumer resolver instead.",
             )
-        if _field_output_type_for(selected_by_name[name]) is None:
+        if _field_output_type_for(field) is None:
             raise ConfigurationError(
                 f"{model.__name__}.Meta filesystem_path_fields names {name!r}, which is not a "
                 "FileField or ImageField column. The filesystem-path opt-in applies only to "
@@ -1777,27 +1641,15 @@ def _validate_filesystem_path_targets(
             )
 
 
-def _validate_relation_shape_targets(
-    *,
-    model: type[models.Model],
-    relation_shapes: dict[str, str] | None,
-    selected_fields: "tuple[ModelField, ...]",
-    field_map: Mapping[str, FieldMeta],
-    consumer_authored_fields: frozenset[str],
-) -> None:
+def _validate_relation_shape_targets(definition: DjangoTypeDefinition) -> None:
     """Reject every illegal ``Meta.relation_shapes`` key at type creation.
 
     The field-name stage of the relation-shapes validation flow (spec-032 Decision 7,
-    structurally the ``_validate_nullability_override_targets`` sibling). Runs
-    in ``__init_subclass__`` AFTER ``_select_fields`` + ``consumer_authored_fields``
-    exist, because every check here needs the selected fields, the cardinality
-    classifier, or the consumer-override union - none of which exist at
-    ``_validate_meta`` time. The shape check + Relay-Node gate already ran in
-    the shape stage (``_validate_relation_shapes``).
+    structurally the ``_validate_nullability_override_targets`` sibling). The shape check +
+    Relay-Node gate already ran in the shape stage (``_validate_relation_shapes``).
 
-    Check order mirrors the sibling: unknown -> excluded -> per-name checks
-    (non-relation / single-valued / consumer-authored), iterating keys sorted
-    for deterministic messages. Cardinality is read from ``FieldMeta.is_many_side``
+    Check order: unknown -> excluded (``_selected_meta_targets``) -> non-relation ->
+    single-valued -> consumer-authored. Cardinality is read from ``FieldMeta.is_many_side``
     (the same single-source classifier the generated relation resolvers and the
     Phase-2.5 synthesis
     key on), so the validator and the synthesis can never disagree about which
@@ -1811,28 +1663,27 @@ def _validate_relation_shape_targets(
             / single-valued / consumer-authored field.
 
     """
-    selected_by_name, sorted_targets = _selected_meta_targets(
-        model=model,
-        selected_fields=selected_fields,
+    model = definition.model
+    for name, field in _selected_meta_targets(
+        definition,
         attr="relation_shapes",
-        targets=set(relation_shapes or ()),
+        targets=definition.relation_shapes.keys(),
         named="Meta.relation_shapes names",
         entry="entry",
-    )
-    for name in sorted_targets:
-        if not selected_by_name[name].is_relation:
+    ):
+        if not field.is_relation:
             raise ConfigurationError(
                 f"{model.__name__}.Meta.relation_shapes names non-relation field {name!r}; "
                 "only many-side relations (reverse FK, forward/reverse M2M, GenericRelation) "
                 "can take a connection shape.",
             )
-        if not field_map[name].is_many_side:
-            kind = field_map[name].relation_kind
+        if not definition.field_map[name].is_many_side:
+            kind = definition.field_map[name].relation_kind
             if kind == "reverse_one_to_one":
                 shape = "reverse OneToOne"
             elif kind == "reverse_generic":
                 shape = "reverse GenericRelation"
-            elif is_single_column_foreign_key(selected_by_name[name]):
+            elif is_single_column_foreign_key(field):
                 shape = "forward FK / OneToOne"
             else:
                 shape = "forward ForeignObject"
@@ -1841,7 +1692,7 @@ def _validate_relation_shape_targets(
                 f"({shape}); there is nothing to paginate. Only many-side relations "
                 "(reverse FK, forward/reverse M2M, GenericRelation) can take a connection shape.",
             )
-        if name in consumer_authored_fields:
+        if name in definition.consumer_authored_fields:
             raise ConfigurationError(
                 f"{model.__name__}.Meta.relation_shapes names consumer-authored relation "
                 f"{name!r}; a consumer annotation or strawberry.field assignment owns that "
@@ -1900,32 +1751,16 @@ def _select_fields(
     return tuple(f for f in all_fields if f.name in selected_names)
 
 
-# The default for each field-name set ``_build_annotations`` reads: no field names.
-_NO_FIELD_NAMES: frozenset[str] = frozenset()
-
-
-def _is_suppressed_relay_pk(
-    cls: "type[DjangoType]",
-    interfaces: tuple[type[object], ...],
-    source_model: type[models.Model],
-    field: "ModelField",
-    consumer_authored_fields: frozenset[str],
-) -> bool:
-    """Return whether ``field`` loses its synthesized annotation to Relay suppression.
+def _is_suppressed_relay_pk(definition: DjangoTypeDefinition, field: "ModelField") -> bool:
+    """Return whether ``field`` is the key column whose ``id`` the Relay interface publishes.
 
     Single owner of the Relay-pk suppression decision, read by both the
     ``_build_annotations`` synthesis loop and the ``inspect_django_type``
-    predictor, so the two cannot drift. Suppressed iff the field is the
-    NON-relation column holding the row's primary key on a Relay-Node-shaped
-    type that the consumer did not author. The checks run relation-first (a relation pk keeps its
-    auto-synthesized annotation and finalize resolves it to the target
-    type), then the consumer exemption (a consumer override keeps its
-    annotation, so the predictor falls through to the consumer row), then
-    the Relay-shape gate (``_is_relay_shaped``: ``Meta.interfaces`` holding
-    a ``relay.Node`` subclass, or direct ``class Foo(DjangoType,
-    relay.Node)`` inheritance - checked with ``issubclass`` per entry, so
-    a consumer ``CustomNode(relay.Node)`` interface counts), then the
-    pk-identity read.
+    predictor, so the two cannot drift: the NON-relation column holding the row's
+    primary key on a Relay-Node-shaped type. A relation pk keeps its
+    auto-synthesized annotation and finalize resolves it to the target type. A
+    column the consumer authored keeps the consumer's annotation, so each caller
+    asks ``consumer_authored_fields`` first.
 
     The pk identity is ``utils/relations.py::holds_row_primary_key``: the
     model's own primary key, or an ancestor's key when every parent link on
@@ -1940,31 +1775,19 @@ def _is_suppressed_relay_pk(
     int`` and the interface-supplied ``id: ID!``, and Strawberry's
     schema validation would refuse the type (``Node.id`` expects ``ID!``).
 
-    Reconsideration triggers: a new suppressed member extends this body (every
-    caller follows); a pk-identity change lands in ``holds_row_primary_key``;
-    a new suppression exemption lands here, never as a second predicate at a
-    caller.
+    A pk-identity change lands in ``holds_row_primary_key``; any further exemption lands
+    here, never at one caller.
     """
-    if field.is_relation:
-        return False
-    if field.name in consumer_authored_fields:
-        return False
-    if not _is_relay_shaped(cls, interfaces):
-        return False
-    return holds_row_primary_key(field, source_model)
+    return (
+        not field.is_relation
+        and _is_relay_shaped(definition.origin, definition.interfaces)
+        and holds_row_primary_key(field, definition.model)
+    )
 
 
 def _build_annotations(
-    cls: type[DjangoType],
-    fields: "tuple[ModelField, ...]",
-    *,
-    source_model: type[models.Model],
-    meta_name: str | None,
-    consumer_authored_fields: frozenset[str] = _NO_FIELD_NAMES,
-    interfaces: tuple[type[object], ...] = (),
-    nullable_overrides: frozenset[str] = _NO_FIELD_NAMES,
-    required_overrides: frozenset[str] = _NO_FIELD_NAMES,
-    filesystem_path_fields: frozenset[str] = _NO_FIELD_NAMES,
+    definition: DjangoTypeDefinition,
+    validated: _ValidatedMeta,
 ) -> dict[str, object]:
     """Build the annotation dict the Strawberry type decorator consumes.
 
@@ -1978,14 +1801,9 @@ def _build_annotations(
     through ``registry.get(...)`` after every type has registered
     so multi-type / primary semantics apply uniformly. Consumer-authored
     fields short-circuit out of the synthesis loop on both branches: a
-    name in ``consumer_authored_fields`` skips relation deferral at the
-    ``field.is_relation`` branch and skips ``convert_field_output`` at the
-    scalar branch. See ``_consumer_assigned_fields`` for the four-corner
-    override contract that populates ``consumer_authored_fields``. The
-    caller pre-computes the field list with
-    ``_select_fields(model, fields_spec, exclude_spec)`` (threading the
-    validated specs from the ``_ValidatedMeta`` snapshot) so this function
-    does not need ``meta``.
+    name in ``consumer_authored_fields`` skips relation deferral and
+    ``convert_field_output`` alike. See ``_consumer_assigned_fields`` for the four-corner
+    override contract that populates ``consumer_authored_fields``.
 
     When the type is Relay-shaped (``_is_relay_shaped``), the synthesized scalar
     annotation of the column holding the row's primary key
@@ -1996,41 +1814,9 @@ def _build_annotations(
     connector column (spec-015 Decision 7,
     spec-015-relay_interfaces-0_0_5.md #"keeps every selected Django field including").
 
-    Args:
-        cls: The consumer-facing ``DjangoType`` subclass.
-        fields: The Meta-filtered list of Django field objects.
-        source_model: The Django model the type wraps. The primary-key column
-            is resolved from it when ``relay.Node`` suppression is active.
-        meta_name: The validated ``Meta.name`` (``None`` when unset). With
-            ``cls``, it gives the declaration name (``types/definition.py::surface_type_name``)
-            used as the prefix when read-side synthesis first creates the
-            column's choice enum. The schema may publish a different name.
-        consumer_authored_fields: Names of fields whose annotation /
-            ``StrawberryField`` assignment is owned by the consumer. The
-            synthesized annotation is skipped for these names so consumer
-            overrides survive collection.
-        interfaces: The validated ``Meta.interfaces`` tuple. When an entry
-            or ``cls`` itself is a ``relay.Node`` subclass, the primary-key
-            column's synthesized scalar annotation is suppressed so
-            Strawberry's interface-supplied ``id: ID!`` is not shadowed.
-        nullable_overrides: Normalized ``Meta.nullable_overrides`` frozenset.
-            A selected non-relation field named here is forced nullable
-            (``force_nullable=True`` into ``convert_field_output``) regardless of
-            the column's ``null`` / ``blank`` -- ``T | None`` for a scalar column,
-            ``<object> | None`` for a file/image column.
-        required_overrides: Normalized ``Meta.required_overrides`` frozenset.
-            A selected non-relation field named here is forced required
-            (``force_nullable=False``) regardless of the column -- ``T`` for a
-            scalar, the bare ``DjangoFileType`` / ``DjangoImageType`` for a
-            file/image column. The two sets are validated disjoint and
-            non-relation (relation targets are rejected) upstream.
-        filesystem_path_fields: Normalized ``Meta.filesystem_path_fields``
-            frozenset. A selected file/image column named here resolves to the
-            path-bearing output object (``DjangoFilePathType`` /
-            ``DjangoImagePathType``) instead of the default one, which is the
-            only way the server's absolute filesystem path enters the schema
-            (spec-048 Decision 2). Validated to name selected, non-relation,
-            non-consumer-authored file/image columns upstream.
+    ``Meta.name``, or the class name, prefixes a choice enum synthesis creates first
+    (``types/definition.py::surface_type_name``); the schema may publish the type under
+    another name.
 
     Returns:
         The synthesized annotation dict.
@@ -2044,12 +1830,14 @@ def _build_annotations(
 
     """
     annotations: dict[str, object] = {}
-    type_name = surface_type_name(cls, meta_name)
-    for field in fields:
+    source_model = definition.model
+    type_name = surface_type_name(definition.origin, definition.name)
+    for field in definition.selected_fields:
+        if field.name in definition.consumer_authored_fields:
+            # The consumer's annotation or assigned ``StrawberryField`` wins over synthesis.
+            continue
         # Every ``ForeignObjectRel`` is a relation, so the ``else`` branch is a column.
         if isinstance(field, models.ForeignObjectRel) or field.is_relation:
-            if field.name in consumer_authored_fields:
-                continue
             related_model = field.related_model
             if related_model is None:
                 raise ConfigurationError(
@@ -2071,24 +1859,14 @@ def _build_annotations(
             # when a secondary registers before the primary (spec-018 Decision 6).
             annotations[field.name] = PendingRelationAnnotation
         else:
-            if field.name in consumer_authored_fields:
-                # A consumer-assigned ``StrawberryField`` (or annotation) on a scalar column
-                # wins over the auto-synthesized annotation, as on the relation branch.
-                continue
-            if _is_suppressed_relay_pk(
-                cls,
-                interfaces,
-                source_model,
-                field,
-                consumer_authored_fields,
-            ):
+            if _is_suppressed_relay_pk(definition, field):
                 continue
             # Nullability tri-state (spec-029 Decision 7): ``None`` leaves the column's own
             # default; the two sets are disjoint (``_validate_nullability_override_targets``
             # runs before this loop), so the elif is exhaustive.
-            if field.name in nullable_overrides:
+            if field.name in validated.nullable_overrides:
                 force_nullable: bool | None = True
-            elif field.name in required_overrides:
+            elif field.name in validated.required_overrides:
                 force_nullable = False
             else:
                 force_nullable = None
@@ -2098,6 +1876,6 @@ def _build_annotations(
                 field,
                 type_name,
                 force_nullable=force_nullable,
-                expose_filesystem_path=field.name in filesystem_path_fields,
+                expose_filesystem_path=field.name in validated.filesystem_path_fields,
             )
     return annotations

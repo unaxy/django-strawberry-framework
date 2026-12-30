@@ -71,21 +71,18 @@ class FieldMeta:
             keys, and keys the database does not enforce
             (``optimizer/predicates.py::_enforces_reference``), whose stored
             value may name no row.
-        link_carrier_attnames: Django attribute names of the link carriers
-            the source row holds, for a forward single relation or reverse
-            ``GenericRel``. A one-column ``ForeignObject`` can carry
-            ``("p_id",)`` even though the raw descriptor's ``attname`` is the
-            relation name, and a ``GenericForeignKey`` carries its content-type
-            key and object-id columns. Other shapes store ``()`` here.
-        source_target_attnames: When a link targets the source row, the
-            Django attribute names of the columns it targets that the row does
-            not load as its own key. This covers reverse FK, reverse one-to-one,
-            M2M through its source-side FK in either direction, and forward
-            ``GenericRelation``. The key of a parent the row reaches through a
-            parent link that is no key of the model holding it (a multi-table
-            child's second parent, for the child and its own children) is listed.
-            Source-carried links and links targeting only the source key store
-            ``()`` here.
+        source_link_attnames: Django attribute names of the source-row columns the walker
+            keeps loaded, since a join, a prefetch attachment or a per-row traversal reads
+            them. A forward single relation and a reverse ``GenericRel`` list the link's
+            carriers, which the source row holds: a one-column ``ForeignObject`` can carry
+            ``("p_id",)`` even though the raw descriptor's ``attname`` is the relation name,
+            and a ``GenericForeignKey`` carries its content-type key and object-id columns.
+            Any other link targets the source row (reverse FK, reverse one-to-one, M2M
+            through its source-side FK in either direction, forward ``GenericRelation``) and
+            lists the columns it targets that the row does not load as its own key. The key
+            of a parent the row reaches through a parent link that is no key of the model
+            holding it (a multi-table child's second parent, for the child and its own
+            children) is listed. Empty when the source key is enough.
         joinable: ``False`` for a relation naming no target model (a ``GenericForeignKey``),
             for a reverse one-to-one whose JOIN Django does not answer with the related
             row's own columns (``_joins_own_columns``), and for the parent link of a
@@ -107,6 +104,10 @@ class FieldMeta:
             parent from, by its bare name; ``None`` for every other relation.
         relation_kind: The kind ``utils/relations.py::relation_kind`` gives the Django
             field, stored because the walker reads it several times per relation.
+        consumer_assigned: Whether the field is in the type's ``consumer_assigned_*_fields``: a
+            relation the consumer's own resolver answers, or a column assigned a
+            ``strawberry.field``. ``DjangoType.__init_subclass__`` decides it, not Django's
+            field, so it is ``False`` for a model with no type.
 
     """
 
@@ -118,31 +119,18 @@ class FieldMeta:
     attname: str | None = None
     target_pk_name: str | None = None
     fk_id_elision_eligible: bool = False
-    link_carrier_attnames: tuple[str, ...] = ()
-    source_target_attnames: tuple[str, ...] = ()
+    source_link_attnames: tuple[str, ...] = ()
     joinable: bool = True
     prefetchable: bool = True
     accessor_name: str | None = None
     link_table: str | None = None
     relation_kind: RelationKind = "forward_single"
+    consumer_assigned: bool = False
 
     @property
     def is_many_side(self) -> bool:
         """Whether this relation has many-side cardinality."""
         return is_many_side_relation_kind(self.relation_kind)
-
-    @property
-    def source_link_attnames(self) -> tuple[str, ...]:
-        """The source-row attribute names the walker keeps in the projection.
-
-        Joins, prefetch attachment and per-row traversal can read these links.
-        Source-carried relations use their carrier columns. Other relations
-        use ``source_target_attnames``.
-        An empty tuple means the relation needs no extra source columns.
-        """
-        if is_source_carried_relation_kind(self.relation_kind):
-            return self.link_carrier_attnames
-        return self.source_target_attnames
 
     @classmethod
     def from_django_field(
@@ -179,11 +167,6 @@ class FieldMeta:
         if is_relation and (getattr(field, "concrete", None) is False or is_m2m):
             attname = None
 
-        # Cardinality-gated nullable rule - see ``nullable`` field docstring above for the full rationale.
-        nullable = not is_many_side_relation_kind(kind) and (
-            kind == "reverse_one_to_one" or relation_bool(field, "null")
-        )
-
         # A source-carried relation's carriers (a forward single relation's, a
         # ``GenericForeignKey``'s content-type and object-id columns, a reverse
         # ``GenericRel``'s ``object_id``) sit on the source row; every other
@@ -192,10 +175,11 @@ class FieldMeta:
         # projection loads the row's own key, so only the other target columns need
         # projecting.
         source_carried = is_source_carried_relation_kind(kind)
+        columns = link.carriers if source_carried else link.targets
         # The key columns Django reads the row's own key for, though they hold another.
         misread = [
             column
-            for column in (link.carriers if source_carried else link.targets)
+            for column in columns
             if column.primary_key
             and _loads_as_key(column, model or field.model)
             and not holds_row_primary_key(column, model or field.model)
@@ -205,16 +189,15 @@ class FieldMeta:
             name=field.name,
             is_relation=is_relation,
             one_to_one=relation_bool(field, "one_to_one"),
-            nullable=nullable,
+            # Django's own flag, which every reverse descriptor answers ``True``.
+            nullable=relation_bool(field, "null") and not is_many_side_relation_kind(kind),
             related_model=related_model,
             attname=attname,
             target_pk_name=related_model._meta.pk.name if related_model is not None else None,
             link_table=link.carriers[0].model._meta.db_table if is_m2m and link.carriers else None,
             fk_id_elision_eligible=(
-                attname is not None
-                and related_model is not None
+                related_model is not None
                 and link.targets == (related_model._meta.pk,)
-                and kind == "forward_single"
                 # A composite target pk is a tuple the single-column ``attname`` cannot
                 # match, so elision fails closed for it.
                 and not related_model._meta.is_composite_pk
@@ -222,16 +205,14 @@ class FieldMeta:
                 # answers as absent and a stub would answer with the stored value.
                 and _enforces_reference(field)
             ),
-            link_carrier_attnames=(
-                (link.carrier_attnames or _generic_key_attnames(field, model))
+            source_link_attnames=tuple(
+                column.attname
+                for column in columns
                 if source_carried
-                else ()
-            ),
-            source_target_attnames=tuple(
-                target.attname
-                for target in (() if source_carried else link.targets)
-                if target in misread or not _loads_as_key(target, model or field.model)
-            ),
+                or column in misread
+                or not _loads_as_key(column, model or field.model)
+            )
+            or _generic_key_attnames(field, model),
             joinable=related_model is not None
             and (
                 _joins_own_columns(link, related_model, model or field.model)

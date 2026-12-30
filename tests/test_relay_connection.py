@@ -443,7 +443,7 @@ def test_relation_connection_teardown_restores_owned_annotations_in_place() -> N
 
     assert CategoryType.__annotations__ is annotations
     assert CategoryType.__annotations__ == {"items": list[Item]}
-    assert definition.relation_connections is None
+    assert definition.relation_connections == {}
 
 
 def test_relation_connection_teardown_inverts_a_replaced_annotations_dict() -> None:
@@ -576,7 +576,7 @@ def test_a_prefetch_hint_on_a_relation_publishing_its_list_alone_finalizes() -> 
     """The remedy the refusal names builds, and publishes no connection."""
     genre_type = _hinted_genre_types({"books": "list"})
     finalize_django_types()
-    assert genre_type.__django_strawberry_definition__.relation_connections is None
+    assert genre_type.__django_strawberry_definition__.relation_connections == {}
 
 
 def _hinted_genre_types(shapes: dict[str, str]) -> type[DjangoType]:
@@ -638,7 +638,7 @@ def test_registry_clear_removes_synthesized_state_before_different_shape_rebuild
     assert "items_connection" not in old_category_type.__annotations__
     assert get_args(old_category_type.__annotations__["items"]) == (item_type,)
     assert "items" in old_category_type.__dict__
-    assert old_definition.relation_connections is None
+    assert old_definition.relation_connections == {}
 
     _make_type("ItemType", Item, ("id", "name", "category"))
     fresh_category_type = _make_type(
@@ -650,7 +650,7 @@ def test_registry_clear_removes_synthesized_state_before_different_shape_rebuild
     finalize_django_types()
 
     assert "items_connection" not in fresh_category_type.__dict__
-    assert fresh_category_type.__django_strawberry_definition__.relation_connections is None
+    assert fresh_category_type.__django_strawberry_definition__.relation_connections == {}
 
 
 # =============================================================================

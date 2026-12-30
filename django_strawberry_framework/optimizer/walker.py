@@ -198,7 +198,8 @@ def _resolve_field_map(
 
     Map values are ``FieldMeta`` on both paths. A way back to a multi-table child's ``row``
     selects it as its parent ``model``, but Django reads each link off the child instance, so
-    the values are then those of the child's model.
+    the values are then those of the child's model, with what the type itself decided
+    (``consumer_assigned``) carried over.
     """
     type_cls = source_type if source_type is not None else registry.get(model)
     definition = registry.get_definition(type_cls) if type_cls is not None else None
@@ -209,10 +210,14 @@ def _resolve_field_map(
             f.name: FieldMeta.from_django_field(f, model) for f in model._meta.get_fields()
         }
     if row is not None and row.model is not model and issubclass(row.model, model):
+        own_map = field_map
         field_map = {
             name: FieldMeta.from_django_field(model._meta.get_field(name), row.model)
-            for name in field_map
+            for name in own_map
         }
+        for name, own in own_map.items():
+            if own.consumer_assigned:
+                field_map[name] = replace(field_map[name], consumer_assigned=True)
     return type_cls, definition, field_map
 
 
@@ -509,9 +514,8 @@ def _read_row(
     its ``trail``.
     """
     type_cls, definition, field_map = _resolve_field_map(model, source_type=source_type, row=row)
-    connections: Mapping[str, str] = getattr(definition, "relation_connections", None) or {}
+    connections = {} if definition is None else definition.relation_connections
     hints_map = {} if definition is None else definition.optimizer_hints
-    assigned = () if definition is None else definition.consumer_assigned_relation_fields
     for passed, hop_name in trail if _target_has_custom_get_queryset(definition) else ():
         passed.hooks.add(hop_name)
     named = False
@@ -532,24 +536,19 @@ def _read_row(
         target = _resolve_relation_target(definition, name, django_field)
         origin = None if target is None else target.origin
         hint = hints_map.get(name)
-        prefetched = _takes_prefetch(
-            hint,
-            target,
-            django_field,
-            sel.selections,
-            consumer_assigned=name in assigned,
-        )
+        prefetched = _takes_prefetch(hint, target, django_field, sel.selections)
         fetched = (django_field, target) if prefetched else None
         paths = tuple((*prefix, response_key(sel)) for prefix in prefixes)
         if hint is None:
-            if name in assigned:
+            if django_field.consumer_assigned:
                 continue
         else:
             first.hinted |= hint.prefetch_obj is not None
             for passed, hop_name in trail if hint.prefetch_obj is not None else ():
                 passed.hints.add(hop_name)
             first.skips |= hint.skip
-            first.apart |= hint.skip or hint.prefetch_obj is not None or name in assigned
+            own = django_field.consumer_assigned
+            first.apart |= hint.skip or hint.prefetch_obj is not None or own
         if not django_field.one_to_one:
             level = row.others.setdefault(python_name, _Row(related, origin, fetched=fetched))
             level.behind |= behind
@@ -622,7 +621,6 @@ def _takes_prefetch(
     django_field: FieldMeta,
     selections: Sequence[ConvertedSelection],
     *,
-    consumer_assigned: bool,
     back: bool = False,
 ) -> bool:
     """Whether a relation is planned as a ``Prefetch`` of its own rather than joined.
@@ -637,12 +635,7 @@ def _takes_prefetch(
         or not (
             django_field.joinable
             or (back and is_source_carried_relation_kind(django_field.relation_kind))
-            or _elides_key(
-                django_field,
-                target_definition,
-                selections,
-                consumer_assigned=consumer_assigned,
-            )
+            or _elides_key(django_field, target_definition, selections)
         )
     )
 
@@ -651,8 +644,6 @@ def _elides_key(
     django_field: FieldMeta,
     target_definition: DjangoTypeDefinition | None,
     selections: Sequence[ConvertedSelection],
-    *,
-    consumer_assigned: bool,
 ) -> bool:
     """Whether the relation is served as a stub built from the key its source row holds.
 
@@ -661,7 +652,7 @@ def _elides_key(
     asked as one (``pk_is_relation``): its own name holds the relation resolver the framework
     installs rather than an id resolver.
     """
-    if consumer_assigned or not django_field.fk_id_elision_eligible:
+    if django_field.consumer_assigned or not django_field.fk_id_elision_eligible:
         return False
     if target_definition is not None:
         key = target_definition.model._meta.pk
@@ -731,9 +722,7 @@ def _walk_selections(
     merged = _merge_aliased_selections(
         included_field_selections(selections) if row is None or plan.rows_apart else row.reads,
     )
-    relation_connections: Mapping[str, str] = (
-        getattr(definition, "relation_connections", None) or {}
-    )
+    relation_connections = {} if definition is None else definition.relation_connections
     # On a ``relay.Node`` type the GlobalID is the field ``relay.Node`` declares, selected
     # under whatever name the executing schema's converter publishes for it and matched
     # by the Python name it was declared under, never a model field named ``id``: when
@@ -786,10 +775,7 @@ def _walk_selections(
         # Skipping speculative prefetch also keeps the unplanned subtree out of
         # resolver accounting. An explicit OptimizerHint() enters ordinary
         # cardinality dispatch with no fetch or strategy override.
-        consumer_assigned = (
-            definition is not None and django_name in definition.consumer_assigned_relation_fields
-        )
-        if consumer_assigned and hints_map.get(django_name) is None:
+        if django_field.consumer_assigned and hints_map.get(django_name) is None:
             _record_relation_carriers(plan, django_field, prefix)
             continue
 
@@ -814,7 +800,6 @@ def _walk_selections(
             lookup_prefix=lookup_prefix,
             info=info,
             resolver_identities=resolver_identities,
-            consumer_assigned=consumer_assigned,
         ):
             continue
 
@@ -830,7 +815,6 @@ def _walk_selections(
             target_definition,
             django_field,
             sel.selections,
-            consumer_assigned=consumer_assigned,
             back=back,
         ):
             _plan_prefetch_relation(
@@ -857,7 +841,6 @@ def _walk_selections(
                 info,
                 runtime_paths,
                 resolver_identities,
-                consumer_assigned=consumer_assigned,
                 lookup_prefix=lookup_prefix,
                 model=model,
                 row=beyond,
@@ -889,7 +872,6 @@ def _plan_select_relation(
     runtime_paths: tuple[tuple[str, ...], ...],
     resolver_identities: tuple[str, ...],
     *,
-    consumer_assigned: bool,
     lookup_prefix: str,
     model: type[models.Model],
     row: _Row | None = None,
@@ -913,12 +895,7 @@ def _plan_select_relation(
     # Both outcomes below serve the relation without a prefetch, so a consumer
     # ``Prefetch`` that takes this path over withdraws these keys with them.
     record_path_resolver_keys(plan.select_path_resolver_keys, full_path, resolver_identities)
-    if _elides_key(
-        django_field,
-        target_definition,
-        sel.selections,
-        consumer_assigned=consumer_assigned,
-    ):
+    if _elides_key(django_field, target_definition, sel.selections):
         append_unique_many(plan.fk_id_elisions, resolver_identities)
         return
     append_unique(plan.select_related, full_path)
@@ -1204,7 +1181,6 @@ def _apply_hint(
     lookup_prefix: str,
     info: GraphQLResolveInfo[object] | None,
     resolver_identities: tuple[str, ...],
-    consumer_assigned: bool = False,
 ) -> bool:
     """Apply a Meta-level ``OptimizerHint`` to ``plan``; return ``True`` when handled.
 
@@ -1218,9 +1194,8 @@ def _apply_hint(
     rejects conflicting flag combinations, so the priority order is documentation,
     not collision arbitration.
 
-    ``consumer_assigned`` marks a relation whose resolver the consumer
-    supplied (``definition.consumer_assigned_relation_fields``) - the one
-    shape allowed to hint a ``Prefetch(..., to_attr=...)``, because only the
+    A relation whose resolver the consumer supplied (``FieldMeta.consumer_assigned``) is the
+    one shape allowed to hint a ``Prefetch(..., to_attr=...)``, because only the
     consumer's own resolver can honor the attribute contract.
     """
     if hint_is_skip(hint):
@@ -1230,7 +1205,7 @@ def _apply_hint(
         return True
     if hint.prefetch_obj is not None:
         hinted_to_attr = hint.prefetch_obj.to_attr
-        if hinted_to_attr and not consumer_assigned:
+        if hinted_to_attr and not django_field.consumer_assigned:
             # Django lands ``to_attr`` rows on that attribute instead of its
             # prefetch cache (``_prefetched_objects_cache``) - which is what the
             # GENERATED relation resolver reads. Accepting the hint
@@ -1294,7 +1269,7 @@ def _apply_hint(
         # ``to_attr`` or a deeper lookup), so its winner stays as written.
         if (
             _target_has_custom_get_queryset(target_definition)
-            and not consumer_assigned
+            and not django_field.consumer_assigned
             and hinted_lookup == relation_path
         ):
             _record_prefetch_seal(
@@ -1535,17 +1510,18 @@ def field_node_reads_deferred_column(
     deferred = row.get_deferred_fields()
     if info is None or not deferred:
         return False
-    type_cls, definition, field_map = _resolve_field_map(
+    type_cls, _definition, field_map = _resolve_field_map(
         type(row),
         source_type=None if target is None else target.origin,
     )
-    assigned = () if definition is None else definition.consumer_assigned_scalar_fields
     relation = ast_to_converted_selections(info, info.field_nodes)
     children = included_field_selections([child for node in relation for child in node.selections])
     for sel in children:
         name = selection_python_name(sel)
         django_field = None if name is None else field_map.get(name)
-        if name is None or name in assigned or (django_field and django_field.is_relation):
+        if name is None or (
+            django_field and (django_field.is_relation or django_field.consumer_assigned)
+        ):
             continue
         if not deferred.isdisjoint(_selected_columns(name, django_field, type_cls)):
             return True
