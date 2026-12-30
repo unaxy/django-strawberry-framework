@@ -22,7 +22,7 @@ from typing import NamedTuple
 
 import pytest
 import strawberry
-from apps.library.models import Book, Branch, CirculationDesk, Genre, Shelf
+from apps.library.models import Book, Branch, CirculationDesk, Genre, Shelf, TaggedItem
 from django.db.models import Model, Prefetch, QuerySet
 from django.http import HttpRequest
 from graphql_client import (
@@ -273,13 +273,18 @@ def seed_shelves(
 ) -> None:
     """Create ``count`` shelves on ``alias``, each with a desk and two books of one genre.
 
-    A desk holds its branch by the generic key.
+    A desk holds its branch by the generic key, and so does the branch's one tag.
 
-    Every row is named after ``topic``. ``first_pk`` numbers the shelves and books, so the
-    rows of two aliases can be told apart by nothing else.
+    Every row is named after ``topic``. ``first_pk`` numbers the branch, the shelves and the
+    books, so the rows of two aliases can be told apart by nothing else.
     """
     genre = Genre.objects.using(alias).create(name=f"{topic} genre")
-    branch = Branch.objects.using(alias).create(name=f"{topic} branch", city="Boston")
+    branch = Branch.objects.using(alias).create(
+        pk=first_pk,
+        name=f"{topic} branch",
+        city="Boston",
+    )
+    _ = TaggedItem.objects.using(alias).create(tag=topic, content_object=branch)
     for number in range(first_pk, first_pk + count):
         shelf = Shelf.objects.using(alias).create(
             pk=number,

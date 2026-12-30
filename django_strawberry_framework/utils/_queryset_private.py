@@ -30,7 +30,9 @@ from dataclasses import dataclass
 from functools import cache
 from typing import TYPE_CHECKING, TypeGuard, TypeVar
 
-from django.db import router
+from django.db import models, router
+from django.db.models import Prefetch
+from django.db.models.constants import LOOKUP_SEP
 from django.db.models.query import ModelIterable
 from typing_extensions import override
 
@@ -38,19 +40,20 @@ from ._narrowing import instance_state, is_class, is_queryset, list_of, read_att
 from .imports import import_attr_if_importable
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Iterable
+    from collections.abc import Generator, Iterable, Sequence
     from typing import TypeAlias
 
-    from django.db import models
-    from django.db.models import Prefetch
+    from django.contrib.contenttypes.fields import GenericForeignKey
     from django.db.models.fetch_modes import FetchMode
 
     #: One ``prefetch_related`` lookup as Django stores it: a lookup path or a ``Prefetch``.
     PrefetchLookup: TypeAlias = str | Prefetch[str]
 
     _ModelIterable: TypeAlias = ModelIterable[models.Model]
+    _Prefetch: TypeAlias = Prefetch[str]
 else:
-    _ModelIterable = ModelIterable  # Django's class takes no subscript
+    _ModelIterable = ModelIterable  # Django's classes take no subscript
+    _Prefetch = Prefetch
 
 _LookupT = TypeVar("_LookupT", bound="PrefetchLookup")
 _QuerySetT = TypeVar("_QuerySetT", bound="models.QuerySet[models.Model, object]")
@@ -94,7 +97,9 @@ def queryset_prefetch_lookups(
 def unshared_lookups(
     lookups: Iterable[_LookupT],
     write_alias: str | None = None,
-) -> tuple[_LookupT, ...]:
+    *,
+    noting: bool = False,
+) -> tuple[_LookupT | _Prefetch, ...]:
     """Return ``lookups`` with each ``Prefetch``, at any depth, copied for one request.
 
     Django writes the parent rows into the routing hints of a ``Prefetch`` queryset, a
@@ -105,24 +110,51 @@ def unshared_lookups(
 
     ``write_alias`` is the database a mutation's payload is read from. Each copied queryset
     that names no alias of its own reads it too, unless the router writes that model elsewhere.
+
+    ``noting`` makes each lookup by name a ``NamedLookup``, for the rows of this one request.
     """
     # Django clones the querysets of a ``Prefetch`` it copies (``Prefetch.__getstate__``).
-    copies = tuple(map(copy.copy, lookups))
+    copies = tuple(
+        NamedLookup(lookup)
+        if noting
+        and (isinstance(lookup, str) or (type(lookup) is Prefetch and lookup.queryset is None))
+        else copy.copy(lookup)
+        for lookup in lookups
+    )
     for lookup in copies:
         per_model = list_of(read_attr(lookup, "querysets", ()))
         for queryset in (read_attr(lookup, "queryset", None), *per_model):
             if is_queryset(queryset):
                 set_queryset_hints(queryset, dict(queryset_hints(queryset)))
-                nested = unshared_lookups(queryset_prefetch_lookups(queryset), write_alias)
+                nested = queryset_prefetch_lookups(queryset)
+                nested = unshared_lookups(nested, write_alias, noting=noting)
                 state = instance_state(queryset)
                 state["_prefetch_related_lookups"] = nested
+                _ = note_rows(queryset)
                 if (
                     write_alias is not None
                     and queryset_db(queryset) is None
                     and router.db_for_write(queryset.model) == write_alias
                 ):
                     state["_db"] = write_alias
+                setattr(queryset.query, _NAMED_DB, queryset_db(queryset))
     return copies
+
+
+#: The attribute the ``query`` of a ``Prefetch`` queryset, and of the rows cached from it, carries
+#: the database that queryset names in.
+_NAMED_DB = "_dst_named_db"
+
+
+def restore_named_db(rows: models.QuerySet[models.Model]) -> None:
+    """Route ``rows``, a relation's cached queryset, to the database its ``Prefetch`` named, if any.
+
+    Django caches a ``GenericRelation``'s rows under the database the router names for the
+    parent, whichever they were read from. An empty list has no row left to tell.
+    """
+    named: object = read_attr(instance_state(rows)["_query"], _NAMED_DB, None)
+    if named is not None:
+        instance_state(rows)["_db"] = named
 
 
 def clone_without_known_related_objects(queryset: _QuerySetT) -> _QuerySetT:
@@ -201,9 +233,130 @@ def scoped_rows(
 ) -> Generator[models.Model]:
     """Yield ``rows``, each carrying the mark of the ``queryset`` that loaded it, if any."""
     mark: object = read_attr(queryset.query, _SCOPED_FOR, None)
+    # A clone shares its lookups with the queryset it came from, which another task may be reading.
+    lookups = tuple(
+        NamedLookup(lookup, of_one_read=True) if isinstance(lookup, NamedLookup) else lookup
+        for lookup in queryset_prefetch_lookups(queryset)
+    )
+    instance_state(queryset)["_prefetch_related_lookups"] = lookups
+    # Its ``query``, which every clone shares, names the lists only where Django took the lookups.
+    own = [entry.rows for entry in lookups if isinstance(entry, NamedLookup)]
+    shared = list_of(read_attr(queryset.query, _NOTED_IN, ()))
+    noted = own or [held for held in shared if isinstance(held, _NotedRows)]
+    # A clone read without its lookups leaves its rows in those.
+    for held in noted:
+        held.clear()
     for row in rows:
         setattr(row._state, _SCOPED_FOR, mark)
+        for held in noted:
+            held.note(row)
         yield row
+
+
+#: The attribute a queryset's ``query`` carries the lists its rows are noted in.
+_NOTED_IN = "_dst_noted_in"
+
+
+class _NotedRows(list[models.Model]):
+    """The rows Django has loaded for a lookup since it last asked for their querysets.
+
+    Django asks after each chunk of ``iterator(chunk_size)``, and twice after the rows of a reverse
+    one-to-one, so an ask only marks them, and the next row starts the list again.
+    """
+
+    asked: bool = False
+
+    def note(self, row: models.Model) -> None:
+        """Add ``row``, dropping the rows of a chunk Django has asked for."""
+        if self.asked:
+            self.clear()
+            self.asked = False
+        self.append(row)
+
+
+class NamedLookup(_Prefetch):
+    """A lookup by name that reads a ``GenericForeignKey`` where the rows holding it were read.
+
+    Django prefetches such a key by name from the database the router names, with no hint of those
+    rows, where the key's own read takes its row's. A router may follow a row, or answer each ask
+    differently, so that database is known only once the rows are read. ``rows`` are those the
+    lookup starts from (``scoped_rows`` notes them), one list for every copy Django makes. Asked for
+    the querysets of a key, wherever in the path, it names one for each content type, on the
+    database of the rows holding it. Any other name is Django's.
+
+    The last ask empties the list, which a loaded row reaches through its cached queryset, unless
+    the lookup is one read's own (``of_one_read``): no row reaches that, and Django asks twice for a
+    reverse one-to-one, which it reads with its lookups on.
+    """
+
+    def __init__(self, lookup: PrefetchLookup, *, of_one_read: bool = False) -> None:
+        """Take the path of ``lookup``, and its ``to_attr``, with no rows noted."""
+        named = Prefetch(lookup) if isinstance(lookup, str) else lookup
+        super().__init__(named.prefetch_through, to_attr=named.to_attr)
+        self.path: str = named.prefetch_through
+        self.rows: _NotedRows = _NotedRows()
+        self.of_one_read: bool = of_one_read
+
+    @override
+    def get_current_querysets(self, level: int) -> Sequence[models.QuerySet[models.Model]] | None:
+        """Return the rows of each model the key at ``level`` names, or ``None`` for another name."""
+        # Django prefixes ``prefetch_through`` below a ``Prefetch``, so the levels count from the end.
+        beyond = self.prefetch_through.count(LOOKUP_SEP) - level
+        *heads, name = self.path.rsplit(LOOKUP_SEP, beyond)[0].split(LOOKUP_SEP)
+        rows = [*self.rows]
+        self.rows.asked = True
+        if not beyond and not self.of_one_read:
+            self.rows.clear()
+        for head in heads:
+            rows = [held for row in rows for held in _rows_held(read_attr(row, head, None))]
+        keys = filter(_is_generic_key, list_of(rows[0]._meta.private_fields) if rows else [])
+        key = next((each for each in keys if read_attr(each, "name") == name), None)
+        if key is None:
+            return None
+        # As Django does: the rows this lookup has not loaded, and one of them to place each type by.
+        to_attr, as_attr = self.get_current_to_attr(level)
+        placed: dict[int, str | None] = {}
+        for row in rows:
+            using = row._state.db  # Read first: loading a deferred column asks the router.
+            loaded = to_attr in instance_state(row) if as_attr else key.is_cached(row)
+            pk = None if loaded else read_attr(row, f"{key.ct_field}_id")
+            if isinstance(pk, int):
+                _ = placed.setdefault(pk, using)
+        kinds = [(key.get_content_type(id=pk, using=using), using) for pk, using in placed.items()]
+        # Django matches no queryset to a proxy's content type under a key that stores the
+        # concrete model's.
+        return [
+            model._base_manager.using(using)
+            for kind, using in kinds
+            if (model := kind.model_class()) is not None
+            and key.get_content_type(model=model, using=using) == kind
+        ]
+
+
+def _rows_held(value: object) -> list[models.Model]:
+    """Return the rows of a loaded relation, given what its attribute answers."""
+    if isinstance(value, models.Model):
+        return [value]
+    every: object = read_attr(value, "all", None)
+    held = list_of(every() if callable(every) else value or ())
+    return [row for row in held if isinstance(row, models.Model)]
+
+
+def _is_generic_key(field: object) -> TypeGuard[GenericForeignKey]:
+    """Whether ``field`` is a ``GenericForeignKey``, whose module needs the content types app."""
+    return read_attr(field, "ct_field", None) is not None
+
+
+def note_rows(queryset: _QuerySetT) -> _QuerySetT:
+    """Return ``queryset``, the caller's own clone, noting its rows on each ``NamedLookup`` it holds.
+
+    Its ``query`` names them, since Django takes the lookups off a prefetch before it runs it.
+    """
+    lookups = queryset_prefetch_lookups(queryset)
+    if noted := tuple(entry.rows for entry in lookups if isinstance(entry, NamedLookup)):
+        setattr(queryset.query, _NOTED_IN, noted)
+        _yield_scoped(queryset)
+    return queryset
 
 
 def mark_scoped(
@@ -220,8 +373,12 @@ def mark_scoped(
     iterable that yields no model rows is kept.
     """
     setattr(queryset.query, _SCOPED_FOR, _ScopedFor(type_cls, source))
-    if type_cls is None:
-        return
+    if type_cls is not None:
+        _yield_scoped(queryset)
+
+
+def _yield_scoped(queryset: models.QuerySet[models.Model, object]) -> None:
+    """Have ``queryset`` yield its rows through ``scoped_rows``, if it yields model rows."""
     state = instance_state(queryset)
     iterable = require(state["_iterable_class"], is_class)
     if issubclass(iterable, ModelIterable) and not issubclass(iterable, _ScopedRows):

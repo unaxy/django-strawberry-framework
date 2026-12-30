@@ -53,7 +53,6 @@ from functools import cached_property
 from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
 
 from django.core.exceptions import EmptyResultSet, FieldDoesNotExist, FieldError
-from django.db import router
 from django.db.models import (
     Count,
     F,
@@ -89,10 +88,7 @@ from django_strawberry_framework.utils._narrowing import (
     read_attr,
     require,
 )
-from django_strawberry_framework.utils._queryset_private import (
-    queryset_db,
-    queryset_prefetch_lookups,
-)
+from django_strawberry_framework.utils._queryset_private import queryset_prefetch_lookups
 from django_strawberry_framework.utils.connections import (
     FetchMode,
     assert_window_fetch_mode,
@@ -105,7 +101,6 @@ from django_strawberry_framework.utils.querysets import (
     selected_order,
 )
 from django_strawberry_framework.utils.relations import (
-    field_by_attribute,
     instance_accessor,
     is_forward_single_relation,
     is_model_class,
@@ -169,50 +164,6 @@ def _lookup_path(entry: PrefetchLookup) -> str:
     destination, exposed as ``prefetch_to``.
     """
     return entry if isinstance(entry, str) else entry.prefetch_to
-
-
-def drop_misplaced_generic_keys(
-    lookups: Iterable[PrefetchLookup],
-    model: type[models.Model],
-    source: QuerySet[models.Model],
-) -> tuple[PrefetchLookup, ...]:
-    """Return ``lookups`` over ``model`` rows without the generic keys Django reads elsewhere.
-
-    Django prefetches a ``GenericForeignKey`` by name from the database the router names, with no
-    hint of the rows that hold the key, where the key's own read takes its row's. So where the
-    rows of ``source``, the nearest queryset at or above these to name its database, are not read
-    from the router's, each key is left to its own read. ``GenericPrefetch`` names its querysets
-    and stays. The lookups are one request's own copies
-    (``utils/_queryset_private.py::unshared_lookups``), rewritten in place below the first level.
-    """
-    kept: list[PrefetchLookup] = []
-    for entry in lookups:
-        rows = None if isinstance(entry, str) else entry.queryset
-        if rows is not None:
-            instance_state(rows)["_prefetch_related_lookups"] = drop_misplaced_generic_keys(
-                queryset_prefetch_lookups(rows),
-                rows.model,
-                source if queryset_db(rows) is None else rows,
-            )
-        elif _is_generic_key(model, entry) and source.db != router.db_for_read(source.model):
-            continue
-        kept.append(entry)
-    return tuple(kept)
-
-
-def _is_generic_key(model: type[models.Model], entry: PrefetchLookup) -> bool:
-    """Whether ``entry``, which carries no queryset, ends on a ``GenericForeignKey``."""
-    if read_attr(entry, "querysets", None):
-        return False
-    head, _, name = (entry if isinstance(entry, str) else entry.prefetch_through).rpartition(
-        LOOKUP_SEP,
-    )
-    hops = relation_path_fields(model, head, source="accessor")
-    if head and not hops:
-        return False
-    owner = read_attr(hops[-1], "related_model") if hops else model
-    key = field_by_attribute(require(owner, is_model_class), name)
-    return key is not None and bool(key.is_relation) and key.related_model is None
 
 
 def _hops(entry: PrefetchLookup) -> int:

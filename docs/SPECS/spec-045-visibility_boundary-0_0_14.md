@@ -227,7 +227,7 @@ relation target's concrete model nor a subclass of it, since Django hands a chil
 relation without checking them, or when it is routed off the candidate's
 effective alias; an unrouted child follows its parent at fetch. Each queryset of a
 `GenericPrefetch` is such a child, without the model check, since a generic key names no
-target model; Django reads an unrouted one where the router says, as it reads the key by name.
+target model; Django reads an unrouted one where the router says.
 
 **Enforcing symbols.**
 [`utils/querysets.py::_seal_or_defect`][querysets];

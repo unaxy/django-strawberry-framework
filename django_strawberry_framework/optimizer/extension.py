@@ -79,6 +79,7 @@ from django_strawberry_framework.utils._queryset_private import (
     clone_without_known_related_objects,
     is_scoped_for,
     mark_scoped,
+    note_rows,
     unshared_lookups,
 )
 from django_strawberry_framework.utils.connections import (
@@ -127,7 +128,6 @@ from .hints import hint_is_skip
 from .nested_fetch import NestedConnectionStrategy, StrategySelection, resolve_strategy
 from .plans import (
     diff_plan_for_queryset,
-    drop_misplaced_generic_keys,
     lookups_fill_rows,
     runtime_path_from_info,
     seals_consumer_prefetch,
@@ -1067,9 +1067,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         1. Build (or fetch from cache) an ``OptimizationPlan`` via ``_get_or_build_plan``
            (passing ``target_type`` as ``origin`` so plans cache-separate by node type exactly
            as middleware plans do), or this request's own where a consumer ``Prefetch`` supplies
-           a window's rows, and take a copy of its prefetches (``unshared_lookups``),
-           less the generic keys Django would read from another database
-           (``drop_misplaced_generic_keys``).
+           a window's rows, and take a copy of its prefetches (``unshared_lookups``).
         2. Reconcile a non-empty plan against the consumer's existing queryset
            optimizations (``diff_plan_for_queryset``): a consumer ``Prefetch``
            carrying a queryset keeps the rows of its path, so the planned JOIN
@@ -1139,11 +1137,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
                 strategy=self.nested_connection_strategy,
             )
         # Before the diffing, which can move an entry into a consumer ``Prefetch``.
-        lookups = unshared_lookups(plan.prefetch_related)
-        plan = replace(
-            plan,
-            prefetch_related=drop_misplaced_generic_keys(lookups, target_model, queryset),
-        )
+        plan = replace(plan, prefetch_related=unshared_lookups(plan.prefetch_related, noting=True))
         # Queryset diffing: reconcile against consumer queryset optimizations BEFORE
         # publishing sentinels. Consumer-wins drops must strip coupled
         # ``planned_resolver_keys`` / FK-id elisions (via
@@ -1165,7 +1159,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         # A plan that runs no hook is cacheable, and no relation in it asks for the mark.
         if target_type is not None and not plan.cacheable:
             mark_scoped(queryset, target_type)
-        return plan.apply(queryset)
+        return note_rows(plan.apply(queryset))
 
     def _get_or_build_plan(
         self,

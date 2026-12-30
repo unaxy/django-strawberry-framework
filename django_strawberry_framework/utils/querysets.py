@@ -85,6 +85,7 @@ from ._queryset_private import (
     queryset_db,
     queryset_hints,
     queryset_prefetch_lookups,
+    restore_named_db,
     scoped_source,
     set_queryset_hints,
 )
@@ -1887,6 +1888,7 @@ def related_manager_rows(
     """
     manager = require(read_attr(instance, accessor_name), is_manager)
     rows = manager.all()
+    restore_named_db(rows)
     source = scoped_source(rows, hooked=read_as is not None)
     served = None
     if source is None and rows._result_cache is None:
@@ -1895,10 +1897,9 @@ def related_manager_rows(
         served = _seal_or_defect(source, source.model, None, _LIST_RELATION_CHILD_POLICY)[0]
     if served is not None:
         fetched = rows._result_cache if scoped_source(rows) is None else None
-        alias = queryset_db(rows)
-        if alias is not None and queryset_db(served) is None:
-            # The database a mutation's payload pinned the list's ``Prefetch`` to.
-            served = served.using(alias)
+        # The database a mutation's payload pinned the list's ``Prefetch`` to. The manager names
+        # it, since a ``GenericRelation``'s asks the router over what ``served`` names.
+        manager = manager.db_manager(queryset_db(rows))
         filtered: object = call_method(manager, "_apply_rel_filters", served)
         rows = require(filtered, _yields_model_rows)
         rows._result_cache = fetched

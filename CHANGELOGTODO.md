@@ -1695,8 +1695,12 @@ Progress: 0 done, 338 to do.
   filter the set's `__init__` removed answers `FILTER_INVALID` naming it, where it raised a bare `KeyError`. Breaking:
   a field `Meta.fields` selects and the type marks `strawberry.Private` or `ClassVar` raises `ConfigurationError` at
   `finalize_django_types()` when a type it extends publishes that field, which was published in spite of the mark
-- [ ] 1256. CHANGELOG entry: a generic key on rows read with `.using(...)` from another database is read from that
-  database under the optimizer, not from the router's; the row a generic key serves keeps the `strawberry.cast` or
+- [ ] 1256. CHANGELOG entry: under the optimizer a generic key is read from the database its row came from, in one
+  statement for each content type, also below a nested list or page, in a mutation payload and on a path hinted by
+  name through the key, where a router that picks a replica at random, ignores Django's `instance` hint or places rows
+  by their parent could make it one statement a row, an error under `strictness="raise"`, or a row of another
+  database; a related row whose model defines `__len__` or `__bool__` keeps its type when it is false; the row a
+  generic key serves keeps the `strawberry.cast` or
   annotation its type was picked by, where it could be published as another type whose `get_queryset` hides it; in a
   mutation payload an ordered or filtered connection beside its relation's list reads the database the list was read
   from; `placePtr { id }` alone costs one statement, not one per row, when the parent type computes its `id` or the

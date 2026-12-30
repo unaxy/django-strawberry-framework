@@ -9,8 +9,8 @@ of the row's model is asked only where the annotation names no type (``str``).
 The rows are the same with the optimizer and without it, for a key no hint plans, one hinted by
 name or with a ``GenericPrefetch``, and one the root resolver prefetches itself, on both executors
 at two sizes. A planned key is read in one statement for each content type; a type with a hook adds
-one statement for each row, which strictness leaves unreported. A key on rows read from another
-database than the router names is not planned: it is read on its row's own, one statement a row.
+one statement for each row, which strictness leaves unreported. That statement reads the database
+the rows holding the key came from, whatever the router names.
 
 Each queryset of a ``GenericPrefetch`` a resolver makes is checked as a ``Prefetch``'s is: a
 combined one serves its rows, and one ranked by a window or on another database is refused.
@@ -200,11 +200,14 @@ def _schema(
     prefetch: Prefetch[str] | str | None = None,
     resolver: Callable[[object, object], object] | None = None,
     alias: str | None = None,
-    strictness: str = "raise",
+    listed: OptimizerHint | None = None,
+    read_again: Callable[..., object] | None = None,
 ) -> DjangoSchema:
     """Serve the tags in key order, the branches beside them, and an update of a tag.
 
-    ``resolver`` answers the tags itself. ``alias`` is a database both lists name.
+    ``resolver`` answers the tags itself. ``alias`` is a database both lists name. ``listed``
+    is the hint of a branch's tags, as ``hint`` is of a tag's key. ``read_again`` resolves the
+    ``held`` names of a branch.
     """
     tag_type = make_django_type(
         "TagType",
@@ -218,7 +221,13 @@ def _schema(
         models.Branch,
         ("name", "tags"),
         node=False,
-        meta_extra={"primary": False},
+        meta_extra={
+            "primary": False,
+            "optimizer_hints": {} if listed is None else {"tags": listed},
+        },
+        namespace_extra=(
+            {} if read_again is None else {"held": strawberry.field(resolver=read_again)}
+        ),
     )
 
     def tags(_root: object, _info: object) -> QuerySet[models.TaggedItem]:
@@ -251,7 +260,7 @@ def _schema(
         ),
     )
     finalize_django_types()
-    extension = DjangoOptimizerExtension(strictness=strictness)
+    extension = DjangoOptimizerExtension(strictness="raise")
     return DjangoSchema(
         query=query,
         mutation=Mutation,
@@ -802,6 +811,45 @@ def test_the_row_stays_the_type_the_hook_was_asked_of(
     }
 
 
+def _shelf_count(branch: models.Branch) -> int:
+    return branch.shelves.count()
+
+
+@pytest.mark.parametrize("picked", [_picked_by_annotation, _picked_by_cast])
+@_OPTIMIZER
+@_EXECUTOR
+def test_a_row_that_measures_itself_is_not_asked_whether_it_is_true(
+    picked: Callable[[], tuple[object, _Rows]],
+    executor: str,
+    monkeypatch: pytest.MonkeyPatch,
+    record_compiled_sql: RecordCompiledSql,
+    *,
+    optimizer: bool,
+) -> None:
+    """A branch as long as it has shelves is false while it has none, and says so by a query."""
+    monkeypatch.setattr(models.Branch, "__len__", _shelf_count, raising=False)
+    annotation, rows = picked()
+
+    def read(_root: object, _info: object) -> object:
+        return rows()
+
+    async def read_async(_root: object, _info: object) -> object:
+        return await sync_to_async(rows)()
+
+    schema = _schema(
+        optional_annotation(annotation),
+        optimizer=optimizer,
+        resolver=read_async if executor == "async" else read,
+    )
+    _ = _tag(models.Branch.objects.create(name="hidden"), "tag")
+    counts = record_compiled_sql("library_shelf")
+
+    payload = _post(executor, schema, "{ tags { contentObject { __typename } } }")
+
+    assert payload == {"data": {"tags": [{"contentObject": {"__typename": "SecondType"}}]}}
+    assert counts == []
+
+
 class _ReadsElsewhere:
     """A router whose reads go to a database that does not exist, unless they follow a row."""
 
@@ -824,18 +872,22 @@ def test_a_generic_key_is_read_on_the_database_of_its_row(
     executor: str,
     document: str,
     root: type[Model],
+    record_compiled_sql: RecordCompiledSql,
     *,
     hinted: bool,
 ) -> None:
-    """Prefetched by name, Django reads it from the one the router names, whatever holds the key."""
+    """Prefetched by name, Django reads it from the one the router names, whatever holds the key.
+
+    The key stays planned: one statement loads it, and the type's hook adds one a row.
+    """
     schema = _schema(
         optional_annotation(_branch("hidden")),
         optimizer=True,
         hint=OptimizerHint.prefetch_related() if hinted else None,
-        strictness="warn",
         alias="default",
     )
     _ = _seed(4)
+    sql = record_compiled_sql("library_branch")
 
     with override_settings(DATABASE_ROUTERS=[_ReadsElsewhere()]):
         payload = _post(executor, schema, document)
@@ -849,6 +901,209 @@ def test_a_generic_key_is_read_on_the_database_of_its_row(
         {"contentObject": {"name": "open 2"}},
         {"contentObject": None},
     ]
+    assert table_reads(sql, "library_branch") == {
+        "library_branch": 5 if root is models.TaggedItem else 6,
+    }
+
+
+@_EXECUTOR
+def test_every_kind_of_row_in_a_list_is_read_on_the_database_of_the_list(
+    executor: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two content types under one key, one of a model whose default manager hides its rows."""
+    manager = models.VisibleBranchManager()
+    vars(manager)["model"] = models.Branch
+    monkeypatch.setitem(vars(models.Branch._meta), "default_manager", manager)
+    schema = _schema(
+        optional_annotation(_branch_or_genre(None)),
+        optimizer=True,
+        alias="default",
+    )
+    _ = _seed(6, _TWO)
+
+    with override_settings(DATABASE_ROUTERS=[_ReadsElsewhere()]):
+        payload = _post(
+            executor,
+            schema,
+            "{ tags { contentObject { ... on BranchType { name } ... on GenreType { name } } } }",
+        )
+
+    names = [
+        "open 0",
+        "open 1",
+        "hidden 2",
+        "hidden 3",
+        "open 4",
+        "open 5",
+    ]
+    assert payload == {"data": {"tags": [{"contentObject": {"name": name}} for name in names]}}
+
+
+@_OPTIMIZER
+def test_a_tag_under_the_content_type_of_a_proxy_is_served_beside_one_of_its_model(
+    *,
+    optimizer: bool,
+) -> None:
+    """Django takes one queryset for a content type, and reads a proxy's as the model's."""
+    schema = _schema(optional_annotation(_branch(None)), optimizer=optimizer)
+    branch = models.Branch.objects.create(name="Central")
+    _ = _tag(branch, "model")
+    _ = models.TaggedItem.objects.create(
+        tag="proxy",
+        content_type=ContentType.objects.get_for_model(
+            models.VisibleBranch,
+            for_concrete_model=False,
+        ),
+        object_id=branch.pk,
+    )
+
+    payload = _post("sync", schema, "{ tags { contentObject { name } } }")
+
+    assert payload == {"data": {"tags": [{"contentObject": {"name": "Central"}}] * 2}}
+
+
+def _held(root: models.Branch) -> list[str]:
+    tags = root.tags.filter(tag__startswith="tag")
+    return [str(read_attr(tag.content_object, "name")) for tag in tags.iterator(chunk_size=1)]
+
+
+async def _held_async(root: models.Branch) -> list[str]:
+    tags = root.tags.filter(tag__startswith="tag")
+    return [
+        str(read_attr(tag.content_object, "name")) async for tag in tags.aiterator(chunk_size=1)
+    ]
+
+
+@_EXECUTOR
+def test_a_planned_list_read_again_in_chunks_keeps_its_keys_on_the_database_of_its_rows(
+    executor: str,
+) -> None:
+    """Django runs the lookups once a chunk, and the branches of an async request take turns."""
+    schema = _schema(
+        optional_annotation(_branch(None)),
+        optimizer=True,
+        alias="default",
+        read_again=_held_async if executor == "async" else _held,
+    )
+    _ = _seed(4)
+    branches = [*models.Branch.objects.order_by("pk")]
+    _ = [_tag(branch, f"tag again {number}") for branch in branches for number in range(2)]
+
+    with override_settings(DATABASE_ROUTERS=[_ReadsElsewhere()]):
+        payload = _post(
+            executor,
+            schema,
+            "{ branches { name tags { contentObject { name } } held } }",
+        )
+
+    assert payload == {
+        "data": {
+            "branches": [
+                {
+                    "name": branch.name,
+                    "tags": [{"contentObject": {"name": branch.name}}] * 3,
+                    "held": [branch.name] * 3,
+                }
+                for branch in branches
+            ],
+        },
+    }
+
+
+def _targets(root: models.Branch) -> list[str]:
+    return [str(read_attr(read_attr(tag, "target"), "name")) for tag in root.tags.all()]
+
+
+@_EXECUTOR
+@pytest.mark.parametrize("named_first", [False, True])
+def test_two_lookups_by_name_on_one_list_each_load_the_key(
+    executor: str,
+    *,
+    named_first: bool,
+) -> None:
+    """One lands on its ``to_attr``, the other on the key, both on the database of the tags."""
+    lookups = [Prefetch("content_object", to_attr="target"), "content_object"]
+    tags = models.TaggedItem.objects.prefetch_related(*lookups[:: -1 if named_first else 1])
+    schema = _schema(
+        optional_annotation(_branch(None)),
+        optimizer=True,
+        listed=OptimizerHint.prefetch(Prefetch("tags", tags)),
+        alias="default",
+        read_again=_targets,
+    )
+    _ = _seed(2)
+
+    with override_settings(DATABASE_ROUTERS=[_ReadsElsewhere()]):
+        payload = _post(executor, schema, "{ branches { name tags { tag } held } }")
+
+    assert payload == {
+        "data": {
+            "branches": [
+                {"name": branch.name, "tags": [{"tag": tag.tag}], "held": [branch.name]}
+                for tag, branch in zip(
+                    models.TaggedItem.objects.order_by("pk"),
+                    models.Branch.objects.order_by("pk"),
+                    strict=True,
+                )
+            ],
+        },
+    }
+
+
+#: Lookups below a branch's tags that reach a second key through the rows of the first.
+_BELOW_TAGS: dict[str, tuple[Prefetch[str] | str, ...]] = {
+    "goes-on-through-the-key": ("content_object__shelves",),
+    "passes-two-keys": ("content_object__tags__content_object",),
+    "starts-at-a-to-attr": (
+        GenericPrefetch(
+            "content_object",
+            [models.Branch.objects.using("default")],
+            to_attr="target",
+        ),
+        Prefetch("target__tags", models.TaggedItem.objects.using("default"), to_attr="labels"),
+        "target__labels__content_object",
+    ),
+    "names-a-to-attr": (Prefetch("content_object", to_attr="target"),),
+}
+
+
+@pytest.mark.parametrize(
+    ("below", "reads"),
+    [
+        pytest.param("goes-on-through-the-key", {"library_branch": 2, "library_shelf": 1}),
+        pytest.param("passes-two-keys", {"library_branch": 3, "library_taggeditem": 2}),
+        pytest.param("starts-at-a-to-attr", {"library_branch": 3, "library_taggeditem": 2}),
+        pytest.param("names-a-to-attr", {"library_branch": 2, "library_taggeditem": 1}),
+    ],
+)
+@_EXECUTOR
+@_ROWS
+def test_a_generic_key_anywhere_in_a_hinted_path_is_read_on_the_database_of_its_row(
+    executor: str,
+    below: str,
+    reads: dict[str, int],
+    rows: int,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The router names a database that does not exist, so a read of it fails the request."""
+    tags = models.TaggedItem.objects.prefetch_related(*_BELOW_TAGS[below])
+    schema = _schema(
+        optional_annotation(_branch(None)),
+        optimizer=True,
+        listed=OptimizerHint.prefetch(Prefetch("tags", tags)),
+        alias="default",
+    )
+    _ = _seed(rows)
+    sql = record_compiled_sql()
+
+    with override_settings(DATABASE_ROUTERS=[_ReadsElsewhere()]):
+        payload = _post(executor, schema, "{ branches { tags { tag } } }")
+
+    assert payload == {
+        "data": {"branches": [{"tags": [{"tag": f"tag {index}"}]} for index in range(rows)]},
+    }
+    assert table_reads(sql, *reads) == reads
 
 
 def test_a_generic_prefetch_reads_the_database_its_querysets_name(

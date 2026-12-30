@@ -291,7 +291,9 @@ def _visible_related_object(
     run = (relation or RelationRead(info, "")).run
 
     def served(row: models.Model | None) -> models.Model | None:
-        return _as_resolved(row, related, target_type, info) if row and resolved else row
+        if row is None or not resolved:
+            return row
+        return _as_resolved(row, related, target_type, info)
 
     if async_execution():
 

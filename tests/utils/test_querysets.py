@@ -139,6 +139,7 @@ from django_strawberry_framework.utils._narrowing import (
     require_instance,
 )
 from django_strawberry_framework.utils._queryset_private import (
+    NamedLookup,
     is_scoped_for,
     mark_scoped,
     queryset_db,
@@ -4922,8 +4923,8 @@ def test_unshared_lookups_copies_every_prefetch_with_hints_of_its_own() -> None:
     text, copied = unshared_lookups(["tags", kept])
 
     assert text == "tags"
-    assert isinstance(copied, GenericPrefetch)
     own_books = require(list_of(read_attr(copied, "querysets"))[0], is_queryset)
+    assert isinstance(copied, GenericPrefetch)
     (own_nested,) = queryset_prefetch_lookups(own_books)
     assert not isinstance(own_nested, str)
     own_genres = require(own_nested.queryset, is_queryset)
@@ -4938,6 +4939,24 @@ def test_unshared_lookups_copies_every_prefetch_with_hints_of_its_own() -> None:
 
     assert queryset_hints(per_model) == {}
     assert queryset_hints(genres) == {"tenant": 1}
+
+
+@pytest.mark.django_db
+def test_a_lookup_by_name_lets_go_of_the_rows_it_started_from() -> None:
+    """A loaded row reaches it through its cached queryset, and may be kept or pickled alone."""
+    branch = Branch.objects.create(name="Central")
+    for number in range(9):
+        _ = TaggedItem.objects.create(tag=f"tag-{number}", content_object=branch)
+    (lookup,) = unshared_lookups(
+        [Prefetch("tags", TaggedItem.objects.prefetch_related("content_object"))],
+        noting=True,
+    )
+    (loaded,) = Branch.objects.prefetch_related(lookup)
+    (named,) = queryset_prefetch_lookups(require(lookup.queryset, is_queryset))
+    assert isinstance(named, NamedLookup)
+
+    assert [tag.content_object for tag in loaded.tags.all()] == [branch] * 9
+    assert named.rows == []
 
 
 class _GenresLiveElsewhere:
