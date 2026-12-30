@@ -86,9 +86,9 @@ Spec: [Decision 4][d4].
   keeps its test utilities in `testing/`, and two test-utility subpackages is a migration aid for
   nobody.
 
-**Derivation.** The three postures the subpackage holds at once (root-re-exported
-`safe_wrap_connection_method`, deliberately submodule-only `relay`, and this card's
-root-re-exported family) are a locality contrast worth reading before proposing a fourth.
+**Derivation.** The two postures the subpackage holds at once (root-re-exported
+`safe_wrap_connection_method` and this card's family, deliberately submodule-only `relay`)
+are a locality contrast worth reading before proposing a third.
 
 ### Decision 5 — Subclass Strawberry's `BaseGraphQLTestClient`
 

@@ -1,13 +1,7 @@
 """Cooperative connection-method wrapping for consumer test instrumentation.
 
-Guards against Django Trac #37064 at wrap time. Consumers (or
-third-party libraries) that need to replace a method on
-``django.db.connections[alias]`` between ``setUpClass`` and
-``tearDownClass`` use :func:`safe_wrap_connection_method` to install
-their wrapper. The helper refuses to wrap when Django's
-``_DatabaseFailure`` is already in place - mirroring the pattern
-``django-debug-toolbar`` ships in
-:func:`debug_toolbar.panels.sql.tracking.wrap_cursor`.
+Like ``django-debug-toolbar``'s ``debug_toolbar.panels.sql.tracking.wrap_cursor``, the
+helper leaves Django's ``_DatabaseFailure`` in place.
 """
 
 from typing import TYPE_CHECKING
@@ -35,10 +29,8 @@ def safe_wrap_connection_method(
 ) -> bool:
     """Wrap a connection method, declining if Django wrapped it first.
 
-    For code that replaces a database-connection method (typically ``cursor``,
-    ``chunked_cursor`` or ``create_cursor``) between ``setUpClass`` and ``tearDownClass``:
-    a test ``setUp`` that mocks a cursor, middleware that logs queries, an instrumentation
-    library.
+    For a test, or a library it uses, that replaces a database-connection method between
+    ``setUpClass`` and ``tearDownClass``.
 
     Django puts a ``_DatabaseFailure`` wrapper on each guarded method of a disallowed
     connection during class setup and restores it during class cleanup by reading

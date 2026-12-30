@@ -340,7 +340,6 @@
 "tests/test_workspace.py::test_runs_started_during_the_first_sync_reuse_its_copy_and_every_edit_since" = { cast = 2 }
 "tests/testing/test_client.py::test_export_surface_is_the_testing_root_not_the_package_root" = { reportAny = 1 }
 "tests/testing/test_wrap.py::test_safe_wrap_connection_method_keeps_type_error_boundary_for_hostile_repr" = { reportArgumentType = 1 }
-"tests/testing/test_wrap.py::test_safe_wrap_connection_method_raises_on_non_callable_wrapper" = { reportArgumentType = 1 }
 "tests/types/test_base.py::test_auto_string_spelling_accepted_without_future_import.StringAutoType" = { reportUndefinedVariable = 1 }
 "tests/types/test_base.py::test_has_custom_get_queryset_inherits_through_intermediate_base.ChildCategoryType.Meta" = { reportIncompatibleVariableOverride = 1 }
 "tests/types/test_converters.py::_blank_choice_model" = { reportAssignmentType = 1 }

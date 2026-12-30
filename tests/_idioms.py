@@ -144,7 +144,6 @@ no fetch modes, it is empty, so a row that reads it carries ``requires_fetch_mod
 
 import enum
 import importlib
-import inspect
 import itertools
 import json
 import pickle
@@ -183,7 +182,6 @@ from apps.products import models as product_models
 from django import forms
 from django.db import connection, transaction
 from django.db.models import DecimalField, Field, IntegerField, Model, QuerySet
-from django.test.testcases import SimpleTestCase
 from django_filters import Filter, TypedChoiceFilter
 from graphql import GraphQLInputObjectType, get_named_type
 from rest_framework import serializers
@@ -845,38 +843,6 @@ def consumer_query(namespace: Mapping[str, object]) -> type:
     query = namespace["Query"]
     assert isinstance(query, type)
     return query
-
-
-def _test_case_classmethod(
-    cls: type[SimpleTestCase],
-    name: str,
-) -> "classmethod[SimpleTestCase, ..., object]":
-    """``cls``'s private classmethod descriptor ``name``, found along the MRO unbound.
-
-    django-stubs omits ``SimpleTestCase``'s private database-failure classmethods, so a test
-    cannot name them on the class. ``inspect.getattr_static`` fetches the descriptor without
-    binding it and the ``isinstance`` check makes the read assert the shape the callers use.
-    """
-    descriptor = object_result(inspect.getattr_static, cls, name)
-    assert _is_test_case_classmethod(descriptor)
-    return descriptor
-
-
-def _is_test_case_classmethod(
-    value: object,
-) -> "TypeGuard[classmethod[SimpleTestCase, ..., object]]":
-    """Whether ``value`` is a ``classmethod`` descriptor (a ``SimpleTestCase`` one, by its owner)."""
-    return isinstance(value, classmethod)
-
-
-def call_add_databases_failures(cls: type[SimpleTestCase]) -> None:
-    """Run ``cls._add_databases_failures()``: the descriptor's function called with ``cls``."""
-    _test_case_classmethod(cls, "_add_databases_failures").__func__(cls)
-
-
-def call_remove_databases_failures(cls: type[SimpleTestCase]) -> None:
-    """Run ``cls._remove_databases_failures()``: the descriptor's function called with ``cls``."""
-    _test_case_classmethod(cls, "_remove_databases_failures").__func__(cls)
 
 
 class RelayNodeHooks(Protocol[_ModelT]):

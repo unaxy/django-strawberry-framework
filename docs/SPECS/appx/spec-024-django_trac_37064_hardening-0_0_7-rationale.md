@@ -25,9 +25,8 @@ The package's general posture is zero public-export change per card. A public su
 
 ### Alternatives considered (and rejected)
 
-- **Re-export from `django_strawberry_framework/__init__.py`.** Rejected: a test-only helper does not belong on the package's front page, and the root `__all__` is the package's whole public surface.
+- **Re-export from `django_strawberry_framework/__init__.py`.** Rejected: a test-only helper does not belong on the package's front page.
 - **Ship no public symbol at all.** Rejected per the derivation: it leaves consumers nothing to cooperate with.
-- **The subpackage name `test`.** Rejected: `django_strawberry_framework.test` shadows the stdlib-adjacent `test` name and collides with collection of a package so named.
 
 ## Decision 3 — Coverage lives in the package test tree
 

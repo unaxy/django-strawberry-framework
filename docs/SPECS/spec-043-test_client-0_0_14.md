@@ -277,7 +277,7 @@ The repo facts the design rests on:
   `django_strawberry_framework/conf.py::Settings.user_settings`, and every
   read takes the dict from `django.conf.settings` afresh, so `override_settings`
   shows on the next read.
-- **The `testing/` subpackage holds three export postures.**
+- **The `testing/` subpackage holds two export postures.**
   [`testing/__init__.py`][testing-init] root-re-exports
   [`safe_wrap_connection_method`][glossary-safe-wrap-connection-method] and this
   card's family; the `relay` helpers are submodule-only.
@@ -699,10 +699,10 @@ package's one test-utility subpackage, which also holds
 `AsyncTestClient`, `Response`, `GraphQLTestMixin`, `GraphQLTestCase`, and
 `GraphQLTransactionTestCase` in `__all__`.
 
-The subpackage holds three locality postures:
-`safe_wrap_connection_method` is root-re-exported, the `relay` helpers are
-deliberately submodule-only (`django_strawberry_framework.testing.relay`), and
-this family is root-re-exported. Import weight does not separate the postures:
+The subpackage holds two locality postures:
+`safe_wrap_connection_method` and this family are root-re-exported, and the
+`relay` helpers are deliberately submodule-only
+(`django_strawberry_framework.testing.relay`). Import weight does not separate the postures:
 importing `testing` runs the package root first, which loads the `types` package,
 and beyond that the client module adds only `django.test` and `strawberry.test`.
 

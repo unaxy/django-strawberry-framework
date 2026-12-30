@@ -36,7 +36,7 @@ If a consumer replaces one of Django's wrappers with a plain function and leaves
 AttributeError: 'function' object has no attribute 'wrapped'
 ```
 
-The test body itself passes; the crash is at class teardown and is unrecoverable. Django closed the ticket <https://code.djangoproject.com/ticket/37064> as `wontfix`, on the position that a third party which replaces Django's wrapper is responsible for restoring it. The package takes Django's position: it ships a cooperative wrap helper and leaves Django's teardown as Django ships it.
+The test body can pass, and any guarded method Django had not yet reached stays forbidden for later classes. Django closed the ticket <https://code.djangoproject.com/ticket/37064> as `wontfix`, on the position that a third party which replaces Django's wrapper is responsible for restoring it. The package takes Django's position: it ships a cooperative wrap helper and leaves Django's teardown as Django ships it.
 
 ## Current state
 
@@ -65,7 +65,7 @@ Same.
 
 ### Borrowed from `django-debug-toolbar`
 
-- **The wrap-time `isinstance` check.** `debug_toolbar.panels.sql.tracking.wrap_cursor` refuses to install its cursor wrapper when it finds a `_DatabaseFailure` already in place. `safe_wrap_connection_method` is the same check exposed as a consumer API.
+- **The wrap-time `isinstance` check.** `debug_toolbar.panels.sql.tracking.wrap_cursor` refuses to install its cursor wrapper when it finds a `_DatabaseFailure` already in place. `safe_wrap_connection_method` makes that check on the method it is asked to replace.
 
 ### Explicitly do not borrow
 
@@ -123,7 +123,7 @@ class _MyTest(TransactionTestCase):
 
 Restoration is the consumer's. The helper handles the wrap step only; the docstring carries the worked `setUp` / `tearDown` shape. Django's class cleanup restores only its own `_DatabaseFailure` wrappers, so a wrapper the consumer never restored stays on the connection for later tests.
 
-Pinned by `tests/testing/test_wrap.py::test_safe_wrap_connection_method_installs_wrapper_when_no_database_failure`, `tests/testing/test_wrap.py::test_safe_wrap_connection_method_declines_when_database_failure_in_place`, `tests/testing/test_wrap.py::test_safe_wrap_connection_method_works_on_arbitrary_method_names`, `tests/testing/test_wrap.py::test_safe_wrap_connection_method_leaves_djangos_teardown_a_clean_unwrap`, `tests/testing/test_wrap.py::test_safe_wrap_connection_method_raises_on_non_callable_wrapper`, `tests/testing/test_wrap.py::test_safe_wrap_connection_method_keeps_type_error_boundary_for_hostile_repr`, `tests/testing/test_wrap.py::test_safe_wrap_connection_method_accepts_callable_class_instance`, and `tests/testing/test_wrap.py::test_safe_wrap_connection_method_raises_attribute_error_on_missing_method`.
+Pinned by `tests/testing/test_wrap.py::test_a_test_class_wraps_a_free_method_and_leaves_a_guarded_one_to_django`, `tests/testing/test_wrap.py::test_safe_wrap_connection_method_keeps_type_error_boundary_for_hostile_repr`, and `tests/testing/test_wrap.py::test_safe_wrap_connection_method_raises_attribute_error_on_missing_method`.
 
 Rationale companion — the rejected restoration-on-behalf and interpolated-message alternatives: [Decision 1][rationale-d1].
 
@@ -131,9 +131,7 @@ Rationale companion — the rejected restoration-on-behalf and interpolated-mess
 
 `safe_wrap_connection_method` is exported from `django_strawberry_framework/testing/__init__.py` and is reachable at `django_strawberry_framework.testing`. It is **not** re-exported from the package root, and **no symbol from this card is in `django_strawberry_framework/__init__.py #"__all__ = ("`**.
 
-The public path is `django_strawberry_framework.testing`, never `django_strawberry_framework.test`: a `test` subpackage shadows the stdlib name and collides with test-collection tooling. The package's own coverage for the helper lives at `tests/testing/test_wrap.py`.
-
-Rationale companion — why a public surface is correct for this card, and the rejected root re-export and `test` name: [Decision 2][rationale-d2].
+Rationale companion — why a public surface is correct for this card, and the rejected root re-export: [Decision 2][rationale-d2].
 
 ### Decision 3 — Coverage lives in the package test tree
 
@@ -158,12 +156,16 @@ Rationale companion — the rejected `0.0.8` alternative: [Decision 4][rationale
 
 ## Edge cases and constraints
 
-- **`connections[…]` state is mutated by the tests and restored.** The suite assigns `connections["default"].cursor` and the other disallowed methods, restoring in `try/finally` or through `monkeypatch`. The load-bearing part is Django's own `_DatabaseFailure`: the suite installs one over the real method, directly or by running Django's `_add_databases_failures` / `_remove_databases_failures` pair through `tests/_idioms.py`.
+- **The tests change `connections["default"]` and put it back.** The wrap test runs a `SimpleTestCase` through `unittest`, so Django itself installs and removes the `_DatabaseFailure`, and asserts that the original method is back. The two refusal tests install nothing.
 - **`docs/TREE.md` is a downstream consumer** of the module summary lines of `django_strawberry_framework/testing/_wrap.py` and `tests/testing/test_wrap.py`. A docstring edit to either is followed by a regenerate.
 
 ## Test plan
 
-**This card owns 8 tests**, all of `tests/testing/test_wrap.py`, under the default single-database invocation: the four contract clauses of [Decision 1](#decision-1--the-helper-declines-to-clobber-djangos-wrapper) — install into a free slot, decline on a `_DatabaseFailure`, work on an arbitrary method name, and leave Django's own teardown a clean unwrap after declining — plus the two guarding the `TypeError` boundary (`…_raises_on_non_callable_wrapper`, `…_keeps_type_error_boundary_for_hostile_repr`), a callable class instance accepted as `wrapper` (`…_accepts_callable_class_instance`), and a missing `method_name` raising `AttributeError` (`…_raises_attribute_error_on_missing_method`).
+All of `tests/testing/test_wrap.py`, under the default single-database invocation:
+
+- A `SimpleTestCase` in the documented `setUp` / `tearDown` shape, with a callable instance as the wrapper. On an allowed connection the wrapper is installed over `cursor` and `chunked_cursor`; on a disallowed one Django's `_DatabaseFailure` stays on both, and the wrapper is installed over `create_cursor`, which Django does not guard. Each time Django's cleanup raises nothing and the original method is back.
+- A non-callable `wrapper` whose `repr` raises gets the `TypeError`, and nothing is installed.
+- A missing `method_name` raises `AttributeError`.
 
 ## Doc updates
 
@@ -174,7 +176,7 @@ Rationale companion — the rejected `0.0.8` alternative: [Decision 4][rationale
 
 ## Risks and open questions
 
-- **The helper is advisory.** The package cannot force third-party wrappers to use it; a wrapper installed another way and left in place crashes Django's teardown, which is Django's documented `wontfix` position.
+- **The helper is advisory.** The package cannot force third-party wrappers to use it; one that replaces a `_DatabaseFailure` and stays in place can still crash Django's teardown.
 - **A private class.** `_DatabaseFailure` is Django-private; a Django that renames it fails the `django_strawberry_framework.testing` import loudly rather than silently installing over Django's wrapper.
 
 ## Out of scope (explicitly tracked elsewhere)
@@ -186,7 +188,7 @@ Rationale companion — the rejected `0.0.8` alternative: [Decision 4][rationale
 
 1. `django_strawberry_framework/testing/_wrap.py::safe_wrap_connection_method` ships with the documented return contract and the non-interpolating `TypeError`; it is exported from `django_strawberry_framework.testing`.
 2. `django_strawberry_framework/__init__.py`'s `__all__` is unchanged by this card; no symbol from this work is re-exported from the package root.
-3. This card's 8 tests — all of `tests/testing/test_wrap.py` — are green under the default invocation, under `FAKESHOP_SHARDED=1`, and at the supported floor.
+3. The tests of `tests/testing/test_wrap.py` are green under the default invocation, under `FAKESHOP_SHARDED=1`, and at the supported floor.
 4. `uv run ruff format --check .` and `uv run ruff check .` both pass.
 5. Docs updated per [Doc updates](#doc-updates); card `DONE-024-0.0.7` in `Done` at the joint `0.0.7` cut.
 
