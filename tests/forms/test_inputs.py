@@ -1178,6 +1178,12 @@ class _WidgetOnlyDateField(forms.DateField):
     widget = forms.TextInput
 
 
+class _WidgetOnlyDateTimeField(forms.DateTimeField):
+    """A ``DateTimeField`` subclass that changes only its widget, so it reads as ``DateTimeField``."""
+
+    widget = forms.TextInput
+
+
 class _ValueReadingDateField(forms.DateField):
     """A ``DateField`` subclass whose ``to_python`` hands a value that is no text on unparsed."""
 
@@ -1401,6 +1407,11 @@ def test_update_input_refuses_an_unreadable_temporal_field_on_a_narrowed_out_fie
         pytest.param("occurred_time", forms.TimeField, id="time-over-time"),
         pytest.param("occurred_on", forms.DateField, id="date-over-date"),
         pytest.param("occurred_at", forms.DateTimeField, id="datetime-over-datetime"),
+        pytest.param(
+            "occurred_at",
+            _WidgetOnlyDateTimeField,
+            id="datetime-subclass-over-datetime",
+        ),
         pytest.param("occurred_at", forms.SplitDateTimeField, id="split-datetime-over-datetime"),
         pytest.param("occurred_time", forms.CharField, id="text-over-time"),
         pytest.param("occurred_on", forms.CharField, id="text-over-date"),
