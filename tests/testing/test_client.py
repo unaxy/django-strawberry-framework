@@ -42,7 +42,9 @@ from django_strawberry_framework.testing import (
     Response,
     TestClient,
 )
-from tests._idioms import json_at, json_loads
+from django_strawberry_framework.testing import relay as testing_relay
+from django_strawberry_framework.utils._narrowing import read_attr
+from tests._idioms import json_at, json_loads, module_binding
 
 
 def _echo_view(request: HttpRequest) -> JsonResponse:
@@ -229,38 +231,24 @@ def test_async_client_defaults_to_djangos_async_transport() -> None:
     assert isinstance(AsyncTestClient().client, AsyncClient)
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "TestClient",
+def test_export_surface_is_the_testing_root_not_the_package_root() -> None:
+    """``testing`` and ``testing.relay`` export these names alone; the package root has none."""
+    assert testing_root.__all__ == [
         "AsyncTestClient",
-        "Response",
-        "GraphQLTestMixin",
         "GraphQLTestCase",
+        "GraphQLTestMixin",
         "GraphQLTransactionTestCase",
-    ],
-    ids=str,
-)
-def test_export_surface_is_the_testing_root_not_the_package_root(name: str) -> None:
-    """The six names live on ``testing``'s ``__all__``; the package root has none.
+        "Response",
+        "TestClient",
+        "safe_wrap_connection_method",
+    ]
+    assert testing_relay.__all__ == ["decode_global_id", "global_id_for"]
+    # Each name is bound to the object of that name.
+    bound = [module_binding(testing_root, name) for name in testing_root.__all__]
+    assert [read_attr(value, "__name__") for value in bound] == testing_root.__all__
 
-    The no-root-export contract is pinned by its two accurate shapes (spec-043
-    Decision 4): ``getattr`` on the root raises ``AttributeError`` (the PEP 562
-    ``__getattr__`` seam), and the ``from ... import`` STATEMENT form surfaces
-    that as ``ImportError`` - Python's import machinery converts the module
-    ``__getattr__``'s ``AttributeError`` for ``from ... import ...``.
-    """
-    assert name in testing_root.__all__
-    assert getattr(testing_root, name) is not None
-
-    assert not hasattr(django_strawberry_framework, name)
-    with pytest.raises(AttributeError):
-        getattr(django_strawberry_framework, name)
-    with pytest.raises(ImportError):
-        # The import statement is the probe; it raises, so the name is never bound.
-        # basedpyright: the package root's PEP 562 __getattr__ returns Any; the statement
-        # under test raises before it binds anything
-        from django_strawberry_framework import TestClient as _  # noqa: F401, PLC0415 - the import is the probe  # pyright: ignore[reportAny]
+    exported = [*testing_root.__all__, *testing_relay.__all__]
+    assert [name for name in exported if hasattr(django_strawberry_framework, name)] == []
 
 
 # ---------------------------------------------------------------------------

@@ -135,7 +135,7 @@ Rationale companion — why a public surface is correct for this card, and the r
 
 ### Decision 3 — Coverage lives in the package test tree
 
-All coverage sits in `tests/testing/test_wrap.py`, and none in `examples/fakeshop/test_query/`.
+All coverage sits in `tests/`, and none in `examples/fakeshop/test_query/`.
 
 That is the [`AGENTS.md`][agents] #"Test through real usage, prefer the example project" fallback, taken deliberately: the helper acts on Django test-class setup/teardown state and is **not reachable through a live `/graphql/` query**.
 
@@ -161,7 +161,7 @@ Rationale companion — the rejected `0.0.8` alternative: [Decision 4][rationale
 
 ## Test plan
 
-All of `tests/testing/test_wrap.py`, under the default single-database invocation:
+In `tests/testing/test_wrap.py`, under the default single-database invocation:
 
 - A `SimpleTestCase` in the documented `setUp` / `tearDown` shape, with a callable instance as the wrapper. On an allowed connection the wrapper is installed over `cursor` and `chunked_cursor`; on a disallowed one Django's `_DatabaseFailure` stays on both, and the wrapper is installed over `create_cursor`, which Django does not guard. Each time Django's cleanup raises nothing and the original method is back.
 - A non-callable `wrapper` whose `repr` raises gets the `TypeError`, and nothing is installed.

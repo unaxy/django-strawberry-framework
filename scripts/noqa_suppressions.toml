@@ -195,7 +195,6 @@
 "tests/test_routers.py::test_symbol_access_raises_the_install_hint_without_channels" = { S102 = 1 }
 "tests/test_schema.py::_PostponedPrivateSurface.fooBar" = { N815 = 1 }
 "tests/test_views.py" = { E501 = 1 }
-"tests/testing/test_client.py::test_export_surface_is_the_testing_root_not_the_package_root" = { F401 = 1, PLC0415 = 1 }
 "tests/types/test_base.py::_exec_pep563_module" = { S102 = 1 }
 "tests/types/test_base.py::_make_override_model._OverrideOwner" = { DJ001 = 2 }
 "tests/types/test_base.py::test_auto_string_spelling_accepted_without_future_import.StringAutoType" = { F821 = 1 }

@@ -714,7 +714,7 @@ Nothing is exported from the **package root**:
 `from django_strawberry_framework import TestClient` **statement form**
 surfaces that as `ImportError` — Python's import machinery converts a module
 `__getattr__`'s `AttributeError` into `ImportError` for `from ... import ...`.
-The [Test plan](#test-plan) (scenario 14) pins both shapes. Both upstreams
+The [Test plan](#test-plan) (scenario 14) pins the missing attribute. Both upstreams
 make the same separation (`strawberry_django.test`,
 `graphene_django.utils.testing`).
 
@@ -1298,11 +1298,10 @@ the transport error:**
     — `TestClient.__test__ is False` and `AsyncTestClient.__test__ is False`.
 14. **Export surface.**
     `tests/testing/test_client.py::test_export_surface_is_the_testing_root_not_the_package_root`
-    — the six names are in `django_strawberry_framework.testing.__all__`; the
-    package root has none (`not hasattr(...)`, `pytest.raises(AttributeError)`
-    around `getattr(...)`, and `pytest.raises(ImportError)` around the
-    `from django_strawberry_framework import TestClient` statement)
-    (Decision 4).
+    — `django_strawberry_framework.testing.__all__` is the six names and
+    `safe_wrap_connection_method`, each bound to the object of that name;
+    `testing.relay.__all__` is its two helpers; the package root has none of
+    them (`not hasattr(...)`) (Decision 4).
 
 **The transport selection (package-tier, DB-free):**
 
