@@ -214,6 +214,8 @@ def _source_of(module: str) -> ModuleSource | None:
     """Return the parsed source of a first-party module, or ``None`` for a module without one."""
     if module in _SOURCES:
         return _SOURCES[module]
+    if module in sys.builtin_module_names:
+        return None
     loaded = sys.modules.get(module)
     origin = loaded.__file__ if loaded is not None else None
     if origin is None:
