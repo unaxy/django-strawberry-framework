@@ -86,7 +86,6 @@ from django_strawberry_framework import (
     finalize_django_types,
     strawberry_config,
 )
-from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet
 from django_strawberry_framework.keyset import declared_cursor_state_for_definition
 from django_strawberry_framework.optimizer import logger as optimizer_logger
@@ -125,7 +124,6 @@ from django_strawberry_framework.optimizer.extension import (
     apply_connection_optimization,
     clear_document_key_cache,
 )
-from django_strawberry_framework.optimizer.hints import hint_is_skip
 from django_strawberry_framework.optimizer.plans import (
     OptimizationPlan,
     PrefetchSeal,
@@ -152,7 +150,6 @@ from tests._definition import make_definition
 from tests._idioms import (
     ClaimsStr,
     ClassReadRaisesBase,
-    definition_raises,
     is_object_dict,
     is_object_list,
 )
@@ -3011,35 +3008,6 @@ def test_check_schema_hidden_fields_not_flagged() -> None:
 
 
 # ---------------------------------------------------------------------------
-# The Meta.optimizer_hints option
-# ---------------------------------------------------------------------------
-
-
-def test_optimizer_hints_unknown_field_raises() -> None:
-    """Unknown field name in optimizer_hints raises ConfigurationError."""
-    with pytest.raises(ConfigurationError, match="optimizer_hints names unknown fields"):
-
-        @definition_raises
-        class ItemType(DjangoType):
-            class Meta:
-                model = Item
-                fields = ("id", "name")
-                optimizer_hints = {"nonexistent": OptimizerHint.SKIP}
-
-
-def test_optimizer_hints_non_hint_value_raises() -> None:
-    """non-OptimizerHint value in optimizer_hints raises ConfigurationError."""
-    with pytest.raises(ConfigurationError, match="OptimizerHint instances"):
-
-        @definition_raises
-        class ItemType(DjangoType):
-            class Meta:
-                model = Item
-                fields = ("id", "name", "category")
-                optimizer_hints = {"category": "skip"}  # string, not OptimizerHint
-
-
-# ---------------------------------------------------------------------------
 # Plan introspection via context
 # ---------------------------------------------------------------------------
 
@@ -4130,19 +4098,6 @@ def test_singleton_factory_extensions_form_emits_no_deprecation_warning() -> Non
         if issubclass(w.category, DeprecationWarning) and "instance" in str(w.message)
     ]
     assert instance_form_warnings == []
-
-
-# ---------------------------------------------------------------------------
-# hint_is_skip - centralised hint-shape dispatch
-# ---------------------------------------------------------------------------
-
-
-def test_hint_is_skip_handles_sentinel_and_record_shapes() -> None:
-    """``hint_is_skip`` returns the documented bool for every supported shape."""
-    assert hint_is_skip(None) is False
-    assert hint_is_skip(OptimizerHint.SKIP) is True
-    assert hint_is_skip(OptimizerHint(skip=True)) is True
-    assert hint_is_skip(OptimizerHint.select_related()) is False
 
 
 # ---------------------------------------------------------------------------

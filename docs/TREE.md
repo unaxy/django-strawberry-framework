@@ -632,7 +632,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 │   ├── test_definition_order.py  # Optimizer tests for definition-order-independent DjangoType relation graphs.
 │   ├── test_extension.py         # DjangoOptimizerExtension tests for gating, caching, strictness, schema audit, context, and querysets.
 │   ├── test_field_meta.py        # FieldMeta tests for precomputed relation metadata used by optimizer planning.
-│   ├── test_hints.py             # OptimizerHint tests for Meta.optimizer_hints normalization and validation.
+│   ├── test_hints.py             # What an ``OptimizerHint`` holds and what it refuses.
 │   ├── test_join_taxonomy.py     # Tests for the join-condition taxonomy (``optimizer/join_taxonomy.py``).
 │   ├── test_lateral_fetch.py     # Tests for the Postgres lateral fetch strategy (``optimizer/lateral_fetch.py``).
 │   ├── test_multi_db.py          # Optimizer-plan tests for multi-database cooperation and DB-alias preservation.
@@ -1067,7 +1067,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 │   ├── test_definition_order.py  # Optimizer tests for definition-order-independent DjangoType relation graphs.
 │   ├── test_extension.py         # DjangoOptimizerExtension tests for gating, caching, strictness, schema audit, context, and querysets.
 │   ├── test_field_meta.py        # FieldMeta tests for precomputed relation metadata used by optimizer planning.
-│   ├── test_hints.py             # OptimizerHint tests for Meta.optimizer_hints normalization and validation.
+│   ├── test_hints.py             # What an ``OptimizerHint`` holds and what it refuses.
 │   ├── test_join_taxonomy.py     # Tests for the join-condition taxonomy (``optimizer/join_taxonomy.py``).
 │   ├── test_lateral_fetch.py     # Tests for the Postgres lateral fetch strategy (``optimizer/lateral_fetch.py``).
 │   ├── test_multi_db.py          # Optimizer-plan tests for multi-database cooperation and DB-alias preservation.

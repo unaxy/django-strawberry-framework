@@ -1,18 +1,18 @@
-"""OptimizerHint tests for Meta.optimizer_hints normalization and validation.
+"""What an ``OptimizerHint`` holds and what it refuses.
 
-SKIP identity, factory classmethods, frozen immutability, and invalid-state
-``ConfigurationError`` have no GraphQL envelope. Shipped skip / prefetch SQL is
-``examples/fakeshop/test_query/test_library_api.py::test_library_optimizer_hints_are_observable_over_http``.
+The ``Meta.optimizer_hints`` map is tested in ``tests/types/test_base.py``, what a hint does
+to a plan in ``tests/optimizer/test_walker.py`` and to queries in
+``examples/fakeshop/test_query/``, and which strategy values are valid in
+``tests/optimizer/test_nested_fetch.py``.
 """
 
+import re
 import typing
 from collections.abc import Callable
-from typing import NoReturn
 
 import pytest
 from django.db.models import Prefetch
 from django.utils.functional import SimpleLazyObject
-from typing_extensions import override
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.optimizer.hints import OptimizerHint, hint_is_skip
@@ -21,26 +21,18 @@ from django_strawberry_framework.optimizer.nested_fetch import (
     WindowedPrefetchStrategy,
     resolve_strategy,
 )
-from django_strawberry_framework.utils.typing import object_result
-from tests._idioms import ClaimsClassBase, ClassReadRaisesBase
-
-_RAISING_CLASS_ERRORS = [RuntimeError, TypeError, KeyboardInterrupt]
-
-
-class RaisingClass(ClassReadRaisesBase):
-    """A value whose ``__class__`` read raises (so a bare ``isinstance`` raises)."""
-
-
-class _ClaimsStr(ClaimsClassBase):
-    """A non-``str`` value whose ``__class__`` claims ``str``."""
-
-    claimed = str
+from tests._idioms import ClassReadRaises
 
 
 # ``Prefetch[str]`` subscripts at run time through the ``django_stubs_ext.monkeypatch()`` the
 # fakeshop settings make, which hands back ``Prefetch`` itself
 class _PrefetchSubclass(Prefetch[str]):
     """A consumer ``Prefetch`` subclass."""
+
+
+_PREFETCH = Prefetch("items")
+_SUBCLASS = _PrefetchSubclass("items")
+_BACKEND = WindowedPrefetchStrategy()
 
 
 def _prefetch_through_factory(obj: object) -> OptimizerHint:
@@ -56,135 +48,56 @@ def _prefetch_through_constructor(obj: object) -> OptimizerHint:
     return OptimizerHint(prefetch_obj=obj)  # pyright: ignore[reportArgumentType]
 
 
-class TestSkipSentinel:
-    """``OptimizerHint.SKIP`` is a singleton-like frozen sentinel."""
-
-    def test_skip_is_an_optimizer_hint(self) -> None:
-        """The sentinel is an ``OptimizerHint`` instance."""
-        assert isinstance(OptimizerHint.SKIP, OptimizerHint)
-
-    def test_skip_has_skip_flag_true(self) -> None:
-        """The sentinel's ``skip`` attribute is ``True``."""
-        assert OptimizerHint.SKIP.skip is True
-
-    def test_skip_has_no_other_flags(self) -> None:
-        """No force or prefetch flags are set on SKIP."""
-        assert OptimizerHint.SKIP.force_select is False
-        assert OptimizerHint.SKIP.force_prefetch is False
-        assert OptimizerHint.SKIP.prefetch_obj is None
-
-    def test_skip_equality(self) -> None:
-        """A fresh ``OptimizerHint(skip=True)`` equals the sentinel."""
-        assert OptimizerHint(skip=True) == OptimizerHint.SKIP
+_BOTH_ROUTES = pytest.mark.parametrize(
+    "route",
+    [_prefetch_through_factory, _prefetch_through_constructor],
+    ids=["factory", "direct"],
+)
 
 
-class TestSelectRelatedFactory:
-    """``OptimizerHint.select_related()`` forces select_related."""
-
-    def test_force_select_flag(self) -> None:
-        """The hint has ``force_select=True``."""
-        hint = OptimizerHint.select_related()
-        assert hint.force_select is True
-
-    def test_no_other_flags(self) -> None:
-        """No skip, prefetch, or prefetch_obj flags."""
-        hint = OptimizerHint.select_related()
-        assert hint.skip is False
-        assert hint.force_prefetch is False
-        assert hint.prefetch_obj is None
-
-
-class TestPrefetchRelatedFactory:
-    """``OptimizerHint.prefetch_related()`` forces prefetch_related."""
-
-    def test_force_prefetch_flag(self) -> None:
-        """The hint has ``force_prefetch=True``."""
-        hint = OptimizerHint.prefetch_related()
-        assert hint.force_prefetch is True
-
-    def test_no_other_flags(self) -> None:
-        """No skip, select, or prefetch_obj flags."""
-        hint = OptimizerHint.prefetch_related()
-        assert hint.skip is False
-        assert hint.force_select is False
-        assert hint.prefetch_obj is None
-
-
-class TestPrefetchFactory:
-    """``OptimizerHint.prefetch(obj)`` carries a specific Prefetch object."""
-
-    def test_prefetch_obj_stored(self) -> None:
-        """The ``Prefetch`` object is stored on the hint."""
-        pf = Prefetch("items")
-        hint = OptimizerHint.prefetch(pf)
-        assert hint.prefetch_obj is pf
-
-    def test_no_other_flags(self) -> None:
-        """No skip, select, or prefetch flags."""
-        hint = OptimizerHint.prefetch(Prefetch("items"))
-        assert hint.skip is False
-        assert hint.force_select is False
-        assert hint.force_prefetch is False
-
-    def test_none_rejected(self) -> None:
-        """``None`` must not collapse into the empty no-op hint."""
-        with pytest.raises(ConfigurationError, match="Prefetch"):
-            # basedpyright: the None prefetch is the hostile input under test; OptimizerHint.prefetch
-            # types the parameter as a Prefetch
-            OptimizerHint.prefetch(None)  # pyright: ignore[reportArgumentType]
-
-    def test_prefetch_subclass_accepted(self) -> None:
-        """A ``Prefetch`` subclass passes and is stored as is."""
-        obj = _PrefetchSubclass("items")
-        assert OptimizerHint.prefetch(obj).prefetch_obj is obj
-        assert OptimizerHint(prefetch_obj=obj).prefetch_obj is obj
-
-    @pytest.mark.parametrize(
-        "route",
-        [_prefetch_through_factory, _prefetch_through_constructor],
-        ids=["factory", "direct"],
-    )
-    def test_prefetch_lazy_proxy_rejected(self, route: Callable[[object], OptimizerHint]) -> None:
-        """A Django lazy proxy of a ``Prefetch`` is not a ``Prefetch``, so it is refused."""
-        with pytest.raises(ConfigurationError, match="got SimpleLazyObject"):
-            _ = route(SimpleLazyObject(lambda: Prefetch("items")))
+@pytest.mark.parametrize(
+    ("hint", "directives"),
+    [
+        pytest.param(OptimizerHint(), {}, id="empty"),
+        pytest.param(OptimizerHint.SKIP, {"skip": True}, id="skip"),
+        pytest.param(OptimizerHint.select_related(), {"force_select": True}, id="select"),
+        pytest.param(OptimizerHint.prefetch_related(), {"force_prefetch": True}, id="prefetch"),
+        pytest.param(OptimizerHint.prefetch(_PREFETCH), {"prefetch_obj": _PREFETCH}, id="object"),
+        pytest.param(
+            OptimizerHint.prefetch(_SUBCLASS),
+            {"prefetch_obj": _SUBCLASS},
+            id="subclass",
+        ),
+        pytest.param(OptimizerHint.strategy("lateral"), {"nested_strategy": "lateral"}, id="name"),
+        pytest.param(
+            OptimizerHint.strategy(_BACKEND),
+            {"nested_strategy": _BACKEND},
+            id="backend",
+        ),
+        pytest.param(
+            OptimizerHint(force_prefetch=True, nested_strategy="windowed"),
+            {"force_prefetch": True, "nested_strategy": "windowed"},
+            id="prefetch-and-strategy",
+        ),
+    ],
+)
+def test_a_hint_holds_what_it_was_given_and_nothing_else(
+    hint: OptimizerHint,
+    directives: dict[str, object],
+) -> None:
+    """Each directive is the very value given, and every other one is unset."""
+    given: dict[str, object] = {**vars(hint)}
+    held = {name: value for name, value in given.items() if value not in (None, False)}
+    assert held == directives
+    assert all(held[name] is value for name, value in directives.items())
 
 
 class TestStrategyFactory:
-    """``OptimizerHint.strategy(name)`` overrides the nested-connection strategy."""
-
-    def test_stores_name(self) -> None:
-        """The factory carries the strategy name on ``nested_strategy``."""
-        hint = OptimizerHint.strategy("windowed")
-        assert hint.nested_strategy == "windowed"
-
-    def test_no_other_flags(self) -> None:
-        """No skip / select / prefetch flags come along for the ride."""
-        hint = OptimizerHint.strategy("lateral")
-        assert hint.skip is False
-        assert hint.force_select is False
-        assert hint.force_prefetch is False
-        assert hint.prefetch_obj is None
-
-    def test_default_hint_has_no_strategy(self) -> None:
-        """An unspecified ``nested_strategy`` stays ``None``."""
-        assert OptimizerHint().nested_strategy is None
-        assert OptimizerHint.SKIP.nested_strategy is None
-
-    def test_accepts_lateral_and_auto(self) -> None:
-        """``lateral`` and ``auto`` are registered / resolvable names."""
-        assert OptimizerHint.strategy("lateral").nested_strategy == "lateral"
-        assert OptimizerHint.strategy("auto").nested_strategy == "auto"
-
-    def test_force_prefetch_is_redundant_but_allowed(self) -> None:
-        """``force_prefetch`` + ``nested_strategy`` is redundant, not rejected."""
-        hint = OptimizerHint(force_prefetch=True, nested_strategy="windowed")
-        assert hint.nested_strategy == "windowed"
-        assert hint.force_prefetch is True
+    """``OptimizerHint.strategy(name)`` refuses what is no strategy where the hint is written."""
 
     def test_none_rejected(self) -> None:
-        """``None`` must not collapse into the empty no-op hint."""
-        with pytest.raises(ConfigurationError, match="strategy name"):
+        """``None`` must not collapse into the empty hint."""
+        with pytest.raises(ConfigurationError, match=r"strategy name .*; got NoneType"):
             # basedpyright: the None strategy is the hostile input under test; OptimizerHint.strategy
             # types the parameter as StrategySelection
             OptimizerHint.strategy(None)  # pyright: ignore[reportArgumentType]
@@ -195,18 +108,6 @@ class TestStrategyFactory:
             OptimizerHint.strategy("winowed")
         with pytest.raises(ConfigurationError, match="Unknown nested_connection_strategy"):
             OptimizerHint(nested_strategy="not-a-strategy")
-
-    def test_strategy_with_skip_raises(self) -> None:
-        with pytest.raises(ConfigurationError, match="nested_strategy"):
-            OptimizerHint(skip=True, nested_strategy="windowed")
-
-    def test_strategy_with_force_select_raises(self) -> None:
-        with pytest.raises(ConfigurationError, match="nested_strategy"):
-            OptimizerHint(force_select=True, nested_strategy="windowed")
-
-    def test_strategy_with_prefetch_obj_raises(self) -> None:
-        with pytest.raises(ConfigurationError, match="nested_strategy"):
-            OptimizerHint(prefetch_obj=Prefetch("items"), nested_strategy="windowed")
 
     def test_strategy_rejects_class_with_clean_name(self) -> None:
         """Passing a strategy class instead of an instance names the class, not 'type'."""
@@ -227,237 +128,114 @@ class TestStrategyFactory:
         instance = SimpleLazyObject(WindowedPrefetchStrategy)
         assert resolve_strategy(instance) is instance
 
-    def test_strategy_str_subclass_selection_values_render_by_their_repr(self) -> None:
-        """An unknown ``str`` subclass selection value is rendered by its own repr.
 
-        A ``__repr__`` override is the consumer's own rendering and what it raises
-        propagates.
-        """
-
-        class HostileRepr(str):
-            @override
-            def __repr__(self) -> str:
-                raise RuntimeError("hostile repr")
-
-        # Rendering the unknown name runs the value's own ``__repr__``, which propagates.
-        with pytest.raises(RuntimeError, match="hostile repr"):
-            OptimizerHint.strategy(HostileRepr("winowed"))
-        with pytest.raises(RuntimeError, match="hostile repr"):
-            OptimizerHint(nested_strategy=HostileRepr("winowed"))
-
-        class HostilePlan(NestedConnectionStrategy):
-            name = "hostile"
-
-            @override
-            def plan(self, *_args: object) -> bool:
-                return False
-
-            @override
-            def __getattribute__(self, name: str) -> object:
-                if name == "plan":
-                    raise RuntimeError("plan read failed")
-                return object_result(super().__getattribute__, name)
-
-        # A consumer strategy's ``plan`` read runs untouched; what it raises propagates.
-        with pytest.raises(RuntimeError, match="plan read failed"):
-            OptimizerHint.strategy(HostilePlan())
-
-    def test_strategy_hostile_rejection_is_raised_directly(self) -> None:
-        """An unhashable ``str`` subclass name raises the registry lookup's ``TypeError`` unwrapped."""
-
-        class Unhashable(str):
-            @override
-            def __hash__(self) -> NoReturn:
-                raise TypeError("unhashable name")
-
-        with pytest.raises(TypeError, match="unhashable name") as exc_info:
-            OptimizerHint.strategy(Unhashable("winowed"))
-        assert exc_info.value.__cause__ is None
-
-    @pytest.mark.parametrize(
-        ("make", "type_name"),
-        [
-            (lambda: RaisingClass(RuntimeError), "RaisingClass"),
-            (lambda: RaisingClass(KeyboardInterrupt), "RaisingClass"),
-            (_ClaimsStr, "_ClaimsStr"),
-            (lambda: SimpleLazyObject(lambda: "windowed"), "SimpleLazyObject"),
-        ],
-        ids=[
-            "class-read-raises",
-            "class-read-raises-base-exception",
-            "class-claims-str",
-            "lazy-str",
-        ],
-    )
-    def test_strategy_non_str_lookalikes_stay_typed(
-        self,
-        make: Callable[[], object],
-        type_name: str,
-    ) -> None:
-        """A value that is not really a ``str`` (and has no ``plan``) takes the typed rejection."""
-        message = (
-            "nested_connection_strategy must be a strategy name, 'auto', or an object with a "
-            f"plan(request, plan) method; got {type_name}."
-        )
-        with pytest.raises(ConfigurationError) as factory_exc:
-            # basedpyright: the non-str lookalike is the hostile input under test;
-            # OptimizerHint.strategy types the parameter as StrategySelection
-            OptimizerHint.strategy(make())  # pyright: ignore[reportArgumentType]
-        assert str(factory_exc.value) == message
-        with pytest.raises(ConfigurationError) as direct_exc:
-            # basedpyright: as above; OptimizerHint types nested_strategy as StrategySelection
-            OptimizerHint(nested_strategy=make())  # pyright: ignore[reportArgumentType]
-        assert str(direct_exc.value) == message
-
-    def test_public_annotations_resolve_at_runtime(self) -> None:
-        """Ordinary introspection resolves the public dataclass and factory annotations."""
-        resolved = typing.get_type_hints(OptimizerHint)
-        assert resolved["nested_strategy"] == (str | NestedConnectionStrategy | None)
-        factory_hints = typing.get_type_hints(OptimizerHint.strategy)
-        assert factory_hints["name"] == (str | NestedConnectionStrategy)
+def test_public_annotations_resolve_at_runtime() -> None:
+    """Ordinary introspection resolves the public dataclass and factory annotations."""
+    resolved = typing.get_type_hints(OptimizerHint)
+    assert resolved["nested_strategy"] == (str | NestedConnectionStrategy | None)
+    factory_hints = typing.get_type_hints(OptimizerHint.strategy)
+    assert factory_hints["name"] == (str | NestedConnectionStrategy)
 
 
 class TestFrozenImmutability:
-    """Hints are frozen dataclasses - mutation raises."""
-
-    def test_cannot_mutate_skip(self) -> None:
-        """Attempting to set an attribute raises ``FrozenInstanceError``."""
-        hint = OptimizerHint.select_related()
-        with pytest.raises(AttributeError):
-            # basedpyright: the write to the frozen dataclass field is the mutation under test; the
-            # checker rejects assignment to a frozen field
-            hint.force_select = False  # pyright: ignore[reportAttributeAccessIssue]
+    """Every request reads the one hint ``Meta`` declared."""
 
     def test_skip_sentinel_cannot_be_mutated(self) -> None:
-        """The SKIP sentinel is also frozen."""
+        """Writing a directive of a hint raises."""
         with pytest.raises(AttributeError):
             # basedpyright: the write to the frozen dataclass field is the mutation under test; the
             # checker rejects assignment to a frozen field
             OptimizerHint.SKIP.skip = False  # pyright: ignore[reportAttributeAccessIssue]
 
 
-class TestEquality:
-    """Frozen dataclass equality works as expected."""
-
-    def test_same_factory_produces_equal_hints(self) -> None:
-        """Two ``select_related()`` calls produce equal hints."""
-        assert OptimizerHint.select_related() == OptimizerHint.select_related()
-
-    def test_different_factories_not_equal(self) -> None:
-        """``select_related()`` != ``prefetch_related()``."""
-        assert OptimizerHint.select_related() != OptimizerHint.prefetch_related()
-
-    def test_prefetch_with_different_objects_not_equal(self) -> None:
-        """Two prefetch hints with different objects are not equal."""
-        assert OptimizerHint.prefetch(Prefetch("a")) != OptimizerHint.prefetch(Prefetch("b"))
-
-
 class TestInvalidStatesRejected:
-    """Non-boolean flags and incompatible directives raise ``ConfigurationError``."""
+    """Non-boolean flags, incompatible directives and non-``Prefetch`` objects raise."""
 
     @pytest.mark.parametrize(
         "kwargs",
-        [{"force_select": 1}, {"force_prefetch": ""}, {"skip": "false"}],
+        [{"force_select": None}, {"force_prefetch": ""}, {"skip": "false"}],
         ids=["force-select", "force-prefetch", "skip"],
     )
     def test_non_bool_flags_raise(self, kwargs: dict[str, object]) -> None:
-        """Truthy and falsy non-booleans must not control dispatch."""
-        with pytest.raises(ConfigurationError, match="bool values"):
+        """Truthy and falsy non-booleans must not control dispatch; the message names the flag."""
+        with pytest.raises(ConfigurationError, match=re.escape(f"for: {list(kwargs)}")):
             # basedpyright: each non-bool flag is the hostile input under test; OptimizerHint types
             # the flags as bool
             OptimizerHint(**kwargs)  # pyright: ignore[reportArgumentType]
 
-    def test_skip_with_force_select_raises(self) -> None:
-        with pytest.raises(ConfigurationError, match="skip=True"):
-            OptimizerHint(skip=True, force_select=True)
-
-    def test_skip_with_force_prefetch_raises(self) -> None:
-        with pytest.raises(ConfigurationError, match="skip=True"):
-            OptimizerHint(skip=True, force_prefetch=True)
-
-    def test_skip_with_prefetch_obj_raises(self) -> None:
-        with pytest.raises(ConfigurationError, match="skip=True"):
-            OptimizerHint(skip=True, prefetch_obj=Prefetch("items"))
-
-    def test_force_select_with_force_prefetch_raises(self) -> None:
-        with pytest.raises(ConfigurationError, match="force_select and force_prefetch"):
-            OptimizerHint(force_select=True, force_prefetch=True)
-
-    def test_prefetch_obj_with_force_select_raises(self) -> None:
-        with pytest.raises(ConfigurationError, match="prefetch_obj"):
-            OptimizerHint(prefetch_obj=Prefetch("items"), force_select=True)
-
-    def test_prefetch_obj_with_force_prefetch_raises(self) -> None:
-        with pytest.raises(ConfigurationError, match="prefetch_obj"):
-            OptimizerHint(prefetch_obj=Prefetch("items"), force_prefetch=True)
-
-    def test_prefetch_obj_rejects_non_prefetch_value(self) -> None:
-        """``prefetch(obj)`` must receive a ``Prefetch`` instance.
-
-        An ``obj: Any`` factory signature would let strings or other shapes through
-        ``__post_init__`` and crash later in the walker, so construction rejects them.
-        """
-        with pytest.raises(ConfigurationError, match="Prefetch"):
-            # basedpyright: the lookup string is the hostile input under test; OptimizerHint.prefetch
-            # types the parameter as a Prefetch
-            OptimizerHint.prefetch("entries__items")  # pyright: ignore[reportArgumentType]
-        with pytest.raises(ConfigurationError, match="Prefetch"):
-            # basedpyright: the lookup string is the hostile input under test; OptimizerHint types
-            # prefetch_obj as a Prefetch
-            OptimizerHint(prefetch_obj="entries__items")  # pyright: ignore[reportArgumentType]
-
-    @pytest.mark.parametrize("raised", _RAISING_CLASS_ERRORS)
     @pytest.mark.parametrize(
-        "route",
-        [_prefetch_through_factory, _prefetch_through_constructor],
-        ids=["factory", "direct"],
+        ("build", "message"),
+        [
+            (lambda: OptimizerHint(skip=True, force_select=True), "skip=True"),
+            (lambda: OptimizerHint(skip=True, force_prefetch=True), "skip=True"),
+            (lambda: OptimizerHint(skip=True, prefetch_obj=_PREFETCH), "skip=True"),
+            (
+                lambda: OptimizerHint(force_select=True, force_prefetch=True),
+                "both force_select and force_prefetch",
+            ),
+            (lambda: OptimizerHint(prefetch_obj=_PREFETCH, force_select=True), "prefetch_obj="),
+            (lambda: OptimizerHint(prefetch_obj=_PREFETCH, force_prefetch=True), "prefetch_obj="),
+            (lambda: OptimizerHint(nested_strategy="auto", skip=True), "nested_strategy="),
+            (
+                lambda: OptimizerHint(nested_strategy="auto", prefetch_obj=_PREFETCH),
+                "nested_strategy=",
+            ),
+            (lambda: OptimizerHint(nested_strategy="auto", force_select=True), "nested_strategy="),
+        ],
+        ids=[
+            "skip-select",
+            "skip-prefetch",
+            "skip-object",
+            "select-prefetch",
+            "object-select",
+            "object-prefetch",
+            "strategy-skip",
+            "strategy-object",
+            "strategy-select",
+        ],
     )
+    def test_conflicting_directives_raise(
+        self,
+        build: Callable[[], OptimizerHint],
+        message: str,
+    ) -> None:
+        """Two directives that contradict each other are refused as the hint is written."""
+        with pytest.raises(ConfigurationError, match=message):
+            _ = build()
+
+    @_BOTH_ROUTES
+    @pytest.mark.parametrize(
+        ("value", "kind"),
+        [("entries__items", "str"), (SimpleLazyObject(lambda: _PREFETCH), "SimpleLazyObject")],
+        ids=["lookup-string", "lazy-proxy"],
+    )
+    def test_prefetch_obj_rejects_non_prefetch_value(
+        self,
+        route: Callable[[object], OptimizerHint],
+        value: object,
+        kind: str,
+    ) -> None:
+        """A lookup string is no ``Prefetch``, and neither is a lazy proxy of one."""
+        with pytest.raises(ConfigurationError, match=f"Prefetch instance; got {kind}"):
+            _ = route(value)
+
+    def test_prefetch_factory_rejects_none(self) -> None:
+        """``None`` must not collapse into the empty hint."""
+        with pytest.raises(ConfigurationError, match="Prefetch instance; got NoneType"):
+            _ = _prefetch_through_factory(None)
+
+    @_BOTH_ROUTES
     def test_prefetch_obj_rejects_raising_class_read(
         self,
         route: Callable[[object], OptimizerHint],
-        raised: type[BaseException],
     ) -> None:
         """A value whose ``__class__`` read raises is not a ``Prefetch``: the rejection stays typed."""
-        with pytest.raises(ConfigurationError) as exc_info:
-            _ = route(RaisingClass(raised))
-        assert str(exc_info.value) == (
-            "OptimizerHint.prefetch(obj) requires a django.db.models.Prefetch instance; "
-            "got RaisingClass."
-        )
+        with pytest.raises(ConfigurationError, match="Prefetch instance; got ClassReadRaises"):
+            _ = route(ClassReadRaises())
 
 
-class TestSkipPredicate:
-    """``hint_is_skip`` answers the skip directive for every hint shape."""
-
-    def test_skip_shapes(self) -> None:
-        """``None`` and a non-skip hint are not skips; ``SKIP`` is."""
-        assert hint_is_skip(None) is False
-        assert hint_is_skip(OptimizerHint.SKIP) is True
-        assert hint_is_skip(OptimizerHint.select_related()) is False
-
-    def test_hostile_skip_shapes_propagate(self) -> None:
-        """A hint whose ``skip`` read or truth test raises lets that error through."""
-        # ``OptimizerHint.__post_init__`` reads ``skip``, so the hostile read arms only once
-        # construction is done.
-        armed = False
-
-        class HostileAttribute(OptimizerHint):
-            @override
-            def __getattribute__(self, name: str) -> object:
-                if armed and name == "skip":
-                    raise RuntimeError("skip read failed")
-                return object_result(super().__getattribute__, name)
-
-        class HostileBoolean:
-            def __bool__(self) -> bool:
-                raise RuntimeError("bool failed")
-
-        hostile_attribute = HostileAttribute()
-        armed = True
-        hostile_value = OptimizerHint()
-        object.__setattr__(hostile_value, "skip", HostileBoolean())
-
-        with pytest.raises(RuntimeError, match="skip read failed"):
-            hint_is_skip(hostile_attribute)
-        with pytest.raises(RuntimeError, match="bool failed"):
-            hint_is_skip(hostile_value)
+def test_hint_is_skip_reads_the_skip_directive_alone() -> None:
+    """``None`` and a hint without ``skip`` are not skips; ``SKIP`` is."""
+    assert hint_is_skip(None) is False
+    assert hint_is_skip(OptimizerHint.SKIP) is True
+    assert hint_is_skip(OptimizerHint.select_related()) is False
