@@ -1267,10 +1267,10 @@ def copied_filter(filter_instance: Filter) -> Filter:
     return probe
 
 
-def _refuses_deep_copy(value: object) -> bool:
-    """Whether a deep copy of ``value`` raises; ``None`` copies."""
+def _refuses_deep_copy(value: object, shared: dict[int, object]) -> bool:
+    """Whether a deep copy of ``value`` keeping ``shared`` raises; ``None`` copies."""
     try:
-        _ = copy.deepcopy(value)
+        _ = copy.deepcopy(value, shared)
     except Exception:  # noqa: BLE001 - any refusal is the answer, never propagated
         return True
     return False
@@ -1282,6 +1282,7 @@ def copied_declared_filter(
     name: str,
     *,
     via: str = "",
+    shared: dict[int, object] | None = None,
 ) -> Filter:
     """Return a deep copy of ``filterset_cls``'s filter ``name``, or refuse the filter by name.
 
@@ -1293,19 +1294,24 @@ def copied_declared_filter(
     itself refuses the copy is told the spellings a copy keeps (a FilterSet method's
     name, a plain function); any other is told to keep the object off the filter.
     ``via`` names the ``RelatedFilter`` attributes the filter was reached through,
-    outermost first and joined by ``, then``, when it was. Two callers copy: the
+    outermost first and joined by ``, then``, when it was. ``shared`` is the copy's memo, by
+    object id: what it holds is kept, not copied. Three callers copy: the
     finalizer's audit of every published table a wired set serves
-    (``filters/finalizer.py::_audit_filter_copies``) and a ``RelatedFilter`` expansion,
-    naming the one declaration it copies through (``filters/sets.py::_expand_related_filter``).
+    (``filters/finalizer.py::_audit_filter_copies``), a ``RelatedFilter`` expansion,
+    naming the one declaration it copies through (``filters/sets.py::_expand_related_filter``),
+    and a set holding the filters its ``__init__`` installed
+    (``filters/sets.py::FilterSet._hold_installed``).
     """
+    # Read apart: a refused copy leaves what it half built in ``shared``.
+    kept = dict(shared or {})
     try:
-        return copy.deepcopy(filter_instance)
+        return copy.deepcopy(filter_instance, shared)
     except Exception as exc:
         reached = f" (reached through RelatedFilter {via})" if via else ""
         advice = (
             'Pass method= as the name of a FilterSet method (method="<name>") or as a '
             "plain function."
-            if _refuses_deep_copy(filter_instance.method)
+            if _refuses_deep_copy(filter_instance.method, kept)
             else "Keep the object off the filter: build it inside the filter's method or "
             "the FilterSet's filter_queryset, or hold it on a class."
         )

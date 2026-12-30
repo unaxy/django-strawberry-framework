@@ -1723,6 +1723,11 @@ Progress: 0 done, 338 to do.
   not a blank one. Wrong ids already sent for those shapes change; other saved rows keep theirs. A child instance
   built in memory from its key alone has no parent key until it is saved, so served as its parent type it now has no
   id. An id naming a relation no longer loads the related row, nor fails on the async view
+- [ ] 1258. CHANGELOG entry (breaking where the filter holds an object a deep copy refuses): a filter object that a
+  `FilterSet` subclass's `__init__` installs on `self.filters` now runs bound to the set, so its `method=` name
+  resolves and its callable `queryset=` receives the request; a named `method=` raised `AssertionError` before. Each
+  set runs a deep copy, so one object made at import serves every request. One holding an object a deep copy refuses
+  (a lock) raises `ConfigurationError`, and state the filter writes on itself no longer outlasts the request
 
 <!-- LINK DEFINITIONS -->
 

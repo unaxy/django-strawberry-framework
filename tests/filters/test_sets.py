@@ -46,6 +46,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager
 from decimal import Decimal
+from functools import partial
 from types import SimpleNamespace
 from typing import (
     TYPE_CHECKING,
@@ -10728,6 +10729,228 @@ def test_rows_for_branch_composes_arms_outside_the_pipeline() -> None:
     )
     assert filter_set._nested_qs_by_branch_id is None
     assert list(filter_set.qs.values_list("name", flat=True)) == ["alpha", "beta"]
+
+
+class _InstallingFilter(FilterSet):
+    """A shelf set whose ``__init__`` runs ``install``, and whose method marks the set it ran in."""
+
+    class Meta:
+        model = library_models.Shelf
+        fields = ("code",)
+
+    def __init__(
+        self,
+        data: Mapping[str, object] | None = None,
+        queryset: QuerySet[django_models.Model] | None = None,
+        *,
+        request: HttpRequest | None = None,
+        prefix: str | None = None,
+    ) -> None:
+        super().__init__(data=data, queryset=queryset, request=request, prefix=prefix)
+        self.install()
+
+    def install(self) -> None:
+        """Edit the set just built."""
+
+    def mark(
+        self,
+        queryset: QuerySet[_M],
+        name: str,
+        value: str,
+    ) -> QuerySet[_M]:
+        """Keep every row."""
+        return _mark(self, queryset, name, value)
+
+
+def _mark(
+    holder: object,
+    queryset: QuerySet[_M],
+    _name: str,
+    _value: str,
+) -> QuerySet[_M]:
+    vars(holder)["ran"] = True
+    return queryset
+
+
+@pytest.mark.django_db
+def test_a_raw_arm_naming_the_related_filter_the_constructor_removed_is_refused() -> None:
+    """Outside the pipeline nothing derived the arm's branch, so its name refuses the arm."""
+
+    class HomeFilter(FilterSet):
+        class Meta:
+            model = library_models.Branch
+            fields = {"name": ["exact"]}
+
+    class HomelessFilter(_InstallingFilter):
+        branch = RelatedFilter(HomeFilter, field_name="branch")
+
+        @override
+        def install(self) -> None:
+            del self.filters["branch"]
+
+    _ = make_django_type("RemovedBranch", library_models.Branch, ("id",), node=False)
+    built = HomelessFilter(data={"and": [{"branch": {"name": "alpha"}}]})
+
+    with pytest.raises(GraphQLError) as refused:
+        _ = built.qs
+
+    assert refused.value.extensions == {
+        "code": "FILTER_INVALID",
+        "errors": {
+            "and_0__branch": [{"message": "This filter is not available.", "code": "invalid"}],
+        },
+    }
+
+
+class _LockHolder:
+    """An application object no deep copy admits."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+
+    def keep(
+        self,
+        queryset: QuerySet[_M],
+        _name: str,
+        _value: str,
+    ) -> QuerySet[_M]:
+        return queryset
+
+
+def _over_a_lock_holder(_own: _InstallingFilter) -> Filter:
+    return CharFilter(field_name="code", method=_LockHolder().keep)
+
+
+def _beside_a_lock_holder(own: _InstallingFilter) -> Filter:
+    return CharFilter(field_name="code", method=own.mark, held=_LockHolder())
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("make", "advice"),
+    [
+        (_over_a_lock_holder, "Pass method= as the name of a FilterSet method"),
+        (_beside_a_lock_holder, "Keep the object off the filter"),
+    ],
+    ids=["method", "extra"],
+)
+def test_an_installed_filter_a_deep_copy_refuses_is_refused_by_name(
+    make: Callable[[_InstallingFilter], Filter],
+    advice: str,
+) -> None:
+    """The advice names what refuses the copy: the set's own method does not, its request held."""
+
+    class RefusedFilter(_InstallingFilter):
+        @override
+        def install(self) -> None:
+            self.filters["code"] = make(self)
+
+    request = HttpRequest()
+    vars(request)["held"] = _LockHolder()
+    built = RefusedFilter(data={"code": "x"}, request=request)
+
+    with pytest.raises(ConfigurationError, match="cannot be deep-copied") as refused:
+        _ = built.qs
+
+    assert "RefusedFilter.code: CharFilter" in str(refused.value)
+    assert advice in str(refused.value)
+
+
+def _over_the_set(own: _InstallingFilter) -> Filter:
+    return CharFilter(field_name="code", method=own.mark)
+
+
+def _over_the_request(own: _InstallingFilter) -> Filter:
+    return CharFilter(field_name="code", method=partial(_mark, own.request))
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("make", "ran"),
+    [(_over_the_set, [True, False]), (_over_the_request, [False, True])],
+    ids=["set", "request"],
+)
+def test_an_installed_filter_keeps_the_set_and_the_request_it_holds(
+    make: Callable[[_InstallingFilter], Filter],
+    ran: list[bool],
+) -> None:
+    """The copy runs the very set and request the constructor gave the filter, never a copy."""
+
+    class HoldingFilter(_InstallingFilter):
+        @override
+        def install(self) -> None:
+            self.filters["code"] = make(self)
+
+    request = HttpRequest()
+    built = HoldingFilter(data={"code": "x"}, request=request)
+
+    assert list(built.qs) == []
+    assert ["ran" in vars(holder) for holder in (built, request)] == ran
+
+
+@pytest.mark.django_db
+def test_an_installed_filter_reads_the_model_of_the_set_it_is_put_on() -> None:
+    """``AllValuesFilter`` lists the values of the set's own model, so the copy needs it bound."""
+    branch = library_models.Branch.objects.create(name="Main")
+    shelf = library_models.Shelf.objects.create(code="S1", branch=branch)
+    held = AllValuesFilter(field_name="code")
+
+    class ListingFilter(_InstallingFilter):
+        @override
+        def install(self) -> None:
+            self.filters["code"] = held
+
+    assert list(ListingFilter(data={"code": "S1"}).qs) == [shelf]
+    assert "model" not in vars(held)
+
+
+@pytest.mark.django_db
+def test_a_filter_installed_once_the_constructor_built_the_form_runs_as_each_sets_own() -> None:
+    """The form is built before the filter is there, so the filter is copied as it runs."""
+    held = CharFilter(field_name="code", method="mark")
+
+    class LateFilter(_InstallingFilter):
+        @override
+        def install(self) -> None:
+            _ = self.form
+            self.filters["code"] = held
+
+    built = [LateFilter(data={"code": "x"}) for _ in range(2)]
+
+    assert [list(own.qs) for own in built] == [[], []]
+    assert ["ran" in vars(own) for own in built] == [True, True]
+
+
+class _Front(CharFilter):
+    """A filter that runs another filter of its set."""
+
+    def __init__(self, behind: Filter) -> None:
+        super().__init__(field_name="code")
+        self.behind = behind
+
+    @override
+    def filter(self, qs: QuerySet[_M], value: object) -> QuerySet[_M]:
+        return self.behind.filter(qs, value)
+
+
+@pytest.mark.django_db
+def test_a_table_every_set_is_assigned_is_copied_whole_and_never_written() -> None:
+    """The copies are made together, so a filter running another one runs the set's copy of it."""
+    behind = CharFilter(field_name="topic", method="mark")
+    front = _Front(behind)
+    table = OrderedDict[str, Filter](code=front, topic=behind)
+
+    class InstalledTableFilter(_InstallingFilter):
+        @override
+        def install(self) -> None:
+            self.filters = table
+
+    built = [InstalledTableFilter(data={"code": "x"}) for _ in range(2)]
+
+    assert [list(own.qs) for own in built] == [[], []]
+    assert ["ran" in vars(own) for own in built] == [True, True]
+    assert list(table.values()) == [front, behind]
+    assert not {"parent", "_field"} & (vars(front).keys() | vars(behind).keys())
 
 
 @pytest.mark.django_db

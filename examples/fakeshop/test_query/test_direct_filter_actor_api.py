@@ -41,6 +41,7 @@ from django.http import HttpRequest, JsonResponse, QueryDict
 from django.test import Client, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import path
+from django_filters import CharFilter, Filter, ModelChoiceFilter
 from django_filters.filterset import BaseFilterSet
 from django_filters.rest_framework import DjangoFilterBackend
 from django_filters.views import FilterView
@@ -207,6 +208,58 @@ class _CheckedFilterView(_ListedFilterView):
         return super().render_to_response(context, **response_kwargs)
 
 
+def _sees_all(request: HttpRequest | None) -> bool:
+    return request is not None and read_attr(request.user, "is_staff") is True
+
+
+def _staff_branches(request: HttpRequest | None) -> QuerySet[models.Branch]:
+    rows = models.Branch.objects.all()
+    return rows if _sees_all(request) else rows.none()
+
+
+#: Made once, at import, for every request ``_InstalledShelfFilter`` serves.
+_INSTALLED: dict[str, Filter] = {
+    "topic": CharFilter(field_name="topic", method="for_staff"),
+    "home": ModelChoiceFilter(
+        field_name="branch",
+        to_field_name="name",
+        queryset=_staff_branches,
+    ),
+}
+
+
+class _InstalledShelfFilter(FilterSet):
+    """A set whose ``__init__`` puts the ``_INSTALLED`` filters on itself."""
+
+    class Meta:
+        model = models.Shelf
+        fields = ("code",)
+
+    def __init__(
+        self,
+        data: Mapping[str, object] | None = None,
+        queryset: QuerySet[Model] | None = None,
+        *,
+        request: HttpRequest | None = None,
+        prefix: str | None = None,
+    ) -> None:
+        super().__init__(data=data, queryset=queryset, request=request, prefix=prefix)
+        self.filters.update(_INSTALLED)
+
+    def for_staff(
+        self,
+        queryset: QuerySet[Model],
+        name: str,
+        value: str,
+    ) -> QuerySet[Model]:
+        """The rows ``value`` names, for staff alone."""
+        return queryset.filter(**{name: value}) if _sees_all(self.request) else queryset.none()
+
+
+class _InstalledShelfListView(_ShelfListView):
+    filterset_class: ClassVar[type[BaseFilterSet]] = _InstalledShelfFilter
+
+
 class _SelfCleaningForm(forms.Form):
     """A consumer's ``Meta.form`` that validates itself as it is built."""
 
@@ -232,6 +285,7 @@ _HEAD_SETS: dict[str, tuple[type[FilterSet], QuerySet[Model], str]] = {
     "shelves": (ShelfFilter, models.Shelf.objects.order_by("pk"), "code"),
     "branches": (BranchFilter, models.Branch.objects.order_by("pk"), "name"),
     "genres": (GenreFilter, models.Genre.objects.order_by("pk"), "name"),
+    "installed-shelves": (_InstalledShelfFilter, models.Shelf.objects.order_by("pk"), "code"),
 }
 
 
@@ -298,6 +352,7 @@ urlpatterns = [
     path("direct/heads/backend/shelves/", _ShelfListView.as_view()),
     path("direct/heads/backend/branches/", _BranchListView.as_view()),
     path("direct/heads/backend/genres/", _GenreListView.as_view()),
+    path("direct/heads/backend/installed-shelves/", _InstalledShelfListView.as_view()),
     *(
         path(
             f"direct/heads/filter-view/{route}/",
@@ -991,6 +1046,30 @@ _HEAD_ANSWERS = [
     for shape, row in sorted(_HEAD_ROWS.items())
     for viewer, answer in (("anonymous", row.anonymous), ("staff", row.staff))
 ]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("entry", _ENTRY_POINTS)
+@pytest.mark.parametrize(
+    ("query", "anonymous"),
+    [({"topic": ["secret"]}, []), ({"home": ["Home"], "code": ["S-secret"]}, _REFUSED)],
+    ids=["method", "queryset"],
+)
+def test_a_filter_installed_by_the_constructor_runs_as_each_requests_actor(
+    query: dict[str, list[str]],
+    anonymous: list[str] | str,
+    entry: str,
+) -> None:
+    """One filter object serves every request, and each reads its own request through a copy."""
+    create_users(1)
+    _ = _world()
+
+    answers = [
+        _head_answer(_head_response(_client(viewer), entry, "installed-shelves", query), "code")
+        for viewer in ("staff", "anonymous", "staff")
+    ]
+
+    assert answers == [["S-secret"], anonymous, ["S-secret"]]
 
 
 @pytest.mark.django_db

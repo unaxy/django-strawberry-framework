@@ -15,7 +15,7 @@ import asyncio
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Annotated
+from typing import Annotated, TypeVar
 
 import pytest
 import strawberry
@@ -23,10 +23,18 @@ from apps.library import models
 from apps.products import services
 from apps.products.models import Category
 from django import forms
+from django.contrib.auth import get_user_model
 from django.db.models import Model, QuerySet
 from django.http import HttpRequest
-from django.test import override_settings
-from django_filters import AllValuesFilter, BooleanFilter, CharFilter, Filter
+from django.test import AsyncClient, Client, override_settings
+from django_filters import (
+    AllValuesFilter,
+    BooleanFilter,
+    CharFilter,
+    Filter,
+    ModelChoiceFilter,
+)
+from django_filters import FilterSet as StockFilterSet
 from graphql_client import (
     JSONObject,
     SchemaMount,
@@ -37,6 +45,7 @@ from graphql_client import (
     json_list,
     json_object,
     json_str,
+    read_attr,
     response_json,
 )
 from strategy_schemas import make_django_type
@@ -63,9 +72,12 @@ from django_strawberry_framework.filters import (
 )
 from django_strawberry_framework.orders import OrderSet
 from django_strawberry_framework.testing import AsyncTestClient
+from django_strawberry_framework.utils._narrowing import require_instance
 from tests._idioms import CATEGORY_COLUMNS, ModelSerializerBase, canonical_order, scrambled
 
 pytestmark = pytest.mark.usefixtures("private_registry")
+
+_M = TypeVar("_M", bound=Model)
 _MOUNT = SchemaMount(
     __name__,
     "graphql-filter-publication/",
@@ -76,8 +88,12 @@ _PAIR = {side: SchemaMount(__name__, f"graphql-clash/{side}/") for side in ("fir
 urlpatterns = [*_MOUNT.urlpatterns, *_PAIR["first"].urlpatterns, *_PAIR["second"].urlpatterns]
 
 
-async def _async_post(document: str, variables: Mapping[str, object] | None) -> JSONObject:
-    result = await AsyncTestClient().query(
+async def _async_post(
+    document: str,
+    variables: Mapping[str, object] | None,
+    client: AsyncClient | None = None,
+) -> JSONObject:
+    result = await AsyncTestClient(client=client).query(
         document,
         variables,
         assert_no_errors=False,
@@ -93,14 +109,21 @@ def _post(
     where: JSONObject | None = None,
     *,
     transport: str = "sync",
+    clients: tuple[Client | None, AsyncClient | None] = (None, None),
 ) -> JSONObject:
+    client, async_client = clients
     with _MOUNT.serving(schema):
         if transport == "async":
             return asyncio.run(
-                _async_post(document, {"where": where} if where is not None else None),
+                _async_post(
+                    document,
+                    {"where": where} if where is not None else None,
+                    async_client,
+                ),
             )
         return graphql_payload(
             document,
+            client=client,
             variables={"where": where} if where is not None else None,
             url="/graphql-filter-publication/",
         )
@@ -1444,10 +1467,28 @@ def test_a_generated_name_clash_split_across_two_schemas_builds_and_executes(
         _PAIR["second"].schema = None
 
 
-def _edited_schema(edit: Callable[[FilterSet], object], *, on: str) -> DjangoSchema:
+def _is_staff(request: HttpRequest | None) -> bool:
+    return request is not None and read_attr(request.user, "is_staff") is True
+
+
+def _edited_schema(
+    edit: Callable[[FilterSet], object],
+    *,
+    on: str,
+    branch_attrs: Mapping[str, object] | None = None,
+) -> DjangoSchema:
     """Serve shelves whose own filter set, or their branch's (``on``), runs ``edit`` when built."""
 
     class _Edited(FilterSet):
+        def for_staff(
+            self,
+            queryset: QuerySet[Model],
+            _name: str,
+            value: str,
+        ) -> QuerySet[Model]:
+            """The branches of a city, for staff alone."""
+            return queryset.filter(city=value) if _is_staff(self.request) else queryset.none()
+
         def __init__(
             self,
             data: Mapping[str, object] | None = None,
@@ -1465,14 +1506,26 @@ def _edited_schema(edit: Callable[[FilterSet], object], *, on: str) -> DjangoSch
             model = models.Branch
             fields = {"name": ["exact"]}
 
+    class EditedBookFilter(_Edited):
+        class Meta:
+            model = models.Book
+            fields = {"title": ["exact"]}
+
     class EditedShelfFilter(_Edited):
         branch = RelatedFilter(EditedBranchFilter, field_name="branch")
+        books = RelatedFilter(EditedBookFilter, field_name="books")
 
         class Meta:
             model = models.Shelf
             fields = {"code": ["exact"]}
 
-    _ = make_django_type("EditedBranch", models.Branch, ("id", "name"))
+    _ = make_django_type(
+        "EditedBranch",
+        models.Branch,
+        ("id", "name"),
+        namespace_extra=branch_attrs,
+    )
+    _ = make_django_type("EditedBook", models.Book, ("id", "title"))
     shelf_type = make_django_type(
         "EditedShelf",
         models.Shelf,
@@ -1484,8 +1537,17 @@ def _edited_schema(edit: Callable[[FilterSet], object], *, on: str) -> DjangoSch
     return DjangoSchema(query=query, config=strawberry_config(), error_policy={"enabled": False})
 
 
-def _shelves_where(where: str) -> str:
-    return f"{{ shelves(filter: {where}) {{ edges {{ node {{ code }} }} }} }}"
+def _drop_relations(own: FilterSet) -> None:
+    del own.filters["branch"], own.filters["books"]
+
+
+def _shelves_where(where: str, variables: str = "") -> str:
+    return f"query{variables} {{ shelves(filter: {where}) {{ edges {{ node {{ code }} }} }} }}"
+
+
+def _shelf_codes(payload: JSONObject) -> list[str]:
+    edges = json_list(payload, "data", "shelves", "edges")
+    return [json_str(edge, "node", "code") for edge in edges]
 
 
 @pytest.mark.django_db
@@ -1496,16 +1558,26 @@ def _shelves_where(where: str) -> str:
         ('{ branch: { name: { exact: "North" } } }', "branch"),
         ('{ not: { branch: { name: { exact: "North" } } } }', "not__branch"),
         ("{ branchIsNull: false }", "branch"),
+        ("{ branch: { name: { exact: null } }, branchIsNull: false }", "branch"),
+        ("{ books: { some: {} } }", "books"),
+        ("{ books: { none: { title: { exact: null } } } }", "books"),
     ],
-    ids=["branch", "negated", "null-test"],
+    ids=[
+        "branch",
+        "negated",
+        "null-test",
+        "null-test-beside-no-test",
+        "some",
+        "none",
+    ],
 )
 def test_a_request_testing_a_related_filter_the_constructor_removed_is_refused(
     where: str,
     key: str,
     transport: str,
 ) -> None:
-    """The removed declaration answers no branch and no null test."""
-    schema = _edited_schema(lambda own: own.filters.pop("branch"), on="EditedShelfFilter")
+    """The removed declaration answers no branch, no null test and no quantifier."""
+    schema = _edited_schema(_drop_relations, on="EditedShelfFilter")
 
     payload = _post(schema, _shelves_where(where), transport=transport)
 
@@ -1517,18 +1589,40 @@ def test_a_request_testing_a_related_filter_the_constructor_removed_is_refused(
     }
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
 @pytest.mark.parametrize(
-    "where",
-    ['{ code: { exact: "North-1" } }', '{ code: { exact: "North-1" }, branch: {} }'],
-    ids=["another-filter", "empty-branch"],
+    ("beside", "variables"),
+    [
+        ("", ""),
+        (", branch: {}", ""),
+        (", branch: { name: {} }", ""),
+        (", branch: { name: { exact: null } }", ""),
+        (", branch: { name: { exact: $name } }", "($name: String)"),
+        (", not: { branch: { name: { exact: null } } }", ""),
+        (", books: {}", ""),
+    ],
+    ids=[
+        "another-filter",
+        "empty-branch",
+        "empty-bag",
+        "null-lookup",
+        "unset-variable",
+        "negated-null-lookup",
+        "empty-wrapper",
+    ],
 )
-def test_a_request_not_testing_the_removed_related_filter_is_served(where: str) -> None:
-    """An empty branch tests nothing, so it is no request for the filter."""
+def test_a_request_not_testing_the_removed_related_filter_is_served(
+    beside: str,
+    variables: str,
+    transport: str,
+) -> None:
+    """A branch whose child constrains nothing is no test, so it is no request for the filter."""
     _seed_two_shelves()
-    schema = _edited_schema(lambda own: own.filters.pop("branch"), on="EditedShelfFilter")
+    schema = _edited_schema(_drop_relations, on="EditedShelfFilter")
+    where = f'{{ code: {{ exact: "North-1" }}{beside} }}'
 
-    payload = _post(schema, _shelves_where(where))
+    payload = _post(schema, _shelves_where(where, variables), transport=transport)
 
     assert payload == {"data": {"shelves": {"edges": [{"node": {"code": "North-1"}}]}}}
 
@@ -1560,3 +1654,248 @@ def test_a_filter_the_constructor_swaps_in_answers_both_spellings(
     payload = _post(schema, _shelves_where(where), transport=transport)
 
     assert payload == {"data": {"shelves": {"edges": [{"node": {"code": "North-1"}}]}}}
+
+
+@pytest.mark.django_db
+def test_an_arm_built_again_over_its_own_rows_serves_a_branch_testing_nothing() -> None:
+    """A constructor replacing the queryset has each arm's set built over the rows it filters."""
+    _seed_two_shelves()
+
+    def edit(own: FilterSet) -> None:
+        _drop_relations(own)
+        own.queryset = models.Shelf.objects.filter(code__startswith="North")
+
+    schema = _edited_schema(edit, on="EditedShelfFilter")
+    payload = _post(schema, _shelves_where("{ or: [{ branch: { name: { exact: null } } }] }"))
+
+    assert payload == {"data": {"shelves": {"edges": [{"node": {"code": "North-1"}}]}}}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_a_class_level_flat_copy_the_constructor_puts_back_runs_in_its_branch_set(
+    transport: str,
+) -> None:
+    """The class's own filter serves every request; the set binds a copy of it, never the filter."""
+    _seed_two_shelves()
+
+    def put_back(own: FilterSet) -> None:
+        own.filters["branch__name"] = type(own).base_filters["branch__name"]
+
+    schema = _edited_schema(put_back, on="EditedShelfFilter")
+    answers = [
+        _shelf_codes(
+            _post(
+                schema,
+                _shelves_where(f'{{ branchName: {{ exact: "{name}" }} }}'),
+                transport=transport,
+            ),
+        )
+        for name in ("North", "South")
+    ]
+
+    assert answers == [["North-1"], ["South-1"]]
+
+
+class _SelfBoundFilter(CharFilter):
+    """A filter whose ``__init__`` stores its own method as the ``filter`` it runs."""
+
+    def __init__(self) -> None:
+        super().__init__(field_name="city")
+        self.filter = self._for_staff
+
+    def _for_staff(self, qs: QuerySet[Model], value: str) -> QuerySet[Model]:
+        owner = require_instance(read_attr(self, "parent"), FilterSet)
+        rows = qs.filter(city=value) if _is_staff(owner.request) else qs.none()
+        return rows if value else qs
+
+
+class _MethodKeepingFilter(CharFilter):
+    """A filter whose ``__init__`` keeps its own methods in its ``extra`` and in a table."""
+
+    def __init__(self) -> None:
+        super().__init__(field_name="city", validators=[self._check])
+        self._runs_by_path = {"city": self._named}
+
+    def _check(self, _value: str) -> None:
+        if not _is_staff(require_instance(read_attr(self, "parent"), FilterSet).request):
+            raise forms.ValidationError("For staff.")
+
+    def _named(self, qs: QuerySet[_M], value: str) -> QuerySet[_M]:
+        owner = require_instance(read_attr(self, "parent"), FilterSet)
+        return qs.filter(city=value) if _is_staff(owner.request) else qs.none()
+
+    @override
+    def filter(self, qs: QuerySet[_M], value: str) -> QuerySet[_M]:
+        return self._runs_by_path["city"](qs, value) if value else qs
+
+
+def _staff_branches(request: HttpRequest | None) -> QuerySet[models.Branch]:
+    rows = models.Branch.objects.all()
+    return rows if _is_staff(request) else rows.none()
+
+
+def _the_branch(
+    queryset: QuerySet[models.Branch],
+    _name: str,
+    branch: models.Branch,
+) -> QuerySet[models.Branch]:
+    return queryset.filter(pk=branch.pk)
+
+
+#: The filters a constructor may install, each answering staff alone.
+_STAFF_FILTERS: dict[str, Callable[[], Filter]] = {
+    "kept-methods": _MethodKeepingFilter,
+    "method": lambda: CharFilter(field_name="city", method="for_staff"),
+    "self-bound": _SelfBoundFilter,
+    "queryset": lambda: ModelChoiceFilter(
+        field_name="city",
+        method=_the_branch,
+        to_field_name="city",
+        queryset=_staff_branches,
+    ),
+}
+
+
+def _viewer_clients() -> tuple[tuple[Client, AsyncClient], tuple[Client, AsyncClient]]:
+    """A staff member's clients, then an anonymous viewer's."""
+    staff = get_user_model().objects.get(username="staff_1")
+    signed_in = Client(), AsyncClient()
+    for client in signed_in:
+        client.force_login(staff)
+    return signed_in, (Client(), AsyncClient())
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize("once", [True, False], ids=["made-once", "made-per-request"])
+@pytest.mark.parametrize("kind", sorted(_STAFF_FILTERS))
+@pytest.mark.parametrize(
+    "where",
+    [
+        '{ branch: { name: { exact: "North City" } } }',
+        '{ branchName: { exact: "North City" } }',
+        '{ or: [{ branchName: { exact: "North City" } }] }',
+    ],
+    ids=["nested", "flat", "arm"],
+)
+def test_a_filter_every_request_installs_runs_as_each_requests_actor(
+    where: str,
+    kind: str,
+    transport: str,
+    *,
+    once: bool,
+) -> None:
+    """The set runs a copy of the filter its constructor installs, so no request writes on it."""
+    services.create_users(1)
+    _seed_two_shelves()
+    make = _STAFF_FILTERS[kind]
+    held = make()
+
+    def install(own: FilterSet) -> None:
+        own.filters["name"] = held if once else make()
+
+    schema = _edited_schema(install, on="EditedBranchFilter")
+    staff, anonymous = (
+        _post(schema, _shelves_where(where), transport=transport, clients=clients)
+        for clients in _viewer_clients()
+    )
+
+    assert _shelf_codes(staff) == ["North-1"]
+    refused = "errors" in anonymous
+    assert refused is (kind in {"kept-methods", "queryset"})
+    assert refused or _shelf_codes(anonymous) == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_overlapping_requests_run_one_installed_filter_each_as_its_own_actor() -> None:
+    """Each request builds its set, then waits in the visibility hook until the other has too."""
+    services.create_users(1)
+    _seed_two_shelves()
+    held = CharFilter(field_name="city", method="for_staff")
+    waiting: list[asyncio.Event] = []
+
+    async def meet(
+        _cls: type[DjangoType],
+        queryset: QuerySet[models.Branch],
+        _info: object,
+    ) -> QuerySet[models.Branch]:
+        waiting.append(asyncio.Event())
+        if len(waiting) == 2:
+            for event in waiting:
+                event.set()
+        _ = await asyncio.wait_for(waiting[-1].wait(), 10)
+        return queryset
+
+    schema = _edited_schema(
+        lambda own: own.filters.update(name=held),
+        on="EditedBranchFilter",
+        branch_attrs={"get_queryset": classmethod(meet)},
+    )
+    document = _shelves_where('{ branchName: { exact: "North City" } }')
+    clients = [client for _sync, client in _viewer_clients()]
+
+    async def both() -> list[JSONObject]:
+        return await asyncio.gather(*(_async_post(document, None, client) for client in clients))
+
+    with _MOUNT.serving(schema):
+        payloads = asyncio.run(both())
+
+    assert [_shelf_codes(payload) for payload in payloads] == [["North-1"], []]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("installs", [False, True], ids=["reads-the-form", "installs-a-filter"])
+def test_a_django_filter_base_editing_the_set_as_it_is_built_is_served(*, installs: bool) -> None:
+    """A plain django-filter base after ``FilterSet`` runs inside the set's own construction."""
+    services.create_users(1)
+    _seed_two_shelves()
+    held = CharFilter(field_name="code", method="for_staff")
+
+    class PlainBase(StockFilterSet):
+        def __init__(
+            self,
+            data: dict[str, object] | None = None,
+            queryset: QuerySet[Model] | None = None,
+            *,
+            request: HttpRequest | None = None,
+            prefix: str | None = None,
+        ) -> None:
+            super().__init__(data=data, queryset=queryset, request=request, prefix=prefix)
+            if installs:
+                self.filters["code"] = held
+            self.form.fields["code"].help_text = "edited"
+
+        def for_staff(
+            self,
+            queryset: QuerySet[_M],
+            name: str,
+            value: str,
+        ) -> QuerySet[_M]:
+            return queryset.filter(**{name: value}) if _is_staff(self.request) else queryset.none()
+
+    based = type(
+        "BasedShelfFilter",
+        (FilterSet, PlainBase),
+        {"Meta": type("Meta", (), {"model": models.Shelf, "fields": {"code": ["exact"]}})},
+    )
+    shelf_type = make_django_type(
+        "BasedShelf",
+        models.Shelf,
+        ("id", "code"),
+        meta_extra={"filterset_class": based},
+    )
+    query = _root(_connection("shelves", shelf_type))
+    finalize_django_types()
+    schema = DjangoSchema(
+        query=query,
+        config=strawberry_config(),
+        error_policy={"enabled": False},
+    )
+    staff, anonymous = (
+        _post(schema, _shelves_where('{ code: { exact: "North-1" } }'), clients=clients)
+        for clients in _viewer_clients()
+    )
+
+    assert _shelf_codes(staff) == ["North-1"]
+    assert _shelf_codes(anonymous) == ([] if installs else ["North-1"])
