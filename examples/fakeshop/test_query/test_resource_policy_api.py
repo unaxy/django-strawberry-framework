@@ -112,7 +112,8 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission, User
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
-from django.db.models import Manager, QuerySet, TextChoices
+from django.db.models import Manager, Model, QuerySet, TextChoices
+from django.db.models.signals import post_init
 from django.http import HttpRequest, HttpResponse, HttpResponseBase
 from django.test import AsyncClient, Client, override_settings
 from django.test.utils import CaptureQueriesContext
@@ -1394,6 +1395,11 @@ urlpatterns = [
     path("rp-deadline-native-node-async/", _native_node_async_view(DEADLINE_SECONDS)),
     path("rp-deadline-held/", schema_view(_held_clock_schema)),
     path("rp-deadline-held-async/", async_schema_view(_held_clock_schema)),
+    path("rp-deadline-late/", _probe_view(execution_deadline_seconds=HELD_DEADLINE_SECONDS)),
+    path(
+        "rp-deadline-late-async/",
+        _probe_async_view(execution_deadline_seconds=HELD_DEADLINE_SECONDS),
+    ),
     path("rp-values-async/", _probe_async_view(**_VALUE_BOUNDS)),
     path("rp-hostile-relation/", _hostile_relation_view),
     path("rp-hostile-relation-async/", _hostile_relation_async_view),
@@ -1880,7 +1886,8 @@ def test_a_collection_behind_a_type_condition_is_charged(document: str) -> None:
     """A fragment's fields are looked up on the type it names; the interface has none of them."""
     extensions = _rejection(_post("/rp-cost/", document))
     assert extensions["bound"] == "max_collection_cost"
-    assert extensions["charged"] == 100 + 100 * 100
+    # ``nodes(ids:)`` is charged its own bound, ``max_node_ids``, not ``max_list_rows``.
+    assert extensions["charged"] == 200 + 200 * 100
 
 
 @pytest.mark.parametrize("page", ["null", "1000"])
@@ -4710,6 +4717,102 @@ def test_a_deadline_stops_work_in_a_thread_without_the_operation_context() -> No
     assert extensions["limit"] == HELD_DEADLINE_SECONDS
     assert _error_paths(payload) == [["pooledRows"]]
     assert payload["data"] is None
+
+
+_GENRE_COUNT_PAGE = (
+    "{ allLibraryGenresConnection(first: 1) { totalCount edges { node { name } } } }"
+)
+_ISSUE_COUNT_PAGE = (
+    "{ allLibraryIssuesConnection(first: 1) { totalCount edges { node { title } } } }"
+)
+
+
+def _seed_counted_rows() -> None:
+    """Two genres and two issues, so a one-row page and its count differ."""
+    periodical = library_models.Periodical.objects.create(name="Late")
+    for number in (1, 2):
+        library_models.Genre.objects.create(name=f"late-{number}")
+        library_models.Issue.objects.create(
+            periodical=periodical,
+            number=number,
+            title=f"late-{number}",
+        )
+
+
+@pytest.mark.usefixtures("_held_clock")
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("query", "field", "table"),
+    [
+        (_GENRE_COUNT_PAGE, "allLibraryGenresConnection", "library_genre"),
+        (
+            "{ allLibraryGenresConnection(last: 1) { edges { node { name } } } }",
+            "allLibraryGenresConnection",
+            "library_genre",
+        ),
+        (_ISSUE_COUNT_PAGE, "allLibraryIssuesConnection", "library_issue"),
+    ],
+    ids=["count-after-page", "page-after-count", "keyset-count-after-page"],
+)
+def test_a_deadline_that_passes_in_a_connections_first_statement_stops_its_second(
+    query: str,
+    field: str,
+    table: str,
+) -> None:
+    """A connection reads its page and its count apart, and checks the deadline before each."""
+    _seed_counted_rows()
+
+    def spend_the_budget(execute: Callable[..., object], *statement: object) -> object:
+        result = execute(*statement)
+        _HeldClock.now = HELD_DEADLINE_SECONDS + 1
+        return result
+
+    with connection.execute_wrapper(spend_the_budget):
+        with CaptureQueriesContext(connection) as unarmed:
+            _no_rejection(_post("/rp-deadline-unarmed/", query))
+        _HeldClock.now = 0.0
+        with CaptureQueriesContext(connection) as armed:
+            payload = _post("/rp-deadline-late/", query)
+
+    assert table_reads(captured_sql(unarmed), table) == {table: 2}
+    _deadline_rejection(payload)
+    assert _error_paths(payload) == [[field]]
+    assert table_reads(captured_sql(armed), table) == {table: 1}
+
+
+@pytest.mark.usefixtures("_held_clock")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("query", "field", "model"),
+    [
+        (_GENRE_COUNT_PAGE, "allLibraryGenresConnection", library_models.Genre),
+        (_ISSUE_COUNT_PAGE, "allLibraryIssuesConnection", library_models.Issue),
+    ],
+    ids=["offset", "keyset"],
+)
+def test_a_deadline_that_passes_in_a_page_stops_its_count_on_the_async_transport(
+    query: str,
+    field: str,
+    model: type[Model],
+) -> None:
+    """Sync/async parity: loading the page's rows spends the budget, so the count is refused.
+
+    The rows load in a worker thread whose connection the test cannot wrap, so the clock is
+    moved by the ``post_init`` each loaded row sends.
+    """
+    _seed_counted_rows()
+
+    def spend_the_budget(**_kwargs: object) -> None:
+        _HeldClock.now = HELD_DEADLINE_SECONDS + 1
+
+    post_init.connect(spend_the_budget, sender=model)
+    try:
+        payload = _post_async("/rp-deadline-late-async/", query)
+    finally:
+        _ = post_init.disconnect(spend_the_budget, sender=model)
+
+    _deadline_rejection(payload)
+    assert _error_paths(payload) == [[field]]
 
 
 # ---------------------------------------------------------------------------

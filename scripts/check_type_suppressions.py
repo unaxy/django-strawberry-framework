@@ -45,9 +45,11 @@ is on in every environment.
 the first-parent commits after ``REV`` up to ``--until`` (default ``HEAD``, an empty one
 too) and refuses each one whose ledger raises the total of any kind (``cast`` or a rule)
 over its parent's, unless its message carries a ``Suppression-Growth-Approved: <reason>``
-trailer: the maintainer's consent, never written without it. A suppression moved between
-sites keeps the totals and needs no trailer. An empty ``REV`` (a scheduled or manual run)
-or one absent from the history (a force push) has no range to walk.
+trailer: the maintainer's consent, never written without it. ``--from-fork true`` (CI passes
+it for a pull request from another repository) counts no trailer, since the contributor
+wrote the message: the maintainer lands that growth. A suppression moved between sites keeps
+the totals and needs no trailer. An empty ``REV`` (a scheduled or manual run) or one absent
+from the history (a force push) has no range to walk.
 
 Only comment tokens are read, so a docstring or string that quotes a comment is not a
 suppression; a ``cast`` call is one the AST resolves to ``typing.cast`` or
@@ -57,7 +59,7 @@ Usage::
 
     uv run python scripts/check_type_suppressions.py
     uv run python scripts/check_type_suppressions.py --write [--allow-new]
-    uv run python scripts/check_type_suppressions.py --since REV [--until REV]
+    uv run python scripts/check_type_suppressions.py --since REV [--until REV] [--from-fork true]
 
 Exit code ``1`` (each violation listed) on any violation, ``2`` when a file cannot be
 read or parsed, ``pyproject.toml`` locks no rule or lists an environment without a root,
@@ -149,6 +151,7 @@ class _Args(argparse.Namespace):
     allow_new: bool
     since: str | None
     until: str
+    from_fork: str
 
 
 class LedgerError(ValueError):
@@ -622,13 +625,14 @@ def growth_violations(
     ledger_path: str = LEDGER,
     *,
     raised: Callable[[Counter[Entry], Counter[Entry]], list[str]] = raised_totals,
+    from_fork: bool = False,
 ) -> Iterator[Violation]:
     """Yield one violation per rise each unapproved commit after ``since`` makes in ``ledger_path``.
 
     The walk follows ``until``'s first parents back to ``since``, comparing each
     commit's ledger with its parent's; the commit that first added the ledger sets its
     baseline and is skipped. ``since`` empty or not in the history yields nothing.
-    ``raised(before, after)`` names what a commit raises.
+    ``raised(before, after)`` names what a commit raises. ``from_fork`` counts no trailer.
 
     Raises:
         subprocess.CalledProcessError: git cannot list the range.
@@ -649,14 +653,15 @@ def growth_violations(
         if commit == birth:
             continue
         rises = raised(_ledger_at(f"{commit}^", ledger_path), _ledger_at(commit, ledger_path))
-        if rises and not _approved(commit):
-            for rise in rises:
-                yield Violation(
-                    ledger_path,
-                    1,
-                    f"{commit[:12]} raises {rise} without a `{TRAILER}:` trailer "
-                    "(the maintainer's consent)",
-                )
+        if not rises or (not from_fork and _approved(commit)):
+            continue
+        missing = (
+            f"in a fork's pull request, where a `{TRAILER}:` trailer is not the maintainer's consent"
+            if from_fork
+            else f"without a `{TRAILER}:` trailer (the maintainer's consent)"
+        )
+        for rise in rises:
+            yield Violation(ledger_path, 1, f"{commit[:12]} raises {rise} {missing}")
 
 
 def tracked_python_files() -> list[str]:
@@ -668,6 +673,16 @@ def tracked_python_files() -> list[str]:
     """
     result = _git.run_git(REPO_ROOT, "ls-files", "-z", "--", "*.py", "*.pyi", check=True)
     return [path for path in result.stdout.split("\0") if path]
+
+
+def add_from_fork(parser: argparse.ArgumentParser) -> None:
+    """Add the ``--from-fork`` option both suppression checks take."""
+    _ = parser.add_argument(
+        "--from-fork",
+        default="",
+        metavar="true|false",
+        help=f"'true': --since counts no `{TRAILER}:` trailer (default false, also when empty)",
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -692,6 +707,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         default="HEAD",
         help="the last commit --since walks to (default HEAD, also when empty)",
     )
+    add_from_fork(parser)
     args = parser.parse_args(argv, namespace=_Args())
     ledger_path = REPO_ROOT / LEDGER
     try:
@@ -741,7 +757,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         violations.extend(drift)
         try:
-            violations.extend(growth_violations(args.since or "", args.until or "HEAD"))
+            violations.extend(
+                growth_violations(
+                    args.since or "",
+                    args.until or "HEAD",
+                    from_fork=args.from_fork == "true",
+                ),
+            )
         except (
             OSError,
             subprocess.CalledProcessError,

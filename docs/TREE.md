@@ -717,6 +717,7 @@ examples/fakeshop/apps/    # Per-Django-app, non-live tests that stay beside the
 │       └── test_models.py        # Glossary model tests for term edges, aliases, categories, and spec mentions.
 ├── kanban/
 │   └── tests/    # Non-live app tests for kanban commands, services, signals, and board invariants.
+│       ├── test_admin.py         # Kanban admin tests: the card form shows a card's status and never writes it.
 │       ├── test_commands.py      # Kanban command tests for the merged ``import_card_files`` workflow.
 │       ├── test_migrations.py    # Kanban data-migration contract tests.
 │       ├── test_services.py      # Kanban service tests for card resolution, creation, tracked paths, validation, and rollback.

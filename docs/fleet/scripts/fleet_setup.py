@@ -293,7 +293,6 @@ APT_PACKAGES = {
 }
 #: Where ``add`` puts this file and the files it reads on the box before the checkout exists.
 REMOTE_ROOT = "~/.cache/dsf-fleet-setup"
-REMOTE_COPY = f"{REMOTE_ROOT}/fleet_setup.py"
 #: The ``platform.system()`` values ``box`` supports.
 LINUX = "Linux"
 MACOS = "Darwin"
@@ -1773,17 +1772,17 @@ def reachable(host: str) -> bool:
     return on(host, "true")[0] == 0
 
 
-def box_command(action: str, extra: Sequence[str] = ()) -> str:
-    """Return the shell line running this file's ``box`` command from :data:`REMOTE_COPY`."""
+def box_command(action: str, extra: Sequence[str] = (), *, root: str = REMOTE_ROOT) -> str:
+    """Return the shell line running the ``box`` command of the copy of this file in ``root``."""
     words = " ".join(shlex.quote(word) for word in extra)
-    return f"python3 {REMOTE_COPY} box {action} {words}".rstrip()
+    return f"python3 {root}/fleet_setup.py box {action} {words}".rstrip()
 
 
-def push_self(host: str) -> int:
-    """Copy each of :data:`PUSHED` under :data:`REMOTE_ROOT` on ``host``; return ssh's worst code."""
+def push_self(host: str, root: str = REMOTE_ROOT) -> int:
+    """Copy each of :data:`PUSHED` under ``root`` on ``host``; return ssh's worst code."""
     worst = 0
     for source, relative in PUSHED:
-        remote = f"{REMOTE_ROOT}/{relative}"
+        remote = f"{root}/{relative}"
         folder = remote.rsplit("/", 1)[0]
         line = f"mkdir -p {folder} && cat > {remote}"
         worst = max(worst, on(host, line, stdin=source.read_text(encoding="utf-8"))[0])
@@ -1829,8 +1828,26 @@ def system_of(host: str) -> str:
     return LINUX if code == 0 and release == "ubuntu" else f"{LINUX} {release}".rstrip()
 
 
+def check_from_temporary(host: str, options: Sequence[str]) -> int:
+    """Run ``box check`` on ``host`` from a temporary folder there, removed again afterwards."""
+    code, root = on(host, "mktemp -d", stderr=False)
+    if code or not root.startswith("/"):
+        print(f"fleet_setup: could not make a temporary folder on {host}", file=sys.stderr)
+        return 2
+    root = shlex.quote(root)
+    try:
+        if push_self(host, root):
+            print(f"fleet_setup: could not copy this script to {host}", file=sys.stderr)
+            return 2
+        code, out = on(host, box_command("check", options, root=root))
+    finally:
+        _ = on(host, f"rm -rf {root}")
+    print(out)
+    return code
+
+
 def add(host: str, *, dry: bool, skip: Sequence[str]) -> int:
-    """Copy this file to ``host`` and run ``box check`` (``dry``) or ``box install`` there."""
+    """Run ``box check`` (``dry``, leaving nothing behind) or ``box install`` on ``host``."""
     if not reachable(host):
         print(
             f"fleet_setup: ssh -o BatchMode=yes {host} true fails from here; "
@@ -1845,9 +1862,6 @@ def add(host: str, *, dry: bool, skip: Sequence[str]) -> int:
             file=sys.stderr,
         )
         return 2
-    if push_self(host):
-        print(f"fleet_setup: could not copy this script to {host}", file=sys.stderr)
-        return 2
     options = [
         "--repo-url",
         origin_url(),
@@ -1856,9 +1870,10 @@ def add(host: str, *, dry: bool, skip: Sequence[str]) -> int:
     ]
     options += [f"--skip={','.join(skip)}"] if skip else []
     if dry:
-        code, out = on(host, box_command("check", options))
-        print(out)
-        return code
+        return check_from_temporary(host, options)
+    if push_self(host):
+        print(f"fleet_setup: could not copy this script to {host}", file=sys.stderr)
+        return 2
     return on(host, box_command("install", options), tty=True)[0]
 
 

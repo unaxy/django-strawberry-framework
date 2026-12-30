@@ -815,7 +815,7 @@ rows. The rows a request can actually return are bounded per collection by `max_
 and `max_list_rows`; this bound exists to stop the *product* of those from compounding down
 a deep document. *Why the default is set where it is, is in the [rationale][rationale].*
 
-Two accounting rules are contractual:
+Three accounting rules are contractual:
 
 - **An unspecified page charges the full ceiling.** A nested connection with no `first:`
   can return a full page per parent, so charging less would be charging for work the request
@@ -826,6 +826,8 @@ Two accounting rules are contractual:
   it already charged the page; charging the list again would multiply every connection in
   the document by a full page for free. This is the one structural exception, and it is keyed
   on the parent being a connection rather than on the field name alone.
+- **A node refetch charges `max_node_ids`.** That is the bound on the list `nodes(ids:)`
+  returns, one position per id, so `max_list_rows` would undercharge a selection under it.
 
 ### Decision 9 — The execution deadline is cooperative, and says so
 
@@ -852,7 +854,8 @@ deadline is a seam the deadline does not cover:
 - `connection.py::DjangoConnection.resolve_connection` — the single head every connection
   shape passes through, so the plain and `totalCount` connections cannot diverge, placed
   after the `first` + `last` guard so a malformed pagination request still answers with its
-  own error;
+  own error. A connection that runs a second statement (the `totalCount` query after the page,
+  or a `last` page after the count that bounds it) checks again before each one;
 - `relay.py::DjangoNodeField` / `DjangoNodesField` — before the decode, which is the first
   step toward a visibility-scoped query (after the empty-`ids` short circuit, so
   a request that asks for nothing is never refused for it);

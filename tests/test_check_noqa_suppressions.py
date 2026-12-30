@@ -486,6 +486,38 @@ def test_main_since_walks_the_noqa_ledger(
     assert cns.main(["--since", grown, *until]) == 0
 
 
+@pytest.mark.parametrize(
+    ("from_fork", "code"),
+    [("true", 1), ("false", 0), ("", 0)],
+)
+def test_main_since_counts_no_trailer_from_a_fork(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    from_fork: str,
+    code: int,
+) -> None:
+    """A fork's contributor writes the commit message, so its trailer is not the consent."""
+    _ = _tree(tmp_path, monkeypatch, {"good.py": _REASONED})
+    _ = _git.run_git(tmp_path, "init", "-q", check=True)
+    base = _commit(tmp_path, "", "base")
+    grown = _commit(tmp_path, '"good.py::f" = { A002 = 1 }\n', f"grow\n\n{cts.TRAILER}: agreed")
+
+    assert (
+        cns.main(
+            [
+                "--since",
+                base,
+                "--from-fork",
+                from_fork,
+            ],
+        )
+        == code
+    )
+    refused = f"{grown[:12]} raises `A002` from 0 to 1 in a fork's pull request"
+    assert (refused in capsys.readouterr().out) is (code == 1)
+
+
 def test_the_tracked_tree_matches_its_ledger() -> None:
     """Every git-tracked ``.py`` file passes and every site matches the ledger, as CI requires."""
     assert cns.main([]) == 0

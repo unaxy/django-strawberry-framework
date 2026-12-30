@@ -8,6 +8,8 @@ supersession, ``CardItem`` verification fields, the 2G ``blocked_by``
 
 import pytest
 from django.core.exceptions import ValidationError
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from apps.kanban import factories as kf
@@ -45,6 +47,19 @@ def test_set_card_status_records_transition() -> None:
     assert transition.actor == actor
     assert transition.note == "starting"
     assert list(card.transitions.values_list("to_status__key", flat=True)) == ["wip"]
+
+
+@pytest.mark.django_db
+def test_set_card_status_locks_the_card_it_reads_the_old_status_from() -> None:
+    """A concurrent move waits for this one (SQLite has no row locks and runs one writer)."""
+    actor = kf.make_actor()
+    card = kf.make_card(status=kf.make_status("todo"))
+
+    with CaptureQueriesContext(connection) as captured:
+        _ = services.set_card_status(card, "wip", actor=actor)
+
+    locked = [row["sql"] for row in captured.captured_queries if "FOR UPDATE" in row["sql"]]
+    assert bool(locked) is connection.features.has_select_for_update, locked
 
 
 @pytest.mark.django_db

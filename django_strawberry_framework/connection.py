@@ -591,6 +591,7 @@ def _resolve_last_page(
     page: Callable[[str], AwaitableOrValue[_ConnectionT]],
     nodes: models.QuerySet[models.Model, object],
     *,
+    info: Info[object, object],
     prefix: str,
     start: int,
     last: int,
@@ -631,6 +632,7 @@ def _resolve_last_page(
             total = end = await nodes.acount()
             conn = await await_maybe(page(to_base64(prefix, end)))
             if _short(conn, total):
+                check_deadline(info)
                 end = await ordered_rows.acount()
                 conn = await await_maybe(page(to_base64(prefix, end)))
             return _finish(conn, total, end)
@@ -641,6 +643,7 @@ def _resolve_last_page(
     # The synchronous executor's page is never awaitable.
     conn = require_instance(page(to_base64(prefix, end)), cls)
     if _short(conn, total):
+        check_deadline(info)
         end = ordered_rows.count()
         conn = require_instance(page(to_base64(prefix, end)), cls)
     return _finish(conn, total, end)
@@ -715,13 +718,15 @@ def _consume_fallback(
         # asks the page check, so it would fetch rows a count-only or typename-only page skips.
         empty = _page_connection(cls, [])
         if isinstance(nodes, AsyncIterable) and operation_is_async():
-            return _attach_count_async(empty, nodes, want_count=want_count)
-        return _attach_count_sync(empty, nodes, want_count=want_count)
+            return _attach_count_async(empty, nodes, info=info, want_count=want_count)
+        return _attach_count_sync(empty, nodes, info=info, want_count=want_count)
 
     # The cast states the source as ``ListConnection`` takes it.
     source = cast("NodeIterableType[relay.Node]", nodes)
 
     def _page(before: str | None) -> AwaitableOrValue[_ConnectionT]:
+        # A ``last`` page is read after its count, by when the deadline may have passed.
+        check_deadline(info)
         return super(DjangoConnection, cls).resolve_connection(
             source,
             info=info,
@@ -739,6 +744,7 @@ def _consume_fallback(
             cls,
             _page,
             nodes,
+            info=info,
             prefix=prefix,
             start=0 if position is None else position + 1,
             last=last,
@@ -746,8 +752,8 @@ def _consume_fallback(
         )
     conn = _page(before)
     if inspect.isawaitable(conn):
-        return _attach_count_async(conn, nodes, want_count=want_count)
-    return _attach_count_sync(conn, nodes, want_count=want_count)
+        return _attach_count_async(conn, nodes, info=info, want_count=want_count)
+    return _attach_count_sync(conn, nodes, info=info, want_count=want_count)
 
 
 def _keyset_order_state(
@@ -846,8 +852,8 @@ def _resolve_keyset_connection(
         # ``nodes`` was proven a QuerySet above, which is always async-iterable, so the
         # async arm is decided by the execution mode alone.
         if want_count and async_execution():
-            return _attach_count_async(empty, count_source, want_count=True)
-        return _attach_count_sync(empty, count_source, want_count=want_count)
+            return _attach_count_async(empty, count_source, info=info, want_count=True)
+        return _attach_count_sync(empty, count_source, info=info, want_count=want_count)
 
     def _build(rows: list[object], total: int | None) -> _ConnectionT:
         overfetched = len(rows) == fetch_limit
@@ -868,12 +874,18 @@ def _resolve_keyset_connection(
         async def _resolve_async() -> _ConnectionT:
             source = fetch_queryset[:fetch_limit]
             rows = [row async for row in source]
-            total = await count_source.acount() if want_count else None
-            return _build(rows, total)
+            if not want_count:
+                return _build(rows, None)
+            check_deadline(info)
+            return _build(rows, await count_source.acount())
 
         return _resolve_async()
 
-    return _build(list(fetch_queryset[:fetch_limit]), count_source.count() if want_count else None)
+    rows = list(fetch_queryset[:fetch_limit])
+    if not want_count:
+        return _build(rows, None)
+    check_deadline(info)
+    return _build(rows, count_source.count())
 
 
 #: ``ListConnection``'s own definition, whose name and description ``DjangoConnection``
@@ -961,7 +973,8 @@ class DjangoConnection(relay.ListConnection[NodeType], Generic[NodeType]):  # py
         max_results = resolve_relay_max_results(info, max_results)
         guard_first_and_last(first, last, info=info)
         # The cooperative deadline (spec-047 Decision 9), at the one seam every connection
-        # shape passes through before this field hands work to the database.
+        # shape passes through before this field hands work to the database. A shape's second
+        # statement (a count, or the page behind one) checks it again.
         check_deadline(info)
         return _consume_window(
             cls,
@@ -1073,13 +1086,25 @@ def _guard_total_count_countable(nodes: object) -> models.QuerySet[models.Model,
     return nodes
 
 
-def _attach_count_sync(conn: _ConnectionT, nodes: object, *, want_count: bool) -> _ConnectionT:
-    """Attach the post-filter pre-slice count to a resolved connection (sync)."""
+def _attach_count_sync(
+    conn: _ConnectionT,
+    nodes: object,
+    *,
+    info: Info[object, object],
+    want_count: bool,
+) -> _ConnectionT:
+    """Attach the post-filter pre-slice count to a resolved connection (sync).
+
+    The page is read by now, so the deadline is checked again before the count (spec-047
+    Decision 9).
+    """
     # No ``totalCount`` selected: the source is never read, so a non-queryset
     # source without a ``.count`` attribute (a generator, a set, a one-shot
     # iterator - shapes the consumer-resolver contract admits) pages unchanged.
     if want_count:
-        setattr(conn, _TOTAL_COUNT_ATTR, _guard_total_count_countable(nodes).count())
+        source = _guard_total_count_countable(nodes)
+        check_deadline(info)
+        setattr(conn, _TOTAL_COUNT_ATTR, source.count())
     return conn
 
 
@@ -1087,15 +1112,18 @@ async def _attach_count_async(
     conn_awaitable: AwaitableOrValue[_ConnectionT],
     nodes: object,
     *,
+    info: Info[object, object],
     want_count: bool,
 ) -> _ConnectionT:
-    """Attach the post-filter pre-slice count to a resolved connection (async)."""
+    """Attach the post-filter pre-slice count to a resolved connection (async), as the sync twin."""
     # Awaited BEFORE the guard can raise, so a refusal never leaves ``conn_awaitable``
     # unawaited (a ``RuntimeWarning``, a hard failure under ``-W error``). Over an async
     # iterable this reads the page's rows before the refusal.
     conn = await await_maybe(conn_awaitable)
     if want_count:
-        setattr(conn, _TOTAL_COUNT_ATTR, await _guard_total_count_countable(nodes).acount())
+        source = _guard_total_count_countable(nodes)
+        check_deadline(info)
+        setattr(conn, _TOTAL_COUNT_ATTR, await source.acount())
     return conn
 
 

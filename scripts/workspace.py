@@ -459,8 +459,8 @@ LINT_COMMANDS = (
     "python scripts/check_dead_code.py",
     "basedpyright",
     "basedpyright -p pyrightconfig.floor.json",
-    'python scripts/check_type_suppressions.py --since "$SINCE" --until "$UNTIL"',
-    'python scripts/check_noqa_suppressions.py --since "$SINCE" --until "$UNTIL"',
+    'python scripts/check_type_suppressions.py --since "$SINCE" --until "$UNTIL" --from-fork "$FROM_FORK"',
+    'python scripts/check_noqa_suppressions.py --since "$SINCE" --until "$UNTIL" --from-fork "$FROM_FORK"',
     "python scripts/check_public_types.py",
     "sh scripts/check_wheel.sh",
     "python scripts/check_trailing_commas.py --check",
@@ -3771,7 +3771,7 @@ def gate(layout: Layout, suites: Sequence[str]) -> int:
 def gate_env(layout: Layout, cell: str) -> tuple[dict[str, str], str | None]:
     """Return the gate copy's environment for ``cell`` and its Postgres database, if any.
 
-    The caller's ``SINCE`` and ``UNTIL`` are dropped (:data:`LINT_COMMANDS`): a gate run
+    The caller's ``SINCE``, ``UNTIL`` and ``FROM_FORK`` are dropped (:data:`LINT_COMMANDS`): a gate run
     walks no suppression range, whatever the shell that started it exported; :data:`LINT_ENV`
     is set over the rest.
     """
@@ -3783,7 +3783,7 @@ def gate_env(layout: Layout, cell: str) -> tuple[dict[str, str], str | None]:
         _ = postgres.ensure()
         postgres.recreate(database)
         env = clean_env(FAKESHOP_PG_DSN=postgres.dsn(database))
-    for name in ("SINCE", "UNTIL"):
+    for name in ("SINCE", "UNTIL", "FROM_FORK"):
         _ = env.pop(name, None)
     for setting in LINT_ENV:
         name, _, value = setting.partition("=")

@@ -832,7 +832,8 @@ def set_card_status(
     actor_row = _resolve_actor(actor, using)
     new_status = _lookup(models.Status, status_key, using)
     with transaction.atomic(using=using):
-        card.refresh_from_db()
+        # Locked, so a concurrent move waits and records the status this one leaves.
+        card.refresh_from_db(from_queryset=_manager(models.Card, using).select_for_update())
         from_status = card.status
         if from_status.pk == new_status.pk:
             raise KanbanServiceError(

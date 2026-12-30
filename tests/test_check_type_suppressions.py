@@ -869,6 +869,38 @@ def test_main_since_fails_on_an_unapproved_rise_and_passes_an_approved_one(
 
 
 @pytest.mark.parametrize(
+    ("from_fork", "code"),
+    [("true", 1), ("false", 0), ("", 0)],
+)
+def test_main_since_counts_no_trailer_from_a_fork(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    from_fork: str,
+    code: int,
+) -> None:
+    """A fork's contributor writes the commit message, so its trailer is not the consent."""
+    _ = _tree(tmp_path, monkeypatch, {"good.py": _CASTING})
+    _repository(tmp_path, monkeypatch)
+    base = _commit(tmp_path, "", "base")
+    grown = _commit(tmp_path, '"good.py::f" = { cast = 1 }\n', _APPROVED)
+
+    assert (
+        cts.main(
+            [
+                "--since",
+                base,
+                "--from-fork",
+                from_fork,
+            ],
+        )
+        == code
+    )
+    refused = f"{grown[:12]} raises `cast` from 0 to 1 in a fork's pull request"
+    assert (refused in capsys.readouterr().out) is (code == 1)
+
+
+@pytest.mark.parametrize(
     ("hook", "path"),
     [
         ("basedpyright", "scripts/probe.pyi"),

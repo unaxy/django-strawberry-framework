@@ -697,7 +697,8 @@ def _collection_rows(
     """Return the rows a field selection is charged for, or ``None`` when it is charged none.
 
     A connection's own ``edges`` list is charged none: the connection field above it
-    already charged the page (spec-047 Decision 8).
+    already charged the page. A node refetch's list is bounded by ``max_node_ids``, so that is
+    its charge (spec-047 Decision 8).
     """
     if published_python_name(field_def) == _CONNECTION_LIST_FIELD and _is_connection_type(
         parent_type,
@@ -705,7 +706,8 @@ def _collection_rows(
         return None
     unwrapped = unwrap_non_null(graphql_type_of(field_def))
     if isinstance(unwrapped, GraphQLList):
-        return policy.max_list_rows
+        refetch = any(_declares_node_ids(argument_def) for argument_def in field_def.args.values())
+        return policy.max_node_ids if refetch else policy.max_list_rows
     if not _is_connection_type(get_named_type(unwrapped)):
         return None
     # A ``first`` / ``last`` argument (by the Python name ``field_def`` publishes it under)

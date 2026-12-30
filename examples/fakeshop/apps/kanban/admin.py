@@ -5,6 +5,8 @@ surface serves is also navigable through Django admin.
 """
 
 from django.contrib import admin
+from django.http import HttpRequest
+from typing_extensions import override
 
 from apps.kanban import models
 
@@ -169,7 +171,11 @@ class CardPathLinkInline(admin.TabularInline[models.CardPathLink, models.Card]):
 
 @admin.register(models.Card)
 class CardAdmin(admin.ModelAdmin[models.Card]):
-    """Administer cards with their items, claims and links inline."""
+    """Administer cards with their items, claims and links inline.
+
+    A new card may start in any status. After that ``services.set_card_status`` alone moves it:
+    it records the transition and who made it, and updates the cards this one blocks.
+    """
 
     list_display = (
         "number",
@@ -196,6 +202,16 @@ class CardAdmin(admin.ModelAdmin[models.Card]):
         CardGlossaryTermInline,
         CardPathLinkInline,
     ]
+
+    @override
+    def get_readonly_fields(
+        self,
+        request: HttpRequest,
+        obj: models.Card | None = None,
+    ) -> list[str] | tuple[str, ...]:
+        """Show an existing card's status without letting the form write it."""
+        fields = super().get_readonly_fields(request, obj)
+        return fields if obj is None else [*fields, "status"]
 
     @admin.display(description="milestone")
     def milestone(self, obj: models.Card) -> str:

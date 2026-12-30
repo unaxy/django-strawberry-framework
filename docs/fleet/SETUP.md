@@ -46,7 +46,8 @@ python3 docs/fleet/scripts/fleet_setup.py add <host>           # install it; sud
 
 `add` checks that `<host>` answers batch-mode ssh and is Ubuntu or macOS (see [macOS](#macos)),
 copies the script, the shared PATH block (`setup/files/path.sh`) and the pins
-(`setup/versions.json`, section 7) to `~/.cache/dsf-fleet-setup/` there, and runs its `box install` over `ssh -t`. Every step checks
+(`setup/versions.json`, section 7) to `~/.cache/dsf-fleet-setup/` there, and runs its `box install` over `ssh -t`.
+`--check` runs `box check` from a temporary folder there and removes it, so it leaves nothing behind. Every step checks
 first and runs only when its check fails, so a rerun after a failure resumes and a finished
 machine reruns as a no-op. In order:
 

@@ -43,9 +43,9 @@ Both ledgers are generated, never edited by hand: ``--write`` only lowers or dro
 and records a new or larger one only under ``--allow-new``. ``--since REV`` walks the
 first-parent commits after ``REV`` and refuses each one that raises, without a
 ``Suppression-Growth-Approved: <reason>`` trailer (the consent ``check_type_suppressions.py``
-reads), the comment ledger's total of any kind or any single entry of the config ledger: a
-``# noqa`` moved between sites keeps its one-line reach, a per-file ignore moved to a wider
-glob does not. The commit that creates a ledger sets its baseline.
+reads, and with ``--from-fork true`` ignores), the comment ledger's total of any kind or any
+single entry of the config ledger: a ``# noqa`` moved between sites keeps its one-line reach,
+a per-file ignore moved to a wider glob does not. The commit that creates a ledger sets its baseline.
 
 Only comment tokens are read, so a string or docstring that quotes a ``# noqa`` is not a
 suppression; ``scripts/_suppressions.py`` reads each one.
@@ -54,7 +54,7 @@ Usage::
 
     uv run python scripts/check_noqa_suppressions.py
     uv run python scripts/check_noqa_suppressions.py --write [--allow-new]
-    uv run python scripts/check_noqa_suppressions.py --since REV [--until REV]
+    uv run python scripts/check_noqa_suppressions.py --since REV [--until REV] [--from-fork true]
 
 Exit code ``1`` (each violation listed) on any violation, ``2`` when a file cannot be read
 or parsed, a ledger is invalid, ruff cannot report its config or prints it in a form this
@@ -140,6 +140,7 @@ class _Args(argparse.Namespace):
     allow_new: bool
     since: str | None
     until: str
+    from_fork: str
 
 
 # ``json.loads`` returns ``Any``; this alias hands callers an ``object`` to narrow.
@@ -487,19 +488,25 @@ def _measure(
     return violations, measured
 
 
-def _walk(since: str, until: str) -> Iterator[type_suppressions.Violation]:
+def _walk(
+    since: str,
+    until: str,
+    *,
+    from_fork: bool = False,
+) -> Iterator[type_suppressions.Violation]:
     """Yield each commit after ``since`` that grows a ledger without consent.
 
     Raises:
         subprocess.CalledProcessError: git cannot list the range.
 
     """
-    yield from type_suppressions.growth_violations(since, until, LEDGER)
+    yield from type_suppressions.growth_violations(since, until, LEDGER, from_fork=from_fork)
     yield from type_suppressions.growth_violations(
         since,
         until,
         CONFIG_LEDGER,
         raised=_raised_entries,
+        from_fork=from_fork,
     )
 
 
@@ -540,6 +547,7 @@ def _parser() -> argparse.ArgumentParser:
         default="HEAD",
         help="the last commit --since walks to (default HEAD, also when empty)",
     )
+    type_suppressions.add_from_fork(parser)
     return parser
 
 
@@ -600,7 +608,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         violations.extend(drift)
         try:
-            violations.extend(_walk(args.since or "", args.until or "HEAD"))
+            violations.extend(
+                _walk(
+                    args.since or "",
+                    args.until or "HEAD",
+                    from_fork=args.from_fork == "true",
+                ),
+            )
         except (
             OSError,
             subprocess.CalledProcessError,

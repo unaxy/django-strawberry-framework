@@ -6280,8 +6280,18 @@ def test_a_command_naming_basedpyright_holds_the_checkouts_lock_while_it_runs(
 
 @pytest.mark.parametrize(
     "exported",
-    [{"SINCE": "HEAD~3"}, {"UNTIL": "HEAD"}, {"SINCE": "HEAD~3", "UNTIL": ""}],
-    ids=["since-alone", "until-alone", "both"],
+    [
+        {"SINCE": "HEAD~3"},
+        {"UNTIL": "HEAD"},
+        {"SINCE": "HEAD~3", "UNTIL": ""},
+        {"FROM_FORK": "true"},
+    ],
+    ids=[
+        "since-alone",
+        "until-alone",
+        "both",
+        "from-fork",
+    ],
 )
 def test_the_lint_suite_runs_without_the_callers_suppression_range(
     exported: dict[str, str],
@@ -6289,7 +6299,7 @@ def test_the_lint_suite_runs_without_the_callers_suppression_range(
     syncs: _Syncs,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A shell's ``SINCE`` or ``UNTIL`` never reaches the suite, and ``LINT_ENV`` overrides it."""
+    """The caller's suppression range never reaches the suite, and ``LINT_ENV`` overrides it."""
     for name in ("pyproject.toml", "uv.lock"):
         _ = _write(layout.repo_root / name, f"{name}\n")
     for name, value in exported.items():
@@ -6318,7 +6328,7 @@ def test_the_lint_suite_runs_without_the_callers_suppression_range(
     assert workspace.gate(layout, ["lint"]) == 0
     assert syncs == [layout.gate_dir]
     (env,) = seen
-    assert not {"SINCE", "UNTIL"} & set(env)
+    assert not {"SINCE", "UNTIL", "FROM_FORK"} & set(env)
     assert env["ZIZMOR_OFFLINE"] == "true"
 
 

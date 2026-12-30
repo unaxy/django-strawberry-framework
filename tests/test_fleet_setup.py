@@ -123,7 +123,7 @@ def test_a_github_ssh_remote_becomes_https() -> None:
 
 def test_box_command_quotes_its_words() -> None:
     line = fleet_setup.box_command("check", ["--repo-url", "a b"])
-    assert line == f"python3 {fleet_setup.REMOTE_COPY} box check --repo-url 'a b'"
+    assert line == f"python3 {fleet_setup.REMOTE_ROOT}/fleet_setup.py box check --repo-url 'a b'"
 
 
 def test_a_small_box_gets_low_weights_and_lowered_floors() -> None:
@@ -375,6 +375,40 @@ def test_add_copies_the_script_the_path_block_and_the_pins(
             fleet_setup.VERSIONS_FILE.read_text(),
         ),
     ]
+
+
+@pytest.mark.parametrize(
+    ("fails", "code", "checks"),
+    [(None, 1, 1), ("mktemp", 2, 0), ("cat >", 2, 0)],
+    ids=["checked", "no-folder", "no-copy"],
+)
+def test_add_check_leaves_nothing_on_the_box(
+    monkeypatch: pytest.MonkeyPatch,
+    fails: str | None,
+    code: int,
+    checks: int,
+) -> None:
+    """``add --check`` works from a temporary folder it removes, whatever failed on the way."""
+    commands: list[str] = []
+
+    def fake(host: str | None, command: str, **options: object) -> tuple[int, str]:
+        del host, options
+        commands.append(command)
+        if fails is not None and fails in command:
+            return 255, "refused"
+        if command == "mktemp -d":
+            return 0, "/box/tmp.box"
+        return (1, "uv: missing") if " box check " in command else (0, "")
+
+    def linux(_host: str) -> str:
+        return fleet_setup.LINUX
+
+    monkeypatch.setattr(fleet_setup, "on", fake)
+    monkeypatch.setattr(fleet_setup, "system_of", linux)
+    assert fleet_setup.add("box", dry=True, skip=[]) == code
+    assert not [command for command in commands if fleet_setup.REMOTE_ROOT in command]
+    assert sum(" box check " in command for command in commands) == checks
+    assert (commands[-1] == "rm -rf /box/tmp.box") is (fails != "mktemp")
 
 
 def test_verify_asks_plain_ssh_for_every_tool() -> None:

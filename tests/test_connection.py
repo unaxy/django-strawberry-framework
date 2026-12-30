@@ -662,7 +662,12 @@ async def test_attach_count_async_awaits_before_guard_raises() -> None:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         with pytest.raises(GraphQLError, match="totalCount"):
-            await _attach_count_async(coro, ["not", "a", "queryset"], want_count=True)
+            await _attach_count_async(
+                coro,
+                ["not", "a", "queryset"],
+                info=make_info(),
+                want_count=True,
+            )
         gc.collect()
         leaked = [
             w

@@ -50,7 +50,8 @@ DATA_BLOCK_RE = re.compile(
 def render_data_block(dashboard_data: DashboardData) -> str:
     """Render the replaceable dashboard data block."""
     encoded = json.dumps(dashboard_data, ensure_ascii=True, separators=(",", ":"))
-    encoded = encoded.replace("</", "<\\/")
+    # Board text must not close the script, nor spell the comment that ends this block.
+    encoded = encoded.replace("</", "<\\/").replace("<!--", "\\u003c!--")
     return (
         "<!-- KANBAN_DATA_START -->\n"
         "<script>\n"

@@ -328,7 +328,7 @@ Commands
         ``LINT_ENV`` of the copy's own ``scripts/workspace.py``, read and never
         imported; every command check-only, never pytest) in the copy, as ``run`` runs a
         command (the same environment, ``.venv`` rebuild and import check),
-        each through ``sh -c`` with ``SINCE`` and ``UNTIL`` unset, so the
+        each through ``sh -c`` with ``SINCE``, ``UNTIL`` and ``FROM_FORK`` unset, so the
         suppression checkers skip their growth walks. Each command that starts
         basedpyright waits its turn on ``.work/basedpyright.lock``, as under
         ``run``. Content equal to the
@@ -6691,7 +6691,7 @@ def cmd_gate(args: _Args) -> int:
         )
         raise WorkError(msg)
     root, env = copy_run_env(copy)
-    for name in ("SINCE", "UNTIL"):
+    for name in ("SINCE", "UNTIL", "FROM_FORK"):
         _ = env.pop(name, None)
     env.update(settings)
     results: list[GateResult] = []

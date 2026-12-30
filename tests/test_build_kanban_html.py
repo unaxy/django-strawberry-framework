@@ -11,6 +11,9 @@ and ``examples/fakeshop/test_query/test_kanban_mutations_api.py``; those cover
 reads and writes over HTTP, not this renderer.
 """
 
+import json
+from pathlib import Path
+
 import pytest
 
 from scripts._kanban_lib import (
@@ -24,7 +27,11 @@ from scripts._kanban_lib import (
     unresolvable_placeholders,
     version_tuple,
 )
-from scripts.build_kanban_html import assert_placeholders_resolve
+from scripts.build_kanban_html import (
+    assert_placeholders_resolve,
+    embed_dashboard_data,
+    render_data_block,
+)
 
 
 @pytest.mark.parametrize(
@@ -162,6 +169,21 @@ def test_the_html_build_accepts_a_placeholder_a_reference_row_resolves() -> None
     assert (
         assert_placeholders_resolve(_snapshot([_card("see {{card_ref:0}}", orders=(0,))])) is None
     )
+
+
+def test_card_text_cannot_end_the_data_block(tmp_path: Path) -> None:
+    """A card spelling the end marker stays inside the script, and a rebuild replaces all of it."""
+    text = "<!-- KANBAN_DATA_END --><img src=x></script>"
+    block = render_data_block(_snapshot([_card(text)]))
+    assert block.count("<!-- KANBAN_DATA_END -->") == 1
+    assert block.count("</script>") == 1
+    data = block.partition("window.KANBAN_DATA = ")[2].partition(";\n")[0]
+    assert json.loads(data)["cards"][0]["items"][0]["text"] == text
+
+    page = tmp_path / "KANBAN.html"
+    _ = page.write_text(f"<body>{block}</body>", encoding="utf-8")
+    embed_dashboard_data(page, block)
+    assert page.read_text(encoding="utf-8") == f"<body>{block}</body>"
 
 
 def test_the_html_build_refuses_a_placeholder_that_resolves_nowhere() -> None:

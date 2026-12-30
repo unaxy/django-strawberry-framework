@@ -136,6 +136,7 @@ TRACKED_FILE_PATHS: tuple[str, ...] = (
     "examples/fakeshop/apps/glossary/tests/test_import_spec_terms.py",
     "examples/fakeshop/apps/glossary/tests/test_models.py",
     "examples/fakeshop/apps/kanban/tests/__init__.py",
+    "examples/fakeshop/apps/kanban/tests/test_admin.py",
     "examples/fakeshop/apps/kanban/tests/test_commands.py",
     "examples/fakeshop/apps/kanban/tests/test_migrations.py",
     "examples/fakeshop/apps/kanban/tests/test_services.py",

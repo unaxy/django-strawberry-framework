@@ -443,9 +443,12 @@ class BranchType(DjangoType):
     # basedpyright: strawberry.field's no-resolver overload (the decorator factory) returns Any
     @strawberry.field(graphql_type=list[ShelfType])  # pyright: ignore[reportAny]
     @staticmethod
-    def shelves(root: strawberry.Parent[models.Branch]) -> list[models.Shelf]:
-        """Consumer-authored relation resolver used by HTTP override tests."""
-        return list(root.shelves.order_by("-code"))
+    def shelves(root: strawberry.Parent[models.Branch], info: Info) -> list[models.Shelf]:
+        """Consumer-authored relation resolver used by HTTP override tests.
+
+        A resolver of its own reads its own rows, so it calls the target type's hook itself.
+        """
+        return list(ShelfType.get_queryset(root.shelves.order_by("-code"), info))
 
     @classmethod
     @override
@@ -1742,20 +1745,18 @@ class Query:
             queryset = orders.BookOrder.apply_sync(order_by, queryset, info)
         return queryset
 
-    def _all_library_prefetched_books(self) -> QuerySet[models.Book]:
+    def _all_library_prefetched_books(self, info: strawberry.Info) -> QuerySet[models.Book]:
         """Return books with the shelf and genres relations pre-loaded by the consumer."""
-        return (
-            models.Book.objects.select_related("shelf").prefetch_related("genres").order_by("id")
-        )
+        books = models.Book.objects.select_related("shelf").prefetch_related("genres")
+        return BookType.get_queryset(books.order_by("id"), info)
 
-    def _all_library_annotated_loan_books(self) -> QuerySet[models.Book]:
+    def _all_library_annotated_loan_books(self, info: strawberry.Info) -> QuerySet[models.Book]:
         """Return books whose loans the consumer prefetches through an annotated queryset."""
         name: object = getattr(settings, "FAKESHOP_TEST_LOAN_PREFETCH_ANNOTATION", None)
         annotation = _LOAN_PREFETCH_ANNOTATIONS[str(name)]
         loans = models.Loan.objects.annotate(weight=annotation()).order_by("id")
-        return models.Book.objects.prefetch_related(Prefetch("loans", queryset=loans)).order_by(
-            "id",
-        )
+        books = models.Book.objects.prefetch_related(Prefetch("loans", queryset=loans))
+        return BookType.get_queryset(books.order_by("id"), info)
 
     def _all_library_genres_consumer_descendant_prefetch(self) -> QuerySet[models.Genre]:
         """Return genres carrying a consumer descendant ``books__loans`` prefetch."""
@@ -1774,23 +1775,29 @@ class Query:
         # with the optimizer plan without colliding.
         return models.Genre.objects.prefetch_related("books", "books__loans").order_by("id")
 
-    def _all_library_nullability_override_books(self) -> QuerySet[models.Book]:
+    def _all_library_nullability_override_books(
+        self,
+        info: strawberry.Info,
+    ) -> QuerySet[models.Book]:
         """Return books whose ``subtitle`` is non-null, matching the ``String!`` override."""
         # ``required_overrides = ("subtitle",)`` declares ``subtitle`` as
         # ``String!`` on this type, but the column is ``null=True`` and fakeshop
         # seeds ``subtitle=None`` rows - so exclude null-subtitle rows to keep
         # the non-null GraphQL contract true at the boundary, ordered by id for
-        # deterministic responses (spec-029 / Edge cases).
-        return models.Book.objects.exclude(subtitle__isnull=True).order_by("id")
+        # deterministic responses (spec-029 / Edge cases). The secondary type has no
+        # visibility hook of its own, so the rows go through the primary's.
+        books = models.Book.objects.exclude(subtitle__isnull=True).order_by("id")
+        return BookType.get_queryset(books, info)
 
-    def _library_cast_secondary_book_nodes(self) -> list[models.Book]:
+    def _library_cast_secondary_book_nodes(self, info: strawberry.Info) -> list[models.Book]:
         """Return non-null-``subtitle`` books cast to the secondary ``NullabilityOverrideBookType``.
 
         The field serves them under the abstract ``relay.Node`` interface, where both
         ``Book`` types are candidates; the consumer's ``strawberry.cast`` names the one
         each row resolves to.
         """
-        books = list(models.Book.objects.exclude(subtitle__isnull=True).order_by("id"))
+        titled = models.Book.objects.exclude(subtitle__isnull=True).order_by("id")
+        books = list(BookType.get_queryset(titled, info))
         for book in books:
             _ = strawberry.cast(NullabilityOverrideBookType, book)
         return books

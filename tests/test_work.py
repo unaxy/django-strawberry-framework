@@ -7434,3 +7434,23 @@ def test_the_gate_refuses_a_lint_list_it_cannot_read_as_literals(
         _ = _write(tmp_path / work.LINT_LIST, f"{source}\n")
     with pytest.raises(work.WorkError, match="LINT_COMMANDS"):
         _ = work.gate_commands(tmp_path)
+
+
+def test_the_suppression_walk_a_commit_runs_calls_both_checks() -> None:
+    """``commit`` runs the walks from a string no type checker reads; an empty range passes."""
+    root = Path(work.__file__).parents[1]
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            work.SUPPRESSION_WALK,
+            "HEAD",
+            "HEAD",
+        ],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert (result.returncode, result.stdout, result.stderr) == (0, "", "")

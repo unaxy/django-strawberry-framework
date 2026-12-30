@@ -10140,6 +10140,73 @@ def test_nullability_override_acceptance_api_is_queryable() -> None:
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("field", "selection", "flags"),
+    [
+        ("allLibraryPrefetchedBooks", "title", {}),
+        ("allLibraryNullabilityOverrideBooks", "title", {}),
+        (
+            "allLibraryAnnotatedLoanBooks",
+            "title",
+            {"FAKESHOP_TEST_LOAN_PREFETCH_ANNOTATION": "aggregate"},
+        ),
+        (
+            "libraryCastSecondaryBookNodes",
+            "... on NullabilityOverrideBookType { title }",
+            {"FAKESHOP_TEST_RELAY_SECONDARY_NODE": True},
+        ),
+    ],
+    ids=[
+        "prefetched",
+        "nullability-override",
+        "annotated-loans",
+        "cast-secondary",
+    ],
+)
+def test_every_hand_written_book_root_hides_a_repair_book_from_non_staff_over_http(
+    project_schema_override: Callable[[], None],
+    field: str,
+    selection: str,
+    flags: dict[str, object],
+) -> None:
+    """``BookType.get_queryset`` is the row rule for these roots too, staff bypass included."""
+    shelf = models.Shelf.objects.create(
+        code="R-1",
+        topic="Fiction",
+        branch=models.Branch.objects.create(name="RepairRoots", city="Boston"),
+    )
+    models.Book.objects.create(title="Open", subtitle="s", shelf=shelf)
+    models.Book.objects.create(
+        title="Mending",
+        subtitle="s",
+        circulation_status=models.Book.CirculationStatus.REPAIR,
+        shelf=shelf,
+    )
+    query = f"{{ {field} {{ {selection} }} }}"
+
+    with override_settings(**flags):
+        project_schema_override()
+        _assert_graphql_data(query, {field: [{"title": "Open"}]})
+        staff = response_json(_post_graphql_as_staff(query))
+    assert staff == {"data": {field: [{"title": "Open"}, {"title": "Mending"}]}}
+
+
+@pytest.mark.django_db
+def test_a_consumer_relation_resolver_hides_a_secret_shelf_from_non_staff_over_http() -> None:
+    """``BranchType.shelves`` applies ``ShelfType``'s hook to the rows it reads itself."""
+    branch = models.Branch.objects.create(name="Vaulted", city="Boston")
+    models.Shelf.objects.create(code="V-1", topic="general", branch=branch)
+    models.Shelf.objects.create(code="V-2", topic="secret", branch=branch)
+    query = "{ allLibraryBranches { shelves { code } } }"
+
+    _assert_graphql_data(query, {"allLibraryBranches": [{"shelves": [{"code": "V-1"}]}]})
+    staff = response_json(_post_graphql_as_staff(query))
+    assert staff == {
+        "data": {"allLibraryBranches": [{"shelves": [{"code": "V-2"}, {"code": "V-1"}]}]},
+    }
+
+
+@pytest.mark.django_db
 def test_secondary_book_global_id_refetches_as_primary_book_type_over_http(
     project_schema_override: Callable[[], None],
 ) -> None:
