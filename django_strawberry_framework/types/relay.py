@@ -1,8 +1,8 @@
 """Internal Relay helpers - interface injection, node resolver defaults, and GlobalID strategies.
 
 This module owns ``install_is_type_of``, the interface base-class injection
-step, and the Relay node resolver installs (the ``resolve_id_attr`` and
-``resolve_nodes`` defaults beside Strawberry's own ``Node.resolve_id``). The
+step, and the Relay node resolver installs (the ``resolve_id``,
+``resolve_id_attr`` and ``resolve_nodes`` defaults). The
 helpers split by lifecycle phase:
 
 - Class-creation time (``__init_subclass__``): ``install_is_type_of``.
@@ -66,7 +66,6 @@ from django_strawberry_framework.utils._narrowing import (
     class_namespace,
     is_str,
     read_attr,
-    require,
     require_instance,
 )
 from django_strawberry_framework.utils.execution_mode import async_execution
@@ -83,7 +82,6 @@ from django_strawberry_framework.utils.querysets import (
 )
 from django_strawberry_framework.utils.typing import (
     definition_backref,
-    object_result,
     strawberry_schema_from_info,
 )
 from django_strawberry_framework.utils.write_transaction import current_write_pipeline
@@ -428,13 +426,29 @@ def _resolve_id_attr_default(cls: type[_RelayDjangoType]) -> str:
     )
 
 
-# Strawberry's own ``Node.resolve_id`` function (``getattr(root, cls.resolve_id_attr())``),
-# installed beside the package's defaults so a stale ``resolve_id = relay.Node.resolve_id``
-# re-export (a method bound to ``relay.Node``) is re-bound to the concrete type.
-_STRAWBERRY_RESOLVE_ID = require(
-    read_attr(class_namespace(relay.Node)["resolve_id"], "__func__"),
-    callable,
-)
+def _resolve_id_default(
+    cls: type[_RelayDjangoType],
+    root: object,
+    *,
+    info: Info[object, object],
+) -> object:
+    """Default ``Node.resolve_id`` - the value of ``root`` that a decode of the id looks it up by.
+
+    Strawberry's own reads ``getattr(root, cls.resolve_id_attr())``, which can name another row:
+    ``pk`` on a multi-table child's row standing for its parent is the child's own key, and a
+    relation's name is the related row, whose ``str()`` the id then carries. An object that is
+    no row of the column's model (an instance of the type itself, a plain object a resolver
+    returns) has no column, only the attribute the slot names.
+    """
+    del info  # Strawberry's resolver seam passes it by keyword
+    id_attr, field = _node_id_slot(cls)
+    on_row = field is not None and isinstance(root, field.model)
+    return _row_id_value(root, id_attr, field if on_row else None)
+
+
+# The ``resolve_id`` functions no consumer wrote: the package default, and Strawberry's own, which
+# a stale ``resolve_id = relay.Node.resolve_id`` re-export (a method bound to ``relay.Node``) holds.
+_FRAMEWORK_RESOLVE_IDS = (_resolve_id_default, relay.Node.resolve_id.__func__)
 
 
 @cache
@@ -444,8 +458,8 @@ def _node_id_slot(
     """Resolve a Relay type's id slot to ``(id_attr, get_field result or None)``.
 
     The single statement of "which model attribute backs the GlobalID id slot",
-    read by ``_coerce_pk_or_none``, the write decode, the ``resolve_nodes``
-    default, the GlobalID filters and the optimizer's ``id`` projection:
+    read by ``_coerce_pk_or_none``, the write decode, the ``resolve_id`` and ``resolve_nodes``
+    defaults, the GlobalID filters and the optimizer's ``id`` projection:
     ``resolved_type.resolve_id_attr()`` names the slot - the literal ``"pk"``
     maps to ``model._meta.pk``, any other value resolves through
     ``model._meta.get_field`` - and the three non-concrete shapes each take
@@ -1254,16 +1268,14 @@ def _order_nodes(
     return output
 
 
-def _row_id_value(obj: models.Model, id_attr: str, field: ModelField | None) -> object:
+def _row_id_value(obj: object, id_attr: str, field: ModelField | None) -> object:
     """Return ``obj``'s value of its id slot: the column's own value when the slot is a field.
 
-    ``Field.value_from_object`` reads the column (a key's ``attname``, never the related
-    row its descriptor loads), the value the ``__in`` filter compared; a slot naming no
+    A field's ``attname`` holds the column (a key's own, never the related row its
+    descriptor loads), the value the ``__in`` filter compared; a slot naming no
     concrete field reads ``id_attr`` itself.
     """
-    if isinstance(field, models.Field):
-        return object_result(field.value_from_object, obj)
-    return read_attr(obj, id_attr)
+    return read_attr(obj, field.attname if isinstance(field, models.Field) else id_attr)
 
 
 #: The ``SyncMisuseError`` recourse ``_resolve_nodes_default`` appends when the type's
@@ -1381,13 +1393,12 @@ def uses_default_resolve_nodes(cls: type[_RelayDjangoType]) -> bool:
 
 
 # Single source of truth for the Relay resolver method names the package
-# defaults, plus the implementation each one maps to: the package's own for
-# ``resolve_id_attr`` and ``resolve_nodes``, Strawberry's for ``resolve_id``.
+# defaults, plus the implementation each one maps to.
 # ``resolve_node`` is absent: Strawberry's ``Node.resolve_node`` delegates to
 # ``resolve_nodes``. Iterated by ``install_relay_node_resolvers``; appears
 # nowhere else.
 _RELAY_RESOLVER_DEFAULTS: tuple[tuple[str, Callable[..., object]], ...] = (
-    ("resolve_id", _STRAWBERRY_RESOLVE_ID),
+    ("resolve_id", _resolve_id_default),
     ("resolve_id_attr", _resolve_id_attr_default),
     ("resolve_nodes", _resolve_nodes_default),
 )

@@ -102,6 +102,13 @@ query shape, off the SQL the request emitted:
   key, the parent's GlobalID, an ordering lookup and a ``callable`` strategy are refused,
   while a declared ``NumberFilter`` compares the raw key; a second parent's key, the
   inherited ``id`` of a child with its own key and a non-Relay child's stay plain columns.
+- The id a Relay row is sent with, on private schemas: a ``relay.NodeID`` (or a
+  ``resolve_id_attr`` override) naming a relation carries that relation's column, never the
+  related row's ``str()``, with no related row loaded; a desk with its own key that Django hands
+  back as its badge's venue carries the venue's key. Each reads, updates and deletes its row.
+  A desk a note's key names, published as its venue's type, through a union or an interface, or
+  as a type with a ``resolve_id`` of its own, is joined whole for its id in the notes' one
+  statement, and so is one a union lists its own type and its venue's for.
 - Write-input requiredness: ``Book.archive_genres`` (``editable=False``) is
   absent from both generated ``Book`` inputs, and ``MediaSpecimen``'s optional
   file columns are optional through the ``blank`` arm and the ``null`` arm
@@ -112,7 +119,8 @@ import asyncio
 import copy
 import datetime
 import re
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Mapping, Sequence
+from string import Template
 from types import UnionType
 from typing import Annotated, NamedTuple, TypeVar
 
@@ -157,6 +165,7 @@ from graphql_client import (
 from strategy_schemas import make_django_type
 from strawberry import relay
 from strawberry.scalars import JSON
+from strawberry.utils.str_converters import to_camel_case
 from typing_extensions import Self, override
 
 from django_strawberry_framework import (
@@ -164,6 +173,8 @@ from django_strawberry_framework import (
     DjangoListField,
     DjangoMutation,
     DjangoMutationField,
+    DjangoNodeField,
+    DjangoNodesField,
     DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
@@ -178,8 +189,14 @@ from django_strawberry_framework.connection import _connection_type_for
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet, GlobalIDFilter, RelatedFilter
 from django_strawberry_framework.orders import OrderSet, RelatedOrder
+from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient
-from django_strawberry_framework.utils._narrowing import read_attr, require_instance
+from django_strawberry_framework.utils._narrowing import (
+    read_attr,
+    require_class,
+    require_instance,
+)
+from django_strawberry_framework.utils.typing import object_result
 from tests._idioms import ModelSerializerBase, PingQuery, model_tables, saved_pk
 
 
@@ -4818,6 +4835,468 @@ def test_an_ordering_lookup_on_a_relay_child_id_is_refused_at_finalize(lookup: s
         finalize_django_types()
 
 
+class _KeyedByRelation(NamedTuple):
+    """A Relay type whose id reads a relation by name, and a relation that reaches its rows."""
+
+    model: type[Model]
+    key: str
+    mark: str
+    source: type[Model]
+    accessor: str
+    declared: dict[str, object]
+
+
+def _keyed_kiosk(key: str) -> _KeyedByRelation:
+    return _KeyedByRelation(
+        model=models.SelfServeDesk,
+        key=key,
+        mark="kiosk_code",
+        source=models.LendingDesk,
+        accessor="selfservedesk",
+        declared={"__annotations__": {key: relay.NodeID[int]}},
+    )
+
+
+def _patron_attr(_cls: type[DjangoType]) -> str:
+    return "patron"
+
+
+def _keyed_profile(**declared: object) -> _KeyedByRelation:
+    return _KeyedByRelation(
+        model=models.PatronProfile,
+        key="patron",
+        mark="postal_code",
+        source=models.Patron,
+        accessor="profile",
+        declared=declared,
+    )
+
+
+_KEYED_BY_RELATION = {
+    "parent-link": _keyed_kiosk("lendingdesk_ptr"),
+    "ancestor-link": _keyed_kiosk("venue_ptr"),
+    "one-to-one-key": _keyed_profile(__annotations__={"patron": relay.NodeID[int]}),
+    "resolve-id-attr": _keyed_profile(resolve_id_attr=classmethod(_patron_attr)),
+    "foreign-key": _KeyedByRelation(
+        model=models.RepairTicket,
+        key="venue",
+        mark="code",
+        source=models.Venue,
+        accessor="lead_ticket",
+        declared={"__annotations__": {"venue": relay.NodeID[int]}},
+    ),
+}
+
+
+def _seed_keyed_by_relation(model: type[Model]) -> None:
+    """Rows marked ``own`` and ``other``; what ``own`` points at prints as the key of ``other``."""
+    if model is models.SelfServeDesk:
+        own, other = (
+            models.SelfServeDesk.objects.create(name=mark, kiosk_code=mark)
+            for mark in ("own", "other")
+        )
+        models.Venue.objects.filter(pk=own.pk).update(name=str(other.pk))
+    elif model is models.PatronProfile:
+        other_patron = models.Patron.objects.create(name="other")
+        own_patron = models.Patron.objects.create(name=str(other_patron.pk))
+        models.PatronProfile.objects.create(patron=own_patron, postal_code="own")
+        models.PatronProfile.objects.create(patron=other_patron, postal_code="other")
+    else:
+        other_venue = models.Venue.objects.create(name="other")
+        own_venue = models.Venue.objects.create(name=str(other_venue.pk))
+        for venue, mark in ((own_venue, "own"), (other_venue, "other")):
+            ticket = models.RepairTicket.objects.create(venue=venue, code=mark)
+            models.Venue.objects.filter(pk=venue.pk).update(lead_ticket=ticket)
+
+
+def _row_id_schema(
+    model: type[Model],
+    mark: str,
+    *,
+    optimizer: bool = True,
+    **positions: tuple[object, object],
+) -> DjangoSchema:
+    """Serve ids at ``positions`` (each an annotation and its field) and take them back.
+
+    ``node`` and ``nodes`` read by id, ``change`` and ``remove`` write ``model``.
+    """
+
+    def write(operation: str, **meta: object) -> type[DjangoMutation]:
+        options: dict[str, object] = {
+            "model": model,
+            "operation": operation,
+            "permission_classes": [],
+            **meta,
+        }
+        return type(operation.title(), (DjangoMutation,), {"Meta": type("Meta", (), options)})
+
+    mutation = {
+        "change": DjangoMutationField(write("update", fields=(mark,))),
+        "remove": DjangoMutationField(write("delete")),
+    }
+    finalize_django_types()
+    query = {
+        "node": (relay.Node | None, DjangoNodeField()),
+        "nodes": (list[relay.Node | None], DjangoNodesField()),
+        **positions,
+    }
+    annotations = {name: annotation for name, (annotation, _field) in query.items()}
+    fields = {name: field for name, (_annotation, field) in query.items()}
+    extension = DjangoOptimizerExtension()
+    return DjangoSchema(
+        query=strawberry.type(type("Query", (), {"__annotations__": annotations, **fields})),
+        mutation=strawberry.type(type("Mutation", (), mutation)),
+        extensions=[lambda: extension] if optimizer else [],
+        error_policy={"enabled": False},
+    )
+
+
+def _list_of(type_cls: type[DjangoType]) -> tuple[object, object]:
+    return list[type_cls], DjangoListField(type_cls)
+
+
+def _page_of(type_cls: type[DjangoType]) -> tuple[object, object]:
+    annotation = _connection_type_for(type_cls.__django_strawberry_definition__)
+    return annotation, DjangoConnectionField(type_cls)
+
+
+def _keyed_by_relation_schema(shape: _KeyedByRelation, *, optimizer: bool = True) -> DjangoSchema:
+    node = make_django_type("Keyed", shape.model, (shape.mark,), namespace_extra=shape.declared)
+    source = make_django_type("Source", shape.source, (shape.accessor,), node=False)
+    return _row_id_schema(
+        shape.model,
+        shape.mark,
+        optimizer=optimizer,
+        rows=_list_of(node),
+        page=_page_of(node),
+        sources=_list_of(source),
+    )
+
+
+def _sent_ids(shape: _KeyedByRelation, schema: DjangoSchema, mode: str) -> dict[str, JSONObject]:
+    """The id a list, a connection and a relation each send for each row, by its mark."""
+    row = f"{{ id mark: {to_camel_case(shape.mark)} }}"
+    below = f"{{ row: {to_camel_case(shape.accessor)} {row} }}"
+    document = f"{{ rows {row} page {{ edges {{ node {row} }} }} sources {below} }}"
+    payload = _branch_reads(schema, document, mode)
+    assert "errors" not in payload, payload
+    positions = {
+        "rows": json_list(payload, "data", "rows"),
+        "page": [json_at(edge, "node") for edge in json_list(payload, "data", "page", "edges")],
+        "sources": [json_at(each, "row") for each in json_list(payload, "data", "sources")],
+    }
+    return {
+        position: {json_str(each, "mark"): json_str(each, "id") for each in sent}
+        for position, sent in positions.items()
+    }
+
+
+class _IdUse(NamedTuple):
+    """A request taking a sent id: its document, its field, the row it answers, the rows left."""
+
+    document: str
+    field: str
+    answered: str
+    left: list[str]
+
+
+_ID_USES = {
+    "node": _IdUse(
+        '{ node(id: "$id") { id ... on $type { mark: $mark } } }',
+        "node",
+        "own",
+        ["other", "own"],
+    ),
+    "nodes": _IdUse(
+        '{ nodes(ids: ["$id"]) { id ... on $type { mark: $mark } } }',
+        "nodes",
+        "own",
+        ["other", "own"],
+    ),
+    "update": _IdUse(
+        'mutation { change(id: "$id", data: { $mark: "written" }) '
+        "{ node { id mark: $mark } errors { messages } } }",
+        "change",
+        "written",
+        ["other", "written"],
+    ),
+    "delete": _IdUse(
+        'mutation { remove(id: "$id") { node { id mark: $mark } errors { messages } } }',
+        "remove",
+        "own",
+        ["other"],
+    ),
+}
+
+
+def _used(
+    schema: DjangoSchema,
+    use: _IdUse,
+    gid: str,
+    type_name: str,
+    mark: str,
+    mode: str,
+) -> object:
+    """What ``use`` of ``gid`` answers under its field."""
+    document = Template(use.document).substitute(
+        id=gid,
+        type=type_name,
+        mark=to_camel_case(mark),
+    )
+    return _branch_reads(schema, document, mode)
+
+
+def _use_answer(use: _IdUse, gid: str) -> JSONObject:
+    row: JSONObject = {"id": gid, "mark": use.answered}
+    answers: dict[str, JSONObject] = {
+        "node": {"node": row},
+        "nodes": {"nodes": [row]},
+        "change": {"change": {"node": row, "errors": []}},
+        "remove": {"remove": {"node": row, "errors": []}},
+    }
+    return {"data": answers[use.field]}
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("optimizer", [True, False], ids=["optimized", "unoptimized"])
+@pytest.mark.parametrize("shape", _KEYED_BY_RELATION)
+def test_an_id_naming_a_relation_carries_its_column_wherever_a_row_is_sent(
+    shape: str,
+    *,
+    optimizer: bool,
+    mode: str,
+) -> None:
+    """A relation's name and its column are one spelling, so no id carries the related ``str()``."""
+    keyed = _KEYED_BY_RELATION[shape]
+    _seed_keyed_by_relation(keyed.model)
+    schema = _keyed_by_relation_schema(keyed, optimizer=optimizer)
+    label = keyed.model._meta.model_name or ""
+    ids = {
+        str(read_attr(row, keyed.mark)): _gid(label, read_attr(row, f"{keyed.key}_id"))
+        for row in keyed.model._default_manager.all()
+    }
+
+    assert _sent_ids(keyed, schema, mode) == {"rows": ids, "page": ids, "sources": ids}
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("used", _ID_USES)
+@pytest.mark.parametrize("shape", _KEYED_BY_RELATION)
+def test_an_id_naming_a_relation_reads_and_writes_its_own_row(
+    shape: str,
+    used: str,
+    mode: str,
+) -> None:
+    """The row the id was sent for answers it, never the one its related object prints as."""
+    keyed, use = _KEYED_BY_RELATION[shape], _ID_USES[used]
+    _seed_keyed_by_relation(keyed.model)
+    schema = _keyed_by_relation_schema(keyed)
+    sent = f"{{ rows {{ id mark: {to_camel_case(keyed.mark)} }} }}"
+    rows = json_list(_branch_reads(schema, sent, mode), "data", "rows")
+    gid = {json_str(row, "mark"): json_str(row, "id") for row in rows}["own"]
+
+    assert _used(schema, use, gid, "Keyed", keyed.mark, mode) == _use_answer(use, gid)
+    stored = keyed.model._default_manager.values_list(keyed.mark, flat=True)
+    assert sorted(stored) == use.left
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("shape", _KEYED_BY_RELATION)
+def test_an_id_naming_a_relation_loads_no_related_row(
+    shape: str,
+    mode: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The column is on the row, so the ids of a list cost the list's one statement."""
+    keyed = _KEYED_BY_RELATION[shape]
+    _seed_keyed_by_relation(keyed.model)
+    schema = _keyed_by_relation_schema(keyed)
+    sql = record_compiled_sql()
+
+    payload = _branch_reads(schema, "{ rows { id } }", mode)
+
+    assert "errors" not in payload, payload
+    assert statement_counts(sql) == {keyed.model._meta.db_table: 1}
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+def test_an_id_naming_the_parent_link_is_read_off_the_relation_that_stores_it(
+    mode: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A fault stores its kiosk's key, which is that id, so ``kiosk { id }`` joins no kiosk."""
+    _seed_keyed_by_relation(models.SelfServeDesk)
+    kiosks = {kiosk.kiosk_code: saved_pk(kiosk) for kiosk in models.SelfServeDesk.objects.all()}
+    for note, pk in kiosks.items():
+        models.KioskFault.objects.create(kiosk_id=pk, note=note)
+    keyed = _KEYED_BY_RELATION["parent-link"]
+    _ = make_django_type("Keyed", keyed.model, (keyed.mark,), namespace_extra=keyed.declared)
+    fault = make_django_type("Fault", models.KioskFault, ("note", "kiosk"), node=False)
+    schema = _desks_schema(fault)
+    sql = record_compiled_sql()
+
+    payload = _branch_reads(schema, "{ desks { note kiosk { id } } }", mode)
+
+    assert order_free(payload) == order_free(
+        {
+            "data": {
+                "desks": [
+                    {"note": note, "kiosk": {"id": _gid("selfservedesk", pk)}}
+                    for note, pk in kiosks.items()
+                ],
+            },
+        },
+    )
+    assert statement_counts(sql) == {"library_kioskfault": 1}
+    assert tables_named(sql, "library_selfservedesk") == []
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_an_instance_of_the_type_keeps_the_id_its_attribute_holds() -> None:
+    """A resolver's own ``Ticket(venue=...)`` has no column beside the value it was built with."""
+    venue = models.Venue.objects.create(name="Hall")
+    row = models.RepairTicket.objects.create(venue=venue, code="stored")
+    ticket = make_django_type(
+        "Ticket",
+        models.RepairTicket,
+        ("code",),
+        namespace_extra={"__annotations__": {"venue": relay.NodeID[int]}},
+    )
+
+    def both() -> list[object]:
+        return [row, object_result(ticket, venue=venue.pk, code="built")]
+
+    finalize_django_types()
+    field = strawberry.field(resolver=both, graphql_type=list[ticket])
+    schema = DjangoSchema(
+        query=strawberry.type(type("Query", (), {"tickets": field})),
+        error_policy={"enabled": False},
+    )
+
+    gid = _gid("repairticket", venue.pk)
+    assert _branch_reads(schema, "{ tickets { id code } }", "sync") == {
+        "data": {"tickets": [{"id": gid, "code": "stored"}, {"id": gid, "code": "built"}]},
+    }
+
+
+class _Hit(NamedTuple):
+    """A venue a search index answers: no ``Venue`` row, so it has no column."""
+
+    pk: int
+    name: str
+
+
+def _accept_any(_cls: type[DjangoType], _value: object, _info: object) -> bool:
+    return True
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_a_plain_object_keeps_the_id_its_attribute_holds() -> None:
+    """An object a declared ``is_type_of`` accepts answers the attribute the slot names (``pk``)."""
+    venue = models.Venue.objects.create(name="Hall")
+    found = make_django_type(
+        "Found",
+        models.Venue,
+        ("name",),
+        namespace_extra={"is_type_of": classmethod(_accept_any)},
+    )
+
+    def both() -> list[object]:
+        rows: list[object] = [venue, _Hit(pk=saved_pk(venue), name="Hit")]
+        return rows
+
+    finalize_django_types()
+    field = strawberry.field(resolver=both, graphql_type=list[found])
+    schema = DjangoSchema(
+        query=strawberry.type(type("Query", (), {"found": field})),
+        error_policy={"enabled": False},
+    )
+
+    gid = _gid("venue", venue.pk)
+    assert _branch_reads(schema, "{ found { id name } }", "sync") == {
+        "data": {"found": [{"id": gid, "name": "Hall"}, {"id": gid, "name": "Hit"}]},
+    }
+
+
+def _venue_ids_schema(child: type[models.Venue], *, optimizer: bool) -> DjangoSchema:
+    """Publish ``child``'s row ``own`` as a venue: a resolver's row, and the one behind its badge.
+
+    A plain venue ``other`` holds the number that keys the child's row.
+    """
+    models.Venue.objects.create(pk=_DESK_NUMBER, name="other")
+    own = child._default_manager.create(desk_number=_DESK_NUMBER, name="own")
+    models.VenueBadge.objects.create(code="badge", venue=own)
+    venue = make_django_type("PlainVenue", models.Venue, ("name",))
+    _ = make_django_type("Badge", models.VenueBadge, ("venue",), node=False)
+    desk = make_django_type("Desk", child, ("venuebadge",))
+    return _row_id_schema(
+        models.Venue,
+        "name",
+        optimizer=optimizer,
+        rows=(list[venue], strawberry.field(resolver=lambda: [own])),
+        desks=_list_of(desk),
+        page=_page_of(desk),
+    )
+
+
+#: A child's own key far past any ``Venue.id`` a sequence hands out.
+_DESK_NUMBER = 900_001
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("optimizer", [True, False], ids=["optimized", "unoptimized"])
+def test_a_child_row_sent_as_its_parent_carries_the_parents_key(
+    independent_venue_child: type[models.Venue],
+    *,
+    optimizer: bool,
+    mode: str,
+) -> None:
+    """Django hands back the desk itself as its badge's venue; the id is the venue's, not its own."""
+    schema = _venue_ids_schema(independent_venue_child, optimizer=optimizer)
+    row: JSONObject = {"id": _gid("venue", models.Venue.objects.get(name="own").pk), "name": "own"}
+    badged: JSONObject = {"venuebadge": {"venue": row}}
+
+    document = (
+        "{ rows { ...Row } desks { ...Badged } page { edges { node { ...Badged } } } } "
+        "fragment Badged on Desk { venuebadge { venue { ...Row } } } "
+        "fragment Row on PlainVenue { id name }"
+    )
+    assert _branch_reads(schema, document, mode) == {
+        "data": {"rows": [row], "desks": [badged], "page": {"edges": [{"node": badged}]}},
+    }
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("used", _ID_USES)
+def test_the_id_of_a_child_row_sent_as_its_parent_reads_and_writes_that_row(
+    independent_venue_child: type[models.Venue],
+    used: str,
+    mode: str,
+) -> None:
+    """The desk's venue answers the id, never the venue whose key is the desk's own number."""
+    use = _ID_USES[used]
+    schema = _venue_ids_schema(independent_venue_child, optimizer=True)
+    reached = _branch_reads(schema, "{ desks { venuebadge { venue { id name } } } }", mode)
+    gid = json_str(reached, "data", "desks", 0, "venuebadge", "venue", "id")
+
+    assert _used(schema, use, gid, "PlainVenue", "name", mode) == _use_answer(use, gid)
+    assert sorted(models.Venue.objects.values_list("name", flat=True)) == use.left
+
+
 class _ReadsTheVenue(NamedTuple):
     """What keeps a desk's ``venuePtr { id }`` from being answered by the desk's own key."""
 
@@ -4850,7 +5329,7 @@ _VENUE_READERS = {
 }
 
 
-def _desks_schema(desk_type: type[DjangoType]) -> DjangoSchema:
+def _desks_schema(desk_type: type[DjangoType], *, types: Sequence[type] = ()) -> DjangoSchema:
     """List ``desk_type``'s rows as ``desks``, any unplanned read of a relation an error."""
     query = strawberry.type(
         type(
@@ -4863,10 +5342,475 @@ def _desks_schema(desk_type: type[DjangoType]) -> DjangoSchema:
     extension = DjangoOptimizerExtension(strictness="raise")
     return DjangoSchema(
         query=query,
+        types=types,
         config=strawberry_config(),
         extensions=[lambda: extension],
         error_policy={"enabled": False},
     )
+
+
+@pytest.fixture(params=["parents-key", "own-key"])
+def desk_note(
+    request: pytest.FixtureRequest,
+    independent_venue_child: type[models.Venue],
+) -> Generator[type[Model]]:
+    """A model whose ``kiosk`` stores a desk's key: the one it takes from its venue, or its own."""
+    kiosk = {"parents-key": models.SelfServeDesk, "own-key": independent_venue_child}
+    meta = {"app_label": "library", "managed": False, "db_table": "live_desk_note"}
+    note = type(
+        "DeskNote",
+        (Model,),
+        {
+            "__module__": __name__,
+            "Meta": type("Meta", (), meta),
+            "kiosk": db_models.ForeignKey(
+                kiosk[require_instance(read_attr(request, "param"), str)],
+                on_delete=db_models.CASCADE,
+                related_name="+",
+            ),
+        },
+    )
+    with model_tables(note):
+        yield note
+
+
+def _noted_desks(note: type[Model], rows: int) -> list[models.Venue]:
+    """Store ``rows`` desks, each with a note, their keys past any the venues hand out."""
+    desk_model = require_class(note._meta.get_field("kiosk").related_model, models.Venue)
+    key = desk_model._meta.pk.attname
+    desks = [
+        desk_model._default_manager.create(**{key: _DESK_NUMBER + number}, name=f"desk {number}")
+        for number in range(rows)
+    ]
+    for desk in desks:
+        _ = note._default_manager.create(kiosk=desk)
+    return desks
+
+
+def _titled(_cls: type[DjangoType], root: models.Venue, *, info: object) -> str:
+    assert info is not None
+    return f"titled {root.name}"
+
+
+def _venue_type(_desk: type[Model]) -> object:
+    return make_django_type("PlainVenue", models.Venue, ("name",))
+
+
+def _titled_venue(_desk: type[Model]) -> object:
+    own = {"resolve_id": classmethod(_titled)}
+    return make_django_type("PlainVenue", models.Venue, ("name",), namespace_extra=own)
+
+
+def _venue_or_branch(_desk: type[Model]) -> object:
+    venue = make_django_type("PlainVenue", models.Venue, ("name",))
+    branch = make_django_type("PlainBranch", models.Branch, ("name",))
+    return Annotated[venue | branch, strawberry.union("Place")]
+
+
+def _any_node(_desk: type[Model]) -> object:
+    _ = make_django_type("PlainVenue", models.Venue, ("name",))
+    return relay.Node
+
+
+def _titled_desk(desk: type[Model]) -> type[DjangoType]:
+    return make_django_type(
+        "TitledDesk",
+        desk,
+        ("name",),
+        namespace_extra={"resolve_id": classmethod(_titled)},
+        meta_extra={"primary": False},
+    )
+
+
+def _titled_desk_or_branch(desk: type[Model]) -> object:
+    branch = make_django_type("PlainBranch", models.Branch, ("name",))
+    return Annotated[_titled_desk(desk) | branch, strawberry.union("Place")]
+
+
+def _venue_gid(desk: models.Venue) -> str:
+    return _gid("venue", read_attr(desk, "id"))
+
+
+def _titled_venue_gid(desk: models.Venue) -> str:
+    return _gid("venue", f"titled {desk.name}")
+
+
+def _titled_desk_gid(desk: models.Venue) -> str:
+    return _gid(desk._meta.model_name or "", f"titled {desk.name}")
+
+
+class _SentAs(NamedTuple):
+    """What a relation to a desk is annotated as, and the id its row is then sent with."""
+
+    annotation: Callable[[type[Model]], object]
+    gid: Callable[[models.Venue], str]
+
+
+_SENT_AS = {
+    "parent": _SentAs(_venue_type, _venue_gid),
+    "parent-resolve-id": _SentAs(_titled_venue, _titled_venue_gid),
+    "union": _SentAs(_venue_or_branch, _venue_gid),
+    "interface": _SentAs(_any_node, _venue_gid),
+    "union-resolve-id": _SentAs(_titled_desk_or_branch, _titled_desk_gid),
+}
+
+
+def _notes_schema(note: type[Model], annotation: object) -> DjangoSchema:
+    """List the notes as ``desks``, each ``kiosk`` published as ``annotation``."""
+    note_type = make_django_type(
+        "Note",
+        note,
+        ("kiosk",),
+        node=False,
+        namespace_extra={"__annotations__": {"kiosk": annotation}},
+    )
+    return _desks_schema(note_type, types=registry.types_for(models.Venue))
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("rows", [2, 6])
+@pytest.mark.parametrize("sent", _SENT_AS)
+def test_an_id_the_stored_key_does_not_hold_is_read_off_the_joined_row(
+    desk_note: type[Model],
+    sent: str,
+    rows: int,
+    mode: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A desk sent as another type than its own is joined, whole, in the notes' one statement."""
+    desks = _noted_desks(desk_note, rows)
+    desk_model = type(desks[0])
+    _ = make_django_type("PlainDesk", desk_model, ("name",), meta_extra={"primary": True})
+    schema = _notes_schema(desk_note, _SENT_AS[sent].annotation(desk_model))
+    sql = record_compiled_sql()
+
+    payload = _branch_reads(schema, "{ desks { kiosk { ... on Node { id } } } }", mode)
+
+    assert payload == {
+        "data": {"desks": [{"kiosk": {"id": _SENT_AS[sent].gid(desk)}} for desk in desks]},
+    }
+    assert statement_counts(sql) == {"live_desk_note": 1}
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+def test_a_union_listing_the_desks_own_type_sends_the_desks_key(
+    desk_note: type[Model],
+    mode: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The desk's type answers before its venue's, in one statement."""
+    desks = _noted_desks(desk_note, 2)
+    desk_model = type(desks[0])
+    venue = make_django_type("PlainVenue", models.Venue, ("name",))
+    desk = make_django_type("PlainDesk", desk_model, ("name",))
+    schema = _notes_schema(desk_note, Annotated[venue | desk, strawberry.union("Place")])
+    sql = record_compiled_sql()
+
+    payload = _branch_reads(schema, "{ desks { kiosk { ... on Node { id } } } }", mode)
+
+    label = desk_model._meta.model_name or ""
+    assert payload == {
+        "data": {"desks": [{"kiosk": {"id": _gid(label, desk.pk)}} for desk in desks]},
+    }
+    assert statement_counts(sql) == {"live_desk_note": 1}
+
+
+def _accept_none(_cls: type[DjangoType], _value: object, _info: object) -> bool:
+    return False
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+def test_a_desk_its_own_type_turns_away_is_sent_with_its_venues_key(
+    desk_note: type[Model],
+    mode: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A declared ``is_type_of`` can leave a listed desk to its venue's type, so it is joined."""
+    desks = _noted_desks(desk_note, 2)
+    venue = make_django_type("PlainVenue", models.Venue, ("name",))
+    desk = make_django_type(
+        "PlainDesk",
+        type(desks[0]),
+        ("name",),
+        namespace_extra={"is_type_of": classmethod(_accept_none)},
+    )
+    schema = _notes_schema(desk_note, Annotated[venue | desk, strawberry.union("Place")])
+    sql = record_compiled_sql()
+
+    payload = _branch_reads(schema, "{ desks { kiosk { ... on Node { id } } } }", mode)
+
+    assert payload == {
+        "data": {"desks": [{"kiosk": {"id": _venue_gid(desk)}} for desk in desks]},
+    }
+    assert statement_counts(sql) == {"live_desk_note": 1}
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("venue_model", [models.Venue, models.OpenVenue])
+def test_a_desk_its_venues_type_takes_first_is_sent_with_its_venues_key(
+    desk_note: type[Model],
+    venue_model: type[models.Venue],
+    mode: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A venue type's declared ``is_type_of`` asks no nearer type, so the desk is joined for it."""
+    desks = _noted_desks(desk_note, 2)
+    venue = make_django_type(
+        "PlainVenue",
+        venue_model,
+        ("name",),
+        namespace_extra={"is_type_of": classmethod(_accept_any)},
+    )
+    desk = make_django_type("PlainDesk", type(desks[0]), ("name",))
+    schema = _notes_schema(desk_note, Annotated[venue | desk, strawberry.union("Place")])
+    sql = record_compiled_sql()
+
+    payload = _branch_reads(schema, "{ desks { kiosk { ... on Node { id } } } }", mode)
+
+    label = venue_model._meta.model_name or ""
+    assert payload == {
+        "data": {"desks": [{"kiosk": {"id": _gid(label, read_attr(d, "id"))}} for d in desks]},
+    }
+    assert statement_counts(sql) == {"live_desk_note": 1}
+
+
+def _unmanaged(name: str, bases: tuple[type[Model], ...], **fields: object) -> type[Model]:
+    """A test's own model, its table ``live_<name>`` made by ``model_tables``."""
+    table = f"live_{name.lower()}"
+    meta = type("Meta", (), {"app_label": "library", "managed": False, "db_table": table})
+    return type(name, bases, {"__module__": __name__, "Meta": meta, **fields})
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+def test_a_child_with_no_type_of_its_own_is_sent_with_its_parents_key(
+    mode: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The annotation alone says what the row is sent as, whatever type the child has."""
+    licence = _unmanaged(
+        "DeskLicence",
+        (Model,),
+        code=db_models.CharField(max_length=20, primary_key=True),
+    )
+    permit = _unmanaged("DeskPermit", (licence,), id=db_models.BigAutoField(primary_key=True))
+    holder = _unmanaged(
+        "PermitHolder",
+        (Model,),
+        permit=db_models.ForeignKey(permit, on_delete=db_models.CASCADE, related_name="+"),
+    )
+    licence_type = make_django_type("Licence", licence, ("code",))
+    holder_type = make_django_type(
+        "Holder",
+        holder,
+        ("permit",),
+        node=False,
+        namespace_extra={"__annotations__": {"permit": licence_type}},
+    )
+    codes = ["first", "second"]
+    with model_tables(licence, permit, holder):
+        for code in codes:
+            row = permit._default_manager.create(code=code)
+            _ = holder._default_manager.create(permit=row)
+        schema = _desks_schema(holder_type)
+        sql = record_compiled_sql()
+
+        payload = _branch_reads(schema, "{ desks { permit { id } } }", mode)
+
+    assert payload == {
+        "data": {"desks": [{"permit": {"id": _gid("desklicence", code)}} for code in codes]},
+    }
+    assert statement_counts(sql) == {"live_permitholder": 1}
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+def test_a_parent_link_sent_as_a_farther_ancestor_is_loaded_in_one_batch(
+    mode: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A kiosk's desk published as its venue's type is prefetched for the id, never read per row."""
+    kiosks = [
+        models.SelfServeDesk.objects.create(name=code, kiosk_code=code) for code in ("K1", "K2")
+    ]
+    venue = make_django_type("PlainVenue", models.Venue, ("name",))
+    _ = make_django_type("PlainDesk", models.LendingDesk, ("name",))
+    kiosk = make_django_type(
+        "PlainKiosk",
+        models.SelfServeDesk,
+        ("lendingdesk_ptr",),
+        namespace_extra={"__annotations__": {"lendingdesk_ptr": venue}},
+    )
+    schema = _desks_schema(kiosk)
+    sql = record_compiled_sql()
+
+    payload = _branch_reads(schema, "{ desks { lendingdeskPtr { id } } }", mode)
+
+    assert payload == {
+        "data": {"desks": [{"lendingdeskPtr": {"id": _venue_gid(each)}} for each in kiosks]},
+    }
+    assert statement_counts(sql) == {"library_selfservedesk": 1, "library_lendingdesk": 1}
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("rows", [2, 6])
+def test_a_desk_reached_back_from_its_own_note_is_sent_with_its_venues_key(
+    independent_venue_child: type[models.Venue],
+    rows: int,
+    mode: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The way back loads no row: the listed desk is read whole, its venue's key with it."""
+    note = _unmanaged(
+        "SoleNote",
+        (Model,),
+        kiosk=db_models.OneToOneField(
+            independent_venue_child,
+            on_delete=db_models.CASCADE,
+            related_name="note",
+        ),
+    )
+    venue = make_django_type("PlainVenue", models.Venue, ("name",))
+    _ = make_django_type(
+        "Note",
+        note,
+        ("kiosk",),
+        node=False,
+        namespace_extra={"__annotations__": {"kiosk": venue}},
+    )
+    desk_type = make_django_type("PlainDesk", independent_venue_child, ("name", "note"))
+    with model_tables(note):
+        desks = _noted_desks(note, rows)
+        schema = _desks_schema(desk_type)
+        sql = record_compiled_sql()
+
+        payload = _branch_reads(schema, "{ desks { name note { kiosk { id } } } }", mode)
+
+    assert payload == {
+        "data": {
+            "desks": [
+                {"name": desk.name, "note": {"kiosk": {"id": _venue_gid(desk)}}} for desk in desks
+            ],
+        },
+    }
+    assert statement_counts(sql) == {"live_independent_venue_child": 1}
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+def test_a_relation_published_as_a_secondary_type_loads_what_that_type_names(
+    desk_note: type[Model],
+    mode: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The row is planned as the type it is sent as, so a ``resolve_id`` of its own widens nothing."""
+    desk = _noted_desks(desk_note, 1)[0]
+    _ = make_django_type("PlainDesk", type(desk), ("name",), meta_extra={"primary": True})
+    schema = _notes_schema(desk_note, _titled_desk(type(desk)))
+    sql = record_compiled_sql()
+
+    payload = _branch_reads(schema, "{ desks { kiosk { name } } }", mode)
+
+    assert payload == {"data": {"desks": [{"kiosk": {"name": desk.name}}]}}
+    assert statement_counts(sql) == {"live_desk_note": 1}
+    assert "opened_on" not in _select_list(sql[0])
+
+
+def _every_row(
+    _cls: type[DjangoType],
+    queryset: QuerySet[models.Venue],
+    _info: object,
+) -> QuerySet[models.Venue]:
+    return queryset.filter(name__startswith="desk")
+
+
+def _plain_desk(desk: type[Model]) -> object:
+    return make_django_type("PlainDesk", desk, ("name",))
+
+
+def _hooked_desk(desk: type[Model]) -> object:
+    own = {"get_queryset": classmethod(_every_row)}
+    return make_django_type("PlainDesk", desk, ("name",), namespace_extra=own)
+
+
+_DESK_TYPES = {
+    "joined": (_plain_desk, {"live_desk_note": 1}),
+    "prefetched": (_hooked_desk, {"live_desk_note": 1, "live_independent_venue_child": 1}),
+}
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("rows", [2, 6])
+@pytest.mark.parametrize("desk_type", _DESK_TYPES)
+@pytest.mark.parametrize("desk_note", ["own-key"], indirect=True)
+def test_a_child_sent_as_its_parent_loads_the_parents_key_with_its_row(
+    desk_note: type[Model],
+    desk_type: str,
+    rows: int,
+    mode: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The desk's own type names no column of the venue's key, joined or prefetched for its hook."""
+    desks = _noted_desks(desk_note, rows)
+    declare, statements = _DESK_TYPES[desk_type]
+    _ = declare(type(desks[0]))
+    schema = _notes_schema(desk_note, _venue_type(type(desks[0])))
+    sql = record_compiled_sql()
+
+    payload = _branch_reads(schema, "{ desks { kiosk { id name } } }", mode)
+
+    assert payload == {
+        "data": {
+            "desks": [{"kiosk": {"id": _venue_gid(desk), "name": desk.name}} for desk in desks],
+        },
+    }
+    assert statement_counts(sql) == statements
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("used", _ID_USES)
+@pytest.mark.parametrize("desk_note", ["own-key"], indirect=True)
+def test_the_id_of_a_relation_to_a_child_sent_as_its_parent_reads_and_writes_that_row(
+    desk_note: type[Model],
+    used: str,
+    mode: str,
+) -> None:
+    """The id names the desk's venue, never the venue whose key is the number the note stores."""
+    use = _ID_USES[used]
+    desk = _noted_desks(desk_note, 1)[0]
+    models.Venue.objects.filter(name=desk.name).update(name="own")
+    models.Venue.objects.create(pk=_DESK_NUMBER, name="other")
+    _ = make_django_type("PlainDesk", type(desk), ("name",))
+    note = make_django_type(
+        "Note",
+        desk_note,
+        ("kiosk",),
+        node=False,
+        namespace_extra={"__annotations__": {"kiosk": _venue_type(type(desk))}},
+    )
+    schema = _row_id_schema(models.Venue, "name", desks=_list_of(note))
+    reached = _branch_reads(schema, "{ desks { kiosk { id } } }", mode)
+    gid = json_str(reached, "data", "desks", 0, "kiosk", "id")
+
+    assert _used(schema, use, gid, "PlainVenue", "name", mode) == _use_answer(use, gid)
+    assert sorted(models.Venue.objects.values_list("name", flat=True)) == use.left
 
 
 @pytest.mark.django_db(transaction=True)

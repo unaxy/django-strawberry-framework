@@ -1714,6 +1714,15 @@ Progress: 0 done, 338 to do.
   multi-table parent or child of the related model. A union whose every row answers as the type asked is accepted, a
   lazy alias of a type over the related model's table applies that type's hook, and a relation that leads back to a row
   your resolver loaded as a proxy or a multi-table child answers as the type asked, where each could serve a hidden row
+- [ ] 1257. CHANGELOG entry: the `id` of a Relay type names its own row where Django serves a multi-table child with a
+  primary key of its own as its parent type, where `relay.NodeID` or `resolve_id_attr` names a relation by name, and
+  where a relation to a multi-table child is annotated as its parent's type, directly or through a union or an
+  interface, and only `id` is selected; such an id could name another row, for a read, a filter, an update or a
+  delete, or be missing. Such an annotated relation is now joined and its row loaded whole, also where the id was
+  right, and the own `resolve_id` of a secondary type, or of a union or interface member, is handed the loaded row,
+  not a blank one. Wrong ids already sent for those shapes change; other saved rows keep theirs. A child instance
+  built in memory from its key alone has no parent key until it is saved, so served as its parent type it now has no
+  id. An id naming a relation no longer loads the related row, nor fails on the async view
 
 <!-- LINK DEFINITIONS -->
 

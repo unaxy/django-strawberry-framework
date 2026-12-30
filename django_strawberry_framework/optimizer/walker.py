@@ -424,7 +424,8 @@ class _Row:
     same one-to-one taken back (``back``) leads to that very row, ``source``. ``reads``
     holds the selections of every path to the row, under their own runtime prefixes,
     ``columns`` what they read of the row itself, and ``beyond`` the rows it leads to. A path
-    to a ``whole`` row names no column of it, so all are loaded. A row ``fetched`` by a
+    to a ``whole`` row names no column of it, or sends it as a type it is not planned as
+    (``_columns_off_plan``), so all are loaded. A row ``fetched`` by a
     ``Prefetch`` has a ``base`` queryset; one a multi-table link leads to is ``linked``.
 
     ``others`` holds the rows each other relation leads to, with the ``ways`` that select it,
@@ -539,7 +540,7 @@ def _read_row(
         target = _resolve_relation_target(definition, name, django_field)
         origin = None if target is None else target.origin
         hint = hints_map.get(name)
-        prefetched = _takes_prefetch(hint, target, django_field, sel.selections)
+        prefetched = _takes_prefetch(definition, hint, target, django_field, sel.selections)
         fetched = (django_field, target) if prefetched else None
         paths = tuple((*prefix, response_key(sel)) for prefix in prefixes)
         if hint is None:
@@ -566,6 +567,7 @@ def _read_row(
                 beyond = _Row(related, origin, row, read_attr(hop, "remote_field"), fetched)
                 beyond.linked = issubclass(related, model) != issubclass(model, related)
             row.beyond[name] = beyond
+            beyond.whole |= _columns_off_plan(definition, django_field) is not None
             returns = beyond is row.source
             first.taken_back |= returns
             first.apart |= beyond.type_cls is not origin
@@ -574,6 +576,25 @@ def _read_row(
             below = sel.selections
             _read_row(first, beyond, related, origin, below, paths, behind=on, trail=hops)
     row.whole |= not named
+
+
+def _columns_off_plan(
+    definition: DjangoTypeDefinition | None,
+    django_field: FieldMeta,
+) -> tuple[str, ...] | None:
+    """Return every column of a relation's row, if a type its level is not planned as can read it.
+
+    Such a type (``DjangoTypeDefinition.publishes_off_key``) reads columns the plan of the
+    published target does not name, a multi-table parent's own key among them.
+    """
+    related = django_field.related_model
+    if (
+        definition is None
+        or related is None
+        or not definition.publishes_off_key(django_field.name)
+    ):
+        return None
+    return tuple(column.attname for column in related._meta.concrete_fields)
 
 
 def _selected_columns(
@@ -619,6 +640,7 @@ def _asked(selection: FieldSelection) -> tuple[object, ...]:
 
 
 def _takes_prefetch(
+    definition: DjangoTypeDefinition | None,
     hint: OptimizerHint | None,
     target_definition: DjangoTypeDefinition | None,
     django_field: FieldMeta,
@@ -638,12 +660,13 @@ def _takes_prefetch(
         or not (
             django_field.joinable
             or (back and is_source_carried_relation_kind(django_field.relation_kind))
-            or _elides_key(django_field, target_definition, selections)
+            or _elides_key(definition, django_field, target_definition, selections)
         )
     )
 
 
 def _elides_key(
+    definition: DjangoTypeDefinition | None,
     django_field: FieldMeta,
     target_definition: DjangoTypeDefinition | None,
     selections: Sequence[ConvertedSelection],
@@ -653,9 +676,12 @@ def _elides_key(
     Only the generated resolver builds the stub. One the consumer assigned reads the relation, so
     a hint that plans it loads the row whatever is selected. A target key that is a relation is
     asked as one (``pk_is_relation``): its own name holds the relation resolver the framework
-    installs rather than an id resolver.
+    installs rather than an id resolver. ``definition`` is the source row's: the annotation it
+    publishes the relation by can send the row as a type whose id the key does not hold.
     """
     if django_field.consumer_assigned or not django_field.fk_id_elision_eligible:
+        return False
+    if definition is not None and definition.publishes_off_key(django_field.name):
         return False
     if target_definition is not None:
         key = target_definition.model._meta.pk
@@ -814,6 +840,7 @@ def _walk_selections(
             _record_relation_carriers(plan, django_field, prefix)
             append_unique_many(plan.planned_resolver_keys, resolver_identities)
         elif _takes_prefetch(
+            definition,
             hint,
             target_definition,
             django_field,
@@ -829,6 +856,7 @@ def _walk_selections(
                 info,
                 runtime_paths,
                 resolver_identities,
+                definition=definition,
                 lookup_prefix=lookup_prefix,
                 model=model,
                 row=beyond,
@@ -844,6 +872,7 @@ def _walk_selections(
                 info,
                 runtime_paths,
                 resolver_identities,
+                definition=definition,
                 lookup_prefix=lookup_prefix,
                 model=model,
                 row=beyond,
@@ -877,6 +906,7 @@ def _plan_select_relation(
     runtime_paths: tuple[tuple[str, ...], ...],
     resolver_identities: tuple[str, ...],
     *,
+    definition: DjangoTypeDefinition | None,
     lookup_prefix: str,
     model: type[models.Model],
     row: _Row | None = None,
@@ -900,7 +930,7 @@ def _plan_select_relation(
     # Both outcomes below serve the relation without a prefetch, so a consumer
     # ``Prefetch`` that takes this path over withdraws these keys with them.
     record_path_resolver_keys(plan.select_path_resolver_keys, full_path, resolver_identities)
-    if _elides_key(django_field, target_definition, sel.selections):
+    if _elides_key(definition, django_field, target_definition, sel.selections):
         append_unique_many(plan.fk_id_elisions, resolver_identities)
         return
     append_unique(plan.select_related, full_path)
@@ -917,6 +947,8 @@ def _plan_select_relation(
             source_type=None if target_definition is None else target_definition.origin,
             row=row,
         )
+        every = _columns_off_plan(definition, django_field) or ()
+        append_unique_many(plan.only_fields, [f"{child_prefix}{column}" for column in every])
         if is_source_carried_relation_kind(django_field.relation_kind):
             return
         read = [
@@ -951,6 +983,7 @@ def _plan_prefetch_relation(
     runtime_paths: tuple[tuple[str, ...], ...],
     resolver_identities: tuple[str, ...],
     *,
+    definition: DjangoTypeDefinition | None,
     lookup_prefix: str,
     model: type[models.Model],
     row: _Row | None = None,
@@ -1019,6 +1052,7 @@ def _plan_prefetch_relation(
         target_definition=target_definition,
         lookup_path=lookup_path if relation_field.one_to_one else None,
         row=row,
+        attach_columns=_columns_off_plan(definition, django_field),
     )
     nested_keys = tuple(k for k in plan.planned_resolver_keys if k not in prior_planned)
     record_path_resolver_keys(
@@ -1430,9 +1464,8 @@ def _selected_scalar_names(
     target key exactly when the GlobalID reads the key. An id read from no
     column resolves under the name ``relay.Node`` declares the field as (``id``),
     like any selection: a consumer ``resolve_id`` on a target keyed by a scalar
-    column named otherwise is refused here, since the caller's
-    ``has_custom_id_resolver_for`` looks for ``resolve_<key>`` on a scalar key and no
-    field of that target is named ``id``.
+    column named otherwise is refused here too, since no field of that target is
+    named ``id``.
     """
     if model is None:
         return None
@@ -1556,7 +1589,8 @@ def _ensure_connector_only_fields(
     leave deferring the connector, so the attach would load it once per row. A
     plan reading no column over an unprojected base records nothing and the child
     rows load whole. Connections supply the planner's attach columns, even
-    when empty. List prefetches classify the relation here only if projected.
+    when empty, and a relation sent as a type its level is not planned as every column
+    (``_columns_off_plan``). Other prefetches classify the relation here only if projected.
     """
     if not plan.only_fields and _consumer_projection(base_queryset) is None:
         return

@@ -11,15 +11,22 @@ from strawberry.annotation import StrawberryAnnotation
 from strawberry.relay.exceptions import NodeIDAnnotationError
 from strawberry.types.base import get_object_definition
 from strawberry.types.lazy_type import LazyType
+from strawberry.types.union import StrawberryUnion
 from strawberry.utils.str_converters import to_camel_case
 
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils import introspection
-from django_strawberry_framework.utils._narrowing import class_namespace, read_attr
+from django_strawberry_framework.utils._narrowing import (
+    class_namespace,
+    is_class,
+    read_attr,
+    require,
+)
+from django_strawberry_framework.utils.relations import is_model_class
 from django_strawberry_framework.utils.strings import check_graphql_name
 from django_strawberry_framework.utils.typing import peel_strawberry_containers
 
-from .relay import _STRAWBERRY_RESOLVE_ID, MODEL_LABEL_STRATEGIES, TYPE_NAME_STRATEGIES
+from .relay import _FRAMEWORK_RESOLVE_IDS, MODEL_LABEL_STRATEGIES, TYPE_NAME_STRATEGIES
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -67,6 +74,17 @@ def published_leaf(published: object) -> object:
     if isinstance(leaf, LazyType):
         return published_leaf(StrawberryAnnotation(leaf.resolve_type()).resolve())
     return leaf
+
+
+def published_members(leaf: object) -> list[DjangoTypeDefinition]:
+    """Return the ``DjangoType``s a field's leaf type publishes; none of another type."""
+    if isinstance(leaf, StrawberryUnion):
+        return [each for named in leaf.types for each in published_members(published_leaf(named))]
+    definition = get_object_definition(leaf)
+    if is_class(leaf) and definition is not None and definition.is_interface:
+        return [each for origin, each in registry.iter_definitions() if issubclass(origin, leaf)]
+    member = registry.get_definition(leaf)
+    return [] if member is None else [member]
 
 
 @dataclass
@@ -290,15 +308,42 @@ class DjangoTypeDefinition:
             or not self.finalized
         ):
             return target
-        published_field = get_object_definition(self.origin, strict=True).get_field(field_name)
-        if published_field is not None:
-            published = registry.get_definition(published_leaf(published_field.type))
-            concrete_model = related_model._meta.concrete_model
-            if published is not None and published.model._meta.concrete_model is concrete_model:
-                target = published
+        published = registry.get_definition(self._annotated_leaf(field_name))
+        concrete_model = related_model._meta.concrete_model
+        if published is not None and published.model._meta.concrete_model is concrete_model:
+            target = published
         if registry.is_finalized():
             self._published_target_cache[field_name] = target
         return target
+
+    def _annotated_leaf(self, field_name: str) -> object:
+        """Return the leaf type (``published_leaf``) decorated ``origin`` publishes a field as."""
+        published = get_object_definition(self.origin, strict=True).get_field(field_name)
+        return None if published is None else published_leaf(published.type)
+
+    def publishes_off_key(self, field_name: str) -> bool:
+        """Return whether a relation's row can be sent as a type its stored key gives no id for.
+
+        ``published_relation_target`` answers with one type over the related model. An annotation
+        can name others that take the row: one over a multi-table parent, or a proxy of it, whose
+        key is a column of its own, or a member of a union or an interface, whose id a resolver of
+        the consumer's can compute from the row. Which member takes a row is not asked, since a
+        consumer's ``is_type_of`` and the schema both decide it: a parent's type anywhere among
+        them counts.
+        """
+        related = self.field_map[field_name].related_model
+        if related is None or field_name not in self.consumer_annotated_relation_fields:
+            return False
+        target = self.published_relation_target(field_name)
+        model = related if target is None else target.model
+        rows, key = model._meta.concrete_model, model._meta.pk
+        return any(
+            each.has_custom_id_resolver_for(key.name, pk_is_relation=key.is_relation)
+            if each.model._meta.concrete_model is rows
+            else issubclass(model, require(each.model._meta.concrete_model, is_model_class))
+            for each in published_members(self._annotated_leaf(field_name))
+            if each is not target
+        )
 
     def has_custom_id_resolver_for(self, pk_name: str, *, pk_is_relation: bool = False) -> bool:
         """Return whether ``origin`` resolves its id from something other than ``pk_name``.
@@ -306,10 +351,10 @@ class DjangoTypeDefinition:
         Reports the target-type shapes that make pk-only FK-id elision unsafe:
 
         - a consumer id resolver override (the framework-installed Relay
-          default is *not* counted): ``resolve_{pk_name}`` or an attribute
-          named ``pk_name`` for a scalar key; ``resolve_id`` for a key that
-          is a relation (``pk_is_relation``), since the attribute named after
-          such a key is the relation field's own resolver, never the id's;
+          default is *not* counted): ``resolve_id`` on a Relay type, and for a scalar
+          key ``resolve_{pk_name}`` or an attribute named ``pk_name``. For a key that
+          is a relation (``pk_is_relation``) neither of these counts, since the attribute
+          named after such a key is the relation field's own resolver, never the id's;
         - a ``relay.NodeID`` annotation pointing at a non-pk column, so the
           GlobalID is built from a column the FK-id stub does not carry; or
         - a GlobalID type-name slot that is consumer code handed the row: a
@@ -325,7 +370,9 @@ class DjangoTypeDefinition:
         if cache_key in self._custom_id_resolver_cache:
             return self._custom_id_resolver_cache[cache_key]
 
-        names = ("resolve_id",) if pk_is_relation else (pk_name, f"resolve_{pk_name}")
+        names = () if pk_is_relation else (pk_name, f"resolve_{pk_name}")
+        if issubclass(self.origin, relay.Node):
+            names = (*names, "resolve_id")
         found = (_class_has_custom_id_resolver(c, n) for c in self.origin.__mro__ for n in names)
         # A ``callable`` strategy or a ``custom`` ``resolve_typename`` override (the
         # encode-only strategies, in neither payload-shape set) computes the type-name slot.
@@ -375,5 +422,6 @@ def _class_has_custom_id_resolver(type_cls: type[object], name: str) -> bool:
 
 
 def _is_framework_relay_id_resolver(value: object) -> bool:
-    """Return whether ``value`` holds Strawberry's own ``Node.resolve_id`` (installed or re-exported)."""
-    return read_attr(value, "__func__", value) is _STRAWBERRY_RESOLVE_ID
+    """Return whether ``value`` holds the installed default or Strawberry's own ``Node.resolve_id``."""
+    held = read_attr(value, "__func__", value)
+    return any(held is own for own in _FRAMEWORK_RESOLVE_IDS)

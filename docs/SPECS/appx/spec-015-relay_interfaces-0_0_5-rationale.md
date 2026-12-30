@@ -16,7 +16,7 @@ Bears on [Decision 3][spec-015-decision-3] and [Decision 6][spec-015-decision-6]
   inventing one.
 - **`resolve_id` not ported** (`strawberry_django/relay/utils.py::resolve_model_id`): its
   `root.__dict__`-first read adds nothing over Django's field descriptor, which already answers a
-  loaded column from the row, so the type keeps Strawberry's own `Node.resolve_id` and the optimizer's
+  loaded column from the row. The package default reads the id column's attribute, and the optimizer's
   id projection alone keeps it free of lazy loads.
 - **`resolve_id_attr` shape** (`strawberry_django/relay/utils.py::resolve_model_id_attr`): one
   try/except around Strawberry's own scan with a `"pk"` fallback, so a consumer writes
@@ -170,7 +170,7 @@ its own resolver on each; `is_type_of` is the one hook both resolvers and an obj
 
 Spec: [Decision 7][spec-015-decision-7].
 
-Strawberry's `resolve_id` costs no query because the optimizer keeps the id column in `only()`;
+The default `resolve_id` costs no query because the optimizer keeps the id column in `only()`;
 dropping it from the projection costs a query per row. The walker recognizes the GlobalID selection
 `relay.Node` declares and, when the id is read from a column, projects that column whatever the field
 map holds (`django_strawberry_framework/optimizer/walker.py::_relay_id_field`). The field map is the

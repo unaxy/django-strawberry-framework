@@ -41,6 +41,7 @@ from django_strawberry_framework.types.definition import DjangoTypeDefinition
 from django_strawberry_framework.types.relay import (
     _published_type_name_table,
     _resolve_id_attr_default,
+    _resolve_id_default,
     _resolve_nodes_default,
     apply_interfaces,
     decode_global_id,
@@ -2517,8 +2518,8 @@ def test_relay_node_default_re_export_is_not_an_override() -> None:
 
     ``relay.Node.resolve_id`` read off the class is a bound method, so the
     namespace stores a ``MethodType`` bound to ``relay.Node``: the id-resolver
-    check reads it as Strawberry's own, the installer re-binds that function to
-    the type as a ``classmethod`` (the bound copy would ask ``relay.Node`` for
+    check reads it as Strawberry's own, the installer replaces it with the
+    package default (the bound copy would ask ``relay.Node`` for
     its id attribute), and the re-exported ``resolve_typename`` leaves the type
     on its resolved strategy.
     """
@@ -2536,20 +2537,17 @@ def test_relay_node_default_re_export_is_not_an_override() -> None:
     assert type(class_namespace(CategoryNode)["resolve_typename"]) is MethodType
     assert CategoryNode.__django_strawberry_definition__.has_custom_id_resolver_for("id") is False
     finalize_django_types()
-    assert _classmethod_func(CategoryNode, "resolve_id") is read_attr(
-        class_namespace(relay.Node)["resolve_id"],
-        "__func__",
-    )
+    assert _classmethod_func(CategoryNode, "resolve_id") is _resolve_id_default
     assert relay_hooks(CategoryNode, Category).resolve_id(Category(id=5), info=None) == 5
     assert _definition_of(CategoryNode).effective_globalid_strategy == "model"
     assert _emitted_typename(CategoryNode) == "products.category"
 
 
-def test_relay_node_resolve_id_re_export_on_a_mixin_is_re_bound_to_the_type() -> None:
+def test_relay_node_resolve_id_re_export_on_a_mixin_yields_to_the_default() -> None:
     """A mixin holding ``resolve_id = relay.Node.resolve_id`` declares no override either.
 
     The type inherits the mixin's bound method, which would ask ``relay.Node``
-    for its id attribute; the installer re-binds Strawberry's function to the type.
+    for its id attribute; the installer puts the package default on the type.
     """
 
     class ReExportMixin:
@@ -2563,10 +2561,7 @@ def test_relay_node_resolve_id_re_export_on_a_mixin_is_re_bound_to_the_type() ->
 
     assert CategoryNode.__django_strawberry_definition__.has_custom_id_resolver_for("id") is False
     finalize_django_types()
-    assert _classmethod_func(CategoryNode, "resolve_id") is read_attr(
-        class_namespace(relay.Node)["resolve_id"],
-        "__func__",
-    )
+    assert _classmethod_func(CategoryNode, "resolve_id") is _resolve_id_default
     assert relay_hooks(CategoryNode, Category).resolve_id(Category(id=5), info=None) == 5
 
 

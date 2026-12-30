@@ -389,8 +389,8 @@ def test_has_custom_id_resolver_for_caches_mro_result() -> None:
     assert definition._custom_id_resolver_cache == {("id", False): True, ("uuid", False): False}
 
 
-def test_has_custom_id_resolver_for_ignores_the_installed_strawberry_resolve_id() -> None:
-    """The ``resolve_id`` finalize installs is Strawberry's own, not a consumer custom resolver."""
+def test_has_custom_id_resolver_for_ignores_the_installed_resolve_id() -> None:
+    """The ``resolve_id`` finalize installs is the package default, not a consumer custom resolver."""
 
     class BookType(DjangoType):
         class Meta:

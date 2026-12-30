@@ -556,7 +556,7 @@ def test_plan_relay_id_projects_the_id_column_meta_fields_does_not_name(shape: s
     """An ``id`` selection projects the model column its GlobalID reads, listed or not.
 
     The column comes from the model (``types/relay.py::_node_id_slot``), never from the
-    type's field map, so Strawberry's ``resolve_id`` finds it loaded on every row.
+    type's field map, so the ``resolve_id`` default finds it loaded on every row.
     """
     model, fields, node_id_attr, expected = _RELAY_ID_COLUMN_SHAPES[shape]
     namespace = {"__annotations__": {node_id_attr: relay.NodeID[str]}} if node_id_attr else None
@@ -646,7 +646,7 @@ def test_plan_relay_id_projects_attname_when_pk_is_relation() -> None:
     ``apps/library/models.py::PatronProfile`` is keyed by its ``OneToOneField``
     to the patron it extends: the field's ``name`` is ``patron`` and its column
     ``patron_id``. The id projection names the column, the key
-    Strawberry's ``resolve_id`` reads from the row.
+    the ``resolve_id`` default reads from the row.
     """
 
     class PatronNode(DjangoType):

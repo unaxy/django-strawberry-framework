@@ -88,7 +88,12 @@ from .base import (
     resolves_itself,
 )
 from .converters import resolved_relation_annotation
-from .definition import DjangoTypeDefinition, _off_pk_id_attr, published_leaf
+from .definition import (
+    DjangoTypeDefinition,
+    _off_pk_id_attr,
+    published_leaf,
+    published_members,
+)
 from .relations import PendingRelationAnnotation
 from .relay import (
     MODEL_LABEL_STRATEGIES,
@@ -454,7 +459,7 @@ def _audit_annotated_relations(own: DjangoTypeDefinition) -> None:
             continue
         asked = own.published_relation_target(name)
         leaf = published_leaf(field.type)
-        members = _published_members(leaf)
+        members = published_members(leaf)
         listed = members if isinstance(leaf, StrawberryUnion) else []
         skipped = {
             member.origin.__name__
@@ -471,17 +476,6 @@ def _audit_annotated_relations(own: DjangoTypeDefinition) -> None:
                 f"DjangoType over {model.__name__}, or give the field a resolver that calls each "
                 "hook itself.",
             )
-
-
-def _published_members(leaf: object) -> list[DjangoTypeDefinition]:
-    """Return the ``DjangoType``s a field's leaf type publishes; none of another type."""
-    if isinstance(leaf, StrawberryUnion):
-        return [each for named in leaf.types for each in _published_members(published_leaf(named))]
-    definition = get_object_definition(leaf)
-    if is_class(leaf) and definition is not None and definition.is_interface:
-        return [each for origin, each in registry.iter_definitions() if issubclass(origin, leaf)]
-    member = registry.get_definition(leaf)
-    return [] if member is None else [member]
 
 
 def _answers_a_row(
