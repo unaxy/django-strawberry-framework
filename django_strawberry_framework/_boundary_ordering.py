@@ -170,8 +170,8 @@ class _CsrfOrderingExemption:
     depends on; and every check made after a package callback has taken the request
     (:func:`consume_prepared_view`).
 
-    It is never a bypass in either state: exactly one complete CSRF check runs on
-    every request that gets past the boundary.
+    It is never a bypass in either state: a package view runs no operation before the
+    request has passed one complete CSRF check.
     """
 
     def __bool__(self) -> bool:

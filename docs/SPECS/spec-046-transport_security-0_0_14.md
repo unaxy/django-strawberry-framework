@@ -263,8 +263,9 @@ Each top-level item maps to one commit / PR.
         ([Decision 8](#decision-8--the-deployment-layer-cap-is-a-co-requirement-not-an-alternative)).
   - [ ] [`docs/GLOSSARY.md`][glossary] via the glossary DB + re-render (never
         hand-edited); [`docs/TREE.md`][tree] regenerated for `views.py`, `_request_body.py`,
-        `consumers.py`, `utils/sessions.py`, and `middleware/request_body.py`, plus the new
-        tests; [`README.md`][readme] / [`TODAY.md`][today] transport wording. The render reads
+        `_boundary_ordering.py`, `consumers.py`, `utils/sessions.py`, and
+        `middleware/request_body.py`, plus the new tests;
+        [`README.md`][readme] / [`TODAY.md`][today] transport wording. The render reads
         each module docstring's first line, so a module whose docstring is missing fails the
         regenerate rather than silently omitting the row.
   - [ ] `examples/fakeshop/test_query/README.md` indexes `test_transport_api.py` and states
@@ -618,8 +619,8 @@ DJANGO_STRAWBERRY_FRAMEWORK = {
   `request.POST` first, a hand-written wrapper that drops the callback's attributes, and a
   callback that dispatches a view other than the one the chain prepared, whose own multipart
   check can follow the chain's CSRF parse.
-  That exemption is an **ordering mechanism, not a CSRF bypass**: every request past the
-  body boundary still undergoes Django's complete CSRF implementation.
+  That exemption is an **ordering mechanism, not a CSRF bypass**: the view runs no operation
+  before the request has passed one complete CSRF check.
 - **Non-UTF-8 request JSON gets `400`** — the same controlled response malformed JSON
   already gets, on both package views, whatever `APPLY_UPSTREAM_PATCHES` says.
 - **An integer literal longer than the interpreter's integer string conversion limit is
@@ -2175,8 +2176,7 @@ later middleware's `process_view` — hence before the CSRF middleware's. It hol
 its own: it reaches the limit, the refusal statuses and the wire reasons by instantiating the
 resolved view exactly as `View.as_view` does, so the limit it applies is the recognized
 mount's own `max_request_body_bytes`. An `HTTPException` becomes the same `text/plain` response upstream's
-`dispatch` produces, so a client cannot tell from the response which side of the CSRF check
-refused it. When the view it prepared serves the request, that view does not measure the body
+`dispatch` produces. When the view it prepared serves the request, it does not measure the body
 again. A view built instead, for another mount a wrapper routes to, for other URL arguments or for a
 second call of the mount, measures it for itself. Either one judges the encoding again, from headers
 alone, since a later `process_view` may have assigned `request.encoding`
@@ -2188,12 +2188,12 @@ Install it **immediately before the project's own CSRF entry**, by the full leaf
 `middleware/__init__.py` deliberately re-exports nothing, so importing the leaf module is the
 opt-in, exactly as
 [`spec-042`][spec-042] pinned for the toolbar middleware. A chain
-that lists it *after* a CSRF entry is refused at startup with `ConfigurationError` rather than
-allowed to fail open,
-because that order would put the parse back in front of the cap. The audit compares entries by
+that lists a CSRF entry before the first boundary entry is refused at startup with
+`ConfigurationError`: that CSRF entry's `process_view` would run first, find the callback still
+exempt and skip it, and so never check the endpoint. The audit compares entries by
 **resolved class**, so a subclass of either side is recognized; where a chain carries more than
-one CSRF entry it is judged against the **first**, since that is the entry whose `request.POST`
-read would parse the body.
+one CSRF entry it is judged against the **first**, since every CSRF entry before the first
+boundary entry would skip the endpoint.
 
 **The view-local fallback.** Where the chain does not supply the ordering, the package view is
 `csrf_exempt` on the **outside** and runs Django's own CSRF check on the **inside**,
@@ -2201,7 +2201,7 @@ after the body gate. The fixed order inside the view is:
 
 1. the outer dispatch callback carries the exemption, so the global
    `CsrfViewMiddleware.process_view` returns before it touches `request.POST` (its earlier
-   `process_request` may still run and reads no body — it only reads the cookie secret);
+   `process_request` may still run and reads no body — it only reads the CSRF secret);
 2. resolve and enforce the package body limit, returning the controlled `413` immediately if
    a declared multipart size exceeds it — **before** `request.POST`, `request.FILES`,
    `MultiPartParser`, or any upload handler;
@@ -2223,17 +2223,18 @@ up with, the wrapper dispatches on it instead of building a second one.
 value is a lazily-evaluated object rather than `True`, because whether the ordering is supplied
 by the chain is not known when a URLconf is imported and a deployment must not have to state
 the same fact twice. It reads **false for a request whose boundary a chain entry has actually
-run** — the narrow fact, and the load-bearing one, since that is the request whose body is
-proven measured — and **true for every other request**. So there are three states, not two:
+run**, until a package callback takes that request — the narrow fact, and the load-bearing one,
+since that is the request whose body is proven measured — and **true otherwise**. So there are
+three states, not two:
 
 - the chain ran the boundary, the exemption is false, and the deployment's own configured CSRF
   class runs in full, after the cap;
 - no boundary middleware is installed, the exemption is true, and the view supplies the
   ordering itself exactly as it does with this middleware absent;
-- the middleware is installed but **declined this callback** (below), the exemption is true,
-  and the request keeps the view-local arrangement. The CSRF **class** degrades to Django's
-  stock `CsrfViewMiddleware` for that request; the **ordering** does not degrade, and the cap
-  still runs.
+- the middleware is installed but **declined this callback** (below), which still carries the
+  exemption: it is true, and the request keeps the view-local arrangement. The CSRF **class**
+  degrades to Django's stock `CsrfViewMiddleware` for that request; the **ordering** does not
+  degrade, and the cap still runs.
 
 The guarantee is scoped to the chain that handles the request. A nested handler invoked inside
 another handler's response cycle is a different chain, and the arrangement each request gets is
@@ -2245,14 +2246,17 @@ request of its own, which travelled no chain, keeps the view-local arrangement
 **Which callbacks the middleware runs a boundary for.** It recognizes a package view by
 attribute, never by importing the view classes: the marker `views.py::_boundary_view` stamps,
 a `view_class` that is a class and a `view_initkwargs` mapping. It never calls anything that
-is not a class. Every other callback is declined and keeps the view-local arrangement.
+is not a class. Every other callback is declined. One that carries the package's `csrf_exempt`
+keeps the view-local arrangement; a wrapper that dropped it loses the order, as it does without
+the middleware.
 When constructing the class from those kwargs or narrowing its result to a Django `View`
 raises `TypeError`, the middleware declines the callback. The request stays unstamped and
 retains the view-local arrangement. This includes a dynamic wrapper whose copied `as_view`
 bookkeeping lacks the schema it supplies when building the actual package view per request.
 
-**Routed wrappers.** When `functools.wraps` copies a configured mount's attributes, the
-middleware prepares that mount and checks its cap before CSRF. If the wrapper dispatches
+**Routed wrappers.** When a wrapper carries a configured mount's attributes, as a
+`functools.wraps` copy or an object that forwards them does, the middleware prepares that
+mount and checks its cap before CSRF. If the wrapper dispatches
 another mount, the new view checks its own cap too. A request must satisfy both limits
 to proceed. On a cookie-bearing multipart POST, CSRF can parse the form before the
 second check. Without the boundary middleware, only the dispatched mount's cap applies.
@@ -2272,16 +2276,22 @@ and the comparison never evaluates a lazy one
 `setup` then runs once with each set of arguments, and the second view checks its own cap at
 dispatch, as a routed wrapper's does.
 
+**When `setup` runs.** The prepared view's `setup` runs in the middleware's `process_view`: off
+the event loop, also for the async view, before later `process_view` hooks and before the
+callback's decorators. It cannot read what those add, and the decorators do not see a request
+the middleware refuses.
+
 Forging the marker remains outside the threat model. Errors outside that narrow guard still
-surface. Errors from `setup` propagate, and a recognized boundary that raises anything but
-`HTTPException` surfaces that mount's own failure **exactly as it would with this middleware
-uninstalled**. A guard around the boundary would sit across the body cap's own errors.
+surface. Errors from `setup` propagate, and so does anything but `HTTPException` from a
+recognized boundary. Django answers both as it does any error from a `process_view` hook,
+without calling `process_exception`. A guard around the boundary would sit across the body
+cap's own errors.
 
 **The outer exemption is an ORDERING MECHANISM, NOT a CSRF bypass**, and this spec says so in
-those words because it is the single sentence most likely to be misread. Every request that
-gets past the body boundary still undergoes Django's **complete** CSRF implementation, from
-Django's own code: cookie and header tokens, form tokens, `Origin` / `Referer` checks,
-`CSRF_FAILURE_VIEW`, cookie rotation, and `Vary: Cookie`. The view's own CSRF step is
+those words because it is the single sentence most likely to be misread. A package view runs no
+operation before the request has passed one **complete** CSRF check, made by Django's own class
+or the project's subclass of it: cookie and header tokens, form tokens, `Origin` / `Referer`
+checks, `CSRF_FAILURE_VIEW`, cookie rotation, and `Vary: Cookie`. The view's own CSRF step is
 package-owned and non-optional; there is **no consumer bypass switch**, no setting, and no
 view kwarg that disables it.
 
@@ -2290,10 +2300,10 @@ the GraphQL POST endpoint stays CSRF-protected **even if a consumer omits `CsrfV
 `MIDDLEWARE` entirely**. The reordering therefore strengthens the boundary it reorders.
 Django's own `csrf_protect` docstring settles the double-processing question — "Using both, or
 using the decorator multiple times, is harmless and efficient" — so a project with the global
-middleware installed pays one more cookie-secret read, on either view, and nothing else. Where a
-CSRF check has already run for this request, Django's own
-`csrf_processing_done` makes every later `process_view` a no-op, which is what makes **exactly one complete CSRF check** the guarantee in
-all three states rather than one-or-two.
+middleware installed pays one more read of the CSRF secret, on either view, and nothing else.
+Where a CSRF check has already run for this request, Django's own `csrf_processing_done` makes
+every later `process_view` a no-op, so a request whose operation runs has passed **exactly one
+complete CSRF check** in all three states, never two.
 
 **Why the declared gate needs this at all.** `CsrfViewMiddleware._check_token` reads
 `request.POST.get("csrfmiddlewaretoken", "")` for every cookie-bearing POST — even one that
@@ -2303,9 +2313,8 @@ will ultimately authenticate through the `X-CSRFToken` header — and `_check_to
 multipart parser and the upload handlers. Without one of the two arrangements above, the
 declared gate would therefore run **after** the parser it claims to precede
 ([Decision 7](#decision-7--the-app-level-body-cap-lives-in-the-package-django-view-counted-not-declared)
-step 3). A plain `Client()` disables CSRF, so the global middleware exits before
-`_check_token` and a row driven that way observes only the view-local branch: status `413`
-alone is not evidence of ordering
+step 3). A plain `Client()` disables CSRF, so no check reaches `_check_token`, and none parses
+the form whichever runs first: status `413` alone is not evidence of ordering
 ([Decision 13](#decision-13--test-strategy-which-existing-tests-change-and-why)).
 
 **What this does not change.** ASGI has already received and spooled the raw body in either
@@ -2324,8 +2333,8 @@ no `user` makes the hop too. It then awaits Strawberry's inherited `run` and han
 the same middleware's `process_response`, which sets the cookie; for a template response that
 call waits for the render, as it does under `csrf_protect`. (b) An
 `HTTPException` raised inside the inherited `run` (a `400` from the wire contract, say) unwinds
-without reaching `process_response` on either view, so those error responses do not
-carry a rotated CSRF cookie; the `413` is raised before the check entirely.
+without reaching the check's `process_response` on either view, so the view's check adds no CSRF
+cookie to those error responses; the view's `413` is raised before its check.
 
 *Rejected alternatives: [rationale companion, Decision 18][rationale-d18].*
 
@@ -3160,7 +3169,10 @@ live):
     any other view, with and without the boundary middleware and the CSRF entry, and a token
     kept in the session (`CSRF_USE_SESSIONS`) is checked with and without
     `AuthenticationMiddleware`. On both views the cookie the response sets carries the secret
-    of the token `get_token` gave the operation.
+    of the token `get_token` gave the operation. Behind the boundary middleware the project's
+    own CSRF class makes the check, also where a wrapper object forwards the callback's
+    attributes (`test_transport_chain_api.py`), and a chain that lists a CSRF entry before the
+    first boundary entry is refused at startup (`tests/test_views.py`).
 
 **The WebSocket Host boundary**
 ([Decision 19](#decision-19--a-django-backed-websocket-host-boundary-beside-channels-origin-check);
@@ -3223,7 +3235,7 @@ Every generated doc is regenerated from its source, never hand-edited.
   (the required `urlpatterns` entry with the view chosen by resolver shape, and the `asgi.py`
   router with its `websocket_url_pattern`) and the deployment guidance: CSRF on the Django view; the
   boundary middleware for a project whose CSRF class is a `CsrfViewMiddleware` subclass
-  (where it goes, and that a chain listing it after a CSRF entry is refused at startup); the
+  (where it goes, and that a CSRF entry before the first boundary entry is refused at startup); the
   two-layer body cap with the nginx `client_max_body_size` directive and the multipart
   carve-out; the one UTF-8 wire; cache / `Vary` and security headers; the WebSocket `Host`
   **and** `Origin` checks following the project's `ALLOWED_HOSTS` / `USE_X_FORWARDED_HOST`;
@@ -3245,9 +3257,10 @@ Every generated doc is regenerated from its source, never hand-edited.
   [WebSocket Host boundary][glossary-websocket-host-boundary], and
   [`GraphQLRequestBodyBoundaryMiddleware`][glossary-graphqlrequestbodyboundarymiddleware].
 - **[`docs/TREE.md`][tree]** via `scripts/build_tree_md.py` — the `views.py`,
-  `_request_body.py`, `consumers.py`, `utils/sessions.py` and `middleware/request_body.py`
-  rows, plus the test modules. The render reads each module docstring's first line, and a
-  missing docstring fails the regenerate rather than silently dropping a row.
+  `_request_body.py`, `_boundary_ordering.py`, `consumers.py`, `utils/sessions.py` and
+  `middleware/request_body.py` rows, plus the test modules. The render reads each module
+  docstring's first line, and a missing docstring fails the regenerate rather than silently
+  dropping a row.
 - **[`README.md`][readme]** and **[`TODAY.md`][today]** — the transport wording.
 - **`examples/fakeshop/test_query/README.md`** — the `test_transport_api.py` index entry and
   the raw-envelope exemption its rows need.
@@ -3367,8 +3380,9 @@ Every generated doc is regenerated from its source, never hand-edited.
       and still get the `413` ([Consumer-visible behavior](#consumer-visible-behavior)).
 - [ ] `GraphQLRequestBodyBoundaryMiddleware` runs a package view's boundary only for a callback
       carrying the package marker over a `view_class` that is a class and a `view_initkwargs`
-      mapping; a callback it declines keeps the view-local arrangement with the cap still
-      enforced; and a chain that lists it after a CSRF entry is refused at startup.
+      mapping; a package mount whose callback it declines is served as without the middleware,
+      with the cap still enforced; and a chain that lists a CSRF entry before the first boundary
+      entry is refused at startup.
 - [ ] `MAX_REQUEST_BODY_BYTES` exists in `conf.py` with a per-mount view-kwarg override
       and the documented precedence; it is the only settings key this card adds.
 - [ ] An `application/json` request body is UTF-8-only: UTF-16 / UTF-32 (BOM and BOM-less)

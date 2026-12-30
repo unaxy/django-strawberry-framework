@@ -679,7 +679,7 @@ observe that ordering; status `413` alone is never evidence of it.
   a check a consumer may never run; and the middleware holds no policy — it runs a boundary only
   for callbacks it recognizes as package views, at the recognized mount's own
   `max_request_body_bytes`, reached by building the view as `View.as_view` does (a wrapper that
-  copies one mount and dispatches another is the spec's documented limit).
+  carries one mount's attributes and dispatches another is the spec's documented limit).
 - **Relying on the view-local check alone.** It is Django's
   *stock* `CsrfViewMiddleware`, so on a project whose `MIDDLEWARE` names a subclass —
   strengthened token binding, tenant checks, a different rejection policy — the base
@@ -694,11 +694,12 @@ observe that ordering; status `413` alone is never evidence of it.
   middleware did not recognize would travel with the exemption withdrawn and no boundary run,
   and the configured CSRF middleware would parse the form ahead of the cap. The withdrawal is
   keyed off the per-request `_BOUNDARY_ENFORCED` stamp, so "the exemption is withdrawn" and
-  "the boundary ran" are one fact about one request. A declined callback keeps the exemption:
-  the CSRF **class** degrades, while ordering and cap stay intact.
+  "the boundary ran" are one fact about one request. A declined callback is served as it is
+  without the middleware.
 
 **What recognition reads.** The package marker, a `view_class` that is a class and a
-`view_initkwargs` mapping: Django's own `as_view` bookkeeping, read statically. When constructing
+`view_initkwargs` mapping: Django's own `as_view` bookkeeping, read as Django reads
+`csrf_exempt`, so a wrapper object that forwards attributes is recognized. When constructing
 the class with those kwargs or narrowing its result to a Django `View` raises `TypeError`, the
 middleware declines the callback. The request stays unstamped and retains the view-local
 arrangement. A dynamic wrapper can copy bookkeeping without the schema it supplies when

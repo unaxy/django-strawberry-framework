@@ -33,8 +33,8 @@ its token (Decision 18). A deployment gets that order from the middleware chain 
 ``CsrfViewMiddleware`` entry. Without it, both views mark their callback exempt from the CSRF
 middleware (:func:`_boundary_view`) and run Django's check themselves after the boundary (see
 :func:`_csrf_protected_run`). The exemption is an ORDERING MECHANISM, never a bypass: in
-either arrangement every request that gets past the body boundary goes through exactly one
-complete CSRF check. ``_boundary_ordering.py`` owns the marks the two sides exchange.
+either arrangement the view runs no operation before the request has passed one complete CSRF
+check. ``_boundary_ordering.py`` owns the marks the two sides exchange.
 
 This module is ``channels``-free, and so is everything it imports, so a WSGI-only project can
 adopt the endpoint without the soft dependency that ``routers.py::require_channels`` guards.
@@ -618,12 +618,11 @@ def _csrf_protected_run(
 
     - Consumer middleware that reads ``request.POST`` or ``request.body`` on the way in still
       runs before the cap. The body is then refused after it was parsed.
-    - A hand-written wrapper that calls the view without copying its ``__dict__`` drops the
+    - A hand-written wrapper that does not carry the callback's attributes drops the
       ``csrf_exempt`` mark (``functools.wraps``, and so every Django view decorator, keeps
       it). It loses the ordering, never the protection: CSRF runs as middleware first.
     - An ``HTTPException`` raised inside ``delegate`` skips this decorator's
-      ``process_response``, so that error response carries no rotated CSRF cookie unless the
-      project's own ``CsrfViewMiddleware`` adds it.
+      ``process_response``, so this check adds no CSRF cookie to that error response.
     """
     return delegate(request, *args, **kwargs)
 
@@ -720,9 +719,8 @@ class DjangoGraphQLView(_RequestBodyBoundaryMixin, GraphQLView[Context, RootValu
         The order is the contract (spec-046 Decision 7): nothing here may touch
         ``request.POST``, so a multipart request declaring more than the cap is
         refused before Django's multipart parser or any upload handler is entered
-        (:func:`_boundary_view` names the shapes that can lose that order), and every
-        request that survives the boundary still passes Django's complete CSRF
-        check before Strawberry parses anything.
+        (:func:`_boundary_view` names the shapes that can lose that order), and
+        Strawberry parses nothing before the request has passed one complete CSRF check.
         """
         self._enforce_request_boundary(request)
         return _csrf_protected_run(request, super().run, args, kwargs)

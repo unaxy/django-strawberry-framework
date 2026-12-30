@@ -278,8 +278,8 @@ def _carrying_the_packages_csrf_mark(
     Copying ONLY the exemption is deliberate, and it is what these rows are for.
     Without the boundary marker the chain middleware declines this callback, so every
     probe mount here exercises the **view-local fallback** even though fakeshop's
-    ``MIDDLEWARE`` installs the boundary middleware. The declined-callback contract is
-    exactly that: the CSRF class degrades to Django's stock one, while the ordering and
+    ``MIDDLEWARE`` installs the boundary middleware. For a declined callback that keeps
+    the exemption, the CSRF class degrades to Django's stock one, while the ordering and
     the cap do not. Fakeshop's real ``/graphql/`` mount keeps both marks and therefore
     exercises the chain-supplied arrangement, so the two halves of Decision 18 are both
     covered live, by construction rather than by an ``override_settings`` toggle.

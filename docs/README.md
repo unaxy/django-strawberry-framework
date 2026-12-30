@@ -768,11 +768,13 @@ MIDDLEWARE = [
 ]
 ```
 
-It runs the body boundary from that position, then your CSRF class runs in full. Listing it after a CSRF entry is refused at startup with `ConfigurationError` rather than allowed to fail open; a project that never edits `MIDDLEWARE` keeps the view-local arrangement.
+It runs the body boundary from that position, then your CSRF class runs in full. A `CsrfViewMiddleware`, or a subclass, listed before the first boundary entry is refused at startup with `ConfigurationError`, because it would skip the endpoint; a project that never edits `MIDDLEWARE` keeps the view-local arrangement.
 
-If a wrapper uses `functools.wraps` to copy a configured view and dispatches a different mount, the middleware checks the copied mount first. The dispatched view also checks its own cap, potentially after CSRF parses a multipart form. Both limits apply. To keep the dispatched view's limit ahead of parsing, copy a bare `DjangoGraphQLView.as_view()` without a schema so the middleware leaves ordering to that view.
+If a wrapper carries one configured view's attributes, as a `functools.wraps` copy or an object that forwards them does, and dispatches a different mount, the middleware first checks the mount whose attributes it carries. The dispatched view also checks its own cap, potentially after CSRF parses a multipart form. Both limits apply. To keep the dispatched view's limit ahead of parsing, copy a bare `DjangoGraphQLView.as_view()` without a schema so the middleware leaves ordering to that view. The view then makes the CSRF check itself, with Django's stock class.
 
 If a decorator or a later middleware's `process_view` changes the URL arguments, the middleware sets a view up with the arguments Django resolved, and the request is served by a second view set up with the arguments the callback received. Replacing a value with an equal one counts as a change. `setup` runs on both, and the second view checks its own cap the same way.
+
+The middleware runs `setup` before later `process_view` hooks and before the mount's decorators, and outside the event loop even for the async view. So that run cannot read what a later hook or a decorator adds, and has to work with the URL arguments Django resolved. If it raises there, Django answers the error without calling `process_exception`. The decorators do not see a request the middleware refuses.
 
 **The request-body cap is two layers, and you need both.** For a JSON body the application cap guarantees nothing is parsed, allocated, or executed past the limit, but not that the bytes were never *received*: Django's ASGI handler has already drained the request into a spooled temporary file before any application cap can run, and the package relies on no ASGI server to cap the total body (Daphne ships no such limit). An edge cap is therefore a co-requirement, never an alternative:
 

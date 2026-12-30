@@ -11,7 +11,8 @@ One set of rows counts what a request costs behind the boundary entry, on either
 either view, beside a middleware of one transport only and with the entry listed twice: one
 view set up, one CSRF check, and no parse of a form over the cap. The rest hold what a
 project may do around a mount: call it twice, serve it in a task or thread of its own, call a
-second mount before or after it, exempt it from CSRF, keep the token in the session,
+second mount before or after it, dispatch another mount behind its attributes, wrap it in an
+object that forwards them, exempt it from CSRF, keep the token in the session,
 dispatch its view twice, or refuse from the context hook. A form of another encoding is
 refused before the CSRF entry parses it. Two overlapping requests never read each other's boundary.
 """
@@ -26,10 +27,11 @@ import json
 import threading
 from collections.abc import Awaitable, Callable, Coroutine, Generator, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from typing import IO, NamedTuple, NoReturn
+from typing import IO, Generic, NamedTuple, NoReturn, TypeVar
 
 import pytest
 import strawberry
+from asgiref.sync import markcoroutinefunction
 from cross_web import HTTPException
 from django.contrib.sessions.backends.signed_cookies import SessionStore
 from django.core.files.uploadhandler import MemoryFileUploadHandler
@@ -65,6 +67,7 @@ from django_strawberry_framework.utils._narrowing import (
     is_awaitable,
     is_dict,
     is_tuple,
+    read_attr,
     require,
     require_instance,
 )
@@ -315,6 +318,22 @@ def _routed_async(
         return await dispatched(request)
 
     return routed
+
+
+_AnswerT = TypeVar("_AnswerT")
+
+
+class _Forwarding(Generic[_AnswerT]):
+    """Stand for a mount and answer its attributes, as a ``wrapt`` decorator's object does."""
+
+    def __init__(self, mount: Callable[[HttpRequest], _AnswerT]) -> None:
+        self._mount = mount
+
+    def __call__(self, request: HttpRequest) -> _AnswerT:
+        return self._mount(request)
+
+    def __getattr__(self, name: str) -> object:
+        return read_attr(self._mount, name)
 
 
 _SyncMount = Callable[[HttpRequest], HttpResponseBase]
@@ -797,6 +816,8 @@ def _mounted(chain: list[str]) -> Generator[None, None, None]:
         path("graphql-chain/async-strict-routed/", _routed_async(async_callback, async_lax)),
         path("graphql-chain/sync-partial/", _partial_sync(sync_callback)),
         path("graphql-chain/async-partial/", _partial_async(async_callback)),
+        path("graphql-chain/sync-forwarded/", _Forwarding(sync_callback)),
+        path("graphql-chain/async-forwarded/", markcoroutinefunction(_Forwarding(async_callback))),
         path("graphql-chain/sync-recorded/", sync_recorded),
         path("graphql-chain/async-recorded/", async_recorded),
         path("graphql-chain/sync-exempt/", csrf_exempt(sync_callback)),
@@ -1101,6 +1122,26 @@ async def test_the_configured_policy_decides_a_recognized_callbacks_response(
         assert response.status_code == 403
         assert response.content == b"project policy refused the operation"
         assert [_path(is_async=is_async, shape="marked")] == _POLICY_CALLS
+
+
+@_TRANSPORTS
+async def test_the_configured_policy_decides_behind_a_forwarding_wrapper(
+    *,
+    is_async: bool,
+) -> None:
+    """A wrapper object that forwards attributes leaves the project's CSRF class in charge.
+
+    Django reads the callback's ``csrf_exempt`` through the wrapper, so the boundary reads its
+    own marks the same way. The form over the cap is still refused unparsed.
+    """
+    with _mounted([_BOUNDARY_ENTRY, f"{__name__}.ProjectPolicyMiddleware"]):
+        refused = await _multipart_response(is_async=is_async, shape="forwarded", oversized=False)
+        over = await _multipart_response(is_async=is_async, shape="forwarded", oversized=True)
+        parses, checked = list(_UPLOAD_CALLS), list(_POLICY_CALLS)
+    assert refused.content == b"project policy refused the operation"
+    assert over.content == _OVER_CAP_BODY
+    assert parses == []
+    assert checked == [_path(is_async=is_async, shape="forwarded")]
 
 
 _FALLBACK_SHAPES = pytest.mark.parametrize(
@@ -1443,8 +1484,8 @@ async def test_a_form_of_another_encoding_is_refused_before_csrf_parses_it(
 ) -> None:
     """The boundary entry judges the encoding too, so a tokenless Latin-1 form is ``400``.
 
-    Left to the view, which judges it again, the refusal would come after the CSRF entry had
-    parsed the form and answered ``403``. The same form without the charset is the ``tokenless`` row of
+    Were only the view to judge it, the CSRF entry would parse the form first and answer
+    ``403``. The same form without the charset is the ``tokenless`` row of
     ``test_a_request_behind_the_boundary_is_set_up_and_checked_once``.
     """
     with _mounted([_BOUNDARY_ENTRY, _RECORDING_ENTRY]):

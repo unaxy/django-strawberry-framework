@@ -1,9 +1,8 @@
 """The package's raw-request-body boundary, expressed as a ``MIDDLEWARE`` entry.
 
-``views.py`` owns the boundary itself - the cumulative body cap (spec-046
-Decision 7) and the header-only wire-encoding refusals (Decision 9). What this
-module owns is *where in the request lifecycle* that boundary runs, for
-deployments that install it::
+``views.py`` owns the boundary: the body cap (spec-046 Decision 7) and the header-only
+encoding check (Decision 9). This module owns where in the request lifecycle it runs, for a
+project that lists it (Decision 18)::
 
     MIDDLEWARE = [
         ...,
@@ -13,72 +12,21 @@ deployments that install it::
         ...,
     ]
 
-Why a middleware entry is the right owner of the ordering
----------------------------------------------------------
+Django's CSRF check reads ``request.POST``, which parses a multipart form, so the boundary has
+to run first. Without this entry the view sees to that itself: its callback is exempt from the
+CSRF middleware, and after the boundary the view makes the check with Django's stock class. A
+project whose ``MIDDLEWARE`` names a ``CsrfViewMiddleware`` subclass lists this entry so that
+its own class makes the check.
 
-Django's ``CsrfViewMiddleware.process_view`` reads
-``request.POST.get("csrfmiddlewaretoken", "")`` on every cookie-bearing POST, and
-on a multipart request that single read is what invokes ``MultiPartParser`` and
-the project's upload handlers - before the view runs. A cap that runs after
-something else has already parsed the body is not a gate, so the package's
-boundary has to precede that read.
+For a request that passes the boundary here, the exemption is withdrawn
+until a package callback takes the request
+(``_boundary_ordering.py::_CsrfOrderingExemption``). A callback this middleware does not
+recognize (:func:`_package_view_instance`) is served as it is without this middleware.
 
-Doing it from inside the view requires exempting the view's callback from the
-CSRF middleware and re-entering CSRF from the view, and that re-entry can only
-name a CSRF implementation the package chooses. A deployment whose
-``MIDDLEWARE`` names a ``CsrfViewMiddleware`` **subclass** - one that strengthens
-token binding, adds a tenant check, or logs failures - would then have its own
-class silently replaced by Django's base implementation on the GraphQL endpoint
-alone. That is a policy substitution, and no view-local decorator can avoid it,
-because the configured class is a property of the middleware chain.
-
-So the ordering moves into the chain. This middleware runs the whole boundary
-from ``process_view`` - which Django calls after URL resolution and before any
-later middleware's ``process_view``, hence before the CSRF middleware's - and
-cancels the CSRF exemption the package view's callback carries for the requests
-whose boundary it has run. The configured CSRF middleware, whatever class it is,
-then runs in full on every request that survives the boundary.
-
-The exemption is a lazily-evaluated object rather than the usual ``True`` for
-exactly that reason: whether the ordering is supplied by the chain is not known
-when a URLconf is imported, and a deployment must not have to state the same fact
-twice. It lives in ``_boundary_ordering.py``
-(``_boundary_ordering.py::_CsrfOrderingExemption``) together with the marks, and
-it is ``False`` for a request this middleware has actually run the boundary for -
-the narrow fact, and the load-bearing one, since that is the request whose body is
-proven measured. For every other request, including one whose callback this
-middleware did not recognize as a package view's, the exemption stays ``True`` and
-the view's own boundary-then-CSRF re-entry runs exactly as it does without this
-middleware. Both arrangements enforce CSRF and both enforce the cap; they differ
-only in which class performs the check, with one recognized exception: a callback
-that dispatches a view other than the one this middleware prepared. A
-``functools.wraps`` copy of one mount that dispatches another is measured as the
-copied mount here, so under this middleware both mounts' caps apply (the stricter
-refuses, where the view-local arrangement applies only the dispatched one) and the
-dispatched mount's multipart refusal follows the CSRF parse. A mount whose URL
-arguments a decorator or a later ``process_view`` changes is likewise set up and
-measured with each set of arguments.
-
-Ordering is verified rather than documented: a chain that lists this middleware
-*after* a ``CsrfViewMiddleware`` would put the parse back in front of the cap
-while looking correct, so :meth:`GraphQLRequestBodyBoundaryMiddleware.__init__`
-refuses it with a ``ConfigurationError`` at startup instead.
-
-What it deliberately does not do
---------------------------------
-
-It holds no policy of its own: the limit, the refusal statuses, and the wire
-reasons all stay in ``views.py``, and this module reaches them by instantiating
-the resolved view exactly as ``View.as_view`` does. It recognizes a package view
-by the marker attribute stamped on the callback and the ``view_class`` /
-``view_initkwargs`` bookkeeping behind it (:func:`_package_view_instance`), never
-by importing the view classes - the marker reaches this module through
-``_boundary_ordering.py`` - so no non-package view is
-touched and this module imports neither ``views.py`` nor anything that imports
-it. And it translates the boundary's
-``HTTPException`` into the same ``text/plain`` response upstream's ``dispatch``
-produces, so the wire shape of a refusal does not depend on which side of the
-CSRF check refused it.
+For one it recognizes, the view's ``setup`` runs here: off the event loop, before any later
+``process_view`` and before the callback's decorators, and Django passes what it raises to no
+``process_exception`` hook. A callback that then dispatches another mount, or its own with
+other URL arguments, sets up a second view, which applies its own limit.
 """
 
 from __future__ import annotations
@@ -102,13 +50,13 @@ from django_strawberry_framework._boundary_ordering import (
 )
 from django_strawberry_framework.conf import django_setting
 from django_strawberry_framework.exceptions import ConfigurationError
-from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
     call_method,
     is_class,
     is_dict,
     is_str,
     list_of,
+    read_attr,
     require,
     require_instance,
 )
@@ -127,12 +75,11 @@ __all__ = ("GraphQLRequestBodyBoundaryMiddleware",)
 _import_entry: Callable[[str], object] = import_string
 
 
-#: The ``ConfigurationError`` text for a chain that would defeat the ordering.
+#: The ``ConfigurationError`` text for a CSRF entry listed before the first boundary entry.
 _MISORDERED_MIDDLEWARE_MESSAGE = (
     "GraphQLRequestBodyBoundaryMiddleware must appear BEFORE Django's CsrfViewMiddleware in "
-    "MIDDLEWARE: the CSRF check reads request.POST, which parses a multipart body, so a "
-    "request-body boundary listed after it can no longer run before the parse it exists to "
-    "prevent."
+    "MIDDLEWARE: an earlier CSRF entry finds the GraphQL view still exempt and skips it, and "
+    "so never checks the endpoint."
 )
 
 
@@ -149,19 +96,18 @@ def _request_scope(request: HttpRequest) -> Generator[None, None, None]:
 class GraphQLRequestBodyBoundaryMiddleware(MiddlewareMixin):
     """Run the package views' request-body boundary from the middleware chain.
 
-    Install it immediately before the project's ``CsrfViewMiddleware`` entry. See
-    the module docstring for why the ordering is a middleware question rather than
-    a view-local one, and for what changes on a mount when it is installed.
+    Install it immediately before the project's ``CsrfViewMiddleware`` entry. The module
+    docstring says why, and what changes on a mount.
 
-    Every request that is not a package view's is passed through untouched, at the
-    cost of one ``getattr`` in ``process_view``.
+    A request for any other view passes through untouched. Under ASGI it still pays for the
+    worker hop Django gives every synchronous ``process_view``.
     """
 
     def __init__(
         self,
         get_response: Callable[[HttpRequest], HttpResponseBase | Awaitable[HttpResponseBase]],
     ) -> None:
-        """Bind the downstream chain and refuse a chain that cannot deliver the ordering."""
+        """Bind the downstream chain; refuse a CSRF entry listed before the first boundary entry."""
         super().__init__(get_response)
         # Chain-build time, so a misordered deployment fails at startup. Entries
         # resolve to classes so a subclass of either middleware counts; a function
@@ -181,17 +127,10 @@ class GraphQLRequestBodyBoundaryMiddleware(MiddlewareMixin):
 
     @override
     def __call__(self, request: HttpRequest) -> HttpResponseBase | Awaitable[HttpResponseBase]:
-        """Publish the request this middleware is handling, then call downstream.
+        """Publish the request around the downstream call; in async mode ``__acall__`` does.
 
-        The request object rather than a bare "installed" flag, because the
-        question the exemption has to answer is per-request - *was the boundary
-        run for this one?* - and the answer is the ``_BOUNDARY_ENFORCED`` stamp
-        ``process_view`` writes on that same object. Publishing the request
-        is therefore what lets one read answer the narrow question instead of the
-        broad one.
-
-        The scope spans the downstream call because the CSRF middleware may
-        read the mark at any later point in the chain.
+        The request, not an "installed" flag: ``_boundary_ordering.py::_CsrfOrderingExemption``
+        is withdrawn only for a request that passed the boundary, and reads that off the request.
         """
         if self.async_mode:
             return self.__acall__(request)
@@ -213,25 +152,18 @@ class GraphQLRequestBodyBoundaryMiddleware(MiddlewareMixin):
     ) -> HttpResponseBase | None:
         """Run a package view's body boundary here, before any later ``process_view``.
 
-        The boundary itself is the view's, reached through an instance built and
-        set up the way ``View.as_view`` builds and sets one up, so the limit this
-        hook applies is the recognized mount's own ``max_request_body_bytes`` and
-        this module states no policy (a callback that dispatches another mount is
-        recognized as the mount whose attributes it copies; see the module
-        docstring). Running ``setup`` before the boundary is load-bearing: a
-        consumer subclass may derive request-local boundary state there, and when
-        that mount's callback first runs with the same URL arguments, it dispatches this
-        instance without measuring the body again. A refusal becomes the same
-        ``text/plain`` response upstream's ``dispatch`` produces for the identical
-        ``HTTPException``, so a client cannot tell from the response which side of
-        the CSRF check refused it.
+        ``setup`` runs before the boundary because a consumer subclass may set what the boundary
+        reads there, such as ``max_request_body_bytes``. When this mount's callback first
+        runs with the same URL arguments, it dispatches this instance without measuring the
+        body again. A refusal becomes the ``text/plain`` response upstream's ``dispatch``
+        builds for the same ``HTTPException``.
 
-        It is invoked by name (``views.py::_RequestBodyBoundaryMixin._enforce_request_boundary``)
-        because this module does not import ``views.py``.
+        The boundary is invoked by name
+        (``views.py::_RequestBodyBoundaryMixin._enforce_request_boundary``) because this module
+        does not import ``views.py``.
 
-        A callback :func:`_package_view_instance` declines is left entirely alone:
-        no boundary run here, and therefore no stamp, which is what leaves that
-        request on the view-local arrangement rather than on neither.
+        A request an earlier entry has stamped is left alone, and so is one whose callback
+        :func:`_package_view_instance` declines.
         """
         if boundary_enforced(request):
             return None
@@ -260,18 +192,14 @@ def _is_initkwargs(value: object) -> TypeIs[dict[str, object]]:
 def _package_view_instance(view_func: object) -> tuple[object, View] | None:
     """Return this callback's mount token and the view instance whose boundary it would run.
 
-    ``None`` means "not a callback this middleware can run a boundary for", and
-    that is the whole answer :meth:`GraphQLRequestBodyBoundaryMiddleware
-    .process_view` branches on: a declined callback is left with the request
-    unstamped, so the view supplies the ordering itself and the CSRF exemption
-    stays true (``_boundary_ordering.py::_CsrfOrderingExemption``).
+    ``None`` means "not a callback this middleware can run a boundary for".
 
     A package callback carries the marker ``views.py::_boundary_view`` stamps, a
     ``view_class`` that is a class and a ``view_initkwargs`` mapping - Django's own
     ``as_view`` bookkeeping, and what makes the built instance carry the mount's
-    own ``max_request_body_bytes``. The attributes are read statically
-    (``utils/introspection.py::mro_attr``), so no ``__getattr__``, property or
-    descriptor runs. There is deliberately no ``or {}`` default: an absent attribute
+    own ``max_request_body_bytes``. They are read as Django reads ``csrf_exempt`` off
+    the callback, so a wrapper object that forwards attributes is recognized as the
+    mount it wraps. There is deliberately no ``or {}`` default: an absent attribute
     means "not ours", never "ours, with nothing configured". Forging the marker is
     outside the threat model.
 
@@ -281,11 +209,11 @@ def _package_view_instance(view_func: object) -> tuple[object, View] | None:
     schema per request; that class cannot be built from the copied kwargs, and
     the view it builds supplies the ordering itself.
     """
-    mount = introspection.mro_attr(view_func, _BOUNDARY_MARKER, None)
+    mount = read_attr(view_func, _BOUNDARY_MARKER, None)
     if mount is None:
         return None
-    view_class = introspection.mro_attr(view_func, "view_class", None)
-    initkwargs = introspection.mro_attr(view_func, "view_initkwargs", None)
+    view_class = read_attr(view_func, "view_class", None)
+    initkwargs = read_attr(view_func, "view_initkwargs", None)
     if not is_class(view_class) or not _is_initkwargs(initkwargs):
         return None
     try:

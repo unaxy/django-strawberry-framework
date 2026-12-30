@@ -39,8 +39,8 @@ What stays here:
   ``json.JSONDecodeError``'s ``__cause__``, the untouched ``UnicodeDecodeError``
   subclass, and a consumer ``decode_json`` that delegates to upstream through
   ``super()`` still getting the translation;
-- a request-scope row of ``GraphQLRequestBodyBoundaryMiddleware`` whose shape no
-  request through Django's handler produces, its docstring naming why.
+- the hooks of ``GraphQLRequestBodyBoundaryMiddleware`` driven directly, its request
+  scope among them, and the chain orders it accepts or refuses at startup.
 
 Error masking on HTTP subscription frames (``multipart-subscription`` and
 ``graphql-sse``) is live in ``examples/fakeshop/test_query/test_error_policy_api.py``;
@@ -2039,7 +2039,7 @@ class _NonCallableSetupView(DjangoGraphQLView):
     """A package view shadowing Django's setup hook with a non-callable value."""
 
     # basedpyright: the view shadows Django's ``setup`` hook with a non-callable on purpose; the
-    # test proves the body middleware refuses it
+    # test proves preparing it raises the ``TypeError`` Django's own call does
     setup = None  # pyright: ignore[reportAssignmentType]
 
 
@@ -2076,41 +2076,11 @@ def _marked_callback_with_a_callable_view_class(_request: HttpRequest) -> HttpRe
     return HttpResponse("marked, callable view_class")
 
 
-#: Every boundary run the minimal view class below received, so a row can assert
-#: the middleware ran the boundary.
-_MINIMAL_BOUNDARY_RUNS: list[HttpRequest] = []
-
-
-class _MinimalBoundaryViewClass(View):
-    """A Django view that is a package view in exactly the one respect the protocol names.
-
-    It carries the boundary method ``process_view`` calls by name, and nothing else.
-    """
-
-    def _enforce_request_boundary(self, request: HttpRequest) -> None:
-        """Record the request and refuse nothing."""
-        _MINIMAL_BOUNDARY_RUNS.append(request)
-
-
-def _marked_callback_with_a_minimal_boundary_view_class(_request: HttpRequest) -> HttpResponse:
-    """A callback whose ``view_class`` carries the named boundary and nothing else.
-
-    Unmounted on purpose: its subject is which name ``process_view`` invokes, which is
-    asked of the hook directly rather than through a route.
-    """
-    return HttpResponse("marked, minimal boundary")
-
-
 setattr(_marked_callback_with_a_callable_view_class, _BOUNDARY_MARKER, True)
-setattr(_marked_callback_with_a_minimal_boundary_view_class, _BOUNDARY_MARKER, True)
 # Django's ``as_view()`` callback contract puts ``view_class`` / ``view_initkwargs`` in the
 # callback function's namespace, mimicked here with values ``as_view`` never produces.
 vars(_marked_callback_with_a_callable_view_class).update(
     view_class=_view_class_factory,
-    view_initkwargs={},
-)
-vars(_marked_callback_with_a_minimal_boundary_view_class).update(
-    view_class=_MinimalBoundaryViewClass,
     view_initkwargs={},
 )
 
@@ -2160,14 +2130,14 @@ async def test_the_middleware_passes_a_non_package_view_through_untouched() -> N
 
 
 async def test_the_view_does_not_measure_a_body_the_chain_already_measured() -> None:
-    """One request, one measurement: the middleware measures the instance it dispatches.
+    """One request, one measurement: the callback dispatches the view the middleware measured.
 
     The middleware runs the boundary on the instance it prepares, and the callback
     dispatches that instance, whose own record of the run makes ``run`` skip a
-    second measurement of a body already proven to be within the limit, on every
-    request the endpoint serves. The witness is the request object the view was
-    handed: the chain stamped it, the limit was measured once, and the body it
-    carries is still the client's, byte for byte, after passing through both owners.
+    second measurement of a body already proven to be within the limit. The
+    witness is the request object the view was handed: the chain stamped it, the limit
+    was measured once, and the body it carries is still the client's, byte for byte,
+    after passing through both owners.
     """
     seen: list[bytes] = []
     measurements: list[HttpRequest] = []
@@ -2240,18 +2210,11 @@ def test_the_middleware_preserves_djangos_non_callable_setup_failure() -> None:
 def test_a_chain_that_lists_the_boundary_after_csrf_is_refused_at_startup(
     between: list[str],
 ) -> None:
-    """A chain that looks right and is not must fail loud, not fail silently.
+    """A CSRF entry listed before the first boundary entry is refused when the chain is built.
 
-    The whole guarantee is positional, and a deployment that appends the middleware
-    to the end of ``MIDDLEWARE`` gets a chain where the CSRF read still precedes the
-    boundary - with the exemption now withdrawn, so nothing catches it. That is
-    exactly the state the middleware exists to leave behind, and it is invisible from
-    the outside: every response looks correct until an oversized multipart request
-    arrives and has already been parsed. What stands between the two entries does
-    not matter, so the audit remembers a CSRF entry through the ones that follow it.
-
-    So the audit runs where the chain is built. The accepting chains, which keep it
-    from being a blanket refusal, are
+    That CSRF entry would find the callback still exempt and skip it, so the project's own
+    class would never check the endpoint, and the view's stock check would hide that. What
+    stands between the two entries does not matter. The accepted chains are
     ``test_a_chain_the_boundary_audit_accepts_builds_the_middleware``.
     """
     with (
@@ -2265,9 +2228,8 @@ def test_a_chain_that_lists_the_boundary_after_csrf_is_refused_at_startup(
     assert excinfo.type is ConfigurationError
     assert str(excinfo.value) == (
         "GraphQLRequestBodyBoundaryMiddleware must appear BEFORE Django's CsrfViewMiddleware in "
-        "MIDDLEWARE: the CSRF check reads request.POST, which parses a multipart body, so a "
-        "request-body boundary listed after it can no longer run before the parse it exists "
-        "to prevent."
+        "MIDDLEWARE: an earlier CSRF entry finds the GraphQL view still exempt and skips it, and "
+        "so never checks the endpoint."
     )
 
 
@@ -2283,13 +2245,12 @@ def test_a_chain_that_lists_the_boundary_after_csrf_is_refused_at_startup(
     ],
 )
 def test_a_chain_the_boundary_audit_accepts_builds_the_middleware(chain: list[str]) -> None:
-    """The startup audit refuses only a CSRF read listed before the boundary.
+    """The startup audit refuses only a CSRF entry listed before the first boundary entry.
 
-    The documented order builds, a chain with no CSRF middleware at all builds (there
-    is no read to precede, and the view's own CSRF check still protects the
-    endpoint), a chain listing the CSRF middleware alone builds, and a function-style
-    entry - which ``issubclass`` cannot be asked about - is skipped rather than
-    probed. The refusal is
+    The documented order builds, a chain with no CSRF middleware at all builds (the
+    view's own CSRF check still protects the endpoint), a chain listing the CSRF
+    middleware alone builds, and a function-style entry - which ``issubclass`` cannot
+    be asked about - is skipped rather than probed. The refusal is
     ``test_a_chain_that_lists_the_boundary_after_csrf_is_refused_at_startup``.
     """
     with override_settings(MIDDLEWARE=chain):
@@ -2302,9 +2263,9 @@ def test_a_boundary_subclass_listed_after_csrf_is_refused_at_startup() -> None:
     """The audit compares by class, so subclassing either side does not evade it.
 
     A deployment that wants its own logging or metrics around the boundary
-    subclasses the middleware and lists the subclass, and a chain built from dotted
-    paths would then match neither name in the audit and accept an ordering that
-    puts the CSRF read back in front of the cap. Both sides are subclasses here -
+    subclasses the middleware and lists the subclass. An audit by dotted path would
+    match neither entry and accept a chain whose CSRF entry skips the endpoint. Both
+    sides are subclasses here -
     the CSRF entry is already the project's own - so the row states the comparison
     contract rather than one half of it.
 
@@ -2331,11 +2292,10 @@ def test_the_first_csrf_entry_is_the_one_the_ordering_is_measured_against() -> N
 
     ``MIDDLEWARE`` may legitimately list more than one ``CsrfViewMiddleware``
     subclass - a project adding a tenant-scoped check alongside an inherited base
-    entry - and the boundary has to precede the FIRST of them, because the first one
-    Django reaches is what reads ``request.POST`` and parses the body. An audit that
-    remembered the last CSRF entry instead would accept this chain: the boundary
-    does precede the trailing entry, and the parse would still have happened one
-    hook earlier.
+    entry - and the boundary has to precede the FIRST of them, because an entry before
+    it skips the callback while that is still exempt. An audit that remembered the last
+    CSRF entry instead would accept this chain, whose first entry never checks the
+    endpoint.
     """
     with (
         override_settings(
@@ -2462,43 +2422,3 @@ def test_a_callable_view_class_that_is_not_a_class_is_never_called() -> None:
 
     assert _package_view_instance(_marked_callback_with_a_callable_view_class) is None
     assert len(_VIEW_CLASS_FACTORY_CALLS) == calls_before
-
-
-def test_duplicate_boundary_entries_do_not_run_the_request_boundary_twice() -> None:
-    """Repeated chain entries are idempotent after the first one measures a request.
-
-    Django invokes every middleware's ``process_view`` hook for the same callback.
-    A project can accidentally list this entry twice, or intentionally place a
-    subclass beside it, and the ordering audit accepts both entries when they are
-    ahead of CSRF. Running the boundary twice would repeat setup side effects and
-    replace the prepared instance the first hook handed to the view. The request
-    stamp is the completion record, so a later entry must leave the first result
-    intact.
-    """
-    _MINIMAL_BOUNDARY_RUNS.clear()
-    request = RequestFactory().get("/graphql/")
-
-    with _chain([_BOUNDARY_MIDDLEWARE_PATH, _BOUNDARY_MIDDLEWARE_PATH]):
-        first = GraphQLRequestBodyBoundaryMiddleware(lambda _request: HttpResponse())
-        second = GraphQLRequestBodyBoundaryMiddleware(lambda _request: HttpResponse())
-
-        assert (
-            first.process_view(
-                request,
-                _marked_callback_with_a_minimal_boundary_view_class,
-                (),
-                {},
-            )
-            is None
-        )
-        assert (
-            second.process_view(
-                request,
-                _marked_callback_with_a_minimal_boundary_view_class,
-                (),
-                {},
-            )
-            is None
-        )
-
-    assert [request] == _MINIMAL_BOUNDARY_RUNS
