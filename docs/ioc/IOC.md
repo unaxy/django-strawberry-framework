@@ -489,6 +489,8 @@ Built or probed, then rejected for the difference named. Not proposed again unle
   `TypeInfoVisitor`; `_read_tables` → `_gen_cols`; `deterministic_order` → `totally_ordered`;
   keyset cursors → `django.core.signing` (publishes the values).
 - Relay id → Strawberry's `_id_attr`: loses the documented `finalize_django_types()` error.
+- `_plan_cache` → `functools.lru_cache`: cannot skip a plan that must not be cached.
+- `_IndexedList` → a plain `list` or `dict`: spec-055's Non-goals leave this hot path alone.
 
 ### Filters, orders and sets
 
@@ -507,6 +509,12 @@ Built or probed, then rejected for the difference named. Not proposed again unle
   order; related declarations → Django's metaclasses: own class only.
 - `FilterSet.form` → `super().form`; `_leaf_absent` → `value_omitted_from_data`; `add_refusals` →
   `add_error`; `_relation_key_value` → `get_normalized_value`; `_join_path` → `Join.identity`.
+- `_replay_active_choice` → `always_filter = True`: a project's `is_noop` runs again on part of a
+  selection.
+- `_walk_lookup_expr` → `Query.build_lookup`: needs a value, and `IsNull` refuses any but a bool.
+- `expand_relation_order` → `SQLCompiler.find_ordering_name`: columns bound to that compiler's
+  joins, not order names.
+- `widget_entries` → the subwidgets of `get_context`: values already formatted as text.
 
 ### Forms, writes and auth
 
@@ -519,6 +527,10 @@ Built or probed, then rejected for the difference named. Not proposed again unle
   `_set_auth_user`: private.
 - `_fits_numeric` → `DecimalValidator`; read-only SQL → `sqlparse`: slow; `convert_with_mro` →
   `ClassLookupDict`; `_names_one_row` → `fields.E311`.
+- `build_strawberry_input_class` → `strawberry.tools.create_type`: passes no name, so
+  `Field_2Input` becomes `Field2input`. The namespace clear's walk of set subclasses → Django's
+  `subclasses()`: calls the class's own `__subclasses__`, which a metaclass can shadow, and yields
+  a diamond twice.
 
 ### Types and registry
 
@@ -527,6 +539,9 @@ Built or probed, then rejected for the difference named. Not proposed again unle
 - `_annotation_repr` → `typing`: renames every narrowed serializer input type.
 - File subfields by factory: SDL order. `auto` → Strawberry's; choices → `fields.E005`;
   `_order_nodes` → `in_bulk`; `decode_global_id` → `resolve_type`; type names → `NameConverter`.
+- `_abstract_members` → graphql-core's `get_possible_types`: no schema exists at finalization.
+- `BigInt` → Strawberry's: it has no such scalar. `export_schema` → Strawberry's CLI command: needs
+  `typer` and writes another file ending.
 
 ### Extensions, transport and utilities
 
@@ -540,6 +555,11 @@ Built or probed, then rejected for the difference named. Not proposed again unle
   debug capture → `CaptureQueriesContext`; gathering → `TaskGroup`: above the Python floor; async
   CSRF → `csrf_protect`: runs on the event loop.
 - Wrapper check → a decorated `__call__` lookup: crashes at schema build.
+- `_callable_inspection_target` → `inspect.unwrap`: a sync wrapper around an async function reads
+  as async. The private mutation thread → `ThreadSensitiveContext`: a blocked sync caller's thread
+  takes precedence over it.
+- `m2m_through_link_fields` and `relation_link` → `get_joining_fields()`: the pair flips with the
+  direction, so nothing is saved.
 
 <!-- LINK DEFINITIONS -->
 
