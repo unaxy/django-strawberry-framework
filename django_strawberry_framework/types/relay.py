@@ -651,14 +651,6 @@ def encode_typename(
 _published_type_names: WeakKeyDictionary[Schema, dict[type, str]] = WeakKeyDictionary()
 
 
-def _registered_node_definition(origin: object) -> DjangoTypeDefinition | None:
-    """Return the registry definition of a Relay-Node ``DjangoType`` ``origin``, else ``None``."""
-    definition = registry.get_definition(origin)
-    if definition is None or not implements_relay_node(definition.origin):
-        return None
-    return definition
-
-
 def _published_type_name_table(schema: Schema) -> dict[type, str]:
     """Return ``schema``'s ``{DjangoType: published name}`` table.
 
@@ -696,6 +688,11 @@ def published_node_type_name(schema: Schema, type_cls: type[object]) -> str | No
     return published if issubclass(type_cls, relay.Node) else None
 
 
+# One text for a type this schema does not publish and for the default spelling of one it
+# publishes under another name, so the refusal does not tell a client which it sent.
+_UNPUBLISHED_NAME = "No Relay-Node DjangoType is published as GraphQL type {!r} in this schema"
+
+
 def node_definition_for_published_name(schema: Schema, name: str) -> DjangoTypeDefinition:
     """Return the Relay-Node ``DjangoTypeDefinition`` a type-name slot names in ``schema``.
 
@@ -715,7 +712,7 @@ def node_definition_for_published_name(schema: Schema, name: str) -> DjangoTypeD
     no schema, while the default spelling of a type this schema publishes under
     another name stays rejected, since no id of this schema carries it. The
     write and filter decodes keep that fallback; the root ``node`` / ``nodes``
-    fields then refuse the decoded type (``require_published_node``).
+    fields then refuse the decoded type (``require_returnable_node``).
 
     Two registered Relay-Node types sharing one ``graphql_type_name`` are not
     ambiguous here when the schema publishes the name for one of them: the
@@ -736,52 +733,15 @@ def node_definition_for_published_name(schema: Schema, name: str) -> DjangoTypeD
         definition = registry.definition_for_graphql_name(name)
         if published_node_type_name(schema, definition.origin) is None:
             return definition
-        raise _unpublished_name_refusal(name)
-    if (
-        isinstance(published, StrawberryObjectDefinition)
-        and (definition := _registered_node_definition(published.origin)) is not None
-    ):
+        raise ConfigurationError(_UNPUBLISHED_NAME.format(name))
+    origin = published.origin if isinstance(published, StrawberryObjectDefinition) else None
+    definition = registry.get_definition(origin)
+    if definition is not None and implements_relay_node(definition.origin):
         return definition
     # The registry's own miss text: under the default converter a published
     # non-Node name (``Query``, ``PageInfo``, an interface, a connection, a scalar)
     # reads exactly as the schema-less decode reports it.
     raise ConfigurationError(f"No registered Relay-Node DjangoType has GraphQL type name {name!r}")
-
-
-def _unpublished_name_refusal(name: str) -> ConfigurationError:
-    """Return the refusal for a type-name slot ``name`` this schema publishes no Relay type under."""
-    return ConfigurationError(
-        f"No Relay-Node DjangoType is published as GraphQL type {name!r} in this schema",
-    )
-
-
-def require_published_node(schema: Schema, type_cls: type[object], gid: str) -> str:
-    """Return the name ``schema`` publishes ``type_cls`` under, refusing an unpublished type.
-
-    ``decode_global_id`` resolves an id naming a Relay type ``schema`` does not
-    publish as it would with no schema, the fallback the write and filter
-    decodes keep (``node_definition_for_published_name``); a refetch field
-    returning such a row hands the engine an object type outside the schema,
-    which the interface-typed root ``node`` cannot resolve. The refusal quotes
-    only the slot the client sent: a type-name slot reads exactly as a default
-    spelling this schema publishes under another name, a model-label slot names
-    the label. ``gid`` is the id ``decode_global_id`` already accepted, so its
-    parse cannot fail here. The returned name is the one
-    ``require_returned_node`` asks the field's return type about.
-
-    Raises:
-        ConfigurationError: ``schema`` publishes no object type for ``type_cls``.
-
-    """
-    published = published_node_type_name(schema, type_cls)
-    if published is not None:
-        return published
-    type_name = relay.GlobalID.from_id(gid).type_name
-    if "." not in type_name:
-        raise _unpublished_name_refusal(type_name)
-    raise ConfigurationError(
-        f"model label {type_name!r} decodes to no Relay-Node DjangoType published in this schema",
-    )
 
 
 def node_type_returned_by(schema: Schema, field_type: GraphQLType, published_name: str) -> bool:
@@ -799,37 +759,40 @@ def node_type_returned_by(schema: Schema, field_type: GraphQLType, published_nam
     return is_type_sub_type_of(schema._schema, node, get_named_type(field_type))
 
 
-def require_returned_node(
+def require_returnable_node(
     schema: Schema,
     field_type: GraphQLType,
-    published_name: str,
+    type_cls: type[object],
     gid: str,
 ) -> None:
-    """Refuse a published node type a field returning ``field_type`` cannot return.
+    """Refuse a decoded node type that a field returning ``field_type`` cannot return.
 
-    ``published_name`` is the object type ``require_published_node`` found for
-    the decoded type in ``schema``; ``field_type`` is the resolving field's
-    return type as ``schema`` published it (``node_type_returned_by`` asks
-    whether it holds the type). A row of any other type would run the type's
-    queryset and then complete as graphql-core's uncoded "Expected value of
-    type" or "must resolve to an Object type at runtime" error, as Strawberry's
-    union "cannot be resolved for the field", or, under an object type with no
-    ``is_type_of``, as that type with the wrong ``__typename``. The refusal
-    quotes only the slot the client sent, as ``require_published_node``'s does.
+    ``decode_global_id`` also resolves an id naming a Relay type ``schema`` does not publish, the
+    fallback the write and filter decodes keep (``node_definition_for_published_name``), and a
+    published type may be outside what the field returns (``node_type_returned_by``). The engine
+    would run that type's queryset and then fail to complete the row with an uncoded error of
+    its own, or serve it under the wrong ``__typename``. The refusal quotes only the type slot
+    the client sent; ``gid`` is an id ``decode_global_id`` accepted, so its parse cannot fail.
 
     Raises:
-        ConfigurationError: ``field_type`` cannot hold the type published as
-            ``published_name``.
+        ConfigurationError: ``schema`` does not publish ``type_cls``, or ``field_type`` cannot
+            hold it.
 
     """
-    if node_type_returned_by(schema, field_type, published_name):
+    published = published_node_type_name(schema, type_cls)
+    if published is not None and node_type_returned_by(schema, field_type, published):
         return
-    type_name = relay.GlobalID.from_id(gid).type_name
-    if "." not in type_name:
-        raise ConfigurationError(f"GraphQL type {type_name!r} is not a type this field returns")
-    raise ConfigurationError(
-        f"model label {type_name!r} decodes to a Relay-Node DjangoType this field does not return",
-    )
+    slot = relay.GlobalID.from_id(gid).type_name
+    if "." in slot:
+        held = (
+            "no Relay-Node DjangoType published in this schema"
+            if published is None
+            else "a Relay-Node DjangoType this field does not return"
+        )
+        raise ConfigurationError(f"model label {slot!r} decodes to {held}")
+    if published is None:
+        raise ConfigurationError(_UNPUBLISHED_NAME.format(slot))
+    raise ConfigurationError(f"GraphQL type {slot!r} is not a type this field returns")
 
 
 # Sentinel attribute stamped on every framework-installed ``resolve_typename``
@@ -988,154 +951,81 @@ def decode_global_id(
     *,
     schema: Schema | None = None,
 ) -> tuple[type[_RelayDjangoType], str]:
-    """Decode a ``GlobalID`` to its ``(DjangoType, node_id)`` via resolve-then-enforce.
+    """Decode a ``GlobalID`` or its string to its ``(DjangoType, node_id)`` (spec-031 Decision 8).
 
-    The decode half of the GlobalID-encoding feature (spec-031 Decision 8), and the
-    one decode primitive three call paths share:
+    The one decode of the root ``node`` / ``nodes`` fields, the write side
+    (``_decode_and_coerce``) and ``testing/relay.py``. A slot with a dot is a model label,
+    answered by the model's primary or lone type. Any other is a type name: as ``schema``, the
+    executing one, publishes it (``node_definition_for_published_name``), or in the default
+    converter's spelling without one. The type's recorded strategy must decode that kind of
+    slot. ``node_id`` is the id's text, not coerced.
 
-    - the root ``node(id:)`` / ``nodes(ids:)`` fields, through
-      ``django_strawberry_framework/relay.py::_decode_or_graphql_error``, which
-      converts the uniform ``ConfigurationError`` below into a ``GraphQLError``
-      carrying the ``GLOBALID_INVALID`` extensions code, and which then refuse,
-      with the same code, a decoded type the executing schema does not publish
-      (``require_published_node``) or the field does not return
-      (``require_returned_node``);
-    - the write side's typed-id decode,
-      ``_decode_and_coerce``, which
-      ``decode_model_global_id`` and the batched relation-id decode run;
-    - the public re-export ``testing/relay.py::decode_global_id``.
+    Raises:
+        ConfigurationError: every way ``gid`` can fail, since the callers feed it client input: not
+            an id at all, malformed, an empty slot (which the id of a blank key has), a slot
+            naming no type, or a type whose strategy does not decode it.
 
-    Because those callers feed it arbitrary client-controlled input, every
-    failure mode surfaces ONE uniform ``ConfigurationError`` (the
-    ``RelatedFilter``-style fail-loud message naming the resolution attempt)
-    rather than leaking Strawberry's ``GlobalIDValueError`` or Python's
-    ``KeyError`` / ``AttributeError`` / ``TypeError``.
-
-    Steps (the candidate resolution and strategy check follow spec-031 Decision 8):
-
-    - **Input gate.** A value outside ``(relay.GlobalID, str)`` (``None``, an
-      ``int``, a lazy proxy of a ``str``) is rejected up front, before any parse;
-      a lazy proxy standing for a ``relay.GlobalID`` passes ``isinstance`` and is
-      read through the proxy.
-    - **Parse.** A ``relay.GlobalID`` is read directly; a ``str`` is parsed via
-      ``relay.GlobalID.from_id`` (catching the ``ValueError`` superset that covers
-      ``GlobalIDValueError``). An empty ``type_name`` or empty ``node_id`` is
-      rejected (``from_id`` does not enforce non-empty slots; the encoder never
-      emits an empty type-name slot, and the id it emits for a blank node id, a
-      blank primary key or a blank value in a ``relay.NodeID`` column, is refused
-      here too).
-    - **Resolve a candidate.** A model-label slot (the ``type_name``
-      contains a dot, ``"app_label.modelname"``) resolves via
-      ``model_for_label_slot`` (app label exact, model name case-insensitive) ->
-      ``registry.get(model)`` (the primary / lone type, honoring ``Meta.primary``).
-      A GraphQL-type-name slot (no dot) is the name the EMITTING SCHEMA
-      published for the type (what Strawberry's default ``resolve_typename``
-      reads off ``info.path.typename``), so it resolves
-      through that schema: ``node_definition_for_published_name(schema, name)``
-      (``schema.get_type_by_name``, the converter-keyed type map Strawberry's own
-      ``GlobalID.resolve_type`` reads), falling back to the default spelling
-      only for a Relay type the schema does not publish at all. Every
-      request-time caller passes the executing schema
-      (``utils/typing.py::strawberry_schema_from_info``). A schema-less call -
-      the public helper used outside a request - resolves via
-      ``registry.definition_for_graphql_name`` (keyed on ``graphql_type_name``,
-      the spelling the default ``NameConverter`` publishes, Relay-Node
-      definitions only).
-    - **Enforce the recorded strategy permits the payload shape.** Reads
-      the candidate's stamped ``effective_globalid_strategy``: a model-label
-      payload is permitted iff the strategy is in ``MODEL_LABEL_STRATEGIES``
-      (``model`` / ``type+model``); a type-name payload iff it is in
-      ``TYPE_NAME_STRATEGIES`` (``type`` / ``type+model``). ``callable`` / ``custom`` are in neither
-      membership (encode-only: no decode path exists), and an absent (``None``)
-      strategy (a non-Relay-Node ``DjangoType`` or a mid-state type) is rejected -
-      so a crafted ID cannot resolve to a type that cannot be a Node. The
-      rejection names the cause: an encode-only strategy, or the one payload
-      shape a ``model`` / ``type`` strategy decodes.
-
-    Returns ``(target_type, node_id)`` where ``target_type`` is the resolved
-    ``DjangoType`` class (``definition.origin``) and ``node_id`` is the parsed id
-    string.
     """
-    is_str_gid = is_str(gid)
-    if not (is_str_gid or isinstance(gid, relay.GlobalID)):
+    if is_str(gid):
+        text = introspection.text(gid)
+        try:
+            decoded = relay.GlobalID.from_id(text)
+        except ValueError as exc:
+            raise ConfigurationError(
+                f"decode_global_id: {text!r} is not a valid GlobalID (malformed base64 or "
+                "not a 'type_name:node_id' shape).",
+            ) from exc
+    elif isinstance(gid, relay.GlobalID):
+        decoded = gid
+    else:
         raise ConfigurationError(
             f"decode_global_id: expected a relay.GlobalID or its base64 string, got "
             f"{introspection.kind(gid)}. A GlobalID must be the encoded id, not a raw payload.",
         )
-
-    if is_str_gid:
-        raw_gid = introspection.text(gid)
-        try:
-            decoded = relay.GlobalID.from_id(raw_gid)
-        except ValueError as exc:
-            raise ConfigurationError(
-                f"decode_global_id: {raw_gid!r} is not a valid GlobalID (malformed base64 or "
-                "not a 'type_name:node_id' shape).",
-            ) from exc
-    else:
-        # Not a ``str``, so the real-class gate above admitted a ``GlobalID``.
-        decoded = gid
-
-    type_name = decoded.type_name
-    node_id = decoded.node_id
-    if not type_name or not node_id:
+    slot, node_id = decoded.type_name, decoded.node_id
+    if not slot or not node_id:
         raise ConfigurationError(
-            f"decode_global_id: GlobalID has an empty slot (type_name={type_name!r}, "
+            f"decode_global_id: GlobalID has an empty slot (type_name={slot!r}, "
             f"node_id={node_id!r}); both must be non-empty.",
         )
-
-    is_model_label = "." in type_name
-    if is_model_label:
-        model = model_for_label_slot(type_name)
+    if "." in slot:
+        shape, accepting = "model-label", MODEL_LABEL_STRATEGIES
+        model = model_for_label_slot(slot)
         if model is None:
             raise ConfigurationError(
-                f"decode_global_id: model label {type_name!r} resolves to no installed "
-                "Django model.",
+                f"decode_global_id: model label {slot!r} resolves to no installed Django model.",
             )
-        target_type = registry.get(model)
-        if target_type is None:
+        type_cls = registry.get(model)
+        if type_cls is None:
             raise ConfigurationError(
-                f"decode_global_id: model {type_name!r} has no registered (primary) "
+                f"decode_global_id: model {slot!r} has no registered (primary) "
                 "Relay-Node DjangoType to decode to.",
             )
-        definition = registry.get_definition(target_type)
     else:
-        definition = (
-            registry.definition_for_graphql_name(type_name)
+        shape, accepting = "type-name", TYPE_NAME_STRATEGIES
+        type_cls = (
+            registry.definition_for_graphql_name(slot)
             if schema is None
-            else node_definition_for_published_name(schema, type_name)
-        )
-        target_type = definition.origin
-
-    strategy = definition.effective_globalid_strategy if definition is not None else None
-    if strategy is None:
+            else node_definition_for_published_name(schema, slot)
+        ).origin
+    strategy = type_cls.__django_strawberry_definition__.effective_globalid_strategy
+    if strategy is None or not implements_relay_node(type_cls):
         raise ConfigurationError(
-            f"decode_global_id: {type_name!r} resolves to a type with no recorded GlobalID "
+            f"decode_global_id: {slot!r} resolves to a type with no recorded GlobalID "
             "strategy; it is not a framework-decodable Relay-Node DjangoType.",
         )
-    model_ok = strategy in MODEL_LABEL_STRATEGIES
-    type_ok = strategy in TYPE_NAME_STRATEGIES
-    if not (model_ok if is_model_label else type_ok):
-        # The strategy decodes the other payload shape, or (in neither membership) none.
-        if model_ok:
+    if strategy not in accepting:
+        if strategy in MODEL_LABEL_STRATEGIES:
             reason = "decodes only a model-label payload"
-        elif type_ok:
+        elif strategy in TYPE_NAME_STRATEGIES:
             reason = "decodes only a type-name payload"
         else:
             reason = "is encode-only (no decode path exists)"
         raise ConfigurationError(
-            f"decode_global_id: {type_name!r} ({'model-label' if is_model_label else 'type-name'} "
-            f"payload) is not decodable: the candidate's {strategy!r} strategy {reason}.",
+            f"decode_global_id: {slot!r} ({shape} payload) is not decodable: the candidate's "
+            f"{strategy!r} strategy {reason}.",
         )
-
-    # A recorded strategy is only ever stamped on a Relay-Node-shaped type
-    # (``install_globalid_typename_resolver``), so a candidate that is not one is a defect.
-    if not implements_relay_node(target_type):
-        raise ConfigurationError(
-            f"decode_global_id: {type_name!r} resolves to {target_type.__name__}, which records "
-            f"the {strategy!r} GlobalID strategy but is not a Relay Node.",
-        )
-    return target_type, node_id
+    return type_cls, node_id
 
 
 class GlobalIDDecode(Enum):

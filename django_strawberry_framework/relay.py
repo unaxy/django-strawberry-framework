@@ -40,7 +40,6 @@ from __future__ import annotations
 import copy
 import inspect
 import weakref
-from functools import partial
 from typing import (
     TYPE_CHECKING,
     Annotated,
@@ -51,7 +50,6 @@ from typing import (
 )
 
 import strawberry
-from django.db import models
 from graphql import GraphQLError, get_named_type, is_object_type, is_type
 from strawberry import relay
 from strawberry.schema import Schema
@@ -68,8 +66,7 @@ from .types.relay import (
     decode_global_id,
     node_type_returned_by,
     published_node_type_name,
-    require_published_node,
-    require_returned_node,
+    require_returnable_node,
     route_refetched_row,
     uses_default_resolve_nodes,
 )
@@ -96,14 +93,17 @@ from .utils.typing import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Sequence
 
+    from django.db import models
     from strawberry.utils.await_maybe import AwaitableOrValue
 
     from .types.base import DjangoType
     from .types.relay import _RelayDjangoType
 
 _TargetT = TypeVar("_TargetT")
+_ReturnedT = TypeVar("_ReturnedT")
+_AnswerT = TypeVar("_AnswerT")
 
 __all__ = ("DjangoNodeField", "DjangoNodesField")
 
@@ -163,50 +163,39 @@ _SYNC_RESOLVER_RECOURSE = (
 )
 
 
-def _decode_or_graphql_error(gid: str, schema: Schema) -> tuple[type[_RelayDjangoType], str]:
-    """Decode ``gid`` under ``schema``, converting ``ConfigurationError`` to the wire error.
-
-    ``schema`` is the executing Strawberry schema (``Info.schema``), whose published names a
-    ``type``-strategy id carries. Every decode refusal converts to ``GraphQLError`` with the
-    ``GLOBALID_INVALID`` extensions code (spec-032 Decision 5).
-
-    SCOPE IS NARROW: this wraps the decode call ONLY. ``SyncMisuseError`` subclasses
-    ``ConfigurationError``, so a ``resolve_node`` / ``resolve_nodes`` dispatch inside this
-    ``try`` would mislabel a sync/async-``get_queryset`` misconfiguration ``GLOBALID_INVALID``.
-    """
-    try:
-        return decode_global_id(gid, schema=schema)
-    except ConfigurationError as exc:
-        raise _globalid_invalid(exc) from exc
-
-
-def _globalid_invalid(exc: ConfigurationError) -> GraphQLError:
-    """Return the ``GLOBALID_INVALID`` wire error for a refused id."""
-    return GraphQLError(
-        f"Invalid GlobalID: {exc}",
-        extensions=coded_error_extensions(GLOBALID_INVALID_ERROR_CODE),
-    )
-
-
-def _require_published(
-    resolved: type[_RelayDjangoType],
-    gid: str,
-    schema: Schema,
+def _decode_or_graphql_error(
     info: Info[object, object],
-) -> None:
-    """Refuse, as ``GLOBALID_INVALID``, a decoded type this field cannot return.
+    pinned: type[DjangoType] | None,
+    gids: Sequence[str],
+) -> list[tuple[type[_RelayDjangoType], str]]:
+    """Decode every id of ``gids``, then refuse each decoded type this field cannot return.
 
-    That is a type the executing schema does not publish, or one the field's annotated return
-    type does not hold (spec-032 Decision 5). Runs after ``_check_typed_match`` and before the
-    id-slot coercion (so no consumer ``resolve_id_attr`` or ``DATABASE_ROUTERS`` read routing) and
-    any query, so a hidden or missing row of such a type is refused like a visible one.
+    A bad id anywhere precedes every type refusal, and each distinct type is asked once, in the
+    order of its first id: the typed form's mismatch, then ``require_returnable_node``. Every
+    refusal but the mismatch is ``GLOBALID_INVALID`` (spec-032 Decision 5), and all of them
+    precede the id-slot coercion, any consumer hook, read routing and any query, so a hidden or
+    missing row of a refused type is refused like a visible one.
+
+    SCOPE IS NARROW: no resolver runs inside this ``try``. ``SyncMisuseError`` subclasses
+    ``ConfigurationError``, so a dispatch here would mislabel a sync/async misconfiguration
+    ``GLOBALID_INVALID``.
     """
+    schema = info.schema
+    return_type = require(read_attr(read_attr(info, "_raw_info"), "return_type"), is_type)
     try:
-        published = require_published_node(schema, resolved, gid)
-        return_type = require(read_attr(read_attr(info, "_raw_info"), "return_type"), is_type)
-        require_returned_node(schema, return_type, published, gid)
+        decoded = [decode_global_id(gid, schema=schema) for gid in gids]
+        first_ids: dict[type[_RelayDjangoType], str] = {}
+        for gid, (resolved, _) in zip(gids, decoded, strict=True):
+            _ = first_ids.setdefault(resolved, gid)
+        for resolved, gid in first_ids.items():
+            _check_typed_match(pinned, resolved, gid, schema)
+            require_returnable_node(schema, return_type, resolved, gid)
     except ConfigurationError as exc:
-        raise _globalid_invalid(exc) from exc
+        raise GraphQLError(
+            f"Invalid GlobalID: {exc}",
+            extensions=coded_error_extensions(GLOBALID_INVALID_ERROR_CODE),
+        ) from exc
+    return decoded
 
 
 def _check_typed_match(
@@ -251,23 +240,6 @@ def _validate_node_target(target: type[object] | None, *, field: str) -> type[Dj
     ).origin
 
 
-def _interleave(
-    positions: Sequence[tuple[type[_RelayDjangoType], int] | None],
-    per_type_results: Mapping[type[_RelayDjangoType], Sequence[object]],
-) -> list[object]:
-    """Reassemble per-type result lists into input order with ``null`` holes.
-
-    ``positions`` has one entry per input id: its decoded type and within-group index, or
-    ``None`` where the fallback coercion refused the id for a consumer override. Indexing by that
-    position is what makes the ``resolve_nodes`` return contract load-bearing
-    (``_check_and_stamp_nodes``).
-    """
-    return [
-        None if position is None else per_type_results[position[0]][position[1]]
-        for position in positions
-    ]
-
-
 def _check_and_stamp_nodes(
     resolved_type: type[_RelayDjangoType],
     result: Iterable[object],
@@ -276,11 +248,11 @@ def _check_and_stamp_nodes(
 ) -> list[object]:
     """Validate a ``resolve_nodes`` return is 1:1 with ``node_ids``, then route its rows at ``path``.
 
-    ``_interleave`` indexes by position, so a shrunk or duplicate-collapsed return (the obvious
-    ``get_queryset().filter(pk__in=node_ids)`` spelling) would yield silently wrong rows or an
-    ``IndexError``. The rows are materialized first, so a generator reaches the length check. A
-    wrong length and a non-iterable return are each a named ``ConfigurationError``; a
-    ``TypeError`` raised while iterating a generator stays the consumer's own.
+    Each id takes its type's next row, so a shrunk or duplicate-collapsed return (the obvious
+    ``get_queryset().filter(pk__in=node_ids)`` spelling) would answer the wrong id. The rows
+    are materialized first, so a generator reaches the length check. A wrong length and a
+    non-iterable return are each a named ``ConfigurationError``; a ``TypeError`` raised while
+    iterating a generator stays the consumer's own.
 
     Ordering is the documented override obligation (spec-032 Decision 4), not checked here.
     """
@@ -311,80 +283,88 @@ def _check_and_stamp_nodes(
     return result
 
 
-def _stamp_node_type(resolved_type: type[_RelayDjangoType], node: object, path: object) -> object:
-    """Route a node a consumer override returned to the decode-resolved type at ``path``.
-
-    ``None`` passes through. An instance of the type's model is shallow-copied before stamping,
-    so the consumer's own instance is never routed (spec-032 Decision 4). Any other object is
-    routed itself, if it takes the attribute. A Django lazy proxy (a ``resolve_node`` override
-    returning ``request.user``) is unwrapped first, so the row it stands for is copied like any
-    other. The copy loses its ``FETCH_PEERS`` peers (``ModelState.__getstate__`` drops the weak
-    references); ``_stamp_nodes`` links the copies of rows that were peers.
-    """
-    if node is None:
-        return node
-    node = unwrap_lazy_object(node)
-    if isinstance(node, model_for(resolved_type)):
-        node = copy.copy(node)
-    route_refetched_row(node, resolved_type, path)
-    return node
-
-
 def _stamp_nodes(
     resolved_type: type[_RelayDjangoType],
     rows: Iterable[object],
     path: object,
 ) -> list[object]:
-    """Stamp a ``resolve_nodes`` override's rows at ``path``, keeping ``FETCH_PEERS`` batching.
+    """Route the rows a consumer override returned to the decode-resolved type at ``path``.
 
-    Rows Django built together under a fetch mode that tracks peers share one list
-    of weak references to each other, so a deferred-field or relation load on one
-    loads it for all of them in one query. A shallow copy loses that list. Copies
-    of rows that shared a list get a fresh list of weak references to those copies,
-    in result order. Rows with no original peer list and rows returned without a
-    copy keep their existing state.
+    A row of the type's model is shallow-copied before stamping, so the consumer's own instance
+    is never routed (spec-032 Decision 4). Any other object is routed itself, if it takes the
+    attribute; ``None`` passes through. A Django lazy proxy (an override returning
+    ``request.user``) is unwrapped first, so the row it stands for is copied like any other.
+
+    Rows Django built together under a fetch mode that tracks peers (``FETCH_PEERS``) share one
+    list of weak references to each other, so a deferred-field or relation load on one loads it
+    for all of them in one query. A shallow copy loses that list, so the copies of rows that
+    shared one get a fresh list of weak references to those copies, in result order.
     """
+    model = model_for(resolved_type)
+    # Keyed by the identity of each original peers list, which its row holds alive.
+    peer_groups: dict[int, list[weakref.ref[models.Model]]] = {}
     stamped: list[object] = []
-    # Keyed by the identity of each original peers list, which the entry holds alive.
-    peer_groups: dict[int, tuple[object, list[models.Model]]] = {}
     for row in rows:
-        original = unwrap_lazy_object(row)
-        node = _stamp_node_type(resolved_type, original, path)
+        node = unwrap_lazy_object(row)
+        if isinstance(node, model):
+            # A stand-in only claims the class (``Mock(spec=...)``) and has no peers to read.
+            peers = model_row_peers(node) if is_real_instance(node, model) else None
+            node = copy.copy(node)
+            if peers is not None:
+                shared = peer_groups.setdefault(id(peers), [])
+                shared.append(weakref.ref(node))
+                node._state.peers = shared
+        route_refetched_row(node, resolved_type, path)
         stamped.append(node)
-        # Only a copy is re-linked; it and its original are rows of the type's model.
-        if (
-            node is original
-            or not is_real_instance(original, models.Model)
-            or not is_real_instance(node, models.Model)
-        ):
-            continue
-        peers = model_row_peers(original)
-        if peers is not None:
-            peer_groups.setdefault(id(peers), (peers, []))[1].append(node)
-    for _, copies in peer_groups.values():
-        shared = [weakref.ref(peer) for peer in copies]
-        for peer in copies:
-            peer._state.peers = shared
     return stamped
 
 
-def _sync_checked_nodes(
+def _settled(
     resolved_type: type[_RelayDjangoType],
-    result: AwaitableOrValue[Iterable[object]],
-    node_ids: Sequence[str],
-    path: object,
-) -> list[object]:
-    """Refuse an awaitable ``resolve_nodes`` return under a sync executor, then check it."""
-    # The guard reads ``owner`` only to refuse an awaitable, so the name is built for
-    # that one value and the success path builds none.
-    rows = reject_async_in_sync_context(
-        result,
-        owner=introspection.name(resolved_type) if inspect.isawaitable(result) else "",
-        method="resolve_nodes",
-        context="Relay refetch",
-        recourse=_SYNC_RESOLVER_RECOURSE,
+    method: str,
+    returned: AwaitableOrValue[_ReturnedT],
+    finish: Callable[[_ReturnedT], _AnswerT],
+    *,
+    is_async: bool,
+) -> AwaitableOrValue[_AnswerT]:
+    """Return ``finish`` of what the type's ``method`` returned, once awaited if it must be.
+
+    A sync executor closes and refuses an awaitable. A value is answered as a value under either
+    mode: a plain schema's ``execute_sync`` inside a running loop reads as async and awaits nothing.
+    """
+    if is_async and inspect.isawaitable(returned):
+        return resolve_awaitable(returned, finish)
+    return finish(
+        reject_async_in_sync_context(
+            returned,
+            owner=resolved_type.__name__,
+            method=method,
+            context="Relay refetch",
+            recourse=_SYNC_RESOLVER_RECOURSE,
+        ),
     )
-    return _check_and_stamp_nodes(resolved_type, rows, node_ids, path)
+
+
+def _declared(
+    factory: str,
+    resolver: Callable[..., object],
+    pinned: type[DjangoType] | None,
+    description: str | None,
+    deprecation_reason: str | None,
+    directives: Sequence[object],
+) -> object:
+    """Build ``factory``'s field over ``resolver``, stamped with its target, and record it."""
+    if pinned is not None:
+        setattr(resolver, NODE_TARGET_MARKER, _NodeTarget(factory, pinned))
+    # Strawberry reads the resolver's return annotation when the assignment carries none,
+    # and ``Any`` is what keeps the module docstring's "Unexpected type 'typing.Any'" build
+    # error for an unannotated assignment.
+    resolver.__annotations__["return"] = Any
+    field = factory_field(factory, resolver, description, deprecation_reason, directives)
+    # Appended last: a rejected construction (``utils/directives.py::validated_field_directives``)
+    # must not leave a phantom entry behind the finalize-time no-Node-types check.
+    _node_fields_declared.append(factory)
+    return field
 
 
 @overload
@@ -441,12 +421,7 @@ def DjangoNodeField(  # noqa: N802 - PascalCase for graphene-django parity
     ) -> object:
         # Check the cooperative deadline before the decode and refetch work (spec-047 Decision 9).
         check_deadline(info)
-        schema = info.schema
-        resolved, node_id = _decode_or_graphql_error(id_, schema)
-        # Everything below runs OUTSIDE the decode try/except so a dispatch-time
-        # ``SyncMisuseError`` surfaces as itself (see ``_decode_or_graphql_error``).
-        _check_typed_match(pinned, resolved, id_, schema)
-        _require_published(resolved, id_, schema, info)
+        [(resolved, node_id)] = _decode_or_graphql_error(info, pinned, [id_])
         single_override = introspection.overrides(resolved, relay.Node, "resolve_node")
         # A consumer override receives the original id after the fallback bind check.
         custom = single_override or not uses_default_resolve_nodes(resolved)
@@ -454,47 +429,35 @@ def DjangoNodeField(  # noqa: N802 - PascalCase for graphene-django parity
             return None
         # Mode first: an async override called before a refusal leaves its coroutine unawaited.
         is_async = async_execution()
-        if not single_override:
-            # Strawberry's ``Node.resolve_node`` reads one id as ``resolve_nodes`` and takes
-            # a bare ``next(iter(...))``; the field makes that call itself, under the guards
-            # ``DjangoNodesField`` applies to it.
-            result = resolved.resolve_nodes(info=info, node_ids=[node_id], required=False)
-            if is_async and inspect.isawaitable(result):
-                return resolve_awaitable(
-                    result,
-                    lambda rows: _check_and_stamp_nodes(resolved, rows, [node_id], info.path)[0],
-                )
-            return _sync_checked_nodes(resolved, result, [node_id], info.path)[0]
-        # A consumer ``resolve_node`` override is called as written. In async context it
-        # may return a coroutine Strawberry's executor awaits as a plain-field return
-        # (Edge cases "Async end-to-end") - the stamp then rides inside
-        # ``resolve_awaitable``. It receives the decoded ``node_id`` string, exactly what
-        # Strawberry's own ``relay.node()`` field passes (``Node.resolve_node(node_id:
-        # str)``).
-        result = resolved.resolve_node(node_id, info=info, required=False)
-        if not is_async and inspect.isawaitable(result):
-            result = reject_async_in_sync_context(
-                result,
-                owner=introspection.name(resolved),
-                method="resolve_node",
-                context="Relay refetch",
-                recourse=_SYNC_RESOLVER_RECOURSE,
+        if single_override:
+            # Called as written, with the decoded string Strawberry's own ``relay.node()``
+            # field passes (``Node.resolve_node(node_id: str)``).
+            return _settled(
+                resolved,
+                "resolve_node",
+                resolved.resolve_node(node_id, info=info, required=False),
+                lambda node: _stamp_nodes(resolved, [node], info.path)[0],
+                is_async=is_async,
             )
-        if inspect.isawaitable(result):
-            return resolve_awaitable(result, partial(_stamp_node_type, resolved, path=info.path))
-        return _stamp_node_type(resolved, result, info.path)
+        # Strawberry's ``Node.resolve_node`` reads one id as ``resolve_nodes`` and takes
+        # a bare ``next(iter(...))``; the field makes that call itself, under the guards
+        # ``DjangoNodesField`` applies to it.
+        return _settled(
+            resolved,
+            "resolve_nodes",
+            resolved.resolve_nodes(info=info, node_ids=[node_id], required=False),
+            lambda rows: _check_and_stamp_nodes(resolved, rows, [node_id], info.path)[0],
+            is_async=is_async,
+        )
 
-    if pinned is not None:
-        setattr(_resolve, NODE_TARGET_MARKER, _NodeTarget("DjangoNodeField", pinned))
-    # Strawberry reads the resolver's return annotation when the assignment carries none,
-    # and ``Any`` is what keeps the module docstring's "Unexpected type 'typing.Any'" build
-    # error for an unannotated assignment.
-    _resolve.__annotations__["return"] = Any
-    field = factory_field("DjangoNodeField", _resolve, description, deprecation_reason, directives)
-    # Appended last: a rejected construction (``utils/directives.py::validated_field_directives``)
-    # must not leave a phantom entry behind the finalize-time no-Node-types check.
-    _node_fields_declared.append("DjangoNodeField")
-    return field
+    return _declared(
+        "DjangoNodeField",
+        _resolve,
+        pinned,
+        description,
+        deprecation_reason,
+        directives,
+    )
 
 
 @overload
@@ -550,29 +513,40 @@ def DjangoNodesField(  # noqa: N802 - PascalCase for graphene-django parity
             return []
         # The cooperative deadline (spec-047 Decision 9), after the empty batch and before decode.
         check_deadline(info)
-        # A decode error anywhere takes precedence over type admission (spec-032 Decision 5).
-        schema = info.schema
-        decoded = [_decode_or_graphql_error(raw_id, schema) for raw_id in ids]
-        uses_default: dict[type[_RelayDjangoType], bool] = {}
-        for raw_id, (resolved, _) in zip(ids, decoded, strict=True):
-            if resolved in uses_default:
-                continue
-            _check_typed_match(pinned, resolved, raw_id, schema)
-            _require_published(resolved, raw_id, schema, info)
-            uses_default[resolved] = uses_default_resolve_nodes(resolved)
+        decoded = _decode_or_graphql_error(info, pinned, ids)
         # Default groups coerce on the visibility queryset's alias. For an override,
-        # the fallback bind check only records null holes. It leaves the submitted id
+        # the fallback bind check only leaves null holes. It leaves the submitted id
         # strings intact for Strawberry's ``Node.resolve_nodes`` contract.
-        groups: dict[type[_RelayDjangoType], list[str]] = {}
-        positions: list[tuple[type[_RelayDjangoType], int] | None] = []
-        for resolved, node_id in decoded:
-            if not uses_default[resolved] and _coerce_pk_or_none(resolved, node_id) is None:
-                positions.append(None)
-                continue
-            node_ids = groups.setdefault(resolved, [])
-            positions.append((resolved, len(node_ids)))
-            node_ids.append(node_id)
-        if async_execution():
+        asked: dict[type[_RelayDjangoType], list[int]] = {}
+        for position, (resolved, node_id) in enumerate(decoded):
+            if (
+                uses_default_resolve_nodes(resolved)
+                or _coerce_pk_or_none(resolved, node_id) is not None
+            ):
+                asked.setdefault(resolved, []).append(position)
+        answers: list[object] = [None] * len(ids)
+        is_async = async_execution()
+
+        def _read(
+            resolved: type[_RelayDjangoType],
+            positions: list[int],
+        ) -> AwaitableOrValue[None]:
+            node_ids = [decoded[position][1] for position in positions]
+
+            def _place(rows: Iterable[object]) -> None:
+                checked = _check_and_stamp_nodes(resolved, rows, node_ids, info.path)
+                for position, row in zip(positions, checked, strict=True):
+                    answers[position] = row
+
+            return _settled(
+                resolved,
+                "resolve_nodes",
+                resolved.resolve_nodes(info=info, node_ids=node_ids, required=False),
+                _place,
+                is_async=is_async,
+            )
+
+        if is_async:
             # ONE gathering coroutine; per-call dispatch, as every package field
             # colors its work by the executor driving the call.
             # Sequential awaits, not asyncio.gather - Django async-ORM
@@ -580,48 +554,20 @@ def DjangoNodesField(  # noqa: N802 - PascalCase for graphene-django parity
             # gathering coroutine".
 
             async def _gather() -> list[object]:
-                # A synchronous override can return its iterable immediately.
-                per_type = {
-                    resolved_type: _check_and_stamp_nodes(
-                        resolved_type,
-                        await await_maybe(
-                            resolved_type.resolve_nodes(
-                                info=info,
-                                node_ids=node_ids,
-                                required=False,
-                            ),
-                        ),
-                        node_ids,
-                        info.path,
-                    )
-                    for resolved_type, node_ids in groups.items()
-                }
-                return _interleave(positions, per_type)
+                for resolved, positions in asked.items():
+                    await await_maybe(_read(resolved, positions))
+                return answers
 
             return _gather()
-        per_type = {
-            resolved_type: _sync_checked_nodes(
-                resolved_type,
-                resolved_type.resolve_nodes(info=info, node_ids=node_ids, required=False),
-                node_ids,
-                info.path,
-            )
-            for resolved_type, node_ids in groups.items()
-        }
-        return _interleave(positions, per_type)
+        for resolved, positions in asked.items():
+            _ = _read(resolved, positions)
+        return answers
 
-    if pinned is not None:
-        setattr(_resolve, NODE_TARGET_MARKER, _NodeTarget("DjangoNodesField", pinned))
-    # Strawberry reads the resolver's return annotation when the assignment carries none,
-    # and ``Any`` is what keeps the module docstring's "Unexpected type 'typing.Any'" build
-    # error for an unannotated assignment.
-    _resolve.__annotations__["return"] = Any
-    field = factory_field(
+    return _declared(
         "DjangoNodesField",
         _resolve,
+        pinned,
         description,
         deprecation_reason,
         directives,
     )
-    _node_fields_declared.append("DjangoNodesField")
-    return field

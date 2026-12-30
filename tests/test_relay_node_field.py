@@ -10,7 +10,8 @@ primary-key spellings and override return contracts).
 This module owns construction/finalize refusal (``DjangoSchema``'s check of a
 typed field's annotation against its target included), the write-side id decode's
 statuses, stamp identity, original_error exception classes, helper return
-shapes and public-export identity. The private stamping tests ask the type's
+shapes, what the fields answer under ``execute_sync`` inside a running loop, and
+public-export identity. The private stamping tests ask the type's
 Strawberry ``is_type_of`` about the stamped copy, at the stamp's response path and at
 another one, and about the original ORM row; the required-node test inspects the
 original model exception hidden by the GraphQL error envelope. Refetch over key
@@ -56,7 +57,7 @@ from django_strawberry_framework import (
 )
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.registry import registry
-from django_strawberry_framework.relay import _stamp_node_type
+from django_strawberry_framework.relay import _stamp_nodes
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.types.relay import (
     GlobalIDDecode,
@@ -188,7 +189,7 @@ def test_node_type_hint_does_not_poison_reused_model_instance() -> None:
     primary, secondary = _make_multi_type_category_nodes()
     row = strawberry.cast(primary, row)
 
-    stamped = _stamp_node_type(secondary, row, _STAMP_PATH)
+    [stamped] = _stamp_nodes(secondary, [row], _STAMP_PATH)
 
     assert stamped is not row
     assert (
@@ -215,7 +216,7 @@ def test_node_type_hint_from_a_lazy_resolve_node_return_does_not_poison_the_row(
     primary, secondary = _make_multi_type_category_nodes()
     proxy = SimpleLazyObject(lambda: row)
 
-    stamped = _stamp_node_type(secondary, proxy, _STAMP_PATH)
+    [stamped] = _stamp_nodes(secondary, [proxy], _STAMP_PATH)
 
     assert stamped is not row
     assert _answers(secondary, stamped, _STAMP_PATH)
@@ -225,7 +226,7 @@ def test_node_type_hint_from_a_lazy_resolve_node_return_does_not_poison_the_row(
     )
 
 
-def test_stamp_node_type_passes_through_none_and_unstampable_objects() -> None:
+def test_stamp_nodes_passes_through_none_and_unstampable_objects() -> None:
     """``None`` rides through; an attribute-rejecting return stays unstamped.
 
     ``None`` is an override's answer for a row it does not have; a bare
@@ -242,9 +243,10 @@ def test_stamp_node_type_passes_through_none_and_unstampable_objects() -> None:
 
     finalize_django_types()
     assert implements_relay_node(CategoryNode)
-    assert _stamp_node_type(CategoryNode, None, _STAMP_PATH) is None
     unstampable = object()
-    assert _stamp_node_type(CategoryNode, unstampable, _STAMP_PATH) is unstampable
+    missing, returned = _stamp_nodes(CategoryNode, [None, unstampable], _STAMP_PATH)
+    assert missing is None
+    assert returned is unstampable
     assert not _answers(CategoryNode, unstampable, _STAMP_PATH)
 
 
@@ -471,6 +473,21 @@ def test_node_field_passes_real_directive_instances_through(
 
     assert factory(directives=(ProbeTag(),)) is not None
     assert _node_fields_declared == [factory.__name__]
+
+
+@pytest.mark.parametrize("factory", [DjangoNodeField, DjangoNodesField])
+def test_a_refused_construction_is_no_declared_node_field(factory: Callable[..., object]) -> None:
+    """A registry with no Node type still finalizes after a factory call that raised."""
+    with pytest.raises(ConfigurationError, match="directives must be a sequence"):
+        factory(directives="@deprecated")
+
+    class PlainCategoryType(DjangoType):
+        class Meta:
+            model = Category
+            fields = ("id", "name")
+
+    finalize_django_types()
+    assert registry.get(Category) is PlainCategoryType
 
 
 def test_node_field_without_node_types_raises_at_finalize() -> None:
@@ -790,6 +807,146 @@ async def test_node_sync_operation_inside_an_event_loop_never_calls_async_resolv
     assert calls == []
 
 
+def _recording_category(hook: str, calls: list[object]) -> type[DjangoType]:
+    """A ``CategoryNode`` whose synchronous ``hook`` override records its ids and answers rows."""
+
+    def _resolve_node(
+        _cls: type[DjangoType],
+        node_id: str,
+        *,
+        info: strawberry.Info,
+        required: bool = False,
+    ) -> Category:
+        del info, required
+        calls.append(node_id)
+        return Category(pk=int(node_id), name="own")
+
+    def _resolve_nodes(
+        _cls: type[DjangoType],
+        *,
+        info: strawberry.Info,
+        node_ids: Iterable[str],
+        required: bool = False,
+    ) -> list[Category]:
+        del info, required
+        calls.append(list(node_ids))
+        return [Category(pk=int(node_id), name="own") for node_id in node_ids]
+
+    override = {
+        "resolve_node": classmethod(_resolve_node),
+        "resolve_nodes": classmethod(_resolve_nodes),
+    }[hook]
+    return make_django_type(
+        "CategoryNode",
+        Category,
+        ("id", "name"),
+        namespace_extra={hook: override},
+    )
+
+
+@pytest.mark.parametrize("hook", ["resolve_node", "resolve_nodes"])
+async def test_node_under_a_plain_sync_operation_inside_an_event_loop_answers_a_value(
+    hook: str,
+) -> None:
+    """``node`` returns a synchronous override's answer itself, not a coroutine of it.
+
+    ``strawberry.Schema.execute_sync`` binds no mode, so inside a running loop the field reads
+    the operation as asynchronous, yet the executor awaits nothing it returns.
+    """
+    calls: list[object] = []
+    category = _recording_category(hook, calls)
+    schema = await sync_to_async(_schema_with)(
+        "category",
+        category | None,
+        DjangoNodeField(category),
+    )
+
+    result = schema.execute_sync(
+        _CATEGORY_QUERY,
+        variable_values={"id": _gid("products.category", 1)},
+    )
+
+    assert result.errors is None
+    assert result.data == {"category": {"name": "own"}}
+    assert calls == ["1" if hook == "resolve_node" else ["1"]]
+
+
+def _recording_root_schema(hook: str, calls: list[object]) -> DjangoSchema:
+    """``category`` / ``categories`` over a ``_recording_category``, with masking off.
+
+    Unmasked because the subject is the typed error itself.
+    """
+    category = _recording_category(hook, calls)
+
+    @strawberry.type
+    class Query:
+        category: relay.Node | None = DjangoNodeField()
+        categories: list[relay.Node | None] = DjangoNodesField()
+
+    finalize_django_types()
+    return DjangoSchema(
+        query=Query,
+        types=[category],
+        error_policy=ErrorPolicy(enabled=False),
+    )
+
+
+@pytest.mark.parametrize("root", ["category(id: $id)", "categories(ids: [$id])"])
+def test_a_refused_id_keeps_the_configuration_error_that_refused_it(root: str) -> None:
+    """The ``GLOBALID_INVALID`` error's cause is the ``ConfigurationError`` whose text it carries."""
+    schema = _recording_root_schema("resolve_nodes", [])
+
+    result = schema.execute_sync(
+        f"query ($id: ID!) {{ {root} {{ id }} }}",
+        variable_values={"id": "not-base64"},
+    )
+
+    assert result.errors is not None
+    refusal = result.errors[0].original_error
+    assert refusal is not None
+    cause = refusal.__cause__
+    assert isinstance(cause, ConfigurationError)
+    assert str(refusal) == f"Invalid GlobalID: {cause}"
+
+
+@pytest.mark.parametrize("hook", ["resolve_node", "resolve_nodes"])
+async def test_a_key_its_column_cannot_hold_is_null_without_asking_the_execution_mode(
+    hook: str,
+) -> None:
+    """Inside a running loop ``DjangoSchema.execute_sync`` still answers what calls no override."""
+    calls: list[object] = []
+    schema = await sync_to_async(_recording_root_schema)(hook, calls)
+
+    result = schema.execute_sync(
+        "query ($id: ID!) { category(id: $id) { id } }",
+        variable_values={"id": _gid("products.category", "abc")},
+    )
+
+    assert (result.data, result.errors) == ({"category": None}, None)
+    assert calls == []
+
+
+@pytest.mark.parametrize("hook", ["resolve_node", "resolve_nodes"])
+@pytest.mark.parametrize("root", ["category(id: $id)", "categories(ids: [$id])"])
+async def test_a_sync_operation_inside_an_event_loop_never_calls_a_synchronous_override(
+    root: str,
+    hook: str,
+) -> None:
+    """The mode is asked, and the operation refused, before an override that needs no loop."""
+    calls: list[object] = []
+    schema = await sync_to_async(_recording_root_schema)(hook, calls)
+
+    result = schema.execute_sync(
+        f"query ($id: ID!) {{ {root} {{ id }} }}",
+        variable_values={"id": _gid("products.category", 1)},
+    )
+
+    assert result.errors is not None
+    assert isinstance(result.errors[0].original_error, SyncMisuseError)
+    assert "await schema.execute" in str(result.errors[0])
+    assert calls == []
+
+
 @pytest.mark.django_db
 def test_sync_batch_refetch_async_resolve_nodes_error_is_a_sync_misuse_error() -> None:
     """The error a sync batch refetch raises for an async ``resolve_nodes`` is a ``SyncMisuseError``.
@@ -838,7 +995,7 @@ def test_sync_refetch_async_get_queryset_error_is_a_sync_misuse_error() -> None:
     """The error an async ``get_queryset`` raises under a sync refetch is a ``SyncMisuseError``.
 
     The message, the null row and the absent ``GLOBALID_INVALID`` code (spec-032
-    Decision 5: the id-error conversion is scoped to the decode call only) are
+    Decision 5: no dispatch runs inside the id-error conversion) are
     pinned live by
     ``examples/fakeshop/test_query/test_node_refetch_api.py::test_sync_refetch_reports_an_async_get_queryset_as_misuse_not_an_invalid_id``;
     this row keeps the exception class the wire envelope does not carry.
@@ -880,8 +1037,8 @@ def test_sync_node_path_builds_no_owner_name(monkeypatch: pytest.MonkeyPatch) ->
     """Sync node(s) success paths skip the error-only owner-name build.
 
     ``reject_async_in_sync_context`` reads ``owner`` only on the raise path, so
-    ``relay.py::_sync_checked_nodes``, which both fields run, builds it for an awaitable
-    alone: one sync single refetch plus one sync batch refetch build zero owner names.
+    ``relay.py::_settled``, which both fields run, hands it the type's own ``__name__``:
+    one sync single refetch plus one sync batch refetch build zero owner names.
     The spy replaces ``relay.py``'s ``introspection`` reference alone (other subsystems
     name eagerly on their own paths), and the ``SyncMisuseError`` rows still pin
     the raise path.

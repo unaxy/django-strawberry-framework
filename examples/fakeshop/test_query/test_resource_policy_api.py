@@ -4012,6 +4012,11 @@ def test_a_passed_deadline_stops_a_relay_refetch_before_any_id_is_decoded() -> N
     assert tables_named(sql, *app_tables()) == [], sql
 
 
+def test_a_passed_deadline_answers_a_relay_refetch_of_no_ids() -> None:
+    """An empty batch asks for nothing, so the check behind it never runs."""
+    assert _post("/rp-deadline/", _NODES, {"ids": []}) == {"data": {"nodes": []}}
+
+
 _NATIVE_NODE = "query($id: ID!){ node(id: $id){ ... on CategoryType { name } } }"
 _NATIVE_NODES = "query($ids: [ID!]!){ nodes(ids: $ids){ ... on CategoryType { name } } }"
 

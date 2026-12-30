@@ -305,19 +305,16 @@ class TypeRegistry:
 
         """
         self._check_mutable()
-        by_field = self._enums.setdefault(model, {})
-        existing = by_field.get(field_name)
-        if existing is not None and existing is not enum_cls:
+        stored = self._enums.setdefault(model, {}).setdefault(field_name, enum_cls)
+        if stored is not enum_cls:
             raise ConfigurationError(
                 f"{introspection.name(model)}.{field_name} is already registered as "
-                f"{introspection.name(existing)}",
+                f"{introspection.name(stored)}",
             )
-        by_field[field_name] = enum_cls
 
     def get_enum(self, model: type[models.Model], field_name: str) -> type[Enum] | None:
         """Return the cached enum for ``(model, field_name)``, or ``None``."""
-        by_field = self._enums.get(model)
-        return None if by_field is None else by_field.get(field_name)
+        return self._enums.get(model, {}).get(field_name)
 
     def clear(self) -> None:
         """Drop all registered types and enums and undo registered class artifacts.

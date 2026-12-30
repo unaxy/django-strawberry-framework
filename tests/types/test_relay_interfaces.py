@@ -24,7 +24,7 @@ from asgiref.sync import sync_to_async
 from django.db import connection
 from django.db.models import CompositePrimaryKey, Model, QuerySet
 from django.test.utils import CaptureQueriesContext
-from django.utils.functional import SimpleLazyObject
+from django.utils.functional import SimpleLazyObject, lazystr
 from strawberry import relay
 from strawberry.schema.name_converter import NameConverter
 from typing_extensions import override
@@ -3203,7 +3203,7 @@ def test_decode_model_label_to_non_node_primary_raises() -> None:
 
 
 def test_decode_refuses_a_strategy_stamped_on_a_non_node_type() -> None:
-    """A recorded strategy on a non-Relay type is a defect ``decode_global_id`` names, not a node."""
+    """A strategy recorded on a non-Relay type does not make it one ``decode_global_id`` answers."""
 
     class CategoryPlain(DjangoType):
         class Meta:
@@ -3214,7 +3214,7 @@ def test_decode_refuses_a_strategy_stamped_on_a_non_node_type() -> None:
     _definition_of(CategoryPlain).effective_globalid_strategy = "model"
     with pytest.raises(
         ConfigurationError,
-        match="resolves to CategoryPlain, which records the 'model' GlobalID strategy but is not",
+        match="it is not a framework-decodable Relay-Node DjangoType",
     ):
         decode_global_id(relay.GlobalID("products.category", "1"))
 
@@ -3232,10 +3232,12 @@ def test_decode_malformed_base64_raises_configuration_error() -> None:
         42,
         object(),
         b"bytes",
+        lazystr(str(relay.GlobalID("products.category", "1"))),
+        SimpleLazyObject(lambda: str(relay.GlobalID("products.category", "1"))),
     ],
 )
 def test_decode_non_str_input_raises(bad_input: object) -> None:
-    """A non-``str`` / non-``GlobalID`` argument raises from the runtime input-type gate."""
+    """A non-``str`` / non-``GlobalID`` argument, a lazy proxy of an id's text included, is refused."""
     with pytest.raises(ConfigurationError, match=r"relay\.GlobalID or its base64 string"):
         decode_global_id(bad_input)
 

@@ -1089,22 +1089,16 @@ def convert_choices_to_enum(field: "ConcreteField", type_name: str) -> type[Enum
             ``build_enum_from_choices``).
 
     """
-    model = field.model
-    field_name = field.name
-    cached = registry.get_enum(model, field_name)
+    cached = registry.get_enum(field.model, field.name)
     if cached is not None:
         return cached
-
-    enum_name = choice_enum_name(type_name, field_name)
-    choice_source = field.choices or []
-    include_blank = _column_admits_empty_string(field)
     enum_cls = build_enum_from_choices(
-        choice_source,
-        enum_name,
+        field.choices or [],
+        choice_enum_name(type_name, field.name),
         source_label=_field_label(field),
-        include_blank=include_blank,
+        include_blank=_column_admits_empty_string(field),
     )
-    registry.register_enum(model, field_name, enum_cls)
+    registry.register_enum(field.model, field.name, enum_cls)
     return enum_cls
 
 

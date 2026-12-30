@@ -43,9 +43,11 @@ error or an invalid-id error; the exception classes stay in ``tests/test_relay_n
 ``node(id:)`` reads one id through a type's ``resolve_nodes`` under the batch field's
 guards (a return not 1:1 with the id is the named configuration error, an ``async def``
 override under the sync view is refused naming ``resolve_nodes``), unless the type
-overrides ``resolve_node``, which then answers.
+overrides ``resolve_node``, which then answers. An error a generator override raises
+stays its own, and a batch override left with no key its column can hold is not called.
 """
 
+import asyncio
 import contextlib
 import datetime
 import gc
@@ -110,6 +112,7 @@ from django_strawberry_framework.utils._narrowing import is_list, read_attr
 from django_strawberry_framework.utils.typing import object_result
 from tests._idioms import (
     FETCH_MODES,
+    ClaimsClass,
     model_tables,
     pickle_roundtrip,
     requires_fetch_modes,
@@ -2246,6 +2249,47 @@ def test_a_consumer_batch_generator_preserves_reverse_order_and_duplicates() -> 
     }
 
 
+def _lazy(row: Category) -> SimpleLazyObject[Category]:
+    """A lazy proxy standing for ``row``."""
+    return SimpleLazyObject(lambda: row)
+
+
+@pytest.mark.django_db
+def test_a_lazy_proxy_repeated_in_a_consumer_batch_leaves_its_row_unrouted() -> None:
+    """One proxy at two positions answers both, and the row it stands for gains no attribute."""
+    services.seed_data(1)
+    row = Category.objects.order_by("pk").first()
+    assert row is not None
+    held = dict(vars(row))
+
+    def _resolve_nodes(
+        _cls: type[DjangoType],
+        *,
+        info: strawberry.Info[object, object],
+        node_ids: Iterable[str],
+        required: bool = False,
+    ) -> list[SimpleLazyObject[Category]]:
+        del info, required
+        return [_lazy(row)] * len(list(node_ids))
+
+    category = make_django_type(
+        "CategoryNode",
+        Category,
+        ("id", "name"),
+        namespace_extra={"resolve_nodes": classmethod(_resolve_nodes)},
+    )
+    schema = _schema_with(
+        "nodes",
+        list[relay.Node | None],
+        DjangoNodesField(),
+        extra_types=[category],
+    )
+    gid = global_id_for(category, saved_pk(row))
+    payload = _post(schema, _ONE_NODES, variables={"ids": [gid, gid]})
+    assert payload == {"data": {"nodes": [{"__typename": "CategoryNode"}] * 2}}
+    assert vars(row) == held
+
+
 @requires_fetch_modes
 @pytest.mark.django_db
 @pytest.mark.parametrize(
@@ -2253,6 +2297,7 @@ def test_a_consumer_batch_generator_preserves_reverse_order_and_duplicates() -> 
     [
         pytest.param("FETCH_PEERS", "queryset", 1, id="queryset-rows"),
         pytest.param("project", "queryset", 1, id="project-mode-rows"),
+        pytest.param("FETCH_PEERS", "proxied", 1, id="proxied-rows"),
         pytest.param("FETCH_PEERS", "unpickled", 3, id="unpickled-rows"),
     ],
 )
@@ -2261,7 +2306,10 @@ def test_consumer_override_rows_keep_their_deferred_column_fetch_mode(
     source: str,
     name_statements: int,
 ) -> None:
-    """Stamping preserves peer batches for deferred names and the no-peers pickle fallback."""
+    """Stamping preserves peer batches for deferred names and the no-peers pickle fallback.
+
+    A lazy proxy answers as the row it stands for, a peer of its batch included.
+    """
     services.seed_data(3)
 
     class CategoryNode(DjangoType):
@@ -2277,7 +2325,7 @@ def test_consumer_override_rows_keep_their_deferred_column_fetch_mode(
             info: strawberry.Info[object, object],
             node_ids: Iterable[str],
             required: bool = False,
-        ) -> list[Category | None]:
+        ) -> list[Category | SimpleLazyObject[Category] | None]:
             del cls, info, required
             ids = list(node_ids)
             queryset = (
@@ -2287,6 +2335,8 @@ def test_consumer_override_rows_keep_their_deferred_column_fetch_mode(
             if source == "unpickled":
                 loaded = pickle_roundtrip(loaded)
             rows = {str(saved_pk(row)): row for row in loaded}
+            if source == "proxied":
+                return [_lazy(rows[node_id]) for node_id in ids]
             return [rows.get(node_id) for node_id in ids]
 
     schema = _schema_with("categories", list[CategoryNode | None], DjangoNodesField(CategoryNode))
@@ -2306,6 +2356,128 @@ def test_consumer_override_rows_keep_their_deferred_column_fetch_mode(
     name_sql = [sql for sql in category_sql if '"name"' in sql.split(" FROM ", 1)[0]]
     assert len(category_sql) == 1 + name_statements, category_sql
     assert len(name_sql) == name_statements, name_sql
+
+
+@requires_fetch_modes
+@pytest.mark.django_db
+def test_rows_of_two_querysets_in_a_consumer_batch_stay_peers_of_their_own() -> None:
+    """A deferred column loads once per queryset an override read, for that queryset's rows alone."""
+    services.seed_data(4)
+    rows = list(Category.objects.order_by("pk")[:4])
+    assert len(rows) == 4
+
+    def _resolve_nodes(
+        _cls: type[DjangoType],
+        *,
+        info: strawberry.Info[object, object],
+        node_ids: Iterable[str],
+        required: bool = False,
+    ) -> list[Category]:
+        del info, required
+        ids = list(node_ids)
+        found: dict[str, Category] = {}
+        for half in (ids[::2], ids[1::2]):
+            queryset = Category.objects.filter(pk__in=half).only("id")
+            found |= {
+                str(saved_pk(row)): row for row in queryset.fetch_mode(FETCH_MODES["FETCH_PEERS"])
+            }
+        return [found[node_id] for node_id in ids]
+
+    category = make_django_type(
+        "CategoryNode",
+        Category,
+        ("id", "name"),
+        namespace_extra={"resolve_nodes": classmethod(_resolve_nodes)},
+    )
+    schema = _schema_with("categories", _annotated("nodes", category), DjangoNodesField(category))
+    with CaptureQueriesContext(connection) as captured:
+        payload = _post(
+            schema,
+            "query ($ids: [ID!]!) { categories(ids: $ids) { name } }",
+            variables={"ids": [global_id_for(category, saved_pk(row)) for row in rows]},
+        )
+    assert payload == {"data": {"categories": [{"name": row.name} for row in rows]}}
+    name_sql = [
+        entry["sql"]
+        for entry in captured.captured_queries
+        if '"products_category"."name"' in entry["sql"].split(" FROM ", 1)[0]
+    ]
+    assert len(name_sql) == 2, name_sql
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("field", ["node", "nodes"])
+def test_a_stand_in_a_consumer_batch_returns_is_served_as_a_copy(field: str) -> None:
+    """An object passing ``isinstance`` for the model is copied like a row, and has no peers."""
+    stand_in = ClaimsClass(Category)
+    held = dict(vars(stand_in))
+
+    def _resolve_nodes(
+        _cls: type[DjangoType],
+        *,
+        info: strawberry.Info[object, object],
+        node_ids: Iterable[str],
+        required: bool = False,
+    ) -> list[ClaimsClass]:
+        del info, required
+        return [stand_in for _ in node_ids]
+
+    category = make_django_type(
+        "CategoryNode",
+        Category,
+        ("id", "name"),
+        namespace_extra={"resolve_nodes": classmethod(_resolve_nodes)},
+    )
+    schema = _schema_with(field, _annotated(field, category), _bare(field))
+    payload = _post(schema, *_refetch_document(field, global_id_for(category, 1)))
+    row = {"__typename": "CategoryNode"}
+    assert payload == {"data": {field: row if field == "node" else [row]}}
+    assert vars(stand_in) == held
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_an_async_batch_reads_one_type_after_another() -> None:
+    """A type's ``resolve_nodes`` is called once the type before it has answered (spec-032).
+
+    Django's async database work shares one connection, so two types are never read at once.
+    """
+    steps: list[tuple[str, str]] = []
+
+    def _resolve_nodes(
+        cls: type[DjangoType],
+        *,
+        info: strawberry.Info[object, object],
+        node_ids: Iterable[str],
+        required: bool = False,
+    ) -> Awaitable[list[None]]:
+        del info, required
+        steps.append(("called", cls.__name__))
+
+        async def _answer() -> list[None]:
+            await asyncio.sleep(0)
+            steps.append(("answered", cls.__name__))
+            return [None for _ in node_ids]
+
+        return _answer()
+
+    override: dict[str, object] = {"resolve_nodes": classmethod(_resolve_nodes)}
+    category = make_django_type("CatNode", Category, ("id",), namespace_extra=override)
+    item = make_django_type("ItemNode", Item, ("id",), namespace_extra=override)
+    schema = await sync_to_async(_schema_with)(
+        "nodes",
+        list[relay.Node | None],
+        DjangoNodesField(),
+        extra_types=[category, item],
+    )
+    ids = [global_id_for(category, 1), global_id_for(item, 1), global_id_for(category, 2)]
+    payload = await _post_with("async", schema, _ONE_NODES, {"ids": ids})
+    assert payload == {"data": {"nodes": [None, None, None]}}
+    assert steps == [
+        ("called", "CatNode"),
+        ("answered", "CatNode"),
+        ("called", "ItemNode"),
+        ("answered", "ItemNode"),
+    ]
 
 
 @pytest.mark.django_db
@@ -2713,13 +2885,76 @@ async def test_node_refetch_calls_a_consumer_resolve_node_over_its_resolve_nodes
     )
 
 
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("executor", ["sync", "async"])
+@pytest.mark.parametrize("batch", [False, True], ids=["node", "nodes"])
+async def test_an_error_a_consumer_generator_raises_is_answered_as_its_own(
+    *,
+    batch: bool,
+    executor: str,
+) -> None:
+    """A ``TypeError`` raised after a generator's first row is not named a non-iterable return."""
+    await sync_to_async(services.seed_data)(1)
+    row = await Category.objects.order_by("pk").afirst()
+    assert row is not None
+
+    def _resolve_nodes(
+        _cls: type[DjangoType],
+        *,
+        info: strawberry.Info[object, object],
+        node_ids: Iterable[str],
+        required: bool = False,
+    ) -> Iterator[Category]:
+        del info, node_ids, required
+        yield row
+        raise TypeError("the generator's own")
+
+    node_type = make_django_type(
+        "CategoryNode",
+        Category,
+        ("id", "name"),
+        namespace_extra={"resolve_nodes": classmethod(_resolve_nodes)},
+    )
+    field = "nodes" if batch else "node"
+    schema = await sync_to_async(_schema_with)(
+        field,
+        _annotated(field, node_type),
+        _bare(field),
+        expose_errors=True,
+    )
+    document, variables = _refetch_document(field, global_id_for(node_type, saved_pk(row)))
+    payload = await _post_with(executor, schema, document, variables)
+    assert [
+        (json_at(error, "path"), json_at(error, "message"))
+        for error in json_list(payload, "errors")
+    ] == [([field], "the generator's own")], payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("field", ["node", "nodes"])
+def test_a_consumer_batch_is_not_called_for_a_key_its_column_cannot_hold(field: str) -> None:
+    """An uncoercible key alone is ``null`` without a ``resolve_nodes`` call, not even of no ids."""
+    calls: list[list[str]] = []
+
+    def _record(node_ids: list[str]) -> list[Category | None]:
+        calls.append(node_ids)
+        return [None for _ in node_ids]
+
+    node_type = _batch_override_type(_record, flavor="sync")
+    schema = _schema_with(field, _annotated(field, node_type), _bare(field))
+    uncoercible = str(relay.GlobalID("products.category", "abc"))
+    payload = _post(schema, *_refetch_document(field, uncoercible))
+    assert payload == {"data": {field: None if field == "node" else [None]}}
+    assert calls == []
+
+
 @pytest.mark.django_db
 def test_sync_refetch_reports_an_async_get_queryset_as_misuse_not_an_invalid_id() -> None:
     """An ``async def`` ``get_queryset`` under a sync refetch is a server error, not a client id error.
 
     ``SyncMisuseError`` is a ``ConfigurationError``, so a blanket catch-convert around the
     resolver body would mislabel this misconfiguration ``GLOBALID_INVALID``; the decode
-    boundary scopes the id-error conversion to the decode call only (spec-032 Decision 5).
+    boundary keeps every dispatch out of the id-error conversion (spec-032 Decision 5).
     """
     services.seed_data(1)
 
@@ -3583,6 +3818,31 @@ def test_nodes_refuses_a_batch_holding_an_unreturnable_id_before_any_read(
     assert served == {"data": {"node": answer} if field == "node" else {"nodes": [answer]}}, served
     assert calls == ["ShownNode.resolve_id_attr", f"ShownNode.resolve_{field}"]
     assert "products.Category" in _ROUTED_READS
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("first", ["unpublished", "unreturnable"])
+def test_a_batch_of_two_refused_types_answers_for_its_first_id(first: str) -> None:
+    """The first offending id names the refusal, whichever of the two checks refuses its type.
+
+    The type named first is named again at the end of the batch by its other id spelling, which
+    the refusal does not quote.
+    """
+    services.seed_data(1)
+    calls: list[str] = []
+    cat = _hiding_type("CatNode", Category, calls)
+    item = _hiding_type("ItemNode", Item, calls, globalid_strategy="type+model")
+    prop = _hiding_type("PropertyNode", Property, calls, globalid_strategy="type+model")
+    schema = _schema_with("nodes", _annotated("nodes", cat), _bare("nodes"), extra_types=[item])
+    ids = [_row_ids(prop, Property)["visible"], _row_ids(item, Item)["visible"]]
+    refusal = _unpublished_refusal("products.property", "nodes", 24)
+    if first == "unreturnable":
+        ids.reverse()
+        refusal = _unreturnable_refusal("products.item", "nodes", 24)
+    again = str(relay.GlobalID("PropertyNode" if first == "unpublished" else "ItemNode", "1"))
+    payload = _post(schema, _ONE_NODES, variables={"ids": [*ids, again]})
+    assert payload == {"data": None, "errors": [refusal]}, payload
+    assert calls == []
 
 
 @pytest.mark.django_db
