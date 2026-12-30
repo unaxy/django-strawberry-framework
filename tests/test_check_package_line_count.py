@@ -2,8 +2,9 @@
 
 Pins what counts (every line of every package ``.py`` file, nested folders included,
 nothing outside the package), the three verdicts (under, over, nothing counted), that a
-function over a ``PACKAGE_LIMITS`` entry fails, suppressed or not, and that the
-tree this test runs in is itself under every limit.
+function over a ``PACKAGE_LIMITS`` entry fails, suppressed or not, what counts as text and
+as code for the ratio and that a package over it fails, and that the tree this test runs in
+is itself under every limit.
 """
 
 from __future__ import annotations
@@ -66,6 +67,42 @@ def test_a_tree_with_no_package_file_fails(
     assert "no file was counted" in capsys.readouterr().err
 
 
+def test_docstrings_and_whole_line_comments_are_text() -> None:
+    """A comment after code, a ``#`` line inside a string and plain blank lines are not text."""
+    source = (
+        '"""Module.\n\nMore.\n"""\n\n'
+        "# note\n"
+        "class A:\n"
+        '    """Doc."""\n\n'
+        "    async def f(self):\n"
+        '        """Doc."""\n'
+        "        # note\n"
+        "        return 1  # why\n\n"
+        'TEMPLATE = """\n# not a comment\n"""\n'
+    )
+
+    assert cplc.text_and_code_lines(source) == (8, 6)
+
+
+def test_text_at_the_ratio_passes_and_one_line_over_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The limit is inclusive and is read over the whole package, not file by file."""
+    monkeypatch.setattr(cplc, "MAX_TEXT_PER_100_CODE", 50)
+    files = {f"{cplc.PACKAGE}/a.py": "# note\n" * 2, f"{cplc.PACKAGE}/b.py": "x = 1\n" * 4}
+
+    assert cplc.main(_package(tmp_path, files)) == 0
+
+    files[f"{cplc.PACKAGE}/a.py"] = "# note\n" * 3
+
+    assert cplc.main(_package(tmp_path, files)) == 1
+    err = capsys.readouterr().err
+    assert "3 docstring and comment lines for 4 lines of code; 1 over the limit of 50" in err
+    assert "keep a warning that is written nowhere else" in err
+
+
 @pytest.mark.parametrize(
     "comment",
     ["", "  # noqa: PLR0911", "  # ruff: ignore[PLR0911]"],
@@ -108,5 +145,5 @@ def test_a_ruff_that_cannot_run_is_not_a_pass(
 
 
 def test_this_package_is_under_its_limits() -> None:
-    """The tree under test is within the line limit and every size limit."""
+    """The tree under test is within the line limit, the text ratio and every size limit."""
     assert cplc.main() == 0
