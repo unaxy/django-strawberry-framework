@@ -542,7 +542,11 @@ alone:
 - `delete data.debugToolbar` (the key is stripped before the IDE renders) is
   preserved;
 - the `data-request-id` update on `#djDebug` (via `setAttribute`) is preserved;
-- the per-panel title / subtitle DOM updates are preserved.
+- the per-panel title / subtitle DOM updates are preserved;
+- `update` returns the data it was given, and each wrapper hands that back;
+- for a panel with a title, emptying `.djdt-scroll` and adding a `.djdt-loader` where there
+  is none are preserved: the stock click handler fetches only into an empty
+  `.djdt-scroll`, and then removes the element before it.
 
 **Documented robustness divergences (the template-side family).** Upstream's
 hook is a verbatim borrow that is unsafe as a *global* patch, in the same "a
@@ -1814,10 +1818,7 @@ nothing):
     (`test_template_port_invariants_and_robustness_divergence`). Substring presence,
     substring absence, single-definition, index-ordering, adjacency, own-line,
     nesting and return-count predicates are all rows of the same table. The rows pin
-    the five preserved invariants (the `JSON.parse` wrapper, the
-    `Response.prototype.json` wrapper, `delete data.debugToolbar`, the
-    `data-request-id` update on the toolbar handle, and the per-panel title /
-    subtitle DOM updates) **and** each of the diverged forms — the
+    every preserved invariant of the checklist **and** each of the diverged forms — the
     argument-forwarding `JSON.parse`, the safe membership guard, the mandatory scrub
     **ordering and unconditionality** (one row per early return and DOM write that
     follows the scrub — the null-handle bail, the payload-shape guard, the panel
@@ -2001,7 +2002,7 @@ each is in the [rationale][rationale-risks].
 - [ ] The template asset ships at
       `django_strawberry_framework/templates/django_strawberry_framework/debug_toolbar.html`
       and the middleware renders it via `render_to_string(...)` into GraphiQL
-      HTML responses; the port preserves upstream's five invariants and carries
+      HTML responses; the port preserves upstream's invariants and carries
       the documented divergences
       ([template-port checklist](#borrowing-posture))
       ([Decision 4](#decision-4--module-template-and-test-locations-a-middleware-subpackage-an-in-package-template-asset-testsmiddleware)).

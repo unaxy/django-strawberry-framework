@@ -526,9 +526,20 @@ _SCRUB_STATEMENT = f"{_SCRUB};"
 # The names are the pytest ids, so a node-id set stays readable and comparable
 # across runs (an integer index names nothing once the table is reordered).
 _TEMPLATE_CONTRACT = (
-    # Preserved upstream invariants: the Response wrapper, the scrub statement,
-    # the handle's data-request-id write, and the per-panel title/subtitle writes.
+    # Preserved upstream invariants: the Response wrapper and its call of update(), the
+    # value update() returns after the DOM work, the scrub statement, the handle's
+    # data-request-id write, the per-panel title/subtitle writes, the cleared content
+    # (a click fetches only into an empty panel) and the loader (that click removes the
+    # element before the content, and shows nothing where there is none).
     ("response-json-wrapper", _present("Response.prototype.json = function")),
+    (
+        "response-json-result-updated",
+        _present("return origJson.apply(this, arguments).then((data) => update(data));"),
+    ),
+    (
+        "updated-data-returned",
+        _adjacent('djDebug.setAttribute("data-request-id", toolbar.requestId);', "return data;"),
+    ),
     ("scrub-key-deleted", _present(_SCRUB)),
     (
         "data-request-id-write",
@@ -536,6 +547,11 @@ _TEMPLATE_CONTRACT = (
     ),
     ("panel-title-write", _present("textContent = panel.title")),
     ("panel-subtitle-write", _present("textContent = panel.subtitle")),
+    ("panel-content-cleared", _present('scroll.innerHTML = "";')),
+    (
+        "panel-loader-prepended",
+        _adjacent('newLoader.className = "djdt-loader";', "panelContent.prepend(newLoader);"),
+    ),
     # Reviver preservation: every argument forwarded, so a page-wide
     # JSON.parse(text, reviver) keeps its reviver while GraphiQL is open.
     ("json-parse-wrapper-signature", _present("JSON.parse = function ()")),
@@ -547,7 +563,10 @@ _TEMPLATE_CONTRACT = (
     ("entry-guard-uses-record-predicate", _present("!isRecord(data)")),
     (
         "membership-guard-uses-hasownproperty-call",
-        _present('Object.prototype.hasOwnProperty.call(data, "debugToolbar")'),
+        _adjacent(
+            "!isRecord(data) ||",
+            '!Object.prototype.hasOwnProperty.call(data, "debugToolbar")',
+        ),
     ),
     ("no-upstream-own-hasownproperty-call", _absent('data.hasOwnProperty("debugToolbar")')),
     # Mandatory scrub: unconditional, and ahead of EVERY early return and DOM
@@ -640,17 +659,25 @@ _TEMPLATE_CONTRACT = (
     ("no-upstream-raw-panel-key-binding", _absent("([id, panel])")),
     # Shadow-DOM handle resolution: debug-toolbar>=7 defaults USE_SHADOW_DOM=True,
     # so #djDebug lives in #djDebugRoot's shadow tree and nav nodes are queried
-    # under the resolved handle, never off document. The absence row names the
-    # spelling upstream wraps across three lines, so a verbatim paste fails it.
+    # under the resolved handle, never off document. The fallback to document serves
+    # USE_SHADOW_DOM=False. The absence rows name upstream's read of the handle and its
+    # nav lookup, which it wraps across three lines, so a verbatim paste fails both.
     ("shadow-dom-root-lookup", _present('getElementById("djDebugRoot")')),
-    ("shadow-dom-shadow-root-branch", _present("shadowRoot")),
-    ("shadow-dom-inner-query", _present('querySelector("#djDebug")')),
+    ("shadow-dom-shadow-root-branch", _present("if (rootEl !== null && rootEl.shadowRoot) {")),
+    ("shadow-dom-inner-query", _present('return rootEl.shadowRoot.querySelector("#djDebug");')),
+    ("light-dom-fallback", _present('return document.getElementById("djDebug");')),
+    ("handle-read-through-the-resolver", _present("const djDebug = getDjDebug();")),
+    (
+        "no-upstream-document-level-handle",
+        _absent('const djDebug = document.getElementById("djDebug")'),
+    ),
     ("nav-lookup-scoped-to-handle", _present("djDebug.querySelector(`#djdt-${id}`)")),
     ("no-document-level-nav-lookup", _absent(".getElementById(`djdt-${id}`)")),
     # Per-node null guards: a toolbar release or a consumer customization may
-    # retain a panel container while omitting one of its descendants, and the
-    # patched globals must still return the scrubbed response. The absence row
-    # names upstream's chained write, which throws the moment a node is missing.
+    # omit a panel's nav button, or a node inside that button or the panel's
+    # container, and the patched globals must still return the scrubbed response.
+    # The absence row names upstream's chained write, which throws the moment a
+    # node is missing.
     (
         "panel-title-node-lookup",
         _present('const panelTitle = content.querySelector(".djDebugPanelTitle");'),
@@ -667,6 +694,7 @@ _TEMPLATE_CONTRACT = (
         _present('const panelContent = content.querySelector(".djDebugPanelContent");'),
     ),
     ("panel-content-node-guarded", _present("if (panelContent !== null)")),
+    ("nav-node-guarded", _present("if (nav !== null)")),
     ("nav-subtitle-node-lookup", _present('const subtitle = nav.querySelector("small");')),
     ("nav-subtitle-node-guarded", _present("if (subtitle !== null)")),
     ("no-upstream-chained-panel-title-write", _absent('.querySelector("h3").textContent')),
