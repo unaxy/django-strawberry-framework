@@ -61,15 +61,13 @@ Adapted from strawberry-graphql-django's templates/strawberry_django/debug_toolb
           const scroll = content.querySelector(".djdt-scroll");
           if (scroll !== null) {
             scroll.innerHTML = "";
-          }
-
-          const loader = content.querySelector(".djdt-loader");
-          if (loader === null) {
-            const panelContent = content.querySelector(".djDebugPanelContent");
-            if (panelContent !== null) {
+            const loader = content.querySelector(".djdt-loader");
+            if (loader === null) {
+              // The stock click handler removes the element right before the content,
+              // which under RENDER_PANELS=True can be a script of the panel.
               const newLoader = document.createElement("div");
               newLoader.className = "djdt-loader";
-              panelContent.prepend(newLoader);
+              scroll.before(newLoader);
             }
           }
         }

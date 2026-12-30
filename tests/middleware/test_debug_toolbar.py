@@ -528,9 +528,8 @@ _SCRUB_STATEMENT = f"{_SCRUB};"
 _TEMPLATE_CONTRACT = (
     # Preserved upstream invariants: the Response wrapper and its call of update(), the
     # value update() returns after the DOM work, the scrub statement, the handle's
-    # data-request-id write, the per-panel title/subtitle writes, the cleared content
-    # (a click fetches only into an empty panel) and the loader (that click removes the
-    # element before the content, and shows nothing where there is none).
+    # data-request-id write, the per-panel title/subtitle writes and the cleared content
+    # (a click fetches only into an empty panel). The loader's rows are further down.
     ("response-json-wrapper", _present("Response.prototype.json = function")),
     (
         "response-json-result-updated",
@@ -548,10 +547,6 @@ _TEMPLATE_CONTRACT = (
     ("panel-title-write", _present("textContent = panel.title")),
     ("panel-subtitle-write", _present("textContent = panel.subtitle")),
     ("panel-content-cleared", _present('scroll.innerHTML = "";')),
-    (
-        "panel-loader-prepended",
-        _adjacent('newLoader.className = "djdt-loader";', "panelContent.prepend(newLoader);"),
-    ),
     # Reviver preservation: every argument forwarded, so a page-wide
     # JSON.parse(text, reviver) keeps its reviver while GraphiQL is open.
     ("json-parse-wrapper-signature", _present("JSON.parse = function ()")),
@@ -687,13 +682,6 @@ _TEMPLATE_CONTRACT = (
     ("heading-node-guarded", _present("if (heading !== null)")),
     ("scroll-node-lookup", _present('const scroll = content.querySelector(".djdt-scroll");')),
     ("scroll-node-guarded", _present("if (scroll !== null)")),
-    ("loader-node-lookup", _present('const loader = content.querySelector(".djdt-loader");')),
-    ("loader-node-guarded", _present("if (loader === null)")),
-    (
-        "panel-content-node-lookup",
-        _present('const panelContent = content.querySelector(".djDebugPanelContent");'),
-    ),
-    ("panel-content-node-guarded", _present("if (panelContent !== null)")),
     ("nav-node-guarded", _present("if (nav !== null)")),
     ("nav-subtitle-node-lookup", _present('const subtitle = nav.querySelector("small");')),
     ("nav-subtitle-node-guarded", _present("if (subtitle !== null)")),
@@ -734,6 +722,21 @@ _TEMPLATE_CONTRACT = (
         "render-panel-url-write",
         _present("djDebug.dataset.renderPanelUrl ??= \"{% url 'djdt:render_panel' %}\";"),
     ),
+    # Loader's place: a click removes the element right before the content, and shows
+    # nothing where there is none. So the loader goes there, if the panel has a content node
+    # and no loader yet. The absence row names upstream's place, first in the content area,
+    # where a script of the panel can stand between the loader and the content.
+    ("loader-node-lookup", _present('const loader = content.querySelector(".djdt-loader");')),
+    ("loader-node-guarded", _present("if (loader === null)")),
+    (
+        "loader-only-beside-a-content-node",
+        _unnested_within("if (scroll !== null) {", "if (loader === null)"),
+    ),
+    (
+        "loader-right-before-the-content",
+        _adjacent('newLoader.className = "djdt-loader";', "scroll.before(newLoader);"),
+    ),
+    ("no-upstream-loader-first-in-the-panel", _absent(".prepend(")),
 )
 
 

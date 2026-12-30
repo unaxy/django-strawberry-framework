@@ -267,8 +267,9 @@ server-only key, per-panel DOM writes that assumed every payload panel had a mat
 `document.getElementById("djDebug")` that resolves to `null` under debug-toolbar 7's default
 `USE_SHADOW_DOM=True`, and chained `querySelector` writes that throw on the first absent node.
 Each is fixed under one rule — **payload scrubbing is mandatory and DOM updates are best-effort**
-— so the ledger can grow without the rule changing. The panel URL alone has another reason: it
-makes a click load the panel under `RENDER_PANELS=True`. **Rejected:**
+— so the ledger can grow without the rule changing. The panel URL and the loader's place have
+another reason, a click under `RENDER_PANELS=True`: with the first it loads the panel, with the
+second it removes the loader. **Rejected:**
 
 - documenting that option as a limit, since the spec promises the fetch and leaves the toolbar's
   options to the consumer;

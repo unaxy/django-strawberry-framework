@@ -546,7 +546,8 @@ alone:
 - `update` returns the data it was given, and each wrapper hands that back;
 - for a panel with a title, emptying `.djdt-scroll` and adding a `.djdt-loader` where there
   is none are preserved: the stock click handler fetches only into an empty
-  `.djdt-scroll`, and then removes the element before it.
+  `.djdt-scroll`, and then removes the element before it (the loader's place is a
+  divergence, below).
 
 **Documented robustness divergences (the template-side family).** Upstream's
 hook is a verbatim borrow that is unsafe as a *global* patch, in the same "a
@@ -554,7 +555,7 @@ dev-only tool that patches a global must neither corrupt nor crash unrelated pag
 code" class the middleware's three Python divergences address. Once `update` is
 wired into the page-wide `JSON.parse` / `Response.prototype.json`, the guiding
 rule is **payload scrubbing is mandatory and DOM updates are best-effort**. The
-port diverges from the borrow in the forms below; all but the last serve that rule:
+port diverges from the borrow in the forms below; all but the last two serve that rule:
 
 - **Reviver preservation.** Upstream's `JSON.parse = function (text) {
   return update(origParse(text)); }` drops the standard second `reviver`
@@ -597,11 +598,11 @@ port diverges from the borrow in the forms below; all but the last serve that ru
   light-DOM lookup so `USE_SHADOW_DOM=False` consumers keep working. Nav lookups
   go through the resolved handle for the same reason.
 - **Per-node null guards on the panel render.** Every nested `querySelector`
-  result inside a panel — the panel title, its heading, the scroll container, the
-  loader's content parent, and the nav subtitle — is null-checked before it is
-  written to. The chained upstream form throws a `TypeError` inside the patched
-  `JSON.parse` the moment one node is absent, which blanks the toolbar and breaks
-  the IDE response path; a missing node must skip one write, not the request.
+  result inside a panel — the panel title, its heading, the scroll container, and
+  the nav subtitle — is null-checked before it is written to. The chained upstream
+  form throws a `TypeError` inside the patched `JSON.parse` the moment one node is
+  absent, which blanks the toolbar and breaks the IDE response path; a missing node
+  must skip what is written there, not the request.
 - **Payload-shape guard.** Upstream reads `data.debugToolbar.panels` and every
   panel entry unconditionally, so a `debugToolbar` value that is `null`, a
   scalar, or an object without `panels` — or a panel entry that is not an
@@ -625,6 +626,11 @@ port diverges from the borrow in the forms below; all but the last serve that ru
   fetches it from the handle's `data-render-panel-url`. Under the toolbar's
   `RENDER_PANELS=True` the stock page has no such attribute and the click asks for
   a page named `undefined`, so the port sets the attribute when it is absent.
+- **Loader's place.** The stock click handler removes the element right before
+  `.djdt-scroll`, the loader's place in the stock markup. Upstream puts the loader first in
+  the content area. Under `RENDER_PANELS=True` the stock page has a panel's scripts right
+  before `.djdt-scroll`, so a click would remove a script and leave that loader above the
+  fetched content, as on `TimerPanel`. The port puts it right before `.djdt-scroll`.
 
 The DOM-update body is otherwise upstream's: the asset is a single `<script>`
 IIFE under a `{% comment %}` block that names the adapted projects and their licenses.
@@ -1830,9 +1836,9 @@ nothing):
     stands alone on its own line, and that it is not nested inside a block of its
     own), the skip-on-absent-content-node panel loop with its selector-safe panel
     key, the shadow-root handle resolution with its light-DOM fallback, the per-node
-    null checks, the panel URL, and the payload-shape guard (the guard's presence,
-    its position after the scrub and before the panel loop, the per-panel record
-    guard's presence as the loop body's first statement, the single `isRecord`
+    null checks, the panel URL, the loader's place, and the payload-shape guard
+    (the guard's presence, its position after the scrub and before the panel loop,
+    the per-panel record guard's presence as the loop body's first statement, the single `isRecord`
     definition, and the absence of any post-scrub `data.debugToolbar.*` read). Each kind of form is
     pinned by the kind of row that can falsify it. A form that diverges **by
     spelling** carries both halves of its divergence: a row pinning the port's
