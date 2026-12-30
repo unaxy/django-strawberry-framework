@@ -22,6 +22,7 @@ from django.db import connection, transaction
 from django.db.models import CharField, Count, Exists, F, Model, OuterRef, QuerySet, Window
 from django.db.models.expressions import RawSQL
 from django.db.models.functions import RowNumber
+from django.db.models.sql.query import Query
 from django.test.utils import CaptureQueriesContext
 from django_filters import CharFilter, NumberFilter
 from graphql_client import (
@@ -192,7 +193,7 @@ class _BookArms(FilterSet):
 
     class Meta:
         model = models.Book
-        fields = {"title": ["exact"], "subtitle": ["exact"]}
+        fields = {"id": ["in"], "title": ["exact"], "subtitle": ["exact"]}
 
     def keep_newest(
         self,
@@ -385,6 +386,7 @@ def _ask(
 _ALPHA: JSONObject = {"title": {"exact": "Alpha"}}
 _BETA: JSONObject = {"title": {"exact": "Beta"}}
 _X: JSONObject = {"subtitle": {"exact": "x"}}
+_NO_BOOK: JSONObject = _where({"id": {"in_": []}})
 _A: JSONObject = {"label": {"exact": "a"}}
 _C: JSONObject = {"label": {"exact": "c"}}
 
@@ -522,6 +524,60 @@ def test_or_of_one_constraining_arm_is_that_arm(arms: list[JSONObject], titles: 
     assert kept == titles
     assert " UNION ALL " not in sql, sql
     assert sql.count("SELECT ") == 2, sql
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("arms", "titles"),
+    [
+        pytest.param([_NO_BOOK, _ALPHA], ["Alpha"], id="one-other"),
+        pytest.param([_NO_BOOK, _ALPHA, _X], ["Alpha", "Delta"], id="two-others"),
+        pytest.param([_NO_BOOK, _NO_BOOK], [], id="another-empty"),
+        pytest.param([{"or_": [_NO_BOOK, _ALPHA]}, _BETA], ["Alpha", "Beta"], id="nested"),
+    ],
+)
+def test_an_or_whose_first_arm_is_empty_keeps_the_other_arms_rows(
+    arms: list[JSONObject],
+    titles: list[str],
+) -> None:
+    """An empty membership adds no book, and the arms after it keep their own conditions."""
+    _shelve_books()
+    schema = _holder(_BookArms, model=models.Book, label="title")
+    payload = _post(schema, {"or_": [*arms]}, label="title")
+    assert payload == _expected(titles, universe=_BOOKS), payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("depth", [2, 4, 8])
+def test_a_nested_or_clones_no_more_queries_in_its_first_arm_than_in_its_last(
+    depth: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An ``or`` in the first arm of another costs Django what it costs in the last arm."""
+    _shelve_books()
+    schema = _holder(_BookArms, model=models.Book, label="title")
+    clones: list[Query] = []
+    clone = Query.clone
+
+    def counted(query: Query) -> Query:
+        clones.append(query)
+        return clone(query)
+
+    def clones_of(where: JSONObject) -> int:
+        clones.clear()
+        payload = _post(schema, where, label="title")
+        assert payload == _expected(["Alpha", "Beta"], universe=_BOOKS), payload
+        return len(clones)
+
+    first: JSONObject = _ALPHA
+    last: JSONObject = _ALPHA
+    for _level in range(depth):
+        first = {"or_": [first, _BETA]}
+        last = {"or_": [_BETA, last]}
+    monkeypatch.setattr(Query, "clone", counted)
+    # The first request also fills what a schema keeps between requests.
+    assert clones_of(last) > 0
+    assert clones_of(first) == clones_of(last)
 
 
 @pytest.mark.django_db

@@ -556,7 +556,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── test_model_field_annotations.py  # Model field annotations agree with the fields they annotate.
 ├── test_permissions.py           # Package-only cascade-permission pins that no live GraphQL request can express.
 ├── test_postgres_shards.py       # Script tests for ``scripts/postgres_shards.py``, the Postgres tier's shard assignment.
-├── test_predicate_pg_explain.py  # Postgres planner regression for the row-preserving to-many filter predicates.
+├── test_predicate_pg_explain.py  # Postgres planner regression for the row-preserving filter, logic and cascade predicates.
 ├── test_prove_failability.py     # Script tests for the failability-proof runner's refusals and restore proof.
 ├── test_public_inference.py      # What a consumer's type checker infers for the public API, pinned with ``assert_type``.
 ├── test_registry.py              # TypeRegistry and finalization tests for lookups, primaries, lifecycle callbacks, retries, and reset.
@@ -986,7 +986,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── test_model_field_annotations.py  # Model field annotations agree with the fields they annotate.
 ├── test_permissions.py           # Package-only cascade-permission pins that no live GraphQL request can express.
 ├── test_postgres_shards.py       # Script tests for ``scripts/postgres_shards.py``, the Postgres tier's shard assignment.
-├── test_predicate_pg_explain.py  # Postgres planner regression for the row-preserving to-many filter predicates.
+├── test_predicate_pg_explain.py  # Postgres planner regression for the row-preserving filter, logic and cascade predicates.
 ├── test_prove_failability.py     # Script tests for the failability-proof runner's refusals and restore proof.
 ├── test_public_inference.py      # What a consumer's type checker infers for the public API, pinned with ``assert_type``.
 ├── test_registry.py              # TypeRegistry and finalization tests for lookups, primaries, lifecycle callbacks, retries, and reset.

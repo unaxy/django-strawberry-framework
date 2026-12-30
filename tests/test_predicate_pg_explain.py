@@ -1,7 +1,6 @@
-"""Postgres planner regression for the row-preserving to-many filter predicates.
+"""Postgres planner regression for the row-preserving filter, logic and cascade predicates.
 
-A flat filter leaf over a to-many path compiles to one of two shapes, both
-pinned here:
+Two shapes a flat filter leaf over a to-many path compiles to are pinned here:
 
 - a routed leaf (``scalar_filters.ScalarSpecimenFilter``'s generated reverse-FK relation key
   ``children``, whose relation no ``RelatedFilter`` declares and whose target
@@ -24,8 +23,8 @@ subplan scanned per outer row.
 
 Live HTTP pins the emitted SQL and payloads; rungs 1-3 cannot observe
 ``EXPLAIN (ANALYZE, BUFFERS)`` actual-row counts, which is not a GraphQL wire
-shape. Each row asserts the top plan node's ACTUAL rows equal the production
-result and the dedup oracle, so no outer row is multiplied.
+shape. Each row asserts the top plan node's ACTUAL rows equal the rows the
+query should return, so no outer row is multiplied.
 
 The whole module is ``@pytest.mark.pg`` so the default SQLite suite auto-skips
 it (root ``conftest.py``).

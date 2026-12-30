@@ -161,18 +161,18 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
 - [ ] **Slice 3 — `PredicatePlan` compiler.** First, **relocate the
   row-preserving primitives to
   `django_strawberry_framework/utils/predicates.py`** — the whole of
-  `optimizer/predicates.py` moves: both `EXISTS` builders (the outer-side
-  `correlated_inner_root`, and the target-side `related_rows_exist` with its
-  link correlation) and the `OrderSet` value helpers (`visible_row_exists`,
-  `visible_value`, `visible_value_path`); nothing stays behind. The new
+  `optimizer/predicates.py` moves, every builder and helper in it; nothing
+  stays behind. The new
   module is an ORM leaf importing only Django, the package exceptions, and
   its `utils/` siblings `utils/relations.py` (relation kinds and link fields),
-  `utils/querysets.py` (`VisibleRowExists`), `utils/_narrowing.py` and
+  `utils/querysets.py` (`VisibleRowExists`), `utils/_queryset_private.py`
+  (`queryset_db`), `utils/_narrowing.py` and
   `utils/typing.py`, none of which imports
   `optimizer/`, `filters/`, or `graph/` at module level.
   `optimizer/predicates.py` stays as a re-export shim of every name another
   module imports from it (the private `_enforces_reference` included), so
-  `filters/sets.py`, `filters/base.py`, `orders/sets.py`,
+  `filters/sets.py`, `filters/base.py`, `filters/inputs.py`,
+  `orders/sets.py`, `permissions.py`,
   `optimizer/plans.py`, `optimizer/field_meta.py`, and every existing
   `optimizer/predicates.py::` symbol reference keep working
   (Decision 2; Slice 5 sweeps the references). Then `graph/predicates.py`:
@@ -349,8 +349,8 @@ of the first foundation card.
   subscription path exits the `executing()` extension bracket before
   iterating results, so per-event resolution runs after any
   `on_execute`-installed state is reset; `consumers.py` ships that path.
-- **Two row-preserving `EXISTS` builders are shipped and proven**, both in
-  `optimizer/predicates.py`, with distinct roles:
+- **Two row-preserving `EXISTS` builders over a relation are shipped and
+  proven**, both in `optimizer/predicates.py`, with distinct roles:
   - **Outer-side** — the inner query is the outer model again.
     `optimizer/predicates.py::correlated_inner_root` builds it over the
     outer model's `_base_manager`, pins `queryset.db`, and correlates on
@@ -401,7 +401,7 @@ of the first foundation card.
     "the row an outer join already reached is one of these rows",
     correlated on that joined row's `pk`, or for a path ending on a
     relation keyed by columns other than the related pk on the link's carrier / target
-    pairs, or for rows lacking a target column on the related row those carriers name,
+    pairs, or for an ancestor's rows on the related row those carriers name,
     which adds no join (its exact type is
     `utils/querysets.py::VisibleRowExists`);
     `optimizer/predicates.py::visible_value` reads a
@@ -413,6 +413,12 @@ of the first foundation card.
     `optimizer/predicates.py::related_extreme` reads the `Min` / `Max` of a to-many
     path in a subquery correlated to the parent row by `pk`, so the order adds no join
     to the rows it arranges.
+  - **Row tests** sit there too:
+    `optimizer/predicates.py::row_among` and
+    `optimizer/predicates.py::row_among_any` test the outer row against rows of
+    its own model, for a filter's `not` and `or`, and
+    `optimizer/predicates.py::link_among` tests a forward key against its
+    target's rows, for a cascade's nullable edge.
 
   The PostgreSQL shapes are pinned by
   [`tests/test_predicate_pg_explain.py`][row-preserving-pg]
@@ -638,12 +644,13 @@ The layering is one-directional: `optimizer/`, `filters/`, and `types/`
 import `graph/`; `graph/` imports neither `optimizer/` nor the type
 registry. That rule is buildable only because Slice 3 **relocates the
 row-preserving primitives to
-`django_strawberry_framework/utils/predicates.py`** — both `EXISTS` builders
-and the `OrderSet` value helpers, in an ORM leaf whose package imports are
+`django_strawberry_framework/utils/predicates.py`** — the whole module,
+an ORM leaf whose package imports are
 the exceptions module and its `utils/` siblings `utils/relations.py`,
-`utils/querysets.py`, `utils/_narrowing.py` and `utils/typing.py` — leaving `optimizer/predicates.py` as a re-export shim
-so `filters/sets.py`, `filters/base.py`, `orders/sets.py`,
-`optimizer/plans.py`, `optimizer/field_meta.py`, and every existing symbol
+`utils/querysets.py`, `utils/_queryset_private.py`, `utils/_narrowing.py` and
+`utils/typing.py` — leaving `optimizer/predicates.py` as a re-export shim
+so `filters/sets.py`, `filters/base.py`, `filters/inputs.py`,
+`orders/sets.py`, `permissions.py`, `optimizer/plans.py`, `optimizer/field_meta.py`, and every existing symbol
 reference keep working. Without the move,
 `graph/ -> optimizer.predicates` executes
 `optimizer/__init__ -> extension -> graph` (a hard import cycle, since
@@ -1294,7 +1301,7 @@ shipped precedent's error timing for checks available at type creation).
 |---|---|---|
 | 1 | `graph/__init__.py`, `graph/memo.py` (store owner); two-line delegation in `optimizer/extension.py::DjangoOptimizerExtension.on_execute`; new `extensions/graph.py::GraphSubstrateExtension` | live `examples/fakeshop/test_query/` (isolation, five-roots, keying, no-extension fallback); `tests/graph/test_memo.py` (single-flight, cancellation, raise paths, absent store) |
 | 2 | `graph/paths.py` (plan, plan set, path/lookup splitter), `graph/proofs.py` over `utils/relations.py` | `tests/graph/test_paths.py` + window-gate characterization |
-| 3 | `utils/predicates.py` (relocated `optimizer/predicates.py`, both `EXISTS` builders + `OrderSet` value helpers; `optimizer/predicates.py` re-export shim); `graph/predicates.py` over `utils/predicates.py::related_rows_exist` (`graph.apply` / `graph.apply_async` taking `info`, hop hooks through the shipped visibility runners, the re-entrancy `ContextVar`) | `tests/graph/test_predicates.py` (SQL-shape: one `EXISTS` term per branch in one `WHERE`, no annotation, one nested `EXISTS` per link, hop visibility inside each hop's body, inner alias sharing, `NOT EXISTS`, no compiler `DISTINCT`; `info` identity at each hop hook; raise paths incl. re-entrant refusal on both colors and sync `SyncMisuseError` for an async-only hop) |
+| 3 | `utils/predicates.py` (`optimizer/predicates.py` relocated whole, a re-export shim in its place); `graph/predicates.py` over `utils/predicates.py::related_rows_exist` (`graph.apply` / `graph.apply_async` taking `info`, hop hooks through the shipped visibility runners, the re-entrancy `ContextVar`) | `tests/graph/test_predicates.py` (SQL-shape: one `EXISTS` term per branch in one `WHERE`, no annotation, one nested `EXISTS` per link, hop visibility inside each hop's body, inner alias sharing, `NOT EXISTS`, no compiler `DISTINCT`; `info` identity at each hop hook; raise paths incl. re-entrant refusal on both colors and sync `SyncMisuseError` for an async-only hop) |
 | 4 | `graph/edges.py`, `graph/dependencies.py`; `Meta.edge_scopes` in `types/base.py` (+ `types/finalizer.py` residue, `types/definition.py` slot); owner threading + edge composition in `optimizer/walker.py::_build_child_queryset` and `optimizer/nested_planner.py` (injected-callable signature); second application in `connection.py::_build_relation_connection_resolver`; visibility + scope on the list-resolver cache-miss branch in `types/resolvers.py`; `examples/fakeshop/apps/library/models.py` (`Loan.confidential`) + migration file; library schema fixtures (LoanType hook + `primary = True`, BookType hook rewrite + `edge_scopes`, R9 secondary Loan type + connection under `FAKESHOP_TEST_LOAN_CONNECTION`, R9 plan-arm `edge_scopes` on a parent edge whose relation override targets the secondary Loan type) | `tests/graph/test_edges.py`, `tests/graph/test_dependencies.py`; live `examples/fakeshop/test_query/` (R3 incl. `filter:` fallback, R4/R5 result semantics, R9 plan arm through that edge scope, 1-vs-100 parents); re-baselined `test_library_api.py` / `test_optimizer_auto_api.py`; schema-module tuple sweep |
 | 5 | `docs/TREE.md` + tracked-path constants regenerate, glossary DB + regenerate, `test_query/README.md`, card-amendment audit + wrap | render-clean checks |
 
@@ -1315,7 +1322,7 @@ ownership partition applies.
   `classify_path` stays uncached by contract. The splitter derives no
   relation kinds, and it lands in the substrate precisely so no consumer
   builds a private twin.
-- Correlated compilation: the two shipped `EXISTS` builders (relocated to
+- Correlated compilation: the two shipped `EXISTS` builders over a relation (relocated to
   `utils/predicates.py` in Slice 3; `optimizer/predicates.py` stays as the
   re-export shim) and no third. The target-side
   `utils/predicates.py::related_rows_exist` serves every test built from a
@@ -1672,8 +1679,8 @@ version triplet stay untouched (Decision 10).
   hop hook with `SyncMisuseError`), `direct` over a to-many path
   rejected, and SQL-shape assertions green
   (R4, R5, R9); path-relative `same_related_row` with pre-prefixed-leaf
-  rejection; the Slice 3 relocation moves both `EXISTS` builders and the
-  `OrderSet` value helpers behind the `optimizer/predicates.py` shim.
+  rejection; the Slice 3 relocation moves the whole module
+  behind the `optimizer/predicates.py` shim.
 - [ ] `Meta.edge_scopes` validates two-stage at type creation (net-new
   ALLOWED key), factories return predicates compiled narrow-only via
   `graph.apply` after target visibility at `_build_child_queryset` with the

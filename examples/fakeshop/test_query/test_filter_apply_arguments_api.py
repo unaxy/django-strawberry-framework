@@ -40,6 +40,7 @@ import copy
 import datetime
 import logging
 import os
+import re
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from functools import partial
 from typing import TYPE_CHECKING, Annotated, ClassVar, NamedTuple, NoReturn
@@ -8509,6 +8510,18 @@ def _alias_targets(*, awaited_shelf: bool = False) -> tuple["type[DjangoType]", 
                 "name",
                 {"name": "hidden"},
             ),
+            (
+                "AliasFaultTarget",
+                models.KioskFault,
+                "note",
+                {"kiosk__kiosk_code": "hidden"},
+            ),
+            (
+                "AliasTicketTarget",
+                models.RepairTicket,
+                "code",
+                {"code": "hidden"},
+            ),
         )
     )
 
@@ -8585,6 +8598,11 @@ def _alias_world() -> dict[str, int]:
     patron = models.Patron.objects.create(name="reader")
     for title in ("bk1", "bk2", "bk3"):
         models.Loan.objects.create(book=books[title], patron=patron, note=f"loan-{title}")
+    for name, windows in (("kiosk-0", 0), ("kiosk-1", 1)):
+        kiosk = models.SelfServeDesk.objects.create(name=name, window_count=windows)
+        models.KioskFault.objects.create(kiosk=kiosk, note="jam")
+    unopened = models.Venue.objects.create(name="unopened")
+    models.RepairTicket.objects.create(code="T-1", venue=unopened)
     books["bk1"].genres.set([open_genre])
     books["bk2"].genres.set([hidden_genre])
     books["bk3"].genres.set([open_genre, hidden_genre])
@@ -8678,6 +8696,51 @@ def _loan_branch_reading_its_shelf(rows: QuerySet[Model]) -> QuerySet[Model]:
     )
 
 
+def _books_sharing_a_genre(rows: QuerySet[Model]) -> QuerySet[Model]:
+    """Alias each book's genres where its shelf is open, then their books.
+
+    The first condition reads the shelf through an annotation. The second leaves out books
+    subtitled with the shelf's topic, which it reads by path.
+    """
+    other = ~django_models.Q(vg__books__subtitle=django_models.F("shelf__topic"))
+    return (
+        rows.annotate(want=django_models.F("shelf__topic"))
+        .alias(vg=django_models.FilteredRelation("genres", condition=django_models.Q(want="open")))
+        .alias(ve=django_models.FilteredRelation("vg__books", condition=other))
+    )
+
+
+def _loans_sharing_a_patron(rows: QuerySet[Model]) -> QuerySet[Model]:
+    """Alias each loan's patron where ``vs`` is an open shelf, then that patron's loans.
+
+    ``vs`` is the loan's shelf where its tier passes one, by a condition reading the patron too.
+    """
+    tier = django_models.Q(
+        book__shelf__tier__gt=django_models.F("patron__lifetime_fines_cents") + 1,
+    )
+    other = ~django_models.Q(vp__loans__note=django_models.F("vs__code"))
+    return (
+        rows.alias(vs=django_models.FilteredRelation("book__shelf", condition=tier))
+        .annotate(want=django_models.F("vs__topic"))
+        .alias(vp=django_models.FilteredRelation("patron", condition=django_models.Q(want="open")))
+        .alias(ve=django_models.FilteredRelation("vp__loans", condition=other))
+    )
+
+
+def _faults_of_a_staffed_desk(rows: QuerySet[Model]) -> QuerySet[Model]:
+    """Alias each kiosk's faults under a condition reading its window count, a parent's column."""
+    return rows.annotate(want=django_models.F("window_count")).alias(
+        vf=django_models.FilteredRelation("faults", condition=django_models.Q(want__gte=1)),
+    )
+
+
+def _every_venue_and_its_tickets(_rows: QuerySet[Model]) -> QuerySet[Model]:
+    """Alias each venue's tickets over every venue, those the default manager leaves out too."""
+    return models.OpenVenue._base_manager.order_by("pk").alias(
+        vt=django_models.FilteredRelation("repairticket", condition=~django_models.Q(name="")),
+    )
+
+
 def _bk2_on(shelf: django_models.OuterRef) -> QuerySet[models.Book]:
     """The book ``bk2`` where it sits on the shelf ``shelf`` names."""
     return models.Book.objects.filter(title="bk2", shelf_id=shelf)
@@ -8715,6 +8778,13 @@ def _first_genre() -> django_models.Subquery:
         models.Genre.objects.filter(books=django_models.OuterRef("pk"))
         .order_by("name")
         .values("name")[:1],
+    )
+
+
+def _in_genre(name: str) -> django_models.Exists:
+    """Whether the outer book has the genre ``name``."""
+    return django_models.Exists(
+        models.Genre.objects.filter(books=django_models.OuterRef("pk"), name=name),
     )
 
 
@@ -8821,6 +8891,22 @@ _ALIAS_CASES: dict[str, _AliasCase] = {
         [],
         ["bk2"],
     ),
+    "alias-joining-a-table-an-earlier-condition-reads": _AliasCase(
+        models.Book,
+        _books_sharing_a_genre,
+        partial(CharFilter, field_name="ve__title"),
+        "bk3",
+        [],
+        ["bk1", "bk3"],
+    ),
+    "alias-joining-an-alias-an-earlier-condition-reads": _AliasCase(
+        models.Loan,
+        _loans_sharing_a_patron,
+        partial(CharFilter, field_name="ve__book__title"),
+        "bk1",
+        ["loan-bk3"],
+        ["loan-bk3"],
+    ),
     "condition-reading-the-row": _AliasCase(
         models.Book,
         _aliased(vshelf=_shelf(_OWN_TOPIC)),
@@ -8917,6 +9003,50 @@ _ALIAS_CASES: dict[str, _AliasCase] = {
         "B-2",
         [],
         ["bk2"],
+    ),
+    "condition-matching-a-correlated-subquery-annotation": _AliasCase(
+        models.Book,
+        _shelf_reading(
+            django_models.Q(shelf__topic=django_models.F("want")),
+            want=_first_genre(),
+        ),
+        partial(CharFilter, field_name="vshelf__code", exclude=True),
+        "B-2",
+        ["bk1"],
+        ["bk1"],
+    ),
+    "condition-matching-a-subquery-inside-an-annotations-condition": _AliasCase(
+        models.Book,
+        _shelf_reading(
+            django_models.Q(shelf__topic=django_models.F("want")),
+            want=django_models.Case(
+                django_models.When(
+                    django_models.Q(_in_genre("open"), title__gt=""),
+                    then=django_models.Value("open"),
+                ),
+                default=django_models.Value("none"),
+            ),
+        ),
+        partial(CharFilter, field_name="vshelf__code", exclude=True),
+        "B-2",
+        ["bk1", "bk3"],
+        ["bk1", "bk3"],
+    ),
+    "condition-reading-an-inherited-column-annotation": _AliasCase(
+        models.SelfServeDesk,
+        _faults_of_a_staffed_desk,
+        partial(CharFilter, field_name="vf__note"),
+        "jam",
+        ["kiosk-1"],
+        ["kiosk-1"],
+    ),
+    "rows-the-default-manager-leaves-out": _AliasCase(
+        models.OpenVenue,
+        _every_venue_and_its_tickets,
+        partial(CharFilter, field_name="vt__code"),
+        "T-1",
+        ["unopened"],
+        ["unopened"],
     ),
     "condition-reading-an-annotation-over-another-alias": _AliasCase(
         models.Book,
@@ -9110,6 +9240,15 @@ def _alias_set(case: _AliasCase, *, placed_by_set: bool) -> type[FilterSet]:
     return type("AliasCriteria", (FilterSet,), namespace)
 
 
+def _reads_a_later_join(sql: str) -> bool:
+    """Whether a ``FROM`` of ``sql`` reads a table alias before it joins it, which PostgreSQL refuses."""
+    return any(
+        re.search(rf'\b{join[1]}"?\."', clause[: join.start()])
+        for clause in sql.split(" FROM ")
+        for join in re.finditer(r'JOIN "\w+" "?(\w+)"? ON ', clause)
+    )
+
+
 def _alias_client(transport: str, viewer: str) -> Client | AsyncClient:
     client = AsyncClient() if transport == "async" else Client()
     if viewer == "staff":
@@ -9138,7 +9277,8 @@ def test_a_flat_path_starting_at_a_filtered_relation_alias_reads_each_relations_
     whose joined shelf is hidden as ``NULL``, while Django's ``INNER`` join of a non-null forward
     key drops a book whose shelf the condition leaves out under ``isNull`` and ``exclude`` alike.
     Staff read Django's literal rows. The alias is on the queryset handed to the set or added by
-    the set's ``filter_queryset``, under ``apply_sync`` and ``apply_async``, in one statement.
+    the set's ``filter_queryset``, under ``apply_sync`` and ``apply_async``, in one statement
+    that joins a table before a condition reads it.
     """
     create_users(1)
     selected = _ALIAS_CASES[case]
@@ -9174,6 +9314,7 @@ def test_a_flat_path_starting_at_a_filtered_relation_alias_reads_each_relations_
     ]
     reads = dict.fromkeys(library_tables, 0) | {selected.model._meta.db_table: 1}
     assert table_reads(recorded, *library_tables) == reads, recorded
+    assert not [sql for sql in recorded if _reads_a_later_join(sql)], recorded
 
 
 def _post_alias_leaf_past_an_async_only_hook(case: str, placement: str) -> JSONObject:
@@ -9443,6 +9584,17 @@ def _genre_shelf_reading_a_subquery_annotation(rows: QuerySet[Model]) -> QuerySe
     )
 
 
+def _genre_shelf_reading_an_annotations_condition(rows: QuerySet[Model]) -> QuerySet[Model]:
+    """Alias each genre's books' shelf under a condition reading a test of the book's title."""
+    wanted = django_models.When(books__title="bk2", then=django_models.Value("B-2"))
+    return rows.annotate(want=django_models.Case(wanted, default=django_models.Value(""))).alias(
+        vb=django_models.FilteredRelation(
+            "books__shelf",
+            condition=django_models.Q(books__shelf__code=django_models.F("want")),
+        ),
+    )
+
+
 def _genre_shelf_reading_an_annotation_in_a_subquery(rows: QuerySet[Model]) -> QuerySet[Model]:
     """Alias each genre's books' shelf under a condition whose subquery reads a book annotation."""
     shelf = models.Shelf.objects.filter(pk=django_models.OuterRef("want"))
@@ -9563,6 +9715,13 @@ _REBOUND_CASES: dict[str, _ReboundCase] = {
     "a-subquery-annotation": _ReboundCase(
         models.Genre,
         _genre_shelf_reading_a_subquery_annotation,
+        "vb__code",
+        "name",
+        _SHELF_REBOUND,
+    ),
+    "an-annotations-own-condition": _ReboundCase(
+        models.Genre,
+        _genre_shelf_reading_an_annotations_condition,
         "vb__code",
         "name",
         _SHELF_REBOUND,

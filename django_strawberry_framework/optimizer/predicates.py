@@ -1,61 +1,19 @@
 """Row-preserving ORM predicate primitives.
 
-These builders supply ORM correlation for to-many relational filters. The
-FilterSet flat-leaf applicator (``filters/sets.py::FilterSet._apply_flat_leaves``)
-runs routed generated filters inside ``correlated_inner_root``, correlated
-to the outer row by primary key. It attaches an ``Exists`` test when the
-filter returns a different queryset and skips the test when it returns
-the inner root unchanged. The target-side builder adds link predicates to
-the supplied related queryset. The optimizer's cross-request
-``OptimizationPlan`` cache holds no request filter values.
+A test built here keeps or drops each row of the outer query as it stands: it adds no join
+that repeats the row and no ``DISTINCT``.
 
-Multiset contract: attaching an existence test preserves each matching
-occurrence in the outer queryset without adding fan-out or root ``DISTINCT``.
-Each constraining routed leaf has its own existence test, so different
-related rows can satisfy different leaves.
+- ``correlated_inner_root``: the outer row again, for a filter written against the outer model.
+- ``related_rows_exist``: the outer row reaches one of the given rows through a relation path.
+- ``row_among`` and ``row_among_any``: the outer row is one of the given rows of its own model,
+  for the ``not`` and the ``or`` of a filter input.
+- ``link_among``: a forward key names one of the given rows, for a cascade's nullable edge.
+- ``visible_row_exists``: the row a join of the outer query reached is one of the given rows.
+  ``visible_value`` reads an order's value through such tests, and ``related_extreme`` reads
+  the one value an order takes across a to-many relation.
 
-``related_rows_exist`` is the target-side sibling: "the outer row reaches a row
-of THIS queryset through a relation path", built from the given rows and
-correlated to the outer row by the relation's own link columns. A declared
-``RelatedFilter`` branch restricts its parent with it
-(``filters/sets.py::FilterSet._apply_related_constraints``), so a nested branch and a flat leaf
-walking the branch read the related rows the same way.
-
-``visible_row_exists`` is the order-side sibling: "the row an outer join
-already reached is one of THESE rows", correlated by that joined row's primary
-key. An order value belongs to one joined row, not to the outer row, so the
-test reuses the join the value is read through instead of re-walking the path
-from the outer row. A relation keyed by columns other than the related pk is
-read by its carrier columns instead, wherever the path goes on: Django trims a
-value read from a target column to its carrier, and ``<relation>__pk`` would add
-the inner join that drops a row whose carriers match nothing, so the test
-correlates on the carrier / target pairs and never adds that join; rows lacking
-a target column are matched to the related row those carriers name inside the
-subquery instead. Its exact type is
-``utils/querysets.py::VisibleRowExists``. ``correlates_joined_rows`` answers
-which models' rows that primary-key test reads as the joined rows, as
-``correlates_related_rows`` answers it for ``related_rows_exist``.
-
-``related_extreme`` is the to-many value an order reads: the smallest or largest related
-value of the outer row, over joins of its own.
-
-``row_among`` and ``row_among_any`` test the outer row itself against rows of its own
-model, for the ``not`` and ``or`` a filter input composes
-(``filters/inputs.py::LogicOperatorDescriptor``), in the form PostgreSQL plans as a join.
-``link_among`` tests the row a forward key names against rows of the key's target, for the
-nullable edge of an outermost cascade (``permissions.py::_walk``), beside its null test.
-
-Implementation invariant: the INNER queryset built here is correlated with
-``OuterRef`` and compiles inside the outer statement - it must never execute
-independently. An evaluated OUTER queryset is still valid input (``.filter()``
-clones the query and runs a fresh statement; a cached outer result
-is never embedded in SQL), so there is no evaluated-outer input guard.
-
-No ``negated`` parameter: negation placement is a boolean-composition decision
-that belongs to the caller whose semantics are proven, not to this module.
-
-Identity / no-op short-circuits (a filter invocation that returns its
-correlated inner root unchanged) live in the caller, above this module.
+No builder takes a ``negated`` flag: where a negation stands is for the caller to decide, and so
+is leaving out a test that keeps every row.
 """
 
 from __future__ import annotations
@@ -113,7 +71,7 @@ from django_strawberry_framework.utils.relations import (
 from django_strawberry_framework.utils.typing import object_result
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, Sequence
+    from collections.abc import Iterator, Sequence
 
     from django.db import models
 
@@ -126,22 +84,16 @@ _RowT = TypeVar("_RowT")
 def correlated_inner_root(queryset: QuerySet[_M]) -> QuerySet[_M]:
     """Return an unevaluated inner root correlated to the outer row's pk.
 
-    Built as ``model._base_manager.using(queryset.db).filter(pk=OuterRef("pk"))``.
+    The outer model again, so a caller replays a filter written against it inside. The root holds
+    the outer queryset's filtered relations and, unselected, its annotations
+    (``resolving_filtered_relations``), none of its conditions.
 
-    - ``_base_manager``: the outer queryset already applied visibility and the
-      consumer manager; the inner row exists only to test relation existence for
-      an already-qualified outer pk, so replaying a filtered default manager here
-      could only introduce false negatives.
-    - ``queryset.db``: pins the outer queryset's resolved database alias onto the
-      inner root (on a hint-less outer queryset ``.db`` invokes the router at
-      build time). The inner never executes independently - the pin keeps the
-      alias pair consistent, it does not re-run routing.
-    - ``pk=OuterRef("pk")`` is this OUTER-SIDE builder's only correlation: the
-      inner root is the outer model again, so a caller replays a filter written
-      against the outer model inside it; composite primary keys compile to a
-      tuple comparison on supported Django. ``related_rows_exist`` is the
-      TARGET-SIDE builder, built from related rows and correlated on each
-      link's own columns.
+    - ``_base_manager``: the outer queryset already applied visibility and the consumer manager,
+      so a filtered default manager here could only lose a row that qualified.
+    - ``queryset.db``: the outer queryset's alias; one pinned to none asks the router now.
+
+    The root compiles inside the outer statement and never runs on its own. An evaluated outer
+    queryset is valid input: its cached rows are never read.
     """
     model = queryset.model
     return resolving_filtered_relations(
@@ -156,7 +108,7 @@ def _held_nodes(query: Query) -> Iterator[tuple[object, bool]]:
     A query a planner computes whole reads rows beside the one a key test asks for, so the
     test cannot narrow it: a slice, a ``DISTINCT ON``, a grouping, a window function. The
     one-row limit Django gives the query an ``Exists`` holds is no such slice. Only in such a
-    query can an annotation or an ordering decide which rows it keeps.
+    query can the value of an annotation or an ordering decide which rows it keeps.
     """
     pending: list[tuple[object, bool]] = [(query, False)]
     while pending:
@@ -183,11 +135,10 @@ def _held_nodes(query: Query) -> Iterator[tuple[object, bool]]:
 def _stands_apart(rows: QuerySet[models.Model, object]) -> bool:
     """Whether ``rows`` is tested by a ``pk__in`` of its own, never inside a union.
 
-    Raw SQL (``extra()``, ``RawSQL``) may name the model's table, which in a subquery is the
-    outer row, so a union holding it is computed again for every outer row; SQL inside a ``Func``
-    template, a ``FilteredRelation`` condition or a ``Meta.ordering`` is not seen. A composite key's
-    ``IN`` Django 5.2 rewrites, where the database compares no tuples (SQLite), as a test
-    added to the subquery, which a union does not read.
+    Raw SQL (``extra()``, ``RawSQL``) may name the model's table, which inside a union is the outer
+    row, and Django 5.2 can rewrite a composite key's ``IN`` as a test a union does not read
+    (spec-027 Decision 8). SQL inside a ``Func`` template, a ``FilteredRelation`` condition or a
+    ``Meta.ordering`` is not seen.
     """
     return rows.model._meta.is_composite_pk or any(
         isinstance(node, ExtraWhere | RawSQL)
@@ -199,9 +150,10 @@ def _stands_apart(rows: QuerySet[models.Model, object]) -> bool:
 def _pinned_elsewhere(rows: QuerySet[models.Model, object], using: str | None) -> bool:
     """Whether ``rows`` is pinned to an alias other than the outer statement's ``using``.
 
-    Django refuses another database's rows inside the statement, so each caller falls
-    back to its ``pk__in`` form. Unpinned rows (``None``) follow the outer statement
-    wherever it runs. Pure; reads no state beyond the pin.
+    Django refuses another database's rows only under an ``__in`` of their own: an ``EXISTS`` over
+    them, or a later arm of a union, reads the outer statement's database without an error. So
+    each caller keeps such rows in a ``pk__in``. Unpinned rows (``None``) are read wherever the
+    outer statement runs.
     """
     return queryset_db(rows) not in (None, using)
 
@@ -210,12 +162,10 @@ def row_among(rows: QuerySet[models.Model, object], *, using: str | None) -> Q:
     """Return "the outer row is one of ``rows``", rows of its own model, for a test that is negated.
 
     ``using`` is the alias the outer queryset is pinned to, ``None`` when the router picks it.
-    ``EXISTS`` over ``rows`` by the outer row's key, whose ``NOT`` PostgreSQL plans as an
-    anti-join, where it reruns a ``NOT IN`` subquery too large to hash in ``work_mem`` once per
-    outer row. Rows a key test would change or recompute for every outer row (a set operation, a
-    query computed whole, ``_held_nodes``) stay Django's ``pk__in``, as do rows pinned to
-    another alias, which Django refuses there when they are another database's. Unpinned rows
-    are read wherever the outer statement runs.
+    An ``EXISTS`` over ``rows`` by the outer row's key, the form PostgreSQL plans as a join under
+    ``NOT`` (spec-027 Decision 8). Rows a key test would change or recompute for every outer row
+    (a set operation, a query computed whole, ``_held_nodes``) stay Django's ``pk__in``, as do
+    rows pinned to another alias (``_pinned_elsewhere``).
     """
     if (
         _pinned_elsewhere(rows, using)
@@ -231,13 +181,10 @@ def link_among(link: ForeignKeyField, rows: QuerySet[models.Model, object]) -> Q
 
     ``rows`` are of the link's target model and select its target column, already reading on
     the outer statement's alias: the sole consumer seals routing before asking
-    (``permissions.py::_walk``), so no alias fallback is spelled here. ``EXISTS`` over them by
-    that column, where PostgreSQL scans an ``IN`` too large to hash in ``work_mem`` once per outer
-    row. Rows holding a query of their own (a hook that cascades), which PostgreSQL would price or
-    run once per outer row, and ``FOR UPDATE`` rows, of which it would lock only the named ones,
-    stay Django's ``__in``. So does every edge of a nested cascade, which never asks: the ``IN``
-    around it computes its rows whole. The key test is Django's own ``filter``, since the rows'
-    class's could narrow them again.
+    (``permissions.py::_walk``), so no alias fallback is spelled here. An ``EXISTS`` over them by
+    that column. Rows holding a query of their own (a hook that cascades) and ``FOR UPDATE`` rows
+    stay Django's ``__in`` (spec-034 Decision 7). The key test is Django's own ``filter``, since
+    the rows' class's could narrow them again.
     """
     held = (node for node, _whole in _held_nodes(rows.query) if node is not rows.query)
     if rows.query.select_for_update or any(isinstance(node, Query) for node in held):
@@ -257,12 +204,11 @@ def row_among_any(
 ) -> Q:
     """Return "the row of ``outer`` is one any of ``row_sets`` holds", at least one set.
 
-    One ``pk__in`` over the model's rows in the sets' ``UNION ALL``, which PostgreSQL plans as a
-    semi-join: it plans none for an ``IN`` under ``OR``, and reruns a subquery there too large to
-    hash in ``work_mem`` once per outer row. A set a compound statement does not take as it is (a
-    slice, a ``DISTINCT ON``, a ``FOR UPDATE``) is read one subquery down, and so are rows pinned
-    to another alias than ``outer``, which Django refuses there when they are another database's.
-    A set that stands apart (``_stands_apart``) and a set alone are each a ``pk__in`` of their own.
+    One ``pk__in`` over the model's rows in the sets' ``UNION ALL``, the form PostgreSQL plans as
+    a join under ``OR`` (spec-027 Decision 8). A set a compound statement does not take as it is
+    (a slice, a ``DISTINCT ON``, a ``FOR UPDATE``) is read one subquery down, and so are rows
+    pinned to another alias (``_pinned_elsewhere``). A set that stands apart (``_stands_apart``)
+    and a set alone are each a ``pk__in`` of their own.
     """
     using = queryset_db(outer)
     # The model of ``outer``, since a set may hold a child model's rows, and Django's own class,
@@ -288,6 +234,11 @@ def row_among_any(
         first, *rest = arms[start : start + _MAX_UNION_ARMS]
         # Not read directly: PostgreSQL's check of a row whose lock it waited for would skip it.
         union = first.union(*rest, all=True)
+        if union.query.combinator:
+            # Django's ``union`` leaves a copy of the first arm's conditions on the compound query,
+            # which every clone and walk would visit beside the arm, twice as many per nested ``or``.
+            # With one arm, or an empty first one, it can return an arm itself, whose conditions stay.
+            union.query.where = WhereNode()
         condition |= Q(pk__in=model_rows.filter(pk__in=union).values("pk"))
     return condition
 
@@ -326,6 +277,11 @@ def resolving_filtered_relations(
     outer = require(source.query.annotations, is_dict)
     state["annotations"] = {**outer, **own}
     _ = query.set_annotation_mask(selected)
+    for annotation in outer.values():
+        for node in _nodes_of(annotation):
+            if isinstance(node, Query):
+                # Nested, the copy must not take the table prefix of a subquery it was handed.
+                query.subq_aliases |= node.subq_aliases
     for relation in state["_filtered_relations"].values():
         for node in _condition_nodes(require_instance(relation, FilteredRelation).condition):
             if isinstance(node, Query) and not node.alias_map:
@@ -344,7 +300,7 @@ def refuse_rebound_annotations(
     annotation an alias's condition reads that names a table alias the copy's filter
     joined itself (``Query.alias_map``) would read the copy's row there, not the outer
     row's, so the alias is refused with ``ConfigurationError``, unless that join is the
-    outer's own row there (``_same_forward_chain``). A subquery's references to the query it
+    outer's own row there (``_keep_forward_chain``). A subquery's references to the query it
     is nested in count as reads of the condition or annotation holding it. Each base table
     is its query's own row: the outer row itself, correlated by its pk, and, over rows no
     pk correlates (``_LeafChain.terminal_value``'s build, never executed), rows nothing
@@ -363,7 +319,7 @@ def refuse_rebound_annotations(
             if annotation is None:
                 continue
             for table in sorted(_read_tables(annotation) & joined):
-                if _same_forward_chain(source.query.alias_map, rows.query.alias_map, table, base):
+                if _keep_forward_chain(source.query, rows.query, table, base):
                     continue
                 raise ConfigurationError(
                     f"FilteredRelation alias {alias!r} reads annotation {name!r}, which reads "
@@ -374,23 +330,26 @@ def refuse_rebound_annotations(
     return rows
 
 
-def _same_forward_chain(
-    outer: Mapping[str, object],
-    inner: Mapping[str, object],
+def _keep_forward_chain(
+    outer: Query,
+    inner: Query,
     alias: str,
     base: str,
 ) -> bool:
-    """Whether table alias ``alias`` joins the same row in both queries, the outer's own row.
+    """Keep in ``inner`` the joins that reach ``alias``, and return whether it is the outer's own row.
 
-    Walked up each join's ``parent_alias`` to the base: every step is the same ``Join``
+    It is when each step up ``parent_alias`` to the base is the same ``Join`` in both queries
     (Django's own equality, its ``identity``: table, parent alias, join field and
-    ``FilteredRelation``, whatever its join type) over a forward many-to-one or
-    one-to-one key, so from the pk-correlated base row each step reaches one row, the one
-    the outer reached.
+    ``FilteredRelation``, whatever its join type) over a forward many-to-one or one-to-one
+    key: from the pk-correlated base row each step then reaches one row, the one the outer
+    reached. Django leaves a join it trimmed (the parent link a child's key compares through)
+    in ``alias_map`` and out of the SQL, so each step is referenced again, then put in front
+    of the conditions that read it (``_order_joins``). ``False`` may leave part of a chain
+    kept: the caller refuses the query.
     """
     while alias != base:
-        join = outer.get(alias)
-        if not isinstance(join, Join) or join != inner.get(alias):
+        join = outer.alias_map.get(alias)
+        if not isinstance(join, Join) or join != inner.alias_map.get(alias):
             return False
         field = read_attr(join, "join_field")
         if isinstance(field, ForeignObjectRel) or not (
@@ -398,8 +357,37 @@ def _same_forward_chain(
             or read_attr(field, "one_to_one", None) is True
         ):
             return False
+        inner.ref_alias(alias)
         alias = require(read_attr(join, "parent_alias"), is_str)
+    _order_joins(inner)
     return True
+
+
+def _order_joins(query: Query) -> None:
+    """Move each join of ``query`` that an earlier join's condition reads in front of that join.
+
+    PostgreSQL refuses a condition that reads a join standing after it. Django sees to the
+    order for a join the condition itself makes (``Query.join``), but not for one it reads
+    through a handed-over annotation, which a later alias's condition may make. A join moves
+    behind its parents and what its own condition reads; every other join keeps its place.
+    """
+    joins = query.alias_map
+    placed: set[str] = set()
+
+    def place(alias: str, *, moved: bool = False) -> None:
+        if alias in placed:
+            return
+        placed.add(alias)
+        relation = read_attr(joins[alias], "filtered_relation", None)
+        needed: set[object] = {*_read_tables(read_attr(relation, "resolved_condition", None))}
+        if moved:
+            needed.add(read_attr(joins[alias], "parent_alias"))
+        for name in sorted(joins.keys() & needed):
+            place(name, moved=True)
+        joins[alias] = joins.pop(alias)
+
+    for alias in list(joins):
+        place(alias)
 
 
 def _condition_nodes(condition: Q) -> Iterator[object]:
@@ -435,7 +423,7 @@ def _condition_names(condition: Q, query: Query) -> set[str]:
             # Q.flatten stops at a ``Subquery``'s ``Query`` (Django refuses a queryset
             # value here); its outer references read this condition's query. One an earlier
             # use of the alias resolved in place is the annotation ``Query.resolve_ref`` returned.
-            for read in _subquery_nodes(node):
+            for read in _nodes_of(node):
                 if isinstance(read, ResolvedOuterRef):
                     pending.append(read)
                 names.update(name for name, held in query.annotations.items() if held is read)
@@ -450,15 +438,16 @@ def _condition_names(condition: Q, query: Query) -> set[str]:
     return names
 
 
-def _subquery_nodes(query: Query) -> Iterator[object]:
-    """Yield each node ``query`` holds, those of queries nested in it included.
+def _nodes_of(root: object) -> Iterator[object]:
+    """Yield ``root`` and each node it holds, those of queries nested in it included.
 
-    Read from the roots Django's ``Query.get_external_cols`` reads (annotations and
-    ``where``) through ``get_source_expressions``, and in a union's arms. Django resolves an
-    ``OuterRef`` one nesting level at a time, so each ``ResolvedOuterRef`` left reads the
-    query ``query`` is nested in.
+    Read through ``get_source_expressions``, since ``flatten`` stops at a resolved condition (a
+    ``When``'s, an aggregate's ``filter``), and in a query from the roots Django's
+    ``Query.get_external_cols`` reads (annotations and ``where``) and a union's arms. Django
+    resolves an ``OuterRef`` one nesting level at a time, so each ``ResolvedOuterRef`` left in a
+    query reads the one it is nested in.
     """
-    pending: list[object] = [query]
+    pending = [root]
     while pending:
         node = pending.pop()
         yield node
@@ -473,15 +462,14 @@ def _subquery_nodes(query: Query) -> Iterator[object]:
 def _read_tables(expression: object) -> set[str]:
     """Return the table alias of each column ``expression`` reads, a subquery's outer columns included.
 
-    ``flatten`` stops at a subquery; Django's own ``get_external_cols`` names the columns
-    of the enclosing query a subquery reads.
+    A subquery's own columns are named too, by the prefix Django gave its tables, which no join
+    of the query around it has.
     """
-    nodes = list_of(call_method(expression, "flatten"))
-    columns: list[object] = [node for node in nodes if isinstance(node, Col)]
-    for node in nodes:
-        if callable(external := read_attr(node, "get_external_cols", None)):
-            columns.extend(list_of(object_result(external)))
-    return {require_instance(read_attr(column, "alias"), str) for column in columns}
+    return {
+        require_instance(read_attr(node, "alias"), str)
+        for node in _nodes_of(expression)
+        if isinstance(node, Col)
+    }
 
 
 @dataclass(frozen=True)
@@ -498,10 +486,8 @@ class _CorrelationStep:
     ``segment`` is the index of the path segment whose target rows the link
     reads, ``None`` for a many-to-many's join-table link. ``referenced`` marks a
     link whose outer columns are a foreign key the database enforces onto the
-    inner ones (a forward single relation, a many-to-many's target link;
-    ``_enforces_reference``), so a set outer link names an existing inner row;
-    never a reverse ``GenericRel``, whose ``object_id`` carrier constrains nothing,
-    nor a ``db_constraint=False`` key or a bare ``ForeignObject``.
+    inner ones (``_enforces_reference``), so a set outer link names an existing
+    inner row.
     """
 
     model: type[models.Model]
@@ -761,32 +747,18 @@ def visible_row_exists(
 ) -> VisibleRowExists:
     """Return ``EXISTS`` "the row the outer query reaches through ``joined_path`` is one of ``rows``".
 
-    Correlated by primary key to the row the outer query's own join over
-    ``joined_path`` reaches, so an ordering whose value is read through that join
-    adds no join of its own: a to-one value reuses its join, and inside a to-many
-    aggregate the test reads the same joined row the aggregate does. ``rows``
-    keep any ``DISTINCT`` inside the subquery, where it changes no answer.
+    Correlated by primary key to the row the outer query's own join over ``joined_path`` reaches,
+    so the test adds no join: a to-one value reuses its join, and inside a to-many aggregate the
+    test reads the joined row the aggregate reads.
 
-    ``relation`` is the relation ``joined_path`` ends on. When it is keyed by
-    columns other than the related pk (``utils/relations.py::non_pk_forward_link``)
-    the test correlates each target column to its carrier on the row before the
-    relation instead, whatever the value reads past it: ``<relation>__pk`` names a
-    column only a join reaches, and Django cannot trim it the way it trims a value
-    read from a target column (``shelf__code``, or two joins at once when the
-    target column is itself a key), so the test would add an inner join that drops
-    a row whose carriers match no related row, where the plain value keeps it.
-    Such a row fails the test, so its value reads as a missing related row's; a
-    value read from the related row's other columns takes the join from the value
-    itself, exactly where the plain term takes it. Rows of a model that does not
-    carry every target column, or of a proper multi-table-inheritance ancestor of
-    the related model, cannot be correlated to the carriers directly: even when
-    an ancestor carries the target columns, its matching row need not have a
-    related child. Their test keeps the rows whose key is the key of the
-    related row the carriers name, read from the related model's base manager
-    inside the subquery, so it adds no join either. The related model, not the
-    model declaring a target column: a ``ForeignObject`` whose ``to_fields`` name
-    a column an intermediate parent declares reaches only the child's rows, and
-    a code only an intermediate row holds names no related row.
+    ``relation`` is the relation ``joined_path`` ends on. When it is keyed by columns other than
+    the related pk (``utils/relations.py::non_pk_forward_link``) the test correlates each target
+    column to its carrier on the row before the relation: ``<relation>__pk`` would add an inner
+    join, which drops a row whose carriers match no related row. Rows of a proper
+    multi-table-inheritance ancestor of the related model are kept by the key of the related row
+    the carriers name, since an ancestor's row need not have a related child. That key is read
+    from the related model, not from the one declaring a target column, whose row need not have a
+    related child either (spec-028 Decision 8).
     """
     link = non_pk_forward_link(relation)
     if link is None:
@@ -797,9 +769,7 @@ def visible_row_exists(
     related = require(read_attr(relation, "related_model", None), is_model_class)
     related_concrete = require(related._meta.concrete_model, is_model_class)
     rows_concrete = require(rows.model._meta.concrete_model, is_model_class)
-    if related_concrete._meta.get_ancestor_link(rows_concrete) is None and all(
-        carries_field(rows.model, target) for _carrier, target in pairs
-    ):
+    if related_concrete._meta.get_ancestor_link(rows_concrete) is None:
         return VisibleRowExists(
             rows.filter(
                 **{target.name: OuterRef(f"{prefix}{carrier.name}") for carrier, target in pairs},
@@ -845,8 +815,7 @@ def visible_value(field_path: str, tests: Sequence[VisibleRowExists]) -> Case:
     """Return ``field_path``'s value where every test holds and ``NULL`` where any fails.
 
     One ``CASE WHEN`` per test, nested so each condition is a ``VisibleRowExists``
-    itself rather than a composed predicate. ``tests`` must be non-empty (an empty
-    sequence is the ``ValueError`` of unpacking it).
+    itself rather than a composed predicate. ``tests`` must be non-empty.
     """
     *outer, innermost = tests
     value = Case(When(innermost, then=F(field_path)))
@@ -864,13 +833,10 @@ def related_extreme(
 
     ``value`` is a path of ``model`` that crosses a to-many relation, or a ``visible_value`` over
     one. The subquery reads the parent row again by primary key, through Django's own queryset
-    since a project's base manager may drop the row, and makes every join of the path itself. An
-    aggregate over the outer query would share its joins: Django reuses one the query has, which
-    holds only the related rows it kept, and adds one it lacks, which multiplies the rows another
-    aggregate there counts. A parent with no related row reads ``NULL``. The outer query's
-    annotations are not handed over, as ``correlated_inner_root`` does: a path names model fields
-    alone, and Django adds the outer columns an annotation in a subquery reads to the outer
-    ``GROUP BY``, which would split a counting hook's groups.
+    since a project's base manager may drop the row, and makes every join of the path itself. It
+    takes none of the outer query's annotations, unlike ``correlated_inner_root``: they could
+    split the outer ``GROUP BY`` (spec-028 Decision 12). A parent with no related row reads
+    ``NULL``.
     """
     rows: QuerySet[models.Model] = QuerySet(model=model)
     parent = rows.filter(pk=OuterRef("pk")).values("pk")

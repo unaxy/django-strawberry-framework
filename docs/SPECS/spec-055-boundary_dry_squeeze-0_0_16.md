@@ -519,8 +519,11 @@ and `connection.py`), `extension.apply_connection_optimization_async` and
 `predicates.refuse_rebound_annotations`,
 `predicates.resolving_filtered_relations` and
 `predicates._enforces_reference` (used by `filters/sets.py`),
-`predicates.carries_field` (used by `filters/base.py`) and
+`predicates.carries_field` (used by `filters/base.py`),
+`predicates.row_among` / `predicates.row_among_any` (used by `filters/inputs.py`),
+`predicates.link_among` (used by `permissions.py`) and
 `predicates.visible_row_exists` / `predicates.visible_value` /
+`predicates.related_extreme` /
 `predicates.correlates_joined_rows` (used by `orders/sets.py`), with
 `tests/filters/test_sets.py` and `tests/optimizer/test_predicates.py`
 importing the module directly (the latter including the private `_condition_names`, which stays outside the contract);
