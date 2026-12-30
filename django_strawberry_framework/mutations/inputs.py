@@ -291,11 +291,10 @@ def annotate_queryset_relation(
     queryset: object,
     *,
     many: bool,
-    python_attr: str,
     primary_of: Callable[[type[models.Model]], type[DjangoType] | None],
     missing: Callable[[], ConfigurationError],
-) -> tuple[str, object, type[models.Model]]:
-    """Return ``(python_attr, id-annotation, related_model)`` for a column-less relation.
+) -> tuple[object, type[models.Model]]:
+    """Return ``(id-annotation, related_model)`` for a column-less relation.
 
     A form or serializer relation field with no backing model column is typed from
     ``queryset.model``; ``missing`` builds the error raised when there is none. Finding the
@@ -306,7 +305,7 @@ def annotate_queryset_relation(
     if related_model is None:
         raise missing()
     annotation = relation_id_annotation(related_model, primary_of(related_model), many=many)
-    return python_attr, annotation, related_model
+    return annotation, related_model
 
 
 def model_column_input_attr(field: ModelField) -> str:
@@ -360,7 +359,6 @@ def model_column_write_kind(field: ModelField) -> str:
 
 
 def mutation_input_field_specs(
-    model: type[models.Model],
     input_cls: type[object],
     selected: Iterable[ConcreteField],
     *,
@@ -369,8 +367,8 @@ def mutation_input_field_specs(
     """Build total-coverage reverse-map specs + the Django-field index for ``input_cls``.
 
     ``selected`` is ``MutationInputShape.selected``, the columns the input was generated from.
-    Every field of the (possibly merged) input gets a spec, so the decode's lookup cannot miss; an
-    attr no selected column generates raises ``ConfigurationError`` here, at bind.
+    Every field of the (possibly merged) input gets a spec, so the decode's lookup cannot miss.
+    Class creation refuses a consumer input whose field no selected column generates.
 
     ``excluded_attrs`` are recorded with kind ``EXCLUDED``, which the decode captures apart from
     the model attrs (spec-040 Decision 6). ``utils/inputs.py::InputFieldSpec`` documents the
@@ -382,12 +380,7 @@ def mutation_input_field_specs(
     for field in get_object_definition(input_cls, strict=True).fields:
         python_name = field.python_name
         graphql_name = field.graphql_name or predicted_input_field_name(python_name)
-        django_field = field_by_attr.get(python_name)
-        if django_field is None:
-            raise ConfigurationError(
-                f"DjangoMutation input field {python_name!r} does not map to a "
-                f"concrete column of {model.__name__}.",
-            )
+        django_field = field_by_attr[python_name]
         kind = EXCLUDED if python_name in excluded_attrs else model_column_write_kind(django_field)
         related_model = (
             django_field.related_model if kind in (RELATION_SINGLE, RELATION_MULTI) else None
@@ -417,7 +410,7 @@ def model_column_write_annotation(
     """Return the GraphQL annotation for a backing column, without naming.
 
     A scalar comes back unwidened (``force_nullable=False``): the caller decides requiredness. The
-    serializer flavor uses this for relation and file columns only and types its scalars itself.
+    serializer flavor uses this for relation columns only and types its scalars itself.
     """
     kind = model_column_write_kind(field)
     if kind in (RELATION_SINGLE, RELATION_MULTI):
@@ -432,18 +425,16 @@ def model_column_write_annotation(
 
 
 class MutationInputShape(NamedTuple):
-    """A generated model input's ordered field selection, name, and cache identity.
+    """A generated model input's columns and name; hashable, so it is its own cache key.
 
     ``selected`` is in the model's editable basis order, whatever order ``fields``
-    names it in. ``type_name`` follows the full or narrowed shape naming rule, and
-    ``cache_key`` includes the model, operation kind, and an order-independent
-    set of the selected names.
+    names it in. ``type_name`` follows the full or narrowed shape naming rule.
     """
 
+    model: type[models.Model]
     operation_kind: str
     selected: tuple[ConcreteField, ...]
     type_name: str
-    cache_key: tuple[type[models.Model], str, frozenset[str]]
 
 
 def mutation_input_shape(
@@ -453,10 +444,9 @@ def mutation_input_shape(
     fields: Iterable[str] | None = None,
     exclude: Iterable[str] | None = None,
 ) -> MutationInputShape:
-    """Derive the generated input name and identity from one editable field basis.
+    """Derive the generated input's columns and name from one editable field basis.
 
-    Signature naming and binding derive their own descriptors with this
-    helper. The input builder uses the descriptor supplied at bind.
+    Class creation, signature naming and binding each derive their own with this helper.
     Narrowing consumes each supplied iterable once.
     """
     narrowed, full_field_names = _editable_fields_and_full_names(
@@ -465,22 +455,15 @@ def mutation_input_shape(
         exclude=exclude,
         operation_kind=operation_kind,
     )
-    selected = tuple(narrowed)
-    effective_field_names = frozenset(field.name for field in selected)
     # Canonical ``<Model>Input`` / ``<Model>PartialInput`` for the full editable shape, a
     # deterministic set-derived name for a ``Meta.fields`` / ``Meta.exclude`` narrowing.
     type_name = name_set_input_type_name(
         model.__name__,
         is_partial=operation_kind != CREATE,
-        effective_field_names=tuple(field.name for field in selected),
+        effective_field_names=tuple(field.name for field in narrowed),
         full_field_names=full_field_names,
     )
-    return MutationInputShape(
-        operation_kind=operation_kind,
-        selected=selected,
-        type_name=type_name,
-        cache_key=(model, operation_kind, effective_field_names),
-    )
+    return MutationInputShape(model, operation_kind, tuple(narrowed), type_name)
 
 
 class _GeneratedInputFieldName(NamedTuple):
@@ -491,7 +474,6 @@ class _GeneratedInputFieldName(NamedTuple):
 
 
 def build_mutation_input(
-    model: type[models.Model],
     shape: MutationInputShape,
     *,
     overrides: Collection[str] = (),
@@ -507,10 +489,8 @@ def build_mutation_input(
 
     Returns an UNMATERIALIZED class: the bind publishes it, or the class it merges it into.
     """
-    operation_kind = shape.operation_kind
+    model, operation_kind, selected, type_name = shape
     is_create = operation_kind == CREATE
-    selected = shape.selected
-    type_name = shape.type_name
 
     triples: list[tuple[str, object, dict[str, object]]] = []
     selected_names: list[_GeneratedInputFieldName] = []

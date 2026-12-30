@@ -304,7 +304,6 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
     ├── _queryset_private.py      # Typed reads and writes of the ``QuerySet`` and row state Django keeps in private attributes.
     ├── connections.py            # Shared connection contracts for sidecars, fetch modes, offset cursors, windows, and page bounds.
     ├── context.py                # Shape-agnostic read / write / delete helpers for Strawberry's ``info.context``.
-    ├── converters.py             # Fail-loud converter-dispatch skeleton shared by the write-field converters.
     ├── directives.py             # Construction-time validation for the consumer-supplied ``directives=`` forward.
     ├── errors.py                 # The ``FieldError`` envelope type and the write-error constructors shared by every write flavor.
     ├── execution_mode.py         # Which GraphQL executor is driving this resolver, as a fact rather than a guess.
@@ -450,7 +449,6 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
     ├── _queryset_private.py      # Typed reads and writes of the ``QuerySet`` and row state Django keeps in private attributes.
     ├── connections.py            # Shared connection contracts for sidecars, fetch modes, offset cursors, windows, and page bounds.
     ├── context.py                # Shape-agnostic read / write / delete helpers for Strawberry's ``info.context``.
-    ├── converters.py             # Fail-loud converter-dispatch skeleton shared by the write-field converters.
     ├── directives.py             # Construction-time validation for the consumer-supplied ``directives=`` forward.
     ├── errors.py                 # The ``FieldError`` envelope type and the write-error constructors shared by every write flavor.
     ├── execution_mode.py         # Which GraphQL executor is driving this resolver, as a fact rather than a guess.
@@ -606,6 +604,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 │   └── fixtures/    # Fixture modules for filter lazy resolution and cyclic input-generation tests.
 │       └── filtersets.py         # Fixture FilterSet declarations for cross-module lazy resolution and self-referential cycle handling.
 ├── forms/    # Package tests for form conversion, generated inputs, and form-backed mutation behavior.
+│   ├── _shapes.py                # Shape helpers for the form-input tests: a form class and its narrowing in, the generator's answer out.
 │   ├── test_converter.py         # Converter tests for the form-field -> Strawberry annotation registry.
 │   ├── test_inputs.py            # Form-derived input tests for the generated ``<FormClass>Input`` / ``PartialInput``.
 │   ├── test_resolvers.py         # Form-mutation construction, omitted-field, binding and save-time seam tests.
@@ -681,7 +680,6 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 └── utils/    # Package tests for shared utility helpers.
     ├── test_connections.py       # Unit tests for the shared connection planner/resolver contracts.
     ├── test_context.py           # Tests for the shared request-context read / write / delete dispatch.
-    ├── test_converters.py        # Tests for the shared fail-loud converter-dispatch skeleton (``utils/converters.py``).
     ├── test_directives.py        # Tests for the shared field-directives validation (``utils/directives.py``).
     ├── test_errors.py            # Shared mutation-error constructors: leaf shapes, the Django mapper, the code vocabulary.
     ├── test_execution_mode.py    # ``utils/execution_mode.py`` - which GraphQL executor is driving this resolver.
@@ -1040,6 +1038,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 │   └── fixtures/    # Fixture modules for filter lazy resolution and cyclic input-generation tests.
 │       └── filtersets.py         # Fixture FilterSet declarations for cross-module lazy resolution and self-referential cycle handling.
 ├── forms/    # Package tests for form conversion, generated inputs, and form-backed mutation behavior.
+│   ├── _shapes.py                # Shape helpers for the form-input tests: a form class and its narrowing in, the generator's answer out.
 │   ├── test_converter.py         # Converter tests for the form-field -> Strawberry annotation registry.
 │   ├── test_inputs.py            # Form-derived input tests for the generated ``<FormClass>Input`` / ``PartialInput``.
 │   ├── test_resolvers.py         # Form-mutation construction, omitted-field, binding and save-time seam tests.
@@ -1117,7 +1116,6 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 └── utils/    # Package tests for shared utility helpers.
     ├── test_connections.py       # Unit tests for the shared connection planner/resolver contracts.
     ├── test_context.py           # Tests for the shared request-context read / write / delete dispatch.
-    ├── test_converters.py        # Tests for the shared fail-loud converter-dispatch skeleton (``utils/converters.py``).
     ├── test_directives.py        # Tests for the shared field-directives validation (``utils/directives.py``).
     ├── test_errors.py            # Shared mutation-error constructors: leaf shapes, the Django mapper, the code vocabulary.
     ├── test_execution_mode.py    # ``utils/execution_mode.py`` - which GraphQL executor is driving this resolver.

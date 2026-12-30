@@ -73,19 +73,13 @@ from django_strawberry_framework.forms.inputs import (
     INPUTS_MODULE_PATH,
     _form_basis_content_identity,
     _model_column_for,
-    build_form_input_class,
-    form_input_type_name,
     get_form_fields,
     guard_required_fields,
     materialize_form_input_class,
     normalize_form_field_basis,
     require_readable_choice_keys,
-    resolve_effective_form_fields,
 )
-from django_strawberry_framework.forms.sets import (
-    _cached_build_form_input,
-    clear_form_shape_build_cache,
-)
+from django_strawberry_framework.forms.sets import clear_form_shape_build_cache
 from django_strawberry_framework.mutations.inputs import CREATE, PARTIAL
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.scalars import Upload
@@ -113,6 +107,11 @@ from tests._idioms import (
 )
 from tests._postgres_fields import FakeArrayField, patch_array_field
 from tests._relation_fixtures import RpCompositeParent
+from tests.forms._shapes import (
+    bind_declared_form_input,
+    build_form_input_class,
+    form_shape,
+)
 
 if TYPE_CHECKING:
     from django.db.models import Model
@@ -376,10 +375,12 @@ def test_guard_required_fields_with_custom_form_fields(operation_kind: str) -> N
     custom = {"req": forms.CharField(required=True), "opt": forms.CharField(required=False)}
     with pytest.raises(ConfigurationError, match="req"):
         guard_required_fields(
-            DynamicForm,
-            ("opt",),
-            form_fields=custom,
-            partial=operation_kind == PARTIAL,
+            form_shape(
+                DynamicForm,
+                operation_kind=operation_kind,
+                fields=("opt",),
+                form_fields=custom,
+            ),
         )
 
 
@@ -473,13 +474,13 @@ def test_partial_input_leaves_out_every_composite_key_member_the_create_input_ca
     assert list(field_map(cre)) == ["tenant_id", "code", "label"]
     assert list(field_map(par)) == ["label"]
     assert list(
-        resolve_effective_form_fields(form_cls, exclude=("code",), operation_kind=PARTIAL),
+        form_shape(form_cls, exclude=("code",), operation_kind=PARTIAL).effective,
     ) == ["label"]
     with pytest.raises(
         ConfigurationError,
         match=re.escape("declares `fields` naming ['tenant_id'], which write(s) the row's"),
     ):
-        resolve_effective_form_fields(
+        form_shape(
             form_cls,
             fields=("tenant_id", "label"),
             operation_kind=PARTIAL,
@@ -589,7 +590,7 @@ def test_non_null_column_backed_null_boolean_stays_required() -> None:
     fields = field_map(cre)
     assert not is_optional(fields["embargoed"])
     with pytest.raises(ConfigurationError) as exc:
-        guard_required_fields(IssueForm, ("title",))
+        guard_required_fields(form_shape(IssueForm, operation_kind=CREATE, fields=("title",)))
     assert str(exc.value) == (
         "DjangoFormMutation create input for IssueForm drops required form field(s) "
         "['embargoed'] via Meta.fields / Meta.exclude; a bound form can never validate "
@@ -1896,13 +1897,10 @@ def test_form_serving_two_creates_and_an_update_warns_once_per_input_it_builds(
     clear_form_shape_build_cache()
     with caplog.at_level(logging.WARNING, logger="django_strawberry_framework"):
         for operation_kind in (CREATE, CREATE, PARTIAL):
-            _cached_build_form_input(
+            bind_declared_form_input(
                 form_class,
                 operation_kind=operation_kind,
-                fields=None,
-                exclude=None,
                 guard_required=operation_kind == CREATE,
-                binds_class_fields=True,
             )
     messages = [
         record.getMessage()
@@ -2395,7 +2393,7 @@ def test_build_form_input_class_consumes_a_one_shot_narrowing_iterable_once() ->
 def test_meta_fields_rejects_bare_string() -> None:
     """A bare-string ``Meta.fields`` raises (it would iterate as characters)."""
     with pytest.raises(ConfigurationError, match="bare string"):
-        resolve_effective_form_fields(_item_model_form(), fields="name")
+        form_shape(_item_model_form(), fields="name")
 
 
 def test_meta_exclude_rejects_a_lazy_translation_string() -> None:
@@ -2416,25 +2414,25 @@ def test_meta_exclude_rejects_a_lazy_translation_string() -> None:
         ConfigurationError,
         match=r"Meta\.exclude must be a sequence of field names, not a bare string: 'ab'\.",
     ):
-        resolve_effective_form_fields(LetterForm, exclude=gettext_lazy("ab"))
+        form_shape(LetterForm, exclude=gettext_lazy("ab"))
 
 
 def test_meta_fields_rejects_duplicates() -> None:
     """A duplicate field name raises."""
     with pytest.raises(ConfigurationError, match="duplicate field"):
-        resolve_effective_form_fields(_item_model_form(), fields=("name", "name"))
+        form_shape(_item_model_form(), fields=("name", "name"))
 
 
 def test_meta_fields_rejects_unknown_name() -> None:
     """An unknown name (a typo) raises naming the unknown field."""
     with pytest.raises(ConfigurationError, match="unknown form field"):
-        resolve_effective_form_fields(_item_model_form(), fields=("emial",))
+        form_shape(_item_model_form(), fields=("emial",))
 
 
 def test_meta_fields_and_exclude_mutually_exclusive() -> None:
     """Declaring both ``fields`` and ``exclude`` raises."""
     with pytest.raises(ConfigurationError, match="both `fields` and `exclude`"):
-        resolve_effective_form_fields(
+        form_shape(
             _item_model_form(),
             fields=("name",),
             exclude=("category",),
@@ -2444,7 +2442,7 @@ def test_meta_fields_and_exclude_mutually_exclusive() -> None:
 def test_empty_effective_field_set_raises() -> None:
     """An ``exclude`` dropping every field (empty effective set) raises."""
     with pytest.raises(ConfigurationError, match="has no fields"):
-        resolve_effective_form_fields(
+        form_shape(
             _item_model_form(),
             exclude=(
                 "name",
@@ -2458,7 +2456,7 @@ def test_empty_effective_field_set_raises() -> None:
 def test_empty_fields_tuple_raises() -> None:
     """A ``fields = ()`` (empty effective set) raises."""
     with pytest.raises(ConfigurationError, match="has no fields"):
-        resolve_effective_form_fields(_item_model_form(), fields=())
+        form_shape(_item_model_form(), fields=())
 
 
 def test_fieldless_form_raises() -> None:
@@ -2468,7 +2466,7 @@ def test_fieldless_form_raises() -> None:
         pass
 
     with pytest.raises(ConfigurationError, match="has no fields"):
-        resolve_effective_form_fields(EmptyForm)
+        form_shape(EmptyForm)
 
 
 # ---------------------------------------------------------------------------
@@ -2480,14 +2478,18 @@ def test_create_guard_rejects_dropping_required_field_via_fields() -> None:
     """A create ``Meta.fields`` dropping a required form field raises naming it."""
     with pytest.raises(ConfigurationError, match="confirm"):
         # ``confirm`` is required; narrowing to only ``name`` drops it.
-        guard_required_fields(_item_model_form(), ("name", "category"))
+        guard_required_fields(
+            form_shape(_item_model_form(), operation_kind=CREATE, fields=("name", "category")),
+        )
 
 
 def test_create_guard_rejects_dropping_required_field_via_exclude() -> None:
     """A create ``Meta.exclude`` dropping a required form field raises naming it."""
-    effective = resolve_effective_form_fields(_item_model_form(), exclude=("confirm",))
+    effective = form_shape(_item_model_form(), exclude=("confirm",)).effective
     with pytest.raises(ConfigurationError, match="confirm"):
-        guard_required_fields(_item_model_form(), tuple(effective))
+        guard_required_fields(
+            form_shape(_item_model_form(), operation_kind=CREATE, fields=tuple(effective)),
+        )
 
 
 def test_create_input_builds_without_the_guard() -> None:
@@ -2508,9 +2510,11 @@ def test_partial_guard_rejects_dropping_required_column_less_field() -> None:
     finalize a form that fails required-validation on every request. The effective
     set here keeps only the model-backed fields, dropping ``confirm``.
     """
-    effective = resolve_effective_form_fields(_item_model_form(), exclude=("confirm",))
+    effective = form_shape(_item_model_form(), exclude=("confirm",)).effective
     with pytest.raises(ConfigurationError) as exc:
-        guard_required_fields(_item_model_form(), effective, partial=True)
+        guard_required_fields(
+            form_shape(_item_model_form(), operation_kind=PARTIAL, fields=tuple(effective)),
+        )
     assert str(exc.value) == (
         "DjangoModelFormMutation update input for ItemModelForm drops required column-less "
         "form field(s) ['confirm'] via Meta.fields / Meta.exclude; the row holds no value for "
@@ -2528,8 +2532,10 @@ def test_partial_guard_allows_dropping_model_backed_required_field() -> None:
     create guard would wrongly reject it). Only ``confirm`` (column-less) would.
     """
     # Drop the model-backed required ``name`` but keep the column-less required ``confirm``.
-    effective = resolve_effective_form_fields(_item_model_form(), exclude=("name",))
-    guard_required_fields(_item_model_form(), effective, partial=True)  # no raise
+    effective = form_shape(_item_model_form(), exclude=("name",)).effective
+    guard_required_fields(
+        form_shape(_item_model_form(), operation_kind=PARTIAL, fields=tuple(effective)),
+    )  # no raise
 
 
 def test_exclude_naming_unknown_field_raises() -> None:
@@ -2571,11 +2577,11 @@ def test_excluded_unsupported_field_is_never_converted() -> None:
 def test_narrowed_shapes_get_distinct_names() -> None:
     """Two different narrowings of one form produce distinct shape-derived names."""
     form_cls = _item_model_form()
-    n1 = form_input_type_name(form_cls, CREATE, ("name", "category"), form_fields=None)
-    n2 = form_input_type_name(form_cls, CREATE, ("name", "is_private"), form_fields=None)
+    n1 = form_shape(form_cls, operation_kind=CREATE, fields=("name", "category")).type_name
+    n2 = form_shape(form_cls, operation_kind=CREATE, fields=("name", "is_private")).type_name
     assert n1 != n2
     # Two narrowings to the SAME effective set produce the SAME name (dedupe basis).
-    n3 = form_input_type_name(form_cls, CREATE, ("category", "name"), form_fields=None)
+    n3 = form_shape(form_cls, operation_kind=CREATE, fields=("category", "name")).type_name
     assert n1 == n3
 
 
@@ -2583,9 +2589,11 @@ def test_canonical_name_for_full_shape() -> None:
     """The full effective shape takes the stable ``<FormClass>Input`` / ``PartialInput`` name."""
     form_cls = _item_model_form()
     full = tuple(get_form_fields(form_cls))
-    assert form_input_type_name(form_cls, CREATE, full, form_fields=None) == "ItemModelFormInput"
     assert (
-        form_input_type_name(form_cls, PARTIAL, full, form_fields=None)
+        form_shape(form_cls, operation_kind=CREATE, fields=full).type_name == "ItemModelFormInput"
+    )
+    assert (
+        form_shape(form_cls, operation_kind=PARTIAL, fields=full).type_name
         == "ItemModelFormPartialInput"
     )
 
@@ -2784,9 +2792,11 @@ def test_partial_guard_catches_dropped_gfk_extra() -> None:
             model = TaggedItem
             fields = ("tag",)
 
-    effective = resolve_effective_form_fields(TaggedItemForm, exclude=("content_object",))
+    effective = form_shape(TaggedItemForm, exclude=("content_object",)).effective
     with pytest.raises(ConfigurationError, match="content_object"):
-        guard_required_fields(TaggedItemForm, effective, partial=True)
+        guard_required_fields(
+            form_shape(TaggedItemForm, operation_kind=PARTIAL, fields=tuple(effective)),
+        )
 
 
 @pytest.mark.parametrize("to_field_name", [None, "name"])
@@ -2887,7 +2897,7 @@ def test_resolve_target_column_reverse_m2m_and_non_concrete_fallback() -> None:
 def test_form_basis_content_identity_propagates_a_raw_requiredness_read_failure() -> None:
     """A field's raising ``required`` read is consumer behaviour; it propagates unchanged.
 
-    ``_form_field_basis`` validation only checks the field's real class, so a subclass
+    ``normalize_form_field_basis`` validation only checks the field's real class, so a subclass
     whose ``required`` read raises passes validation and raises later inside the
     projection's per-field walk (``form_field_required`` reads ``field.required``); the
     consumer's own exception reaches the caller, never a wrapped one.
@@ -2918,11 +2928,7 @@ def test_form_basis_content_identity_propagates_a_raw_requiredness_read_failure(
     _HostileRequiredField.armed = True
 
     with pytest.raises(RuntimeError, match="hostile requiredness read"):
-        _form_basis_content_identity(
-            _PlainHostForm,
-            {"confirm": field},
-            effective_field_names=frozenset({"confirm"}),
-        )
+        _form_basis_content_identity(form_shape(_PlainHostForm, form_fields={"confirm": field}))
 
 
 def test_basis_diagnostic_message_is_pinned() -> None:
@@ -3053,7 +3059,7 @@ def test_require_readable_choice_keys_admits_every_spelling_of_the_primary_key(
     to_field_name: str | None,
 ) -> None:
     """Unset, ``""``, ``pk`` and the primary key's own name key the choice by its pk."""
-    require_readable_choice_keys(_loan_form(to_field_name))
+    require_readable_choice_keys(form_shape(_loan_form(to_field_name), operation_kind=PARTIAL))
 
 
 @pytest.mark.parametrize(
@@ -3094,7 +3100,9 @@ def test_require_readable_choice_keys_admits_a_column_unique_on_its_own(
     A proxy or multi-table child target is unique through its parent's declarations, which
     Django keeps on the parent's ``_meta``.
     """
-    require_readable_choice_keys(_plain_choice_form(queryset, to_field_name))
+    require_readable_choice_keys(
+        form_shape(_plain_choice_form(queryset, to_field_name), operation_kind=PARTIAL),
+    )
 
 
 @pytest.mark.parametrize(
@@ -3126,7 +3134,7 @@ def test_require_readable_choice_keys_refuses_a_key_naming_no_one_row(
     form_class = _loan_form(to_field_name, queryset)
 
     with pytest.raises(ConfigurationError) as exc_info:
-        require_readable_choice_keys(form_class)
+        require_readable_choice_keys(form_shape(form_class, operation_kind=PARTIAL))
 
     assert str(exc_info.value) == (
         f"DjangoFormMutation for LoanBookForm: field 'book' sets to_field_name="
@@ -3163,7 +3171,7 @@ def test_require_readable_choice_keys_refuses_a_non_unique_key_on_a_text_keyed_m
         match="field 'bound_with' sets to_field_name='isbn_10', which is not a unique concrete "
         "field of Edition",
     ):
-        require_readable_choice_keys(PrintingForm)
+        require_readable_choice_keys(form_shape(PrintingForm, operation_kind=PARTIAL))
 
 
 @pytest.mark.parametrize("target", [_KeyedRow, _KeyedRowProxy], ids=["concrete", "proxy"])
@@ -3178,14 +3186,26 @@ def test_require_readable_choice_keys_refuses_a_column_unique_only_with_others(
     column unique alone.
     """
     with pytest.raises(ConfigurationError, match="which is not a unique concrete field"):
-        require_readable_choice_keys(_plain_choice_form(target.objects.all(), to_field_name))
+        require_readable_choice_keys(
+            form_shape(
+                _plain_choice_form(target.objects.all(), to_field_name),
+                operation_kind=PARTIAL,
+            ),
+        )
 
 
 def test_require_readable_choice_keys_reads_a_column_less_field_target_from_its_queryset() -> None:
     """A plain-form field has no model column; its queryset's model is the target."""
-    require_readable_choice_keys(_plain_choice_form(Branch.objects.all(), "name"))
+    require_readable_choice_keys(
+        form_shape(_plain_choice_form(Branch.objects.all(), "name"), operation_kind=PARTIAL),
+    )
     with pytest.raises(ConfigurationError, match="field 'pick' sets to_field_name='shelves'"):
-        require_readable_choice_keys(_plain_choice_form(Branch.objects.all(), "shelves"))
+        require_readable_choice_keys(
+            form_shape(
+                _plain_choice_form(Branch.objects.all(), "shelves"),
+                operation_kind=PARTIAL,
+            ),
+        )
 
 
 def test_update_input_refuses_an_unreadable_key_on_a_narrowed_out_field() -> None:
@@ -3195,25 +3215,21 @@ def test_update_input_refuses_an_unreadable_key_on_a_narrowed_out_field() -> Non
     included, through the same ``to_field_name`` read.
     """
     with pytest.raises(ConfigurationError, match="field 'book' sets to_field_name='shelf__code'"):
-        _ = _cached_build_form_input(
+        _ = bind_declared_form_input(
             _loan_form("shelf__code"),
             operation_kind=PARTIAL,
             fields=("note",),
-            exclude=None,
             guard_required=False,
-            binds_class_fields=False,
         )
 
 
 def test_create_input_admits_an_unreadable_key_on_a_narrowed_out_field() -> None:
     """A create binds only its input's fields, so a narrowed-out field's key is never read."""
-    _cls, specs = _cached_build_form_input(
+    _cls, specs = bind_declared_form_input(
         _loan_form("shelf__code"),
         operation_kind=FORM,
         fields=("note",),
-        exclude=None,
         guard_required=False,
-        binds_class_fields=False,
     )
 
     assert [spec.target_name for spec in specs] == ["note"]
@@ -3222,13 +3238,10 @@ def test_create_input_admits_an_unreadable_key_on_a_narrowed_out_field() -> None
 def test_create_input_refuses_an_unreadable_key_on_an_included_field() -> None:
     """A create that binds the field reads its key, so an unreadable one is refused at build."""
     with pytest.raises(ConfigurationError, match="field 'book' sets to_field_name='shelf__code'"):
-        _ = _cached_build_form_input(
+        _ = bind_declared_form_input(
             _loan_form("shelf__code"),
             operation_kind=FORM,
-            fields=None,
-            exclude=None,
             guard_required=False,
-            binds_class_fields=False,
         )
 
 

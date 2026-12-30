@@ -78,10 +78,11 @@ from typing_extensions import override
 
 from django_strawberry_framework import DjangoType
 from django_strawberry_framework.exceptions import ConfigurationError
-from django_strawberry_framework.mutations.inputs import model_column_write_kind
+from django_strawberry_framework.mutations.inputs import CREATE, model_column_write_kind
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.rest_framework import serializer_converter
 from django_strawberry_framework.rest_framework.accessors import base_fields, bound_fields
+from django_strawberry_framework.rest_framework.inputs import build_serializer_input_class
 from django_strawberry_framework.rest_framework.serializer_converter import (
     SerializerFieldConversion,
     backing_model_field,
@@ -251,6 +252,17 @@ def test_multiple_choice_field_maps_to_list_str() -> None:
     """``MultipleChoiceField`` -> ``list[str]`` (precedes the scalar ``ChoiceField`` -> ``str``)."""
     field = bind_parentless(serializers.MultipleChoiceField(choices=["a", "b"]), "tags")
     conversion = convert_serializer_field(field)
+    assert conversion.annotation == list[str]
+    assert conversion.kind == SCALAR
+
+
+def test_multiple_choice_field_subclass_maps_to_list_str() -> None:
+    """A project's ``MultipleChoiceField`` subclass is still a list, not its ``ChoiceField`` base."""
+
+    class Tags(serializers.MultipleChoiceField):
+        pass
+
+    conversion = convert_serializer_field(bind_parentless(Tags(choices=["a", "b"]), "tags"))
     assert conversion.annotation == list[str]
     assert conversion.kind == SCALAR
 
@@ -431,11 +443,10 @@ def test_serializer_only_many_related_field_maps_to_id_list() -> None:
         serializers.PrimaryKeyRelatedField(many=True, queryset=relay_target.objects.all()),
         "targets",
     )
-    input_attr, annotation, related_model = serializer_only_relation_annotation(
+    annotation, related_model = serializer_only_relation_annotation(
         field,
         RELATION_MULTI,
     )
-    assert input_attr == "targets"
     assert annotation == list[strawberry.ID]
     assert related_model is relay_target
 
@@ -3285,6 +3296,35 @@ def test_declared_model_backed_scalar_without_an_annotation_takes_the_column_typ
     _attr, annotation, spec = resolve_serializer_field(field, product_models.Item, "X")
 
     assert (spec.kind, annotation) == (SCALAR, str)
+
+
+@pytest.mark.usefixtures("_restore_converter_registry")
+def test_allow_null_over_an_already_optional_annotation_keeps_the_canonical_name() -> None:
+    """A hook's ``allow_null`` that changes no spec and no annotation is still the default shape.
+
+    The registered converter answers an optional annotation, so the hook's nullable field differs
+    from the serializer's own only in the input's default, and the input keeps
+    ``<Serializer>Input`` (spec-039 Decision 7).
+    """
+
+    class CodeSer(serializers.Serializer[object]):
+        code = _CustomHexField()
+
+    class NullableCodeSer(serializers.Serializer[object]):
+        code = _CustomHexField(allow_null=True)
+
+    register_serializer_field_converter(
+        _CustomHexField,
+        lambda field: SerializerFieldConversion(annotation=str | None, required=field.required),
+    )
+
+    input_cls, _shape = build_serializer_input_class(
+        CodeSer,
+        operation_kind=CREATE,
+        field_map=dict(bound_fields(NullableCodeSer())),
+    )
+
+    assert input_cls.__name__ == "CodeSerInput"
 
 
 def test_auto_generated_model_field_is_not_conflict_checked() -> None:

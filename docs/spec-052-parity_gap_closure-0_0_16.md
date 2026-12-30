@@ -303,8 +303,8 @@ raises:
 
 | Flavor | Where | Over | Raises at | Skipped when |
 |---|---|---|---|---|
-| model | `django_strawberry_framework/mutations/sets.py::DjangoMutation._validate_meta` | the list its `editable_input_fields` call returns and discards today | class creation | never |
-| form | `django_strawberry_framework/forms/inputs.py::build_form_input_class` | the columns behind `effective` | bind | `introspection.overrides(form_class, forms.BaseModelForm, "save", "_save_m2m")` |
+| model | `django_strawberry_framework/mutations/sets.py::DjangoMutation._validate_meta` | the `selected` columns of the `mutation_input_shape` it derives today | class creation | never |
+| form | `django_strawberry_framework/forms/inputs.py::build_form_input_class` | the `shape.columns` behind `shape.effective` | bind | `introspection.overrides(form_class, forms.BaseModelForm, "save", "_save_m2m")` |
 | serializer | `django_strawberry_framework/rest_framework/sets.py::SerializerMutation.build_input` | the root `effective` fields | bind | `introspection.overrides(serializer_class, serializers.ModelSerializer, "save", <create or update>)` |
 
 `introspection.overrides` is

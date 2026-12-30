@@ -223,7 +223,7 @@ Project conventions that shape the flavor:
 - [`docs/TREE.md`][tree] — the consumer-facing subpackage is
   `django_strawberry_framework/rest_framework/` (tests in
   [`tests/rest_framework/`][test-rest-framework]); the flavor's shared internals live
-  where every write flavor reads them — `utils/converters.py`,
+  where every write flavor reads them — `utils/introspection.py`,
   [`utils/inputs.py`][utils-inputs], [`utils/querysets.py`][utils-querysets],
   [`write_mixins.py`][write-mixins], [`mutations/resolvers.py`][mutations-resolvers]
   — and the [Cross-flavor reuse and DRY obligations](#cross-flavor-reuse-and-dry-obligations)
@@ -398,15 +398,14 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     declaration's guard on the same cached shape. A create's nested narrowing that drops a
     required child field raises too.
   - [ ] **DRY / reuse** ([Cross-flavor reuse and DRY obligations](#cross-flavor-reuse-and-dry-obligations)):
-    `convert_serializer_field` rides the shared fail-loud dispatch **skeleton** in
-    `utils/converters.py`. Each flavor supplies ordered prechecks, a scalar registry
-    and a miss diagnostic. The dispatcher returns the result of a matched precheck
-    or calls the selected registry converter. The DRF flavor also validates the
-    registry result. [`forms/converter.py`][forms-converter] shares that dispatch.
+    `convert_serializer_field` answers its ordered class tests first, then the nearest
+    registered class in the field's MRO through the shared
+    `utils/introspection.py::mro_entry`, validates what that converter returns, and raises
+    on a miss. [`forms/converter.py`][forms-converter] reads its own table through the
+    same `mro_entry` and raises on a miss too.
     The reverse-map field spec is the
     unified `InputFieldSpec` sited in [`utils/inputs.py`][utils-inputs] (shared with
-    the form flavor, plus the `source` axis, with the conversion result a shared
-    shape too); the input namespace is the shared `make_input_namespace(...)`
+    the form flavor, plus the `source` axis); the input namespace is the shared `make_input_namespace(...)`
     **one-ledger** trio (the form/mutation clear shape, NOT the heavier
     `make_set_input_namespace` clear); the `SerializerInputShape` cache is a module
     dict whose bound `clear` is registered into `registry.clear()`, the shape the form
@@ -419,9 +418,7 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     triples; the factory-produced one-ledger closures cannot be object-identical across
     flavors, so their cross-flavor twins are held by `__code__` identity in a second
     manifest. The population is stated explicitly rather than left to a pronoun: the
-    two dispatch symbols (`convert_with_mro` and `make_kind_converter`) in the form
-    and serializer converters, **both** shared conversion shapes
-    (`InputFieldSpec` and the conversion base `FieldConversionBase`), the
+    shared field spec (`InputFieldSpec`), the
     one-ledger namespace trio, the shape-build lookup (`get_or_store_shape_build`),
     the suffix helper (`pascalize_token`), the four
     input-kind constants (`SCALAR` / `FILE` / `RELATION_SINGLE` / `RELATION_MULTI`),
@@ -542,7 +539,7 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     every flavor calls, and `Meta.optional_fields` / `Meta.injected_fields` through the
     `utils/inputs.py::normalize_field_name_sequence` under it, with no per-flavor
     re-binding wrapper anywhere (the required keyword-only `flavor` arg exists
-    for exactly this); `build_input` rides the shared `build_and_stash_input` core
+    for exactly this); `build_input` publishes through the shared `write_mixins.py::stash_input`
     (materialize-then-stash) — but its per-shape dedupe is keyed on the
     `SerializerInputShape` DESCRIPTOR,
     which is only knowable AFTER the build, so it does NOT key its lookup pre-build as
@@ -1198,13 +1195,13 @@ Rationale companion — this Decision's justification and its three rejected alt
 **Shared-helper homes (outside `rest_framework/`).** The
 [Cross-flavor reuse and DRY obligations](#cross-flavor-reuse-and-dry-obligations) section
 single-sites the helpers every write flavor shares, so the serializer flavor imports
-rather than re-implements: the **fail-loud converter dispatch skeleton** lives in
-`utils/converters.py`; the **relation-decode core**
+rather than re-implements: the **nearest-registered-class lookup** both converters
+dispatch through (`mro_entry`) lives in `utils/introspection.py`; the **relation-decode core**
 (`visible_related_object`, with the batched membership reads `pks_present` and
 `objects_present`)
 lives in [`utils/querysets.py`][utils-querysets] beside the shared decode primitives in
 `utils/write_values.py`; the **shape-build lookup** (`get_or_store_shape_build`) in
-[`utils/inputs.py`][utils-inputs]; the **build/stash core** (`build_and_stash_input`) in
+[`utils/inputs.py`][utils-inputs]; the **input publisher** (`stash_input`) in
 [`write_mixins.py`][write-mixins]; the
 **`reject_unknown_meta_keys`** typo-guard in [`utils/inputs.py`][utils-inputs], which the
 set metaclasses share; the **non-delete ops constant** in `mutations/operations.py`
@@ -1212,8 +1209,7 @@ set metaclasses share; the **non-delete ops constant** in `mutations/operations.
 single-sited reject message in `write_mixins.py::require_operation`, reached
 from both flavors; the **sync write-pipeline skeleton**
 lives in [`mutations/resolvers.py`][mutations-resolvers]; the unified
-**input-namespace trio / field-spec** and the shared conversion base
-`FieldConversionBase` in [`utils/inputs.py`][utils-inputs]; the shared **leaf-error
+**input-namespace trio / field-spec** in [`utils/inputs.py`][utils-inputs]; the shared **leaf-error
 constructors** in `utils/errors.py`; and the **`register_subsystem_clear`** seam
 spans [`types/finalizer.py`][types-finalizer] + [`registry.py`][registry].
 
@@ -1319,7 +1315,7 @@ field-sequence normalize, the shared non-delete ops set, and returns a
 `_ALLOWED_SERIALIZER_META_KEYS`, and the `Meta.fields` / `Meta.exclude` pair goes through
 the shared `normalize_meta_field_selection(..., flavor="SerializerMutation")` every
 flavor calls, with no per-flavor re-binding wrapper; the
-build/stash seam rides the shared `build_and_stash_input` core, but its
+build publishes through the shared `stash_input`, but its
 descriptor-keyed per-shape dedupe —
 the `SerializerInputShape` is only knowable AFTER the build — is a post-build lookup-or-store
 (`rest_framework/inputs.py::dedupe_serializer_input_shape`, over the shared
@@ -1826,7 +1822,7 @@ can still drop a field `serializer.is_valid()` will require, finalizing a schema
 can never be satisfied (the client has no way to supply the omitted field). The form
 flavor guards this ([`forms/inputs.py`][forms-inputs] `guard_required_fields`,
 run per declaration by
-[`forms/sets.py`][forms-sets] `::_cached_build_form_input` #"required-field guards");
+[`forms/sets.py`][forms-sets] `::_cached_build_form_input` #"guard_required_fields(shape)");
 the serializer flavor has the DRF-adapted analog,
 `guard_create_required_serializer_fields`: for a **create**
 input, raise [`ConfigurationError`][glossary-configurationerror] naming any **writable**
@@ -1845,16 +1841,15 @@ Rationale companion — this Decision's justification and its three rejected alt
 [Decision 7][rationale-d7].
 
 **Cross-flavor reuse ([DRY obligations](#cross-flavor-reuse-and-dry-obligations)).** The
-converter + input generator ride shared sites: the fail-loud dispatch is the shared
-`(field, isinstance_prechecks, scalar_registry, fallthrough_error_factory) → conversion`
-**skeleton** in `utils/converters.py` — `convert_serializer_field` supplies only its precheck table +
-scalar registry, so the **GOAL-mandated no-silent-`String`-catch-all contract is
-single-sited** across `forms/converter.py` and the serializer converter; the
+converter + input generator ride shared sites: `forms/converter.py` and the serializer
+converter both find a field's scalar with `utils/introspection.py::mro_entry` and both
+raise when it answers none, which is the **GOAL-mandated no-silent-`String`-catch-all
+contract**; the
 reverse-map field spec is the unified `InputFieldSpec` (shared with the form flavor,
 plus the `source` axis) sited in [`utils/inputs.py`][utils-inputs]; the
 `SerializerInputShape` descriptor identity is serializer-specific, but its **cache +
 clear** is a module dict and its bound `clear`, as the form and mutation caches are, and its **stash procedure**
-the shared `build_and_stash_input` — though, because the descriptor cache key is only
+the shared `stash_input` — though, because the descriptor cache key is only
 knowable after the build, the per-shape dedupe is a post-build lookup-or-store
 (`rest_framework/inputs.py::dedupe_serializer_input_shape`, over the shared
 `get_or_store_shape_build`) rather than
@@ -2722,19 +2717,17 @@ held by the identity ratchet where a symbol is shared:
 | **Relation-decode core** | `visible_related_object(related_model, pk, info, async_recourse, key_attname=None) -> models.Model \| None` (plus the batched `pks_present(queryset, query_pks, key_attname=None) -> dict[object, object]` over `related_visibility_queryset_or_default(related_model, info, async_recourse)`, which maps each visible pk, keyed by its column value (`utils/querysets.py::identity_key`, so `"3"` and `3`, or a decimal `2.50` and a stored `2.5`, are one pk), to the key the relation stores for that row: the pk itself, or the `key_attname` column; `objects_present` answers the same rows as objects, which the form's M2M decode projects; the single helper gates the row its lookup returned by the same value, `utils/querysets.py::names_row`) in [`utils/querysets.py`][utils-querysets], beside `related_visibility_queryset`, whose composition it uses; the form decoder and the model flavor's `decode_visible_relation_ids` ride the same visibility composition | The serializer relation decoder re-keys over `visible_related_object` / `utils/write_values.py::decode_visible_relation_ids`; it does **not** re-implement the visibility / membership check. The serializer is **stricter on the no-primary-type case** — it guards at finalization (a relation target with no registered primary `DjangoType` is a `ConfigurationError`), so it never reaches the helper's default-manager fallback, which stays the **form flavor's** behavior | [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) + [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--serializererrors--save--optimizer-re-fetch--payload) + Slice 3 resolver checklist |
 | **Non-delete operation set** | `NON_DELETE_WRITE_OPERATIONS` in `mutations/operations.py` (the `{create, update, delete}` superset is `_VALID_OPERATIONS` there), with its reject message in `write_mixins.py::require_operation`, reached from both flavors | Call `require_operation(..., allowed=NON_DELETE_WRITE_OPERATIONS)`; the "no serializer/form delete" message is single-sited | [Decision 10](#decision-10--operations-create--update-no-serializer-delete) + Slice 2 `_validate_meta` |
 | **Shape-build cache** | a per-flavor module dict whose bound `clear` is registered through `register_subsystem_clear` (the model flavor's `_shape_build_cache`, the form flavor's `_form_shape_build_cache` and the serializer's cache are three instances), read through `utils/inputs.py::get_or_store_shape_build` | The `SerializerInputShape` descriptor identity is serializer-specific; only the dict-plus-clear shape and the lookup are shared | [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) + Slice 2 finalizer-reset checklist |
-| **Converter dispatch skeleton** | `convert_with_mro` and `make_kind_converter` in `utils/converters.py`, with the shared conversion base `FieldConversionBase` and `InputFieldSpec` in [`utils/inputs.py`][utils-inputs]. [`forms/converter.py`][forms-converter] shares the dispatcher. | `convert_serializer_field` validates the selected registry converter's return. The dispatcher raises on a miss in either flavor. | [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) (converter) + [Decision 4](#decision-4--module-and-test-locations-rest_framework-subpackage-mirroring-forms) (skeleton home) + Slice 1 |
+| **Converter lookup** | `mro_entry` in `utils/introspection.py`, the nearest registered class in a field's MRO, with `InputFieldSpec` in [`utils/inputs.py`][utils-inputs]. [`forms/converter.py`][forms-converter] reads its table through it too. | `convert_serializer_field` validates the selected registry converter's return, and each flavor raises on a miss. | [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) (converter) + [Decision 4](#decision-4--module-and-test-locations-rest_framework-subpackage-mirroring-forms) (lookup home) + Slice 1 |
 | **Sync write-pipeline skeleton** | `run_write_pipeline_sync(...)` in [`mutations/resolvers.py`][mutations-resolvers] — owning atomicity, the create-vs-update branch, the locate→authorize preamble, **authorization before `decode_step`**, and the `refetch_optimized` → slot-payload tail, with a `tail_step` seam for delete's snapshot payload and a no-primary-type `{ ok: true }` tail for the model-less plain form, so **every** flavor rides it | The serializer supplies only `decode_step(instance) -> decoded \| StepFailure` and `write_step(mutation, instance, decoded) -> saved \| StepFailure` (construct / `is_valid()` / `save()`); it does **not** re-spell the atomic block or the **authorize-before-decode security ordering** (a security invariant, not just a shape) | [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--serializererrors--save--optimizer-re-fetch--payload) + Slice 3 resolver checklist |
 | **Subsystem-clear registration seam** | `register_subsystem_clear(clear, *, owner, before_bind=False)` in [`registry.py`][registry], feeding **one** canonical registry that **both** the [`finalize_django_types`][types-finalizer] pre-bind reset (`iter_subsystem_clears(before_bind=True)`) and `registry.clear()` iterate | `clear_serializer_input_namespace` is registered as a **zero-argument callable with a stable `owner`**, `before_bind=True`, from the module that owns the ledger (the callable itself, never a string reference); because only an imported owner can register, a DRF-absent build needs no import-guarded clear, and a rename fails loudly at the owner's own import. Invariant: a subsystem with clearable state has by definition been imported + registered | [Decision 6](#decision-6--base-class-strategy-serializermutation-rides-the-djangomutation-base-modelserializer-driven) + Slice 2 finalizer-reset checklist |
-| **Build / stash / name seam** | `build_and_stash_input(cls, *, build, materialize, specs_of)` in [`write_mixins.py`][write-mixins], which both form bases ride; the form flavor's per-pass lookup with the **guard-before-lookup** ordering is `forms/sets.py::_cached_build_form_input` | The serializer supplies only its generator, materialize fn, and shape descriptor, and rides `build_and_stash_input` (materialize-then-stash). It does **not** look its key up pre-build as the form flavor does: the serializer's key is the `SerializerInputShape` descriptor, only knowable AFTER the build, so a pre-build lookup would build the shape twice. The descriptor-keyed dedupe is `rest_framework/inputs.py::dedupe_serializer_input_shape`, a lookup-or-store over the shared `get_or_store_shape_build` keyed on the post-build descriptor, while the per-declaration guard-before-dedupe ordering is preserved directly | [Decision 6](#decision-6--base-class-strategy-serializermutation-rides-the-djangomutation-base-modelserializer-driven) / [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) + Slice 2 `sets.py` checklist |
+| **Build / stash / name seam** | `stash_input(cls, input_cls, specs, materialize)` in [`write_mixins.py`][write-mixins], which the model flavor and both form bases ride; the form flavor's per-pass lookup with the **guard-before-lookup** ordering is `forms/sets.py::_cached_build_form_input` | The serializer supplies only its generator, materialize fn, and shape descriptor, and rides `stash_input` (materialize-then-stash). It does **not** look its key up pre-build as the form flavor does: the serializer's key is the `SerializerInputShape` descriptor, only knowable AFTER the build, so a pre-build lookup would build the shape twice. The descriptor-keyed dedupe is `rest_framework/inputs.py::dedupe_serializer_input_shape`, a lookup-or-store over the shared `get_or_store_shape_build` keyed on the post-build descriptor, while the per-declaration guard-before-dedupe ordering is preserved directly | [Decision 6](#decision-6--base-class-strategy-serializermutation-rides-the-djangomutation-base-modelserializer-driven) / [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) + Slice 2 `sets.py` checklist |
 
 ### Single-siting that prevents drift
 
-- **One field-spec / conversion type.** `utils/inputs.py::InputFieldSpec` is the one
+- **One field-spec type.** `utils/inputs.py::InputFieldSpec` is the one
   reverse-map record every write flavor shares (shared core + the optional `source` /
   `related_model` / `key_attname` / `nested_specs` / `annotation_repr` / `required` /
-  `description` axes the serializer uses), and `utils/inputs.py::FieldConversionBase` is the shared conversion result
-  (`annotation` + `kind` + `required`): `FormFieldConversion` names it and
-  `SerializerFieldConversion` extends it. (The set families' `GeneratedInputFieldSpec` is a
+  `description` axes the serializer uses). (The set families' `GeneratedInputFieldSpec` is a
   separate filter / order record.) ([Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth).)
 - **The input-namespace clear is a one-ledger lifecycle.** The per-flavor lifecycle
   (module-path const + `_materialized_names` ledger + `materialize_*_input_class` wrapper
@@ -2846,9 +2839,9 @@ the Slice-1 DRY bullet enumerates, and that one is executable
 
 | `rest_framework/` module | May import from | The substrate it must not re-implement |
 | --- | --- | --- |
-| [`serializer_converter.py`][rf-converter] | `exceptions`, `registry`, `scalars`, `mutations/inputs.py`, `types/converters.py`, `utils/converters.py`, `utils/inputs.py`, `utils/relations.py`, `utils/typing.py`, `utils/introspection.py`, `utils/_narrowing.py`, `utils/_array_field.py`, `.accessors` | the shared fail-loud dispatch skeleton, the shared conversion base + field spec, the four input-kind constants, the read-side scalar / enum core (`convert_scalar`, `scalar_for_field`, `build_enum_from_choices`, `choice_enum_name`), the model-column relation classifiers (`model_column_write_kind`, `model_column_write_annotation`, `annotate_queryset_relation`), the [`Upload`][glossary-upload-scalar] scalar, `predicted_input_field_name`, the `register_subsystem_clear` seam |
+| [`serializer_converter.py`][rf-converter] | `exceptions`, `registry`, `scalars`, `mutations/inputs.py`, `types/converters.py`, `utils/inputs.py`, `utils/relations.py`, `utils/typing.py`, `utils/introspection.py`, `utils/_narrowing.py`, `utils/_array_field.py`, `.accessors` | the nearest-registered-class lookup (`mro_entry`), the shared field spec, the four input-kind constants, the read-side scalar / enum core (`convert_scalar`, `scalar_for_field`, `build_enum_from_choices`, `choice_enum_name`), the model-column relation classifiers (`model_column_write_kind`, `model_column_write_annotation`, `annotate_queryset_relation`), the [`Upload`][glossary-upload-scalar] scalar, `predicted_input_field_name`, the `register_subsystem_clear` seam |
 | [`inputs.py`][rf-inputs] | `exceptions`, `registry`, `mutations/inputs.py`, `utils/inputs.py`, `utils/relations.py`, `utils/introspection.py`, `utils/_narrowing.py`, `write_mixins.py`, `.accessors`, `.serializer_converter` | the input-namespace one-ledger trio, the shape-build lookup (`get_or_store_shape_build`), `build_strawberry_input_class`, `generated_input_type_name`, `iter_input_field_collisions`, `optional_input_field`, `resolve_effective_fields`, `normalize_field_name_sequence`, `pascalize_token`, `InputFieldSpec`, `predicted_input_field_name`, the `CREATE` / `PARTIAL` kinds, the `register_subsystem_clear` seam |
-| [`sets.py`][rf-sets] | `exceptions`, `mutations/inputs.py`, `mutations/operations.py`, `mutations/sets.py`, `utils/inputs.py`, `utils/introspection.py`, `utils/_narrowing.py`, `write_mixins.py`, `.inputs`, `.serializer_converter` | `DjangoMutation`, `_ValidatedMutationMeta`, `model_backed_permission_and_lock`, `reject_unknown_meta_keys`, `MODEL_BACKED_WRITE_META_KEYS`, `NON_DELETE_OPERATION_INPUT_KIND`, `NON_DELETE_WRITE_OPERATIONS` + `require_operation`, `build_and_stash_input`, `normalize_meta_field_selection`, `own_backing_class`, `require_backing_class` / `require_subclass`, `resolve_backed_model_or_raise` (the no-model raise + `require_model_class`) / `resolve_meta_model`, `normalize_field_name_sequence` |
+| [`sets.py`][rf-sets] | `exceptions`, `mutations/inputs.py`, `mutations/operations.py`, `mutations/sets.py`, `utils/inputs.py`, `utils/introspection.py`, `utils/_narrowing.py`, `write_mixins.py`, `.inputs`, `.serializer_converter` | `DjangoMutation`, `_ValidatedMutationMeta`, `model_backed_permission_and_lock`, `reject_unknown_meta_keys`, `MODEL_BACKED_WRITE_META_KEYS`, `NON_DELETE_OPERATION_INPUT_KIND`, `NON_DELETE_WRITE_OPERATIONS` + `require_operation`, `stash_input`, `normalize_meta_field_selection`, `own_backing_class`, `require_backing_class` / `require_subclass`, `resolve_backed_model_or_raise` (the no-model raise + `require_model_class`) / `resolve_meta_model`, `normalize_field_name_sequence` |
 | [`resolvers.py`][rf-resolvers] | `exceptions`, `mutations/resolvers.py`, `utils/errors.py`, `utils/inputs.py`, `utils/introspection.py`, `utils/_narrowing.py`, `utils/permissions.py`, `utils/querysets.py`, `utils/relations.py`, `utils/typing.py`, `utils/write_transaction.py`, `utils/write_values.py`, `write_mixins.py`, `.accessors`, `.hook_context`, `.inputs`, `.serializer_converter`, `.validator_guard` | the shared sync-pipeline skeleton `run_write_pipeline_sync`, the shared decode primitives in `utils/write_values.py` — `decode_visible_relation`, `decode_visible_relation_ids`, `decode_provided_fields`, `decode_field_handlers`, `decoded_into` — the shared leaf-error constructors in `utils/errors.py`, the `NON_FIELD_ERROR_KEY` sentinel and `FieldError`, the write-transaction substrate (`require_write_pipeline`, `pipeline_write_phase`, `pin_write_queryset`, `base_locked_queryset`, `pks_match`), `related_visibility_queryset`, `request_from_info` |
 | [`__init__.py`][rf-init] | `utils/imports.py` | the shared `require_optional_module` core behind the soft-import guard (Decision 12) |
 | [`hook_context.py`][rf-hook-context] | nothing | — (one frozen dataclass, no framework dependency) |
@@ -2866,8 +2859,8 @@ co-clear block) — `clear_serializer_input_namespace` registers through the
 | Slice | Files | Tests |
 | --- | --- | --- |
 | **0 — dependency gate** | [`pyproject.toml`][pyproject] (`djangorestframework>=3.17.0` in `[dependency-groups].dev`, NOT `[project].dependencies`) + `uv.lock` | precondition: the pinned DRF floor imports + runs warning-free across the [`django.yml`][django-workflow] matrix under `-W error` |
-| 1 — serializer-field converter + reverse map + the two serializer-derived inputs | [`rest_framework/serializer_converter.py`][rf-converter] (`convert_serializer_field` fail-loud MRO dispatch, the `utils/inputs.py::InputFieldSpec` reverse map, renamed-field `source` resolution + id-like-suffix rule), [`rest_framework/inputs.py`][rf-inputs] (`<Serializer>Input` + `<Serializer>PartialInput` from the `get_serializer_for_schema()` field set, `SerializerInputShape` descriptor identity, `guard_create_required_serializer_fields`, `read_only` / `optional_fields` handling, narrowing fail-loud), [`rest_framework/__init__.py`][rf-init] (DRF soft-import guard), and the shared homes ([DRY obligations](#cross-flavor-reuse-and-dry-obligations)) `utils/converters.py` + [`utils/inputs.py`][utils-inputs] (`InputFieldSpec` / `make_input_namespace` / `get_or_store_shape_build`) | [`tests/rest_framework/test_converter.py`][test-rest-framework] + [`tests/rest_framework/test_inputs.py`][test-rest-framework] — every serializer-field class, id mapping, `Upload`, the reverse-map + `kind` flag, renamed-`source` + id-like-suffix + dotted-`source` raise, custom-field raise, schema-hook (a kwargs-requiring constructor's own error propagating, a `KeyError` from `.fields` rejected, + override), `read_only` dropped, `optional_fields` (+ `"__all__"` reject), descriptor identity (optional_fields / hook-vary → distinct names), create-required guard (explicit-injection subtraction, per-declaration), collision/dedupe, `Meta.fields`/`exclude` fail-loud + empty-set |
-| 2 — the base class + `Meta` validation + the bind + the export guard | [`rest_framework/sets.py`][rf-sets] (`SerializerMutation` subclassing `DjangoMutation`, the `_validate_meta` / `_resolve_model` / `build_input` / `input_type_name` / `input_module_path` overrides, the `_resolver_entry` it names, the consumer hooks), [`rest_framework/inputs.py`][rf-inputs] (`clear_serializer_input_namespace()` registered through `register_subsystem_clear`), [`__init__.py`][init] (guarded `SerializerMutation` export via root `__getattr__`), and the shared homes in [`write_mixins.py`][write-mixins] / `mutations/operations.py` / [`utils/inputs.py`][utils-inputs] (`NON_DELETE_WRITE_OPERATIONS` / `build_and_stash_input` / `reject_unknown_meta_keys`) | [`tests/rest_framework/test_sets.py`][test-rest-framework] + `tests/test_write_mixins.py` — `Meta` matrix incl. `delete`-rejected + plain-`Serializer`-rejected + no-model + `permission_classes` kept, bind, retry-idempotence, no-primary error, model-flavor seam defaults; [`tests/rest_framework/test_soft_dependency.py`][test-rest-framework] — the DRF-absent guard |
+| 1 — serializer-field converter + reverse map + the two serializer-derived inputs | [`rest_framework/serializer_converter.py`][rf-converter] (`convert_serializer_field` fail-loud MRO dispatch, the `utils/inputs.py::InputFieldSpec` reverse map, renamed-field `source` resolution + id-like-suffix rule), [`rest_framework/inputs.py`][rf-inputs] (`<Serializer>Input` + `<Serializer>PartialInput` from the `get_serializer_for_schema()` field set, `SerializerInputShape` descriptor identity, `guard_create_required_serializer_fields`, `read_only` / `optional_fields` handling, narrowing fail-loud), [`rest_framework/__init__.py`][rf-init] (DRF soft-import guard), and the shared homes ([DRY obligations](#cross-flavor-reuse-and-dry-obligations)) `utils/introspection.py` (`mro_entry`) + [`utils/inputs.py`][utils-inputs] (`InputFieldSpec` / `make_input_namespace` / `get_or_store_shape_build`) | [`tests/rest_framework/test_converter.py`][test-rest-framework] + [`tests/rest_framework/test_inputs.py`][test-rest-framework] — every serializer-field class, id mapping, `Upload`, the reverse-map + `kind` flag, renamed-`source` + id-like-suffix + dotted-`source` raise, custom-field raise, schema-hook (a kwargs-requiring constructor's own error propagating, a `KeyError` from `.fields` rejected, + override), `read_only` dropped, `optional_fields` (+ `"__all__"` reject), descriptor identity (optional_fields / hook-vary → distinct names), create-required guard (explicit-injection subtraction, per-declaration), collision/dedupe, `Meta.fields`/`exclude` fail-loud + empty-set |
+| 2 — the base class + `Meta` validation + the bind + the export guard | [`rest_framework/sets.py`][rf-sets] (`SerializerMutation` subclassing `DjangoMutation`, the `_validate_meta` / `_resolve_model` / `build_input` / `input_type_name` / `input_module_path` overrides, the `_resolver_entry` it names, the consumer hooks), [`rest_framework/inputs.py`][rf-inputs] (`clear_serializer_input_namespace()` registered through `register_subsystem_clear`), [`__init__.py`][init] (guarded `SerializerMutation` export via root `__getattr__`), and the shared homes in [`write_mixins.py`][write-mixins] / `mutations/operations.py` / [`utils/inputs.py`][utils-inputs] (`NON_DELETE_WRITE_OPERATIONS` / `stash_input` / `reject_unknown_meta_keys`) | [`tests/rest_framework/test_sets.py`][test-rest-framework] + `tests/test_write_mixins.py` — `Meta` matrix incl. `delete`-rejected + plain-`Serializer`-rejected + no-model + `permission_classes` kept, bind, retry-idempotence, no-primary error, model-flavor seam defaults; [`tests/rest_framework/test_soft_dependency.py`][test-rest-framework] — the DRF-absent guard |
 | 3 — resolver pipeline **+ products live surface** | [`rest_framework/resolvers.py`][rf-resolvers] (visibility-on-every-branch relation decoder, `partial=True` update, value-preserving save, sync/async pipeline over `run_write_pipeline_sync`), [`rest_framework/hook_context.py`][rf-hook-context], [`examples/fakeshop/apps/products/serializers.py`][products-serializers] (`ItemSerializer` + `RenamedRelationItemSerializer`), [`products/schema.py`][products-schema] (serializer mutations), and the shared homes [`mutations/resolvers.py`][mutations-resolvers] (`run_write_pipeline_sync`) + [`utils/querysets.py`][utils-querysets] (`visible_related_object`) | **Primary: [`test_products_api.py`][test-products-api]** (live `/graphql/` — create/update, field + `"__all__"` envelopes, `categoryId` reverse-map write, partial-update + unique-together, hidden update row, write-auth, hidden-relation `FieldError`, authorize-before-decode, multipart `Upload`, request-context, G2 query shape). **Package-internal: [`tests/rest_framework/test_resolvers.py`][test-rest-framework]** (nested-error flattener shapes, direct relation-decoder calls, call-once save, write-time `IntegrityError` + save-time `ValidationError`, `SyncMisuseError`, hermetic kwargs seams) + [`tests/mutations/test_fields.py`][test-mutations] |
 | 4 — docs | [`docs/GLOSSARY.md`][glossary], [`docs/README.md`][docs-readme], [`README.md`][readme], [`GOAL.md`][goal], [`TODAY.md`][today], [`docs/TREE.md`][tree] | — |
 
@@ -3843,7 +3836,7 @@ reasons are in the rationale companion under
 `rest_framework/serializer_converter.py::_SERIALIZER_FIELD_CONVERTERS` is a
 `serializers.Field` class → converter-callable registry (each returns a
 `SerializerFieldConversion`), seeded from `_BUILTIN_SCALAR_CONVERTERS` and walked by the
-shared `utils/converters.py::convert_with_mro` MRO skeleton with NO base-`Field` catch-all.
+shared `utils/introspection.py::mro_entry` lookup with NO base-`Field` catch-all.
 `register_serializer_field_converter(FieldClass, converter, *, override=False)` is the
 public extension (resolved by name through the root `__getattr__` under the DRF guard, like
 `SerializerMutation`; `SerializerFieldConversion` is exported the same way): a consumer maps

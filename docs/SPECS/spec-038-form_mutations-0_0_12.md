@@ -171,8 +171,8 @@ package-internal; Slice 4 is the live consumer surface.
   [Decision 7](#decision-7--form-field--strawberry-input-mapping-the-form-is-the-input-source-of-truth))
   - [ ] [`forms/converter.py`][forms-converter]: a `convert_form_field(field)`
     registry (the graphene-django [`convert_form_field`][upstream-forms-converter]
-    parity shape) returning the Strawberry annotation + required-ness for each
-    supported form-field class (`CharField` / `ChoiceField` → `str`, `IntegerField` →
+    parity shape) giving the Strawberry annotation of each supported form-field class,
+    with `form_field_required` answering its required-ness (`CharField` / `ChoiceField` → `str`, `IntegerField` →
     `int`, `BooleanField` → `bool`, `FloatField` → `float`, `DecimalField` → `Decimal`,
     `DateField` / `DateTimeField` / `TimeField` → Python-native, `UUIDField` →
     `uuid.UUID`, `JSONField` → `strawberry.scalars.JSON` (its own row, or the
@@ -959,8 +959,8 @@ overrides the same seams):
   `Meta.model`" message.
 - **Input generation (at the bind).** The bind materializes the input through the
   overridable `DjangoMutation.build_input(meta, primary_type)` hook: the model
-  default builds a **model-column** `<Model>Input` via `build_mutation_input(meta.model,
-  …)`; the form override builds the **form-derived** input from the
+  default builds a **model-column** `<Model>Input` via
+  `build_mutation_input(shape)`; the form override builds the **form-derived** input from the
   [`forms/`][forms-inputs] generator
   ([Decision 7](#decision-7--form-field--strawberry-input-mapping-the-form-is-the-input-source-of-truth)).
 - **The `data:` input-ref name + module** (the [`DjangoMutationField`][glossary-djangomutationfield]
@@ -1021,8 +1021,9 @@ operation's input keeps; a column-backed field is typed by its column and must s
 kind, except a scalar field over a relation column (below).
 [`forms/converter.py`][forms-converter]
 ships a `convert_form_field(field)` registry (the [graphene-django parity
-shape][upstream-forms-converter]) returning each form field's Strawberry annotation +
-required-ness from `field.required`:
+shape][upstream-forms-converter]) returning a scalar form field's Strawberry annotation;
+the input build annotates the relation and file kinds, and required-ness is `field.required`
+through `form_field_required`:
 
 - text-like (`CharField` / `EmailField` / `SlugField` / `URLField` / `RegexField` /
   `ChoiceField` / base `Field`) → `str`; `IntegerField` → `int`; `BooleanField` →
@@ -1381,7 +1382,7 @@ validates it at its stored value. An update `Meta.fields` naming such a field ra
 `Meta.exclude` naming it is accepted as the no-op it states, and a form whose only field
 is the key has no update input (the empty-input error). The canonical
 `<FormClass>PartialInput` name is the full shape minus the key
-(`django_strawberry_framework/forms/inputs.py::resolve_effective_form_fields`).
+(`django_strawberry_framework/forms/inputs.py::form_input_shape`).
 
 **Shape identity + naming + collision (the `036` discipline).** A generated form
 input's identity is **not** its name — it is the tuple **`(form_class, operation
@@ -1464,7 +1465,7 @@ from the located row — but a required **column-less** field (a declarative
 `confirm = forms.CharField(required=True)`) has no stored value, so
 dropping it finalizes a form whose bound validation fails on every request while the
 schema still builds. The same [`forms/inputs.py`][forms-inputs]`::guard_required_fields`,
-called with `partial=True`, rejects that narrowing at bind, naming the field(s). Scoping the
+given an update's shape, rejects that narrowing at bind, naming the field(s). Scoping the
 partial check to column-less fields is load-bearing: the create check here would wrongly reject
 the model-backed fields with a stored value the partial path legitimately drops.
 
@@ -3738,7 +3739,7 @@ The completion contract.
 **Slice 1 — form-field converter + form-derived input**
 
 2. [`forms/converter.py`][forms-converter] ships `convert_form_field` (every
-   supported form-field class → its Strawberry annotation + required-ness — including
+   supported scalar form-field class → its Strawberry annotation — including
    `JSONField` → `strawberry.scalars.JSON` on its own row, and the three-case
    `NullBooleanField` requiredness rule single-sited in `form_field_required` — reusing
    the read-side [scalar][glossary-scalar-field-conversion] /

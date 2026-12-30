@@ -24,7 +24,6 @@ from django.utils.module_loading import import_string
 from typing_extensions import override
 
 from django_strawberry_framework.exceptions import ConfigurationError
-from django_strawberry_framework.mutations.inputs import PARTIAL
 from django_strawberry_framework.mutations.operations import (
     NON_DELETE_OPERATION_INPUT_KIND,
     NON_DELETE_WRITE_OPERATIONS,
@@ -50,7 +49,6 @@ from django_strawberry_framework.write_mixins import (
     _validate_permission_classes,
     _ValidatedMutationMeta,
     bind_write_declarations,
-    build_and_stash_input,
     model_backed_permission_and_lock,
     normalize_meta_field_selection,
     own_backing_class,
@@ -59,6 +57,7 @@ from django_strawberry_framework.write_mixins import (
     require_subclass,
     resolve_backed_model_or_raise,
     resolve_meta_model,
+    stash_input,
 )
 
 from .inputs import (
@@ -66,21 +65,20 @@ from .inputs import (
     _form_basis_content_identity,
     build_form_input_class,
     form_binds_class_fields,
-    form_input_type_name,
+    form_input_shape,
     get_form_fields,
     guard_required_fields,
     materialize_form_input_class,
     normalize_form_field_basis,
     require_class_choice_models,
     require_readable_choice_keys,
-    resolve_effective_form_fields,
 )
 from .inputs import (
     INPUTS_MODULE_PATH as FORMS_INPUTS_MODULE_PATH,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Sequence
 
     from django.db import models
     from strawberry.types import Info
@@ -90,7 +88,7 @@ if TYPE_CHECKING:
     from django_strawberry_framework.types.base import DjangoType
     from django_strawberry_framework.utils.inputs import InputFieldSpec
 
-    from .inputs import FormClass
+    from .inputs import FormClass, FormInputShape
 
 # The form ``Meta``'s allowed-key sets (spec-038 Decision 6), composed from
 # the shared mutation foundation key sets plus the local ``form_class`` key.
@@ -146,186 +144,92 @@ def _is_form_class(value: object) -> TypeIs[FormClass]:
     return is_class(value) and issubclass(value, (forms.Form, forms.ModelForm))
 
 
-def _cached_build_form_input(
+def _normalized_form_field_selection(
+    cls: type[_FormConstructionHooks],
+    meta: type[object],
     form_class: FormClass,
-    *,
     operation_kind: str,
-    fields: tuple[str, ...] | None,
-    exclude: tuple[str, ...] | None,
-    guard_required: bool,
-    binds_class_fields: bool,
-    form_fields: Mapping[str, forms.Field] | None = None,
-) -> tuple[type[object], list[InputFieldSpec]]:
-    """Build the operation's form input once per shape; return ``(input_cls, field_specs)``.
+) -> tuple[tuple[str, ...] | None, tuple[str, ...] | None]:
+    """Normalize + fail-loud-validate ``Meta.fields`` / ``Meta.exclude`` for both form bases.
+
+    The snapshot stores the normalized pair; the mount and the bind select with it again
+    (``_form_input_shape``).
+    """
+    basis = normalize_form_field_basis(form_class, cls.get_form_fields())
+    fields, exclude = normalize_meta_field_selection(
+        meta,
+        flavor="DjangoFormMutation / DjangoModelFormMutation",
+        fields_ordered=False,
+    )
+    _ = form_input_shape(form_class, operation_kind, basis, fields=fields, exclude=exclude)
+    return fields, exclude
+
+
+def _form_input_shape(
+    cls: type[DjangoModelFormMutation | DjangoFormMutation],
+    meta: _ValidatedMutationMeta,
+) -> FormInputShape:
+    """Return the input a validated declaration describes, for its name and its build alike."""
+    form_class = require(meta.form_class, _is_form_class)
+    return form_input_shape(
+        form_class,
+        NON_DELETE_OPERATION_INPUT_KIND.get(meta.operation, FORM),
+        normalize_form_field_basis(form_class, cls.get_form_fields()),
+        fields=meta.fields,
+        exclude=meta.exclude,
+    )
+
+
+def _cached_build_form_input(
+    cls: type[DjangoModelFormMutation | DjangoFormMutation],
+    meta: _ValidatedMutationMeta,
+    base: type[DjangoModelFormMutation | DjangoFormMutation],
+) -> type[object]:
+    """Build the declaration's form input once per shape and publish it (both ``build_input``).
 
     Mutations of one shape must share one class object, or the materialize ledger refuses the
     second as a collision. The ``field_specs`` are cached with the class, so every declaration gets
     the decode's reverse map.
 
     Every refusal that reads something the cache key leaves out runs before the lookup, for each
-    declaration, so a mutation that builds a shape first cannot suppress it for a later one:
+    declaration, so a mutation that builds a shape first cannot suppress it for a later one: the
+    relation-key check (``to_field_name`` shapes no input), the class-level model-choice check, for
+    a mutation whose bound form is certain to hold its class-level fields, and the required-field
+    guard.
 
-    - the per-declaration required-field guards (``guard_required_fields``): the key leaves out
-      ``guard_required``;
-    - the relation-key check (``require_readable_choice_keys``): ``to_field_name`` shapes no input;
-    - the class-level model-choice check (``require_class_choice_models``), for a mutation whose
-      bound form is certain to hold its class-level fields (``binds_class_fields``).
-
-    The last two read every declared field for an update, since its bound form validates them all,
-    and the input's own fields for a create, where the model-choice check reads only those the
-    input makes required.
+    ``base`` is the framework base an override of ``get_form_kwargs`` / ``get_form`` is detected
+    against. An override of either waives the guard (spec-038 Decision 7): it may inject fields the
+    generated input does not carry. The waiver is coarse by design: an override taken for
+    an unrelated reason while narrowing a required field away re-opens the "schema looks
+    valid but can never validate" hole; the strict alternative would reject legitimate
+    kwarg-injection forms. Serializer mutations subtract via ``Meta.injected_fields`` only.
     """
-    effective_fields = resolve_effective_form_fields(
-        form_class,
-        fields=fields,
-        exclude=exclude,
-        form_fields=form_fields,
-        operation_kind=operation_kind,
-    )
-    effective = tuple(effective_fields)
-
-    # An update validates every declared field; a create binds only its own.
-    require_readable_choice_keys(
-        form_class,
-        form_fields if operation_kind == PARTIAL else effective_fields,
-    )
-    if binds_class_fields:
-        if operation_kind == PARTIAL:
-            require_class_choice_models(form_class, form_fields)
-        else:
-            require_class_choice_models(form_class, effective_fields, required_only=True)
-    if guard_required:
-        guard_required_fields(
-            form_class,
-            effective,
-            form_fields,
-            partial=operation_kind == PARTIAL,
-        )
-
-    def _build() -> tuple[type[object], list[InputFieldSpec]]:
-        # The guard already ran per-declaration above, so each operation builds only its
-        # own input: a create never builds the partial, whose row-identity drop can leave
-        # it empty for a form whose only field is the primary key.
-        return build_form_input_class(
-            form_class,
-            operation_kind=operation_kind,
-            fields=fields,
-            exclude=exclude,
-            form_fields=form_fields,
-        )
-
-    effective_field_names = frozenset(effective)
+    shape = _form_input_shape(cls, meta)
+    require_readable_choice_keys(shape)
+    if not introspection.overrides(cls, base, "get_form") and form_binds_class_fields(
+        shape.form_class,
+    ):
+        require_class_choice_models(shape)
+    if not introspection.overrides(cls, base, "get_form_kwargs", "get_form"):
+        guard_required_fields(shape)
     cache_key = (
-        form_class,
-        operation_kind,
-        effective_field_names,
-        _form_basis_content_identity(
-            form_class,
-            form_fields,
-            effective_field_names=effective_field_names,
-        ),
+        shape.form_class,
+        shape.operation_kind,
+        frozenset(shape.effective),
+        _form_basis_content_identity(shape),
     )
-    return get_or_store_shape_build(_form_shape_build_cache, cache_key, _build)
-
-
-def _normalized_form_field_selection(
-    meta: type[object],
-    form_class: FormClass,
-    *,
-    form_fields: Mapping[str, forms.Field] | None = None,
-    operation_kind: str | None = None,
-) -> tuple[tuple[str, ...] | None, tuple[str, ...] | None]:
-    """Normalize + fail-loud-validate ``Meta.fields`` / ``Meta.exclude`` for both form bases.
-
-    Shape-normalize via the shared ``normalize_meta_field_selection``, then the
-    form narrowing walk (mutual exclusion / unknown-name / empty-set). The
-    snapshot stores the normalized pair; ``build_input`` re-resolves them.
-    """
-    fields, exclude = normalize_meta_field_selection(
-        meta,
-        flavor="DjangoFormMutation / DjangoModelFormMutation",
-        fields_ordered=False,
+    input_cls, specs = get_or_store_shape_build(
+        _form_shape_build_cache,
+        cache_key,
+        lambda: build_form_input_class(shape),
     )
-    _ = resolve_effective_form_fields(
-        form_class,
-        fields=fields,
-        exclude=exclude,
-        form_fields=form_fields,
-        operation_kind=operation_kind,
-    )
-    return fields, exclude
-
-
-def _build_and_stash_form_input(
-    cls: type[DjangoModelFormMutation | DjangoFormMutation],
-    meta: _ValidatedMutationMeta,
-    *,
-    operation_kind: str,
-    base: type[DjangoModelFormMutation | DjangoFormMutation],
-) -> type[object]:
-    """Build + materialize a form input and stash its reverse map (both flavors' ``build_input`` tail).
-
-    ``base`` is the framework base whose default ``get_form_kwargs`` / ``get_form`` an override is
-    detected against. The class is materialized into ``forms.inputs`` and its ``field_specs`` are
-    stashed as ``cls._input_field_specs`` for the decode
-    (``write_mixins.py::build_and_stash_input``).
-    """
-    form_class = require(meta.form_class, _is_form_class)
-    form_fields = normalize_form_field_basis(form_class, cls.get_form_fields())
-    # The ``get_form_kwargs`` / ``get_form`` waiver (spec-038 Decision 7): an override of
-    # either construction hook may inject fields the generated input does not carry, so the
-    # create-required guard trusts it. The waiver is coarse by design: an override taken for
-    # an unrelated reason while narrowing a required field away re-opens the "schema looks
-    # valid but can never validate" hole; the strict alternative would reject legitimate
-    # kwarg-injection forms. Serializer mutations subtract via ``Meta.injected_fields`` only.
-    return build_and_stash_input(
-        cls,
-        build=lambda: _cached_build_form_input(
-            form_class,
-            operation_kind=operation_kind,
-            fields=meta.fields,
-            exclude=meta.exclude,
-            guard_required=not introspection.overrides(cls, base, "get_form_kwargs", "get_form"),
-            binds_class_fields=(
-                not introspection.overrides(cls, base, "get_form")
-                and form_binds_class_fields(form_class)
-            ),
-            form_fields=form_fields,
-        ),
-        materialize=materialize_form_input_class,
-        specs_of=lambda field_specs: field_specs,
-    )
-
-
-def _form_input_type_name_for(
-    mutation_cls: type[DjangoModelFormMutation | DjangoFormMutation],
-    meta: _ValidatedMutationMeta,
-    operation_kind: str,
-) -> str:
-    """Derive a form input's generated class name (both flavors' ``input_type_name`` body).
-
-    The bind names the class through the same ``forms/inputs.py::form_input_type_name`` over the
-    same effective fields, so the field factory's ``data:`` reference and the materialized class
-    agree.
-    """
-    form_class = require(meta.form_class, _is_form_class)
-    form_fields = normalize_form_field_basis(form_class, mutation_cls.get_form_fields())
-    effective = tuple(
-        resolve_effective_form_fields(
-            form_class,
-            fields=meta.fields,
-            exclude=meta.exclude,
-            form_fields=form_fields,
-            operation_kind=operation_kind,
-        ),
-    )
-    return form_input_type_name(form_class, operation_kind, effective, form_fields=form_fields)
+    return stash_input(cls, input_cls, specs, materialize_form_input_class)
 
 
 class _FormConstructionHooks:
     """The form construction hooks both form bases inherit (spec-038 Decision 8).
 
-    The build's waiver check (``_build_and_stash_form_input``) compares a mutation's
+    The build's waiver check (``_cached_build_form_input``) compares a mutation's
     ``get_form_kwargs`` / ``get_form`` with its base's by identity, so either override counts.
     """
 
@@ -509,10 +413,10 @@ class DjangoModelFormMutation(DjangoMutation, _ModelFormConstructionHooks):
 
         # On an update a field writing the primary key is no input: ``fields`` naming it fails here.
         fields, exclude = _normalized_form_field_selection(
+            cls,
             meta,
             form_class,
-            form_fields=normalize_form_field_basis(form_class, cls.get_form_fields()),
-            operation_kind=NON_DELETE_OPERATION_INPUT_KIND[operation],
+            NON_DELETE_OPERATION_INPUT_KIND[operation],
         )
 
         permission_classes, select_for_update = model_backed_permission_and_lock(
@@ -549,12 +453,7 @@ class DjangoModelFormMutation(DjangoMutation, _ModelFormConstructionHooks):
         ``get_form_kwargs`` or ``get_form`` waives the required-field guard.
         """
         del primary_type  # the form input derives from the form, not the model primary.
-        return _build_and_stash_form_input(
-            cls,
-            meta,
-            operation_kind=NON_DELETE_OPERATION_INPUT_KIND[meta.operation],
-            base=DjangoModelFormMutation,
-        )
+        return _cached_build_form_input(cls, meta, DjangoModelFormMutation)
 
     @classmethod
     @override
@@ -562,13 +461,9 @@ class DjangoModelFormMutation(DjangoMutation, _ModelFormConstructionHooks):
         """Return the generated form-input class name (the name seam override).
 
         The same derivation the bind's ``build_input`` names the class by
-        (``_form_input_type_name_for``).
+        (``_form_input_shape``).
         """
-        return _form_input_type_name_for(
-            cls,
-            meta,
-            NON_DELETE_OPERATION_INPUT_KIND[meta.operation],
-        )
+        return _form_input_shape(cls, meta).type_name
 
     # ``DjangoMutation.resolve_sync`` dispatches to the form pipeline, imported by name at
     # resolve time, so ``forms/sets.py`` has no load-time edge to ``forms/resolvers.py``.
@@ -679,11 +574,7 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetacla
             expected_label="forms.Form",
         )
 
-        fields, exclude = _normalized_form_field_selection(
-            meta,
-            form_class,
-            form_fields=normalize_form_field_basis(form_class, cls.get_form_fields()),
-        )
+        fields, exclude = _normalized_form_field_selection(cls, meta, form_class, FORM)
 
         # Never the ``DjangoModelPermission`` default: it reads a model this flavor has not.
         permission_classes = _validate_permission_classes(
@@ -711,12 +602,7 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetacla
         drain (``write_mixins.py::bind_write_declarations``) calls every flavor's ``build_input``.
         """
         del primary_type
-        return _build_and_stash_form_input(
-            cls,
-            meta,
-            operation_kind=FORM,
-            base=DjangoFormMutation,
-        )
+        return _cached_build_form_input(cls, meta, DjangoFormMutation)
 
     def perform_mutate(self, form: forms.BaseForm, info: Info[object, object]) -> None:
         """Run the plain-form write hook (spec-038 Decision 6 / Decision 8).
@@ -743,7 +629,7 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetacla
     @classmethod
     def input_type_name(cls, meta: _ValidatedMutationMeta) -> str:
         """Return the generated form-input class name (the ``FORM``-sentinel create shape)."""
-        return _form_input_type_name_for(cls, meta, FORM)
+        return _form_input_shape(cls, meta).type_name
 
     # The sync / async plain-form resolver seams. A model-less form has no row to locate,
     # so the signature is ``(info, *, data)``; the entry is imported by name at resolve

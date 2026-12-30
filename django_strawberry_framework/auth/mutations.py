@@ -1298,17 +1298,14 @@ def _synthesize_register_rider(
             ``RegisterInput``. Stashes specs with ``password`` as kind ``EXCLUDED``
             (spec-040 Decision 6) so the shared model decode captures it out of construction.
             """
-            model = meta.backing_model
-            shape = mutation_input_shape(model, CREATE, fields=meta.fields)
-            pinned = shape._replace(type_name=_REGISTER_INPUT_NAME)
-            input_cls = build_mutation_input(model, pinned)
+            shape = mutation_input_shape(meta.backing_model, CREATE, fields=meta.fields)
+            input_cls = build_mutation_input(shape._replace(type_name=_REGISTER_INPUT_NAME))
             materialize_mutation_input_class(
                 input_cls.__name__,
                 input_cls,
                 "the input of the auth register mutation",
             )
             cls._input_field_specs, cls._model_fields_by_attr = mutation_input_field_specs(
-                model,
                 input_cls,
                 shape.selected,
                 excluded_attrs=_REGISTER_EXCLUDED_INPUT_FIELDS,

@@ -357,7 +357,7 @@ duplication that makes every cross-cutting change cost more than it should.
   permission-classes machinery already matches DRF's
   `APIView.check_permissions` shape; the one genuinely DRF-shaped remaining
   move is the dispatch-table style (`@convert.register`, already in-house as
-  `utils/converters.py::convert_with_mro` for the write converters and as
+  `utils/introspection.py::mro_entry` for the write converters and as
   `filters/inputs.py::_dispatch_filter_kind` for the filter ladders, C3).
 
 ## User-facing API

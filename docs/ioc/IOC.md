@@ -525,7 +525,7 @@ Built or probed, then rejected for the difference named. Not proposed again unle
   `raise_errors_on_nested_writes`; `writable_serializer_fields` → DRF's private property.
 - Login → `AuthenticationForm`: strips the username, other messages. `_set_request_actor` →
   `_set_auth_user`: private.
-- `_fits_numeric` → `DecimalValidator`; read-only SQL → `sqlparse`: slow; `convert_with_mro` →
+- `_fits_numeric` → `DecimalValidator`; read-only SQL → `sqlparse`: slow; `mro_entry` →
   `ClassLookupDict`; `_names_one_row` → `fields.E311`.
 - `build_strawberry_input_class` → `strawberry.tools.create_type`: passes no name, so
   `Field_2Input` becomes `Field2input`. The namespace clear's walk of set subclasses → Django's

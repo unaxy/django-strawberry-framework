@@ -25,7 +25,7 @@ distinct shapes on one name raise ``ConfigurationError`` at finalization.
 from __future__ import annotations
 
 from types import GenericAlias
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from django import forms
 from django.core.exceptions import FieldDoesNotExist, ValidationError
@@ -96,7 +96,6 @@ from .converter import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping
     from typing import TypeAlias
 
     from django_strawberry_framework.utils.typing import ConcreteField
@@ -150,23 +149,24 @@ def get_form_fields(form_class: FormClass) -> dict[str, forms.Field]:
     return dict(form_class.base_fields)
 
 
-def _form_field_basis(form_class: FormClass, form_fields: object = None) -> dict[str, forms.Field]:
-    """Return the validated field basis used by every form-input operation.
+def normalize_form_field_basis(
+    form_class: FormClass,
+    form_fields: object,
+) -> dict[str, forms.Field]:
+    """Return a mutation's ``get_form_fields`` answer as the checked basis of its input.
 
-    ``form_fields`` is the mapping a mutation's ``get_form_fields`` hook returned, which the hook
-    must keep request-independent; without it the form's ``base_fields`` are read. The copy keeps
+    Every stage that calls the hook reads its answer through here once. The copy keeps
     later passes from observing a caller's mutation. A hook value that is no ``Mapping``, a name no
     input attribute can take and a value that is no ``forms.Field`` raise ``ConfigurationError``.
     The mapping is the consumer's and is copied untouched, so whatever its ``keys()`` /
     ``__getitem__`` raise, a ``TypeError`` included, propagates.
     """
-    source = get_form_fields(form_class) if form_fields is None else form_fields
-    if not is_mapping(source):
+    if not is_mapping(form_fields):
+        got = ", not None" if form_fields is None else ""
         raise ConfigurationError(
             f"DjangoFormMutation for {form_class.__name__} get_form_fields() must return "
-            "a mapping of field names to forms.Field instances.",
+            f"a mapping of field names to forms.Field instances{got}.",
         )
-    basis = dict_of(source)
     # A field name becomes a generated input attribute, so a name
     # ``is_input_attribute_name`` refuses is reported here instead of failing the build.
     # ``base_fields`` keys are always identifiers (declared form attributes / model
@@ -176,7 +176,7 @@ def _form_field_basis(form_class: FormClass, form_fields: object = None) -> dict
     invalid_names: list[object] = []
     invalid_fields: list[object] = []
     valid: dict[str, forms.Field] = {}
-    for name, field in basis.items():
+    for name, field in dict_of(form_fields).items():
         valid_name = is_input_attribute_name(name)
         if not valid_name:
             invalid_names.append(name)
@@ -196,28 +196,34 @@ def _form_field_basis(form_class: FormClass, form_fields: object = None) -> dict
     return valid
 
 
-def normalize_form_field_basis(
-    form_class: FormClass,
-    form_fields: object,
-) -> dict[str, forms.Field]:
-    """Normalize a mutation hook's returned field basis with typed diagnostics.
+class FormInputShape(NamedTuple):
+    """One declaration's form input: the form's fields, those the input keeps, and its name.
 
-    The same hook runs for class validation, input-name derivation and input building, each
-    through here. A hook's own exceptions propagate unchanged.
+    ``basis`` is the checked hook answer and ``columns`` each field's backing column
+    (``_model_column_for``). ``effective`` is what ``Meta.fields`` / ``Meta.exclude`` keep, in basis
+    order.
     """
-    if form_fields is None:
-        raise ConfigurationError(
-            f"DjangoFormMutation for {form_class.__name__} get_form_fields() must return "
-            "a mapping of field names to forms.Field instances, not None.",
-        )
-    return _form_field_basis(form_class, form_fields)
+
+    form_class: FormClass
+    operation_kind: str
+    basis: dict[str, forms.Field]
+    columns: dict[str, ConcreteField | None]
+    effective: dict[str, forms.Field]
+    type_name: str
+
+    @property
+    def is_partial(self) -> bool:
+        """Whether this is an update's input."""
+        return self.operation_kind == PARTIAL
+
+    @property
+    def bound(self) -> dict[str, forms.Field]:
+        """The fields a request validates: every declared one on an update, else the input's own."""
+        return self.basis if self.is_partial else self.effective
 
 
 def _form_basis_content_identity(
-    form_class: FormClass,
-    form_fields: Mapping[str, forms.Field] | None = None,
-    *,
-    effective_field_names: frozenset[str],
+    shape: FormInputShape,
 ) -> tuple[tuple[str, type[forms.Field], str, bool, object, object], ...]:
     """Return a hashable projection of the hook basis that determines input content.
 
@@ -227,54 +233,65 @@ def _form_basis_content_identity(
     the input: its name, class, decode kind, effective requiredness, queryset model and narrowed
     choice values.
 
-    ``effective_field_names`` decides which choice refusals raise. One for a field the input emits
-    escapes here, before the cache lookup; an excluded field's projects ``None``. A malformed basis
-    raises ``ConfigurationError``.
+    A choice refusal for a field the input emits escapes here, before the cache lookup; an
+    excluded field's projects ``None``.
     """
-    basis = _form_field_basis(form_class, form_fields)
-    # The backing column is resolved once per field and shared by the requiredness decision and
-    # the choice-narrowing projection, the same resolution ``_field_triple_and_spec`` receives.
     return tuple(
         (
             name,
             type(field),
             form_field_kind(field),
-            form_field_required(field, column=column),
+            form_field_required(field, column=shape.columns[name]),
             related_model_of_queryset(getattr(field, "queryset", None)),
             _choice_narrowing_identity(
                 name,
                 field,
-                column,
-                form_class,
-                emitted=name in effective_field_names,
+                shape.columns[name],
+                shape.form_class,
+                emitted=name in shape.effective,
             ),
         )
-        for name, field in basis.items()
-        for column in (_model_column_for(form_class, name),)
+        for name, field in shape.basis.items()
     )
 
 
-def resolve_effective_form_fields(
+def form_input_shape(
     form_class: FormClass,
+    operation_kind: str,
+    basis: dict[str, forms.Field],
     *,
     fields: object = None,
     exclude: object = None,
-    form_fields: Mapping[str, forms.Field] | None = None,
-    operation_kind: str | None = None,
-) -> dict[str, forms.Field]:
-    """Return the effective ``{name: forms.Field}`` dict after ``fields`` / ``exclude``.
+) -> FormInputShape:
+    """Select the input's fields from ``basis`` and name the input (spec-038 Decision 7).
 
-    The shared ``utils/inputs.py::resolve_effective_fields`` over the validated basis: supplying
-    both selectors, a bare string, a duplicate, a name outside the basis and an empty result each
-    raise ``ConfigurationError``. The result is in basis order whichever selector narrows it.
+    The shared ``utils/inputs.py::resolve_effective_fields`` refuses both selectors at once, a bare
+    string, a duplicate, a name outside the basis and an empty result, and keeps basis order
+    whichever selector narrows it.
 
     On an update (``PARTIAL``) a field backed by an editable row-key column, a composite key's
     member included, is no input, and naming it in ``fields`` raises. It can stay on the bound
-    form, which validates it against its initial. Any other ``operation_kind``, ``None`` included,
-    keeps it.
+    form, which validates it against its initial.
+
+    The un-narrowed shape takes ``<FormClass>Input`` (create, plain form) or
+    ``<FormClass>PartialInput`` (update); a narrowed one takes a deterministic name built from its
+    field names. Un-narrowed is read for the same operation, so an update input that drops only the
+    row key keeps the canonical name. The name reads only the form class's ``__name__``, the
+    operation kind and the field names. Two shapes that differ in basis content alone share a name,
+    as two form classes of one ``__name__`` can, and collide loudly at the materialize ledger.
     """
-    basis = _form_field_basis(form_class, form_fields)
-    return resolve_effective_fields(
+    is_partial = operation_kind == PARTIAL
+    columns = {name: _model_column_for(form_class, name) for name in basis}
+    # An editable primary-key column (``utils/relations.py::is_row_key_column``) is
+    # never written by an update: ``construct_instance`` would assign it to the located
+    # instance and ``save()`` would write a different row. ``editable=False`` keys are
+    # never assigned, and a create keeps its client-assigned key.
+    row_identity = frozenset(
+        name
+        for name, column in columns.items()
+        if is_partial and column is not None and is_row_key_column(column) and column.editable
+    )
+    effective = resolve_effective_fields(
         basis,
         fields_ordered=False,
         fields=fields,
@@ -287,51 +304,15 @@ def resolve_effective_form_fields(
             "Meta.fields / Meta.exclude narrowed the form field set to empty (or the "
             "form declares no fields). A form input must define at least one field."
         ),
-        # An editable primary-key column (``utils/relations.py::is_row_key_column``) is
-        # never written by an update: ``construct_instance`` would assign it to the located
-        # instance and ``save()`` would write a different row. ``editable=False`` keys are
-        # never assigned, and a create keeps its client-assigned key.
-        row_identity=frozenset(
-            name
-            for name in basis
-            if operation_kind == PARTIAL
-            and (column := _model_column_for(form_class, name)) is not None
-            and is_row_key_column(column)
-            and column.editable
-        ),
+        row_identity=row_identity,
     )
-
-
-def form_input_type_name(
-    form_class: FormClass,
-    operation_kind: str,
-    effective_field_names: tuple[str, ...],
-    *,
-    form_fields: Mapping[str, forms.Field] | None,
-) -> str:
-    """Return the generated input-class name for a form shape (spec-038 Decision 7).
-
-    The un-narrowed shape takes ``<FormClass>Input`` (create, plain form) or
-    ``<FormClass>PartialInput`` (update); a narrowed one takes a deterministic name built from its
-    field names. Un-narrowed is read for the same operation, so an update input that drops only the
-    row key keeps the canonical name.
-
-    The name reads only the form class's ``__name__``, the operation kind and the field names. Two
-    shapes that differ in basis content alone share a name, as two form classes of one
-    ``__name__`` can, and collide loudly at the materialize ledger.
-    """
-    return name_set_input_type_name(
+    type_name = name_set_input_type_name(
         form_class.__name__,
-        is_partial=operation_kind == PARTIAL,
-        effective_field_names=effective_field_names,
-        full_field_names=tuple(
-            resolve_effective_form_fields(
-                form_class,
-                form_fields=form_fields,
-                operation_kind=operation_kind,
-            ),
-        ),
+        is_partial=is_partial,
+        effective_field_names=tuple(effective),
+        full_field_names=tuple(name for name in basis if name not in row_identity),
     )
+    return FormInputShape(form_class, operation_kind, basis, columns, effective, type_name)
 
 
 def _model_column_for(form_class: FormClass, name: str) -> ConcreteField | None:
@@ -462,10 +443,7 @@ _TEMPORAL_ZONE_SHIFTS: dict[type, type[forms.Field]] = {
 }
 
 
-def require_column_kind_agreement(
-    form_class: FormClass,
-    form_fields: Mapping[str, forms.Field] | None = None,
-) -> None:
+def require_column_kind_agreement(shape: FormInputShape) -> None:
     """Refuse a declared field whose kind disagrees with the model column it is named after.
 
     The input types and decodes a column-backed field by the column's kind
@@ -479,12 +457,10 @@ def require_column_kind_agreement(
     HTML form posts it, and the form resolves the key itself (a ``clean_<field>`` returning the
     row). A built-in temporal field must also read its column's value
     (``_require_temporal_reader``).
-
-    ``form_fields`` is the set the operation binds: every declared field for an update, the input's
-    own fields for a create.
     """
-    for name, field in _form_field_basis(form_class, form_fields).items():
-        column = _model_column_for(form_class, name)
+    form_class = shape.form_class
+    for name, field in shape.bound.items():
+        column = shape.columns[name]
         if column is None:
             continue
         column_kind = model_column_write_kind(column)
@@ -574,12 +550,7 @@ def form_binds_class_fields(form_class: FormClass) -> bool:
     )
 
 
-def require_class_choice_models(
-    form_class: FormClass,
-    form_fields: Mapping[str, forms.Field] | None = None,
-    *,
-    required_only: bool = False,
-) -> None:
+def require_class_choice_models(shape: FormInputShape) -> None:
     """Refuse a class-level model-choice field over a model its relation column never names.
 
     The request refuses a bound model-choice field over a model that is neither its column's
@@ -589,23 +560,21 @@ def require_class_choice_models(
     that it is certain (``form_binds_class_fields``, and a mutation that keeps the default
     ``get_form``).
 
-    ``form_fields`` is the set the operation binds: every declared field for an update, whose bound
-    form validates them all, and the input's own fields for a create. A create passes
-    ``required_only``: it may omit an optional field and then never binds it, so such a field fails
-    only the create that sends it, at request time.
+    A create may omit an optional field and then never binds it, so such a field fails only the
+    create that sends it, at request time.
 
     A class-level field with no queryset is left to the form, and a model-choice field over a
     column that is no relation to ``require_column_kind_agreement``.
     """
-    class_fields = get_form_fields(form_class)
-    for name, field in _form_field_basis(form_class, form_fields).items():
-        class_field = class_fields.get(name)
-        column = _model_column_for(form_class, name)
+    form_class = shape.form_class
+    for name, field in shape.bound.items():
+        class_field = form_class.base_fields.get(name)
+        column = shape.columns[name]
         if (
             not is_instance(field, _MODEL_CHOICE_FIELD)
             or not is_instance(class_field, _MODEL_CHOICE_FIELD)
             or column is None
-            or (required_only and not form_field_required(field, column=column))
+            or not (shape.is_partial or form_field_required(field, column=column))
         ):
             continue
         target = relation_target_model(form_class, name, field)
@@ -622,10 +591,7 @@ def require_class_choice_models(
         )
 
 
-def require_readable_choice_keys(
-    form_class: FormClass,
-    form_fields: Mapping[str, forms.Field] | None = None,
-) -> None:
+def require_readable_choice_keys(shape: FormInputShape) -> None:
     """Refuse a model-choice field whose ``to_field_name`` is not a unique column of its target.
 
     The decode binds the value ``to_field_name`` reads off the one row it admitted, and the bound
@@ -635,12 +601,11 @@ def require_readable_choice_keys(
     raise ``MultipleObjectsReturned`` or resolve another row, and a multiple field would link every
     row sharing the key, one the target's visibility query hides included.
 
-    ``form_fields`` is the set the operation binds: every declared field for an update, whose bound
-    form validates them all, and the input's own fields for a create. A field whose target model is
-    unknown at build (no model column and no class-level queryset) is not checked here; the
-    relation annotation refuses one the input carries.
+    A field whose target model is unknown at build (no model column and no class-level queryset) is
+    not checked here; the relation annotation refuses one the input carries.
     """
-    for name, field in _form_field_basis(form_class, form_fields).items():
+    form_class = shape.form_class
+    for name, field in shape.bound.items():
         if not is_instance(field, _MODEL_CHOICE_FIELD):
             continue
         key = read_attr(field, "to_field_name", None)
@@ -752,12 +717,7 @@ def _input_typing_column(field: forms.Field, column: ConcreteField | None) -> Co
     return None
 
 
-def _advise_shape_disagreement(
-    form_class: FormClass,
-    form_fields: Mapping[str, forms.Field] | None,
-    *,
-    is_update: bool,
-) -> None:
+def _advise_shape_disagreement(shape: FormInputShape) -> None:
     """Log one warning per field the build binds whose input shape disagrees with its column.
 
     The build cannot see the value a bound form's ``clean_<field>`` returns, so it advises instead
@@ -765,8 +725,8 @@ def _advise_shape_disagreement(
     initial (``forms/resolvers.py::_disable_omitted``), which a ``ModelForm`` reads off the row in
     the column's shape, so the form must present it in the field's.
     """
-    for name, field in _form_field_basis(form_class, form_fields).items():
-        column = _model_column_for(form_class, name)
+    for name, field in shape.bound.items():
+        column = shape.columns[name]
         if column is None or not _input_shape_disagrees(field, column):
             continue
         column_label = f"{column.model.__name__}.{column.name}"
@@ -784,7 +744,7 @@ def _advise_shape_disagreement(
             "must turn into the column's value (e.g. %s in clean_%s)."
         )
         args: tuple[object, ...] = (
-            form_class.__name__,
+            shape.form_class.__name__,
             name,
             introspection.kind(field),
             column_words,
@@ -792,7 +752,7 @@ def _advise_shape_disagreement(
             write_hint,
             name,
         )
-        if is_update:
+        if shape.is_partial:
             message += (
                 " An update omitting the field cleans the field's initial value, so the form "
                 "must present the stored value as %s (e.g. %s self.initial[%r] in __init__), "
@@ -957,21 +917,23 @@ def _field_triple_and_spec(
             # (possibly ``None``) ``queryset.model``.
             related_model = typed_column.related_model
     else:
-        conversion = convert_form_field(field)
-        if conversion.kind == FILE:
-            python_attr, annotation, kind = name, Upload, FILE
-        elif conversion.kind in (RELATION_SINGLE, RELATION_MULTI):
-            # ``convert_form_field`` answers a relation kind only for a
+        python_attr, kind = name, form_field_kind(field)
+        if kind == SCALAR:
+            annotation = convert_form_field(field)
+        elif kind == FILE:
+            annotation = Upload
+        else:
+            # ``form_field_kind`` answers a relation kind only for a
             # ``ModelChoiceField`` (the multi variant subclasses it). With no backing
             # column its related model is its ``queryset.model``, under the model-backed
             # path's ``<name>_id`` / ``list[<id>]`` naming and id-type rule; a queryset
             # assigned in ``__init__`` is ``None`` in the ``base_fields`` read here.
             relation_field = require_instance(field, _MODEL_CHOICE_FIELD)
-            many = conversion.kind == RELATION_MULTI
-            python_attr, annotation, related_model = annotate_queryset_relation(
+            many = kind == RELATION_MULTI
+            python_attr = name if many else f"{name}_id"
+            annotation, related_model = annotate_queryset_relation(
                 relation_field.queryset,
                 many=many,
-                python_attr=name if many else f"{name}_id",
                 primary_of=registry.get,
                 missing=lambda: ConfigurationError(
                     f"Form {form_class.__name__!r} field {name!r} is a "
@@ -983,9 +945,6 @@ def _field_triple_and_spec(
                     "the generated input via Meta.fields / Meta.exclude.",
                 ),
             )
-            kind = conversion.kind
-        else:
-            python_attr, annotation, kind = name, conversion.annotation, conversion.kind
 
     spec = InputFieldSpec(
         input_attr=python_attr,
@@ -1002,14 +961,7 @@ def _field_triple_and_spec(
     return python_attr, annotation, spec, field_required
 
 
-def build_form_input_class(
-    form_class: FormClass,
-    *,
-    operation_kind: str,
-    fields: object = None,
-    exclude: object = None,
-    form_fields: Mapping[str, forms.Field] | None = None,
-) -> tuple[type[object], list[InputFieldSpec]]:
+def build_form_input_class(shape: FormInputShape) -> tuple[type[object], list[InputFieldSpec]]:
     """Build ONE ``@strawberry.input`` class from a form's declared fields.
 
     Create and plain-form inputs take each field's requiredness from
@@ -1022,39 +974,24 @@ def build_form_input_class(
     an update, the input's own for a create. Relation keys are the caller's check, run for every
     declaration rather than every build (``forms/sets.py::_cached_build_form_input``).
     """
-    effective = resolve_effective_form_fields(
-        form_class,
-        fields=fields,
-        exclude=exclude,
-        form_fields=form_fields,
-        operation_kind=operation_kind,
-    )
-    # An update validates every declared field; a create binds only its own.
-    bound_fields = form_fields if operation_kind == PARTIAL else effective
-    require_column_kind_agreement(form_class, bound_fields)
-    _advise_shape_disagreement(form_class, bound_fields, is_update=operation_kind == PARTIAL)
-    type_name = form_input_type_name(
-        form_class,
-        operation_kind,
-        tuple(effective),
-        form_fields=form_fields,
-    )
-    is_partial = operation_kind == PARTIAL
+    require_column_kind_agreement(shape)
+    _advise_shape_disagreement(shape)
+    form_class = shape.form_class
 
     triples: list[tuple[str, object, dict[str, object]]] = []
     field_specs: list[InputFieldSpec] = []
-    for name, field in effective.items():
-        column = _model_column_for(form_class, name)
+    for name, field in shape.effective.items():
+        column = shape.columns[name]
         python_attr, annotation, spec, field_required = _field_triple_and_spec(
             name,
             field,
             column,
-            type_name,
+            shape.type_name,
             form_class,
         )
         field_specs.append(spec)
 
-        required = False if (is_partial and column is not None) else field_required
+        required = False if (shape.is_partial and column is not None) else field_required
         annotation, field_kwargs = optional_input_field(annotation, widen=not required)
         triples.append((python_attr, annotation, field_kwargs))
 
@@ -1070,23 +1007,17 @@ def build_form_input_class(
         sources=sources,
         name_of=lambda spec: spec.target_name,
     )
-    input_cls = build_strawberry_input_class(type_name, triples, sources=sources)
+    input_cls = build_strawberry_input_class(shape.type_name, triples, sources=sources)
     return input_cls, field_specs
 
 
-def guard_required_fields(
-    form_class: FormClass,
-    effective_field_names: Collection[str],
-    form_fields: Mapping[str, forms.Field] | None = None,
-    *,
-    partial: bool = False,
-) -> None:
+def guard_required_fields(shape: FormInputShape) -> None:
     """Raise if a narrowing drops a required form field a bound form cannot validate without.
 
     The ``ConfigurationError`` names each such field. A create or a plain form checks every
     declared name ``converter.form_field_required`` makes required, the rule the build
     publishes. The check never calls ``convert_form_field``, so it cannot raise on an
-    unsupported field the narrowing drops. A ``partial`` (update) checks only the column-less ones:
+    unsupported field the narrowing drops. An update checks only the column-less ones:
     an omitted model-backed field is cleaned from the located row
     (``forms/resolvers.py::_disable_omitted``), while a declarative extra such as
     ``confirm = forms.CharField(required=True)`` has no stored value, so the bound form would fail
@@ -1099,10 +1030,10 @@ def guard_required_fields(
     """
     dropped = sorted(
         name
-        for name, field in _form_field_basis(form_class, form_fields).items()
-        if name not in effective_field_names
-        and form_field_required(field, column=(column := _model_column_for(form_class, name)))
-        and (column is None or not partial)
+        for name, field in shape.basis.items()
+        if name not in shape.effective
+        and form_field_required(field, column=(column := shape.columns[name]))
+        and (column is None or not shape.is_partial)
     )
     if dropped:
         flavor, column_less, row = (
@@ -1111,11 +1042,11 @@ def guard_required_fields(
                 "column-less ",
                 "the row holds no value for them, so ",
             )
-            if partial
+            if shape.is_partial
             else ("DjangoFormMutation create", "", "")
         )
         raise ConfigurationError(
-            f"{flavor} input for {form_class.__name__} drops required {column_less}form "
+            f"{flavor} input for {shape.form_class.__name__} drops required {column_less}form "
             f"field(s) {dropped!r} via Meta.fields / Meta.exclude; {row}a bound form can "
             "never validate without them. Keep them in the input, or override get_form_kwargs "
             "/ get_form to supply them (which waives this guard).",

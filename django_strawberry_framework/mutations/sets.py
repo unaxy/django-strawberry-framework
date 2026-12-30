@@ -48,12 +48,13 @@ from django_strawberry_framework.write_mixins import (
     normalize_meta_field_selection,
     require_model_class,
     require_operation,
+    stash_input,
 )
 
 from .inputs import (
     INPUTS_MODULE_PATH,
+    MutationInputShape,
     build_mutation_input,
-    editable_input_fields,
     materialize_mutation_input_class,
     model_column_input_attr,
     mutation_input_field_specs,
@@ -91,10 +92,7 @@ _ALLOWED_MUTATION_META_KEYS: frozenset[str] = MODEL_BACKED_WRITE_META_KEYS | fro
 # match in both share one class: the materialization ledger refuses two classes under one name
 # (spec-036 Decision 6). The pre-bind reset empties it, so a class a failed pass built never
 # reaches a retry.
-_shape_build_cache: dict[
-    tuple[type[models.Model], str, frozenset[str], type[object] | None],
-    type[object],
-] = {}
+_shape_build_cache: dict[tuple[MutationInputShape, type[object] | None], type[object]] = {}
 clear_mutation_shape_build_cache: Callable[[], None] = _shape_build_cache.clear
 register_subsystem_clear(
     clear_mutation_shape_build_cache,
@@ -134,15 +132,12 @@ def _validate_input_class(
     input_class: object,
     *,
     attr_name: str,
-    operation_kind: str,
-    model: type[models.Model],
-    fields: tuple[str, ...] | None,
-    exclude: tuple[str, ...] | None,
+    expected: set[str],
 ) -> type[WithStrawberryObjectDefinition]:
     """Validate a consumer ``input_class`` / ``partial_input_class``.
 
-    It must be a ``@strawberry.input`` type whose every field name is one the generator emits for
-    this selection (``model_column_input_attr``), else ``ConfigurationError``: the decode maps an
+    It must be a ``@strawberry.input`` type whose every field name is ``expected``, one the
+    generator emits for this selection, else ``ConfigurationError``: the decode maps an
     attr back to its column by that name (spec-036 Decision 6). A relation field's type waits for
     the bind, when the target's primary type is known.
     """
@@ -151,16 +146,6 @@ def _validate_input_class(
             f"DjangoMutation {mutation_name}.Meta.{attr_name} must be a "
             f"@strawberry.input-decorated type; got {input_class!r}.",
         )
-
-    expected = {
-        model_column_input_attr(field)
-        for field in editable_input_fields(
-            model,
-            fields=fields,
-            exclude=exclude,
-            operation_kind=operation_kind,
-        )
-    }
     supplied = {field.python_name for field in input_class.__strawberry_definition__.fields}
     diverging = sorted(supplied - expected)
     if diverging:
@@ -172,6 +157,16 @@ def _validate_input_class(
             f"{sorted(expected)!r}.",
         )
     return input_class
+
+
+def declared_input_shape(meta: _ValidatedMutationMeta) -> MutationInputShape:
+    """Return the input a create or update declaration describes, for its name and its build."""
+    return mutation_input_shape(
+        meta.backing_model,
+        NON_DELETE_OPERATION_INPUT_KIND[meta.operation],
+        fields=meta.fields,
+        exclude=meta.exclude,
+    )
 
 
 class DjangoMutation(metaclass=DjangoMutationMetaclass):
@@ -270,21 +265,21 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
                 "supply at most one.",
             )
         if operation == "delete" and (fields is not None or exclude is not None):
-            # They would have no effect, and ``editable_input_fields`` never runs for a delete,
+            # They would have no effect, and ``mutation_input_shape`` never runs for a delete,
             # so even a misspelled name in them would finalize silently.
             raise ConfigurationError(
                 f"DjangoMutation {name}.Meta.operation is 'delete', which is id-only and "
                 "takes no input; remove the inapplicable Meta.fields / Meta.exclude.",
             )
 
-        # The bind runs this selector again; running it here raises before the class registers.
-        if operation != "delete":
-            _ = editable_input_fields(
-                model,
-                fields=fields,
-                exclude=exclude,
-                operation_kind=NON_DELETE_OPERATION_INPUT_KIND[operation],
-            )
+        # The bind derives the shape again; deriving it here raises before the class registers.
+        input_kind = NON_DELETE_OPERATION_INPUT_KIND.get(operation)
+        selected = (
+            ()
+            if input_kind is None
+            else mutation_input_shape(model, input_kind, fields=fields, exclude=exclude).selected
+        )
+        expected = {model_column_input_attr(field) for field in selected}
 
         # ``build_input`` selects the override through this same table.
         overrides: dict[str, type[WithStrawberryObjectDefinition]] = {}
@@ -303,10 +298,7 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
                 name,
                 declared,
                 attr_name=override_key,
-                operation_kind=NON_DELETE_OPERATION_INPUT_KIND[operation],
-                model=model,
-                fields=fields,
-                exclude=exclude,
+                expected=expected,
             )
 
         permission_classes, select_for_update = model_backed_permission_and_lock(
@@ -347,27 +339,18 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         (spec-036 Decision 6).
         """
         del primary_type  # the model input resolves each RELATED model's primary itself.
-        operation_kind = NON_DELETE_OPERATION_INPUT_KIND.get(meta.operation)
-        if operation_kind is None:
-            return None  # delete: id-only, no input.
-        model = meta.backing_model
-        shape = mutation_input_shape(
-            model,
-            operation_kind,
-            fields=meta.fields,
-            exclude=meta.exclude,
-        )
-        owner = f"the input of {cls.__module__}.{cls.__qualname__}"
+        if meta.operation == "delete":
+            return None  # id-only, no input.
+        shape = declared_input_shape(meta)
         # The operation table names the override slot this operation honors.
         override_attr = _OPERATION_INPUT_OVERRIDE_ATTR[meta.operation]
         declared = read_attr(meta, override_attr)
         if declared is None:
             input_cls = get_or_store_shape_build(
                 _shape_build_cache,
-                (*shape.cache_key, None),
-                lambda: build_mutation_input(model, shape),
+                (shape, None),
+                lambda: build_mutation_input(shape),
             )
-            materialize_mutation_input_class(input_cls.__name__, input_cls, owner)
         else:
             consumer_input = require(declared, _is_input_type)
             consumer_fields = {
@@ -430,7 +413,7 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
 
             def build_merged_input() -> type[object]:
                 # Disjoint attributes let Strawberry inherit the consumer metadata verbatim.
-                remainder = build_mutation_input(model, shape, overrides=overrides)
+                remainder = build_mutation_input(shape, overrides=overrides)
                 return strawberry.input(
                     type(shape.type_name, (consumer_input, remainder), {}),
                     name=shape.type_name,
@@ -438,16 +421,11 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
 
             input_cls = get_or_store_shape_build(
                 _shape_build_cache,
-                (*shape.cache_key, consumer_input),
+                (shape, consumer_input),
                 build_merged_input,
             )
-            materialize_mutation_input_class(shape.type_name, input_cls, owner)
-        cls._input_field_specs, cls._model_fields_by_attr = mutation_input_field_specs(
-            model,
-            input_cls,
-            shape.selected,
-        )
-        return input_cls
+        specs, cls._model_fields_by_attr = mutation_input_field_specs(input_cls, shape.selected)
+        return stash_input(cls, input_cls, specs, materialize_mutation_input_class)
 
     @classmethod
     def input_type_name(cls, meta: _ValidatedMutationMeta) -> str:
@@ -457,12 +435,7 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         from the declaration alone, as ``build_input`` derives it again at bind. A delete has no
         ``data:`` argument.
         """
-        return mutation_input_shape(
-            meta.backing_model,
-            NON_DELETE_OPERATION_INPUT_KIND[meta.operation],
-            fields=meta.fields,
-            exclude=meta.exclude,
-        ).type_name
+        return declared_input_shape(meta).type_name
 
     #: The dotted path of the entry the ``resolve_sync`` seam dispatches to. The
     #: **model default** names ``mutations/resolvers.py::resolve_mutation_sync``; the

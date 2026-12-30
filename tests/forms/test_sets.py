@@ -64,6 +64,7 @@ from django_strawberry_framework import (
     DjangoModelFormMutation,
     DjangoModelPermission,
     DjangoMutation,
+    DjangoMutationField,
     DjangoType,
     finalize_django_types,
 )
@@ -82,7 +83,6 @@ from django_strawberry_framework.forms.inputs import (
 )
 from django_strawberry_framework.forms.inputs import get_form_fields as declared_form_fields
 from django_strawberry_framework.forms.sets import (
-    _cached_build_form_input,
     _form_shape_build_cache,
     _FormConstructionHooks,
     clear_form_shape_build_cache,
@@ -109,6 +109,7 @@ from tests._idioms import (
     serve_genre_order,
 )
 from tests._info import unread_info
+from tests.forms._shapes import bind_declared_form_input
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
@@ -601,13 +602,11 @@ def test_cached_build_form_input_runs_required_guard_per_declaration() -> None:
 
     clear_form_shape_build_cache()
     # The waiving declaration narrows `confirm` away and builds without the guard.
-    waived_cls, _specs = _cached_build_form_input(
+    waived_cls, _specs = bind_declared_form_input(
         _RequiredExtraForm,
         operation_kind=CREATE,
         fields=("name", "category"),
-        exclude=None,
         guard_required=False,
-        binds_class_fields=True,
     )
     assert waived_cls is not None  # the waiver built + cached the narrowed shape
 
@@ -615,13 +614,11 @@ def test_cached_build_form_input_runs_required_guard_per_declaration() -> None:
     # raise (the guard runs per-declaration, before the cache lookup), not silently
     # reuse the waived shape.
     with pytest.raises(ConfigurationError, match="confirm"):
-        _cached_build_form_input(
+        bind_declared_form_input(
             _RequiredExtraForm,
             operation_kind=CREATE,
             fields=("name", "category"),
-            exclude=None,
             guard_required=True,
-            binds_class_fields=True,
         )
 
 
@@ -1047,6 +1044,63 @@ def test_modelform_get_form_fields_hook_controls_input_basis() -> None:
         for field in get_object_definition(CreateItem._input_class, strict=True).fields
     }
     assert "injected" in slots
+
+
+def _counted_model_form(calls: list[str]) -> type[DjangoModelFormMutation]:
+    """Declare a ``ModelForm`` create whose ``get_form_fields`` records each call."""
+
+    class CountedModelForm(DjangoModelFormMutation):
+        class Meta:
+            form_class = _item_model_form()
+            operation = "create"
+
+        @classmethod
+        @override
+        def get_form_fields(cls) -> dict[str, forms.Field]:
+            calls.append(cls.__name__)
+            return super().get_form_fields()
+
+    return CountedModelForm
+
+
+def _counted_plain_form(calls: list[str]) -> type[DjangoFormMutation]:
+    """Declare a plain-form mutation whose ``get_form_fields`` records each call."""
+
+    class CountedPlainForm(DjangoFormMutation):
+        class Meta:
+            form_class = _contact_form()
+
+        @classmethod
+        @override
+        def get_form_fields(cls) -> dict[str, forms.Field]:
+            calls.append(cls.__name__)
+            return super().get_form_fields()
+
+    return CountedPlainForm
+
+
+@pytest.mark.parametrize(
+    "declare",
+    [
+        pytest.param(_counted_model_form, id="model-form"),
+        pytest.param(_counted_plain_form, id="plain-form"),
+    ],
+)
+def test_each_stage_calls_the_form_field_hook_at_most_once(
+    declare: Callable[[list[str]], type[DjangoModelFormMutation | DjangoFormMutation]],
+) -> None:
+    """Class creation, the mount and the bind each read ``get_form_fields()`` once at most."""
+    declare_products_primaries()
+    calls: list[str] = []
+    mutation = declare(calls)
+    at_creation = len(calls)
+    _ = DjangoMutationField(mutation)
+    at_mount = len(calls) - at_creation
+    finalize_django_types()
+    at_bind = len(calls) - at_creation - at_mount
+
+    assert at_creation == 1
+    assert max(at_mount, at_bind) <= 1
 
 
 def test_get_form_fields_hook_basis_drives_required_guard() -> None:
@@ -1486,33 +1540,27 @@ def test_cached_build_form_input_partial_column_less_guard() -> None:
             fields = ("name", "category")
 
     with pytest.raises(ConfigurationError, match="confirm"):
-        _cached_build_form_input(
+        bind_declared_form_input(
             ExtraRequiredForm,
             operation_kind="partial",
             fields=("name", "category"),
-            exclude=None,
             guard_required=True,
-            binds_class_fields=True,
         )
 
-    input_cls, field_specs = _cached_build_form_input(
+    input_cls, field_specs = bind_declared_form_input(
         _item_model_form(),
         operation_kind="partial",
         fields=("name", "category"),
-        exclude=None,
         guard_required=True,
-        binds_class_fields=True,
     )
     assert input_cls is not None
     assert len(field_specs) == 2
     with pytest.raises(ConfigurationError, match=r"create input .*\['category'\]"):
-        _cached_build_form_input(
+        bind_declared_form_input(
             _item_model_form(),
             operation_kind=CREATE,
             fields=("name",),
-            exclude=None,
             guard_required=True,
-            binds_class_fields=True,
         )
 
 
@@ -1921,6 +1969,198 @@ def test_an_emitted_choice_field_admitting_no_column_value_fails_finalize_cold_o
             r"field 'circulation_status' admits none of the non-empty values.*"
             r"Book\.circulation_status"
         ),
+    ):
+        finalize_django_types()
+
+
+def _submit_pair(
+    first_field: forms.Field,
+    second_field: forms.Field,
+) -> tuple[type[DjangoFormMutation], type[DjangoFormMutation]]:
+    """Declare two mutations over one form whose hooks give ``extra`` as one field each."""
+    form_cls = _contact_form()
+
+    class SubmitFirst(DjangoFormMutation):
+        class Meta:
+            form_class = form_cls
+            permission_classes = []
+
+        @classmethod
+        @override
+        def get_form_fields(cls) -> dict[str, forms.Field]:
+            return {**form_cls.base_fields, "extra": first_field}
+
+    class SubmitSecond(DjangoFormMutation):
+        class Meta:
+            form_class = form_cls
+            permission_classes = []
+
+        @classmethod
+        @override
+        def get_form_fields(cls) -> dict[str, forms.Field]:
+            return {**form_cls.base_fields, "extra": second_field}
+
+    return SubmitFirst, SubmitSecond
+
+
+@pytest.mark.parametrize(
+    ("first_field", "second_field"),
+    [
+        pytest.param(forms.CharField(), forms.EmailField(), id="field-class"),
+        pytest.param(
+            forms.ModelChoiceField(product_models.Item.objects.all()),
+            forms.ModelChoiceField(product_models.Category.objects.all()),
+            id="queryset-model",
+        ),
+    ],
+)
+def test_two_hooks_publishing_one_shape_over_different_fields_are_refused(
+    first_field: forms.Field,
+    second_field: forms.Field,
+) -> None:
+    """Two inputs that publish alike are still two when a field's class or target model differs.
+
+    ``extra`` is ``String!`` in the first pair and ``ID!`` in the second whichever hook gave it, but
+    its decode reads the field class and the model, so the mutations never share an input
+    (spec-038 Decision 7).
+    """
+    declare_products_primaries()
+    assert set(_submit_pair(first_field, second_field)) <= set(iter_form_mutations())
+
+    with pytest.raises(
+        ConfigurationError,
+        match="'ContactFormInput' is materialized by two distinct",
+    ):
+        finalize_django_types()
+
+
+def test_two_hooks_differing_in_help_text_alone_share_one_input() -> None:
+    """Help text reaches neither the input nor the decode, so it separates no shape."""
+    first, second = _submit_pair(
+        forms.CharField(help_text="one"),
+        forms.CharField(help_text="other"),
+    )
+
+    finalize_django_types()
+
+    assert first._input_class is form_materialized_names["ContactFormInput"]
+    assert second._input_class is first._input_class
+
+
+def test_two_selections_of_one_form_build_their_own_inputs() -> None:
+    """A narrowed create never takes the whole form's input, though both read the same fields."""
+    declare_products_primaries()
+    form_cls = _item_model_form()
+
+    class CreateWhole(DjangoModelFormMutation):
+        class Meta:
+            form_class = form_cls
+            operation = "create"
+
+    class CreateNarrowed(DjangoModelFormMutation):
+        class Meta:
+            form_class = form_cls
+            operation = "create"
+            exclude = ("is_private",)
+
+    finalize_django_types()
+
+    assert CreateWhole._input_class is form_materialized_names["ItemModelFormInput"]
+    assert CreateNarrowed._input_class is form_materialized_names["ItemModelFormCategoryNameInput"]
+    assert [spec.target_name for spec in CreateNarrowed._input_field_specs] == ["name", "category"]
+
+
+def test_two_hooks_differing_in_a_null_boolean_fields_requiredness_are_refused() -> None:
+    """A ``NullBooleanField`` over a non-null column keeps the requiredness its hook declares.
+
+    Off a column that exact field is always optional, so two hooks are told apart only when their
+    requiredness is read against the column, as the input itself reads it.
+    """
+    declare_products_primaries()
+    form_cls = _item_model_form()
+
+    class HookedCreate(DjangoModelFormMutation):
+        @classmethod
+        @override
+        def get_form_fields(cls) -> dict[str, forms.Field]:
+            asked = forms.NullBooleanField(required=cls.__name__ == "CreateAsked")
+            return {**form_cls.base_fields, "is_private": asked}
+
+    class CreateAsked(HookedCreate):
+        class Meta:
+            form_class = form_cls
+            operation = "create"
+
+    class CreateUnasked(HookedCreate):
+        class Meta:
+            form_class = form_cls
+            operation = "create"
+
+    assert {CreateAsked, CreateUnasked} <= set(iter_mutations())
+    with pytest.raises(
+        ConfigurationError,
+        match="'ItemModelFormInput' is materialized by two distinct",
+    ):
+        finalize_django_types()
+
+
+class _UnconvertibleField(forms.Field):
+    """A form field no scalar row covers."""
+
+
+def _plain_form_with_two_mistakes() -> type[DjangoFormMutation]:
+    """Declare a mutation dropping the required ``text`` and keeping an unconvertible ``odd``."""
+
+    class OddForm(forms.Form):
+        text = forms.CharField()
+        odd = _UnconvertibleField(required=False)
+
+    class SubmitOdd(DjangoFormMutation):
+        class Meta:
+            form_class = OddForm
+            exclude = ("text",)
+
+    return SubmitOdd
+
+
+def _model_form_with_two_mistakes() -> type[DjangoModelFormMutation]:
+    """Declare a create dropping the required ``name`` and keeping a file field over text."""
+
+    class OddForm(forms.ModelForm[product_models.Item]):
+        description = forms.FileField(required=False)
+
+        class Meta:
+            model = product_models.Item
+            fields = ("name", "description")
+
+    class CreateOdd(DjangoModelFormMutation):
+        class Meta:
+            form_class = OddForm
+            operation = "create"
+            fields = ("description",)
+
+    return CreateOdd
+
+
+@pytest.mark.parametrize(
+    ("declare", "dropped"),
+    [
+        pytest.param(_plain_form_with_two_mistakes, "text", id="plain-form"),
+        pytest.param(_model_form_with_two_mistakes, "name", id="model-form"),
+    ],
+)
+def test_a_dropped_required_field_is_refused_before_a_field_the_build_refuses(
+    declare: Callable[[], type[DjangoModelFormMutation | DjangoFormMutation]],
+    dropped: str,
+) -> None:
+    """A form with both mistakes names the dropped required field, whichever flavor declares it."""
+    declare_products_primaries()
+    mutation = declare()
+    assert mutation in {*iter_form_mutations(), *iter_mutations()}
+
+    with pytest.raises(
+        ConfigurationError,
+        match=re.escape(f"input for OddForm drops required form field(s) ['{dropped}']"),
     ):
         finalize_django_types()
 

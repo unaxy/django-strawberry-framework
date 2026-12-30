@@ -61,10 +61,6 @@ from django_strawberry_framework.utils._narrowing import (
     require,
     require_instance,
 )
-from django_strawberry_framework.utils.converters import (
-    convert_with_mro,
-    make_kind_converter,
-)
 
 # The four base kinds are the shared ones; ``NESTED_SINGLE`` / ``NESTED_MULTI`` below are
 # serializer-only, and ``rest_framework/inputs.py`` owns their recursion.
@@ -73,7 +69,6 @@ from django_strawberry_framework.utils.inputs import (
     RELATION_MULTI,
     RELATION_SINGLE,
     SCALAR,
-    FieldConversionBase,
     InputFieldSpec,
     predicted_input_field_name,
 )
@@ -120,15 +115,19 @@ NESTED_MULTI: str = "nested_multi"
 
 
 @dataclass(kw_only=True, slots=True, eq=False)
-class SerializerFieldConversion(FieldConversionBase):
+class SerializerFieldConversion:
     """The annotation + decode kind + required-ness ``convert_serializer_field`` returns.
 
     ``annotation`` is the Strawberry annotation of a SCALAR field, a ``list[...]`` included. A
     relation or file field carries ``annotation=None``: ``resolve_serializer_field`` finalizes it,
     where the backing column and the related primary ``DjangoType`` are known. ``required`` is the
-    serializer field's own ``field.required``. The shared shape, with the ``kind=SCALAR`` default a
-    consumer-registered converter relies on, is ``utils/inputs.py::FieldConversionBase``.
+    serializer field's own ``field.required``. ``kind`` defaults to ``SCALAR`` so a
+    consumer-registered converter can return a conversion without importing the constant.
     """
+
+    annotation: object
+    kind: str = SCALAR
+    required: bool
 
 
 SerializerFieldConverter = Callable[["DRFField"], SerializerFieldConversion]
@@ -140,7 +139,7 @@ def _scalar_converter(annotation: object) -> SerializerFieldConverter:
     The built-in entries are CONVERTERS, not bare annotations, so the one registry holds a uniform
     ``field -> SerializerFieldConversion`` shape for built-in and consumer-registered fields.
     """
-    return make_kind_converter(SerializerFieldConversion, SCALAR, annotation=annotation)
+    return lambda field: SerializerFieldConversion(annotation=annotation, required=field.required)
 
 
 def _model_field_converter(field: DRFField) -> SerializerFieldConversion:
@@ -183,9 +182,6 @@ _BUILTIN_SCALAR_CONVERTERS: dict[type[DRFField], SerializerFieldConverter] = {
 _SERIALIZER_FIELD_CONVERTERS: dict[type[DRFField], SerializerFieldConverter] = dict(
     _BUILTIN_SCALAR_CONVERTERS,
 )
-
-
-_CONVERT_FILE: SerializerFieldConverter = make_kind_converter(SerializerFieldConversion, FILE)
 
 
 def _is_field_class(value: object) -> TypeGuard[type[DRFField]]:
@@ -463,8 +459,8 @@ def _validate_scalar_conversion(conversion: object, field: DRFField) -> Serializ
 def convert_serializer_field(field: DRFField) -> SerializerFieldConversion:
     """Map a DRF ``serializers.Field`` to its Strawberry annotation + decode kind.
 
-    The dispatch is ``utils/converters.py::convert_with_mro``: the prechecks below in order, then
-    the scalar registry's MRO walk; a field neither matches raises. The prechecks come first: a
+    The class tests below run in order, then the nearest registered class in the field's MRO
+    converts it; a field neither matches raises. The class tests come first: a
     nested serializer is refused as one whatever is registered, and ``MultipleChoiceField`` never
     reaches the entry of the ``ChoiceField`` it subclasses. A relation or file kind carries
     ``annotation=None``, finalized at the build site.
@@ -475,45 +471,30 @@ def convert_serializer_field(field: DRFField) -> SerializerFieldConversion:
     base the build site upgrades to an enum; a ``FilePathField`` stays ``str``
     (``_enumerable_choice_source``).
     """
-    return convert_with_mro(
-        field,
-        isinstance_prechecks=_SERIALIZER_PRECHECKS,
-        scalar_registry=_SERIALIZER_FIELD_CONVERTERS,
-        fallthrough_error_factory=_unsupported_serializer_field,
-        validate_registry_result=_validate_scalar_conversion,
-    )
-
-
-def _convert_relation(field: DRFField) -> SerializerFieldConversion:
-    """Convert a PK relation; a slug / URL / custom related field (or child) raises."""
-    _reject_unsupported_relation_field(field)
-    kind = RELATION_MULTI if isinstance(field, serializers.ManyRelatedField) else RELATION_SINGLE
-    return SerializerFieldConversion(annotation=None, kind=kind, required=field.required)
-
-
-_SERIALIZER_PRECHECKS = (
-    (serializers.BaseSerializer, _reject_nested_serializer),
-    ((serializers.ManyRelatedField, serializers.RelatedField), _convert_relation),
-    (serializers.FileField, _CONVERT_FILE),
-    (serializers.ListField, _list_child_conversion),
-    (serializers.MultipleChoiceField, _scalar_converter(list[str])),
-)
-
-
-def _unsupported_serializer_field(field: DRFField) -> ConfigurationError:
-    """Build the fail-loud ``ConfigurationError`` for an unmapped ``serializers.Field``.
-
-    ``convert_with_mro`` raises it for an unregistered ``serializers.Field`` subclass with no
-    supported ancestor, never a silent ``String``.
-    """
-    return ConfigurationError(
-        f"Unsupported serializer field type {type(field).__name__!r} on serializer "
-        f"field {getattr(field, 'field_name', None)!r}. convert_serializer_field has "
-        "no mapping for it "
-        "and no supported ancestor; register a converter for it with "
-        "register_serializer_field_converter, or, if the field is optional, drop it via "
-        "Meta.fields / Meta.exclude.",
-    )
+    if isinstance(field, serializers.BaseSerializer):
+        _reject_nested_serializer(field)
+    if isinstance(field, (serializers.ManyRelatedField, serializers.RelatedField)):
+        _reject_unsupported_relation_field(field)
+        many = isinstance(field, serializers.ManyRelatedField)
+        kind = RELATION_MULTI if many else RELATION_SINGLE
+        return SerializerFieldConversion(annotation=None, kind=kind, required=field.required)
+    if isinstance(field, serializers.FileField):
+        return SerializerFieldConversion(annotation=None, kind=FILE, required=field.required)
+    if isinstance(field, serializers.ListField):
+        return _list_child_conversion(field)
+    if isinstance(field, serializers.MultipleChoiceField):
+        return SerializerFieldConversion(annotation=list[str], required=field.required)
+    entry = introspection.mro_entry(_SERIALIZER_FIELD_CONVERTERS, type(field))
+    if entry is None:
+        raise ConfigurationError(
+            f"Unsupported serializer field type {type(field).__name__!r} on serializer "
+            f"field {getattr(field, 'field_name', None)!r}. convert_serializer_field has "
+            "no mapping for it "
+            "and no supported ancestor; register a converter for it with "
+            "register_serializer_field_converter, or, if the field is optional, drop it via "
+            "Meta.fields / Meta.exclude.",
+        )
+    return _validate_scalar_conversion(entry[1](field), field)
 
 
 def _reject_relation_cardinality_mismatch(field: DRFField, column: ModelField) -> None:
@@ -772,8 +753,8 @@ def _require_relation_primary(
 def serializer_only_relation_annotation(
     field: DRFField,
     kind: str,
-) -> tuple[str, object, type[models.Model]]:
-    """Map a column-LESS serializer relation field to ``(python_attr, annotation, related_model)``.
+) -> tuple[object, type[models.Model]]:
+    """Map a column-LESS serializer relation field to ``(annotation, related_model)``.
 
     Serves a relation on a plain ``Serializer``, one whose ``source`` names no concrete column, and
     one over a ``GenericForeignKey``, which names no target model. The target is the
@@ -790,11 +771,9 @@ def serializer_only_relation_annotation(
     )
     many = kind == RELATION_MULTI
     field_name = _bound_field_name(field)
-    input_attr = serializer_field_input_attr(field_name, kind)
     return annotate_queryset_relation(
         getattr(related_field, "queryset", None),
         many=many,
-        python_attr=input_attr,
         primary_of=lambda model: _require_relation_primary(field_name, model),
         missing=lambda: ConfigurationError(
             f"Serializer relation field {field.field_name!r} has no backing model column "
@@ -1140,7 +1119,7 @@ def resolve_serializer_field(
             if related_model is None:
                 # A ``GenericForeignKey`` names no target model: the field's queryset pins
                 # the one model it writes, as for a serializer-only relation.
-                _attr, annotation, related_model = serializer_only_relation_annotation(field, kind)
+                annotation, related_model = serializer_only_relation_annotation(field, kind)
             else:
                 _reject_relation_queryset_model(field, related_model)
                 annotation = model_column_write_annotation(
@@ -1150,11 +1129,7 @@ def resolve_serializer_field(
                 )
         elif kind == FILE:
             _reject_kind_mismatch(field, column, FILE)
-            annotation = model_column_write_annotation(
-                column,
-                type_name,
-                primary_of=lambda _model: None,
-            )
+            annotation = Upload
         else:
             # ``model_column_write_kind`` classifies every reverse ``ForeignObjectRel``
             # as a relation, so a SCALAR column is a concrete ``Field``.
@@ -1163,33 +1138,26 @@ def resolve_serializer_field(
                 require(column, is_concrete_field),
                 type_name,
             )
-        python_attr = serializer_field_input_attr(field_name, kind)
     else:
         conversion = convert_serializer_field(field)
         kind = conversion.kind
+        # ``pk`` is the one source ``Options.get_field`` misses that still writes a model field;
+        # ``None`` for any other column-less field.
+        written = written_model_field(model, field.source or field_name) if model else None
         if kind == FILE:
-            # ``pk`` is the one source ``Options.get_field`` misses that still writes a model
-            # field: a file field over it would write an uploaded file into the key column. A
-            # serializer-only file field writes none (``written`` is ``None``).
-            written = written_model_field(model, field.source or field_name) if model else None
+            # Over ``pk`` it would write an uploaded file into the key column.
             if written is not None and model_column_write_kind(written) != FILE:
                 _reject_kind_mismatch(field, written, SCALAR)
             annotation = Upload
-            python_attr = serializer_field_input_attr(field_name, kind)
         elif kind in (RELATION_SINGLE, RELATION_MULTI):
-            # ``pk`` is the one source ``Options.get_field`` misses that still writes a model
-            # field: over a scalar primary key it writes no relation at all, and over a
-            # relation primary key it spells the key's column.
-            written = written_model_field(model, field.source or field_name) if model else None
+            # Over a scalar ``pk`` it writes no relation at all, and over a relation primary key
+            # it spells the key's column.
             if written is not None:
                 _reject_kind_mismatch(field, written, model_column_write_kind(written))
                 _reject_relation_column_source(field, written)
             if model is not None:
                 _reject_relation_query_name(field, model)
-            python_attr, annotation, related_model = serializer_only_relation_annotation(
-                field,
-                kind,
-            )
+            annotation, related_model = serializer_only_relation_annotation(field, kind)
         else:
             choice = _enumerable_choice_source(field)
             annotation = (
@@ -1207,8 +1175,8 @@ def resolve_serializer_field(
                     f"{type(field).__name__!r}, or, if the field is optional, drop it via "
                     "Meta.fields / Meta.exclude.",
                 )
-            python_attr = serializer_field_input_attr(field_name, kind)
 
+    python_attr = serializer_field_input_attr(field_name, kind)
     spec = InputFieldSpec(
         input_attr=python_attr,
         graphql_name=predicted_input_field_name(python_attr),

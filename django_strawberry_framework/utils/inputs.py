@@ -339,22 +339,6 @@ RELATION_MULTI: str = "relation_multi"
 FILE: str = "file"
 
 
-@dataclass(kw_only=True, slots=True, eq=False)
-class FieldConversionBase:
-    """The annotation + decode kind + required-ness value object.
-
-    The form flavor's conversion (``forms/converter.py::FormFieldConversion``) and the base of
-    ``rest_framework/serializer_converter.py::SerializerFieldConversion``. A relation, file or
-    nested field carries ``annotation=None``: its build site finalizes the annotation, and only
-    ``kind`` is authoritative here. ``kind`` defaults to ``SCALAR`` so a consumer-registered
-    converter can return a conversion without importing the constant.
-    """
-
-    annotation: object
-    kind: str = SCALAR
-    required: bool
-
-
 @dataclass(frozen=True)
 class InputFieldSpec:
     """Unified per-generated-input-field reverse-map record.

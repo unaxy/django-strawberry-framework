@@ -35,7 +35,6 @@ from django_strawberry_framework.utils.inputs import (
 from django_strawberry_framework.write_mixins import (
     MODEL_BACKED_WRITE_META_KEYS,
     _ValidatedMutationMeta,
-    build_and_stash_input,
     model_backed_permission_and_lock,
     normalize_meta_field_selection,
     own_backing_class,
@@ -44,12 +43,12 @@ from django_strawberry_framework.write_mixins import (
     require_subclass,
     resolve_backed_model_or_raise,
     resolve_meta_model,
+    stash_input,
 )
 
 from .inputs import (
     SERIALIZER_INPUTS_MODULE_PATH,
     NestedSerializerConfig,
-    SerializerInputShape,
     _is_serializer_class,
     _proven_nested_configs,
     build_serializer_input_class,
@@ -500,15 +499,15 @@ class SerializerMutation(DjangoMutation):
             operation_kind=operation_kind,
         )
 
-        def _build() -> tuple[type[object], SerializerInputShape]:
-            if operation_kind == CREATE:
-                guard_create_required_serializer_fields(
-                    serializer_class,
-                    effective,
-                    injected_fields=meta.injected_fields,
-                    field_map=field_map,
-                )
-            input_cls, shape = build_serializer_input_class(
+        if operation_kind == CREATE:
+            guard_create_required_serializer_fields(
+                serializer_class,
+                effective,
+                injected_fields=meta.injected_fields,
+                field_map=field_map,
+            )
+        input_cls, shape = dedupe_serializer_input_shape(
+            *build_serializer_input_class(
                 serializer_class,
                 operation_kind=operation_kind,
                 fields=meta.fields,
@@ -516,20 +515,15 @@ class SerializerMutation(DjangoMutation):
                 optional_fields=meta.optional_fields,
                 field_map=field_map,
                 nested_configs=meta.nested_fields,
-            )
-            return dedupe_serializer_input_shape(input_cls, shape)
+            ),
+        )
 
-        def _materialize(name: str, input_cls: type[object], owner: str) -> None:
+        def _publish(name: str, input_cls: type[object], owner: str | None = None) -> None:
             materialize_serializer_input_class(name, input_cls, owner)
             # The ``data:`` reference names this mutation's slot (``input_type_name``).
             materialize_serializer_input_class(serializer_input_slot(cls), input_cls, owner)
 
-        return build_and_stash_input(
-            cls,
-            build=_build,
-            materialize=_materialize,
-            specs_of=lambda shape: list(shape.field_specs),
-        )
+        return stash_input(cls, input_cls, shape.field_specs, _publish)
 
     @classmethod
     @override

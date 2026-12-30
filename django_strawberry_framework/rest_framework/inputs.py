@@ -818,27 +818,20 @@ def guard_create_required_serializer_fields(
 class _WalkedFields(NamedTuple):
     """One serializer field walk: each field's spec and input-class triple, and their sources."""
 
-    field_specs: list[InputFieldSpec]
+    field_specs: tuple[InputFieldSpec, ...]
     triples: list[tuple[str, object, dict[str, object]]]
     sources: GeneratedFieldSources
 
+    @property
+    def identity(self) -> tuple[tuple[InputFieldSpec, ...], tuple[object, ...]]:
+        """What reserves the canonical input name: each field's spec and emitted annotation.
 
-class _ShapeIdentity(NamedTuple):
-    """What the canonical input name is reserved by: each field's spec and emitted annotation.
-
-    The annotations are kept as built, never resolved, so a Strawberry lazy reference is
-    not evaluated before materialization; their native equality already keeps the scalar,
-    enum or input identity and the list / nullable structure.
-    """
-
-    field_specs: tuple[InputFieldSpec, ...]
-    annotations: tuple[object, ...]
-
-    @classmethod
-    def of(cls, walked: _WalkedFields) -> _ShapeIdentity:
-        """Return a walk's identity."""
-        annotations = tuple(annotation for _, annotation, _ in walked.triples)
-        return cls(tuple(walked.field_specs), annotations)
+        The annotations are kept as built, never resolved, so a Strawberry lazy reference is
+        not evaluated before materialization; their native equality already keeps the scalar,
+        enum or input identity and the list / nullable structure. The field defaults stay out:
+        ``allow_null`` alone moves one under a converter whose annotation is already optional.
+        """
+        return self.field_specs, tuple(annotation for _, annotation, _ in self.triples)
 
 
 def _walk_serializer_fields(
@@ -938,7 +931,7 @@ def _walk_serializer_fields(
             f"SerializerMutation input for {serializer_class.__name__} has "
             f"{len(problems)} schema-time problem(s):\n{bullets}",
         )
-    return _WalkedFields(field_specs, triples, sources)
+    return _WalkedFields(tuple(field_specs), triples, sources)
 
 
 def guard_nested_recursion(
@@ -1103,7 +1096,7 @@ def _default_full_shape_identity(
     *,
     is_partial: bool,
     operation_kind: str | None = None,
-) -> _ShapeIdentity | None:
+) -> tuple[tuple[InputFieldSpec, ...], tuple[object, ...]] | None:
     """Return the per-field identity of the DEFAULT full shape, or ``None``.
 
     The default shape is what the module-level discovery produces with no narrowing and no
@@ -1125,17 +1118,16 @@ def _default_full_shape_identity(
         # The probe's failure IS its answer: no constructible default shape.
         return None
     try:
-        walked = _walk_serializer_fields(
+        return _walk_serializer_fields(
             default_effective,
             model,
             provisional_name,
             serializer_class=serializer_class,
             is_partial=is_partial,
             optional_fields=frozenset(),
-        )
+        ).identity
     except ConfigurationError:
         return None
-    return _ShapeIdentity.of(walked)
 
 
 def build_serializer_input_class(
@@ -1207,17 +1199,17 @@ def build_serializer_input_class(
         nested_path=(*_nested_path, serializer_class),
     )
 
+    field_specs, emitted_annotations = walked.identity
     # The canonical name is reserved for the DEFAULT full shape: a hook returning a "full" shape
     # that differs from the default (a relation pointed at a different model, another description)
     # must not claim it too, or two distinct descriptors collide on it at materialize. An explicit
     # selector or a nonempty optional override takes a derived name even when it reproduces the
     # default fields.
-    current_identity = _ShapeIdentity.of(walked)
     is_full_shape = (
         fields is None
         and exclude is None
         and not effective_optional
-        and current_identity
+        and (field_specs, emitted_annotations)
         == _default_full_shape_identity(
             serializer_class,
             model,
@@ -1230,7 +1222,7 @@ def build_serializer_input_class(
         serializer_class,
         operation_kind,
         is_full_shape=is_full_shape,
-        field_specs=current_identity.field_specs,
+        field_specs=field_specs,
         optional_fields=effective_optional,
     )
 
@@ -1238,8 +1230,8 @@ def build_serializer_input_class(
     shape = SerializerInputShape(
         serializer_class=serializer_class,
         operation_kind=operation_kind,
-        field_specs=current_identity.field_specs,
-        emitted_annotations=current_identity.annotations,
+        field_specs=field_specs,
+        emitted_annotations=emitted_annotations,
         optional_fields=effective_optional,
         type_name=type_name,
     )

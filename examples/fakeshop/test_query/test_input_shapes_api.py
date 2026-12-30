@@ -24,7 +24,8 @@ under ``auto_camel_case=False``,
 with narrowings over them, two merged narrowed inputs Strawberry would re-case to one
 name, and two form or model mutations listing one ``Meta.fields`` set in two orders, or
 one as a ``set``, which share one input in the form's field order or the model's column
-order whichever declaration binds first.
+order whichever declaration binds first. A form choice field over a relation column that
+lists choices keeps the key scalar.
 """
 
 from typing import TYPE_CHECKING
@@ -53,6 +54,7 @@ from typing_extensions import override
 
 from django_strawberry_framework import (
     DjangoFormMutation,
+    DjangoModelFormMutation,
     DjangoMutation,
     DjangoMutationField,
     DjangoSchema,
@@ -554,6 +556,64 @@ def test_one_to_one_to_a_relay_primary_is_a_global_id_over_http() -> None:
         "patronId": _non_null(_scalar("ID")),
         "barcode": _non_null(_scalar("String")),
     }
+
+
+@pytest.mark.usefixtures("private_registry")
+@isolate_apps("apps.library")
+def test_a_choice_field_over_a_relation_listing_choices_keeps_the_key_scalar_over_http() -> None:
+    """``PlacementFormInput.placeId`` is ``Int!``, never an enum of the relation's choices.
+
+    A form ``ChoiceField`` over a scalar column narrows that column's choices to an enum. A
+    relation column listing ``choices`` keeps its id input instead, since the decode reads the
+    value as a key. No fakeshop relation lists choices.
+    """
+
+    class Placement(models.Model):
+        place: "models.ForeignKey[library_models.Branch, library_models.Branch]" = (
+            models.ForeignKey(
+                library_models.Branch,
+                on_delete=models.CASCADE,
+                related_name="+",
+                choices=[(1, "One"), (2, "Two")],
+            )
+        )
+
+        class Meta:
+            app_label = "library"
+            managed = False
+
+        @override
+        def __str__(self) -> str:
+            return "placement"
+
+    class PlacementNode(DjangoType):
+        class Meta:
+            model = Placement
+            fields = ("id",)
+
+    class PlacementForm(forms.ModelForm[Placement]):
+        place = forms.ChoiceField(choices=[("1", "One")])
+
+        class Meta:
+            model = Placement
+            fields = ("place",)
+
+    class CreatePlacement(DjangoModelFormMutation):
+        class Meta:
+            form_class = PlacementForm
+            operation = "create"
+
+    @strawberry.type
+    class Mutation:
+        create_placement = DjangoMutationField(CreatePlacement)
+
+    del PlacementNode
+    finalize_django_types()
+
+    assert _holder_input_fields(
+        DjangoSchema(query=PingQuery, mutation=Mutation),
+        "PlacementFormInput",
+    ) == {"placeId": _non_null(_scalar("Int"))}
 
 
 def _digit_boundary_schema(

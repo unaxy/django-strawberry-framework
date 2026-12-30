@@ -26,10 +26,12 @@ from apps.products import models as product_models
 from django import forms
 from django.utils.functional import SimpleLazyObject, lazy
 from django.utils.translation import gettext_lazy
+from typing_extensions import override
 
 from django_strawberry_framework import (
     DjangoModelPermission,
     DjangoMutation,
+    DjangoMutationField,
     DjangoType,
     finalize_django_types,
 )
@@ -60,6 +62,7 @@ from django_strawberry_framework.write_mixins import (
     DeclarationRegistry,
     DjangoMutationMetaclass,
     _validate_permission_classes,
+    _ValidatedMutationMeta,
     bind_write_declarations,
     model_backed_permission_and_lock,
     normalize_meta_field_selection,
@@ -76,6 +79,7 @@ from tests._idioms import (
     ModelSerializerBase,
     OverridingModelPermission,
     canonical_order,
+    declare_products_primaries,
     scrambled,
 )
 
@@ -930,3 +934,41 @@ def test_every_flavor_without_a_registered_primary_type_fails_finalize(flavor: s
 
     with pytest.raises(ConfigurationError, match="no type to return"):
         finalize_django_types()
+
+
+@pytest.mark.parametrize("flavor", _FLAVORS)
+def test_every_flavor_names_its_input_once_at_the_mount_and_builds_it_once_at_the_bind(
+    flavor: str,
+) -> None:
+    """The mount calls ``input_type_name`` once and the bind ``build_input`` once, nothing more.
+
+    Both are documented seams a project may override, so a second call runs its code twice.
+    """
+    declare_products_primaries()
+    base, backing = _FLAVORS[flavor]
+    calls: list[str] = []
+
+    class CreateItem(base):
+        Meta = type("Meta", (), {**backing(), "operation": "create"})
+
+        @classmethod
+        @override
+        def input_type_name(cls, meta: _ValidatedMutationMeta) -> str:
+            calls.append("input_type_name")
+            return super().input_type_name(meta)
+
+        @classmethod
+        @override
+        def build_input(
+            cls,
+            meta: _ValidatedMutationMeta,
+            primary_type: type[DjangoType],
+        ) -> type[object] | None:
+            calls.append("build_input")
+            return super().build_input(meta, primary_type)
+
+    assert calls == []
+    _ = DjangoMutationField(CreateItem)
+    assert calls == ["input_type_name"]
+    finalize_django_types()
+    assert calls == ["input_type_name", "build_input"]

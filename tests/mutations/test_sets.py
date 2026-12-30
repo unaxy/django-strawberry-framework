@@ -405,6 +405,33 @@ def test_meta_input_class_diverging_field_names_raises() -> None:
                 input_class = BadItemInput
 
 
+def test_meta_input_class_naming_a_column_the_selection_leaves_out_raises() -> None:
+    """A custom input is held to this mutation's own selection, not to every column of the model.
+
+    ``is_private`` is an editable column of ``Item``, but ``Meta.fields`` leaves it out of the
+    input, so class creation refuses it and names what the selection generates.
+    """
+
+    @strawberry.input
+    class WiderItemInput:
+        name: str
+        is_private: bool
+
+    with pytest.raises(ConfigurationError) as exc_info:
+
+        @definition_raises
+        class CreateItem(DjangoMutation):
+            class Meta:
+                model = product_models.Item
+                operation = "create"
+                fields = ("name", "category")
+                input_class = WiderItemInput
+
+    message = str(exc_info.value)
+    assert "declares field(s) ['is_private'] that diverge" in message
+    assert message.endswith("Expected names: ['category_id', 'name'].")
+
+
 def test_custom_inputs_follow_the_primary_key_rule_of_their_operation() -> None:
     """A custom create input may carry a client-assigned key; a custom update input may not.
 
@@ -1886,12 +1913,7 @@ def test_mutation_shape_build_cache_clears_via_registry_and_direct_clear() -> No
         __strawberry_definition__: ClassVar[StrawberryObjectDefinition]
         name: str
 
-    probe_key = (
-        product_models.Category,
-        "create",
-        frozenset({"name"}),
-        None,
-    )
+    probe_key = (mutation_input_shape(product_models.Category, CREATE, fields=("name",)), None)
     _shape_build_cache[probe_key] = ProbeInput
     assert probe_key in _shape_build_cache
 
@@ -1963,10 +1985,7 @@ def test_validate_input_class_hostile_repr_propagates() -> None:
             "Probe",
             hostile,
             attr_name="input_class",
-            operation_kind=CREATE,
-            model=product_models.Item,
-            fields=None,
-            exclude=None,
+            expected=set(),
         )
 
 

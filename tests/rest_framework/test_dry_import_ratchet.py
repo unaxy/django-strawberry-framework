@@ -1,11 +1,11 @@
 """The serializer flavor IMPORTS its shared substrate; it never redefines it.
 
 `rest_framework/inputs.py` and `rest_framework/serializer_converter.py` are assembled
-from the shared input / converter / string helpers and the shared field-spec and
-conversion shapes rather than carrying their own copies, and the four input-kind
-constants are single-sourced in `utils/inputs.py`. That
-is a structural property with no reachable line in `django_strawberry_framework`, so no
-real GraphQL query can earn it; it is pinned here instead.
+from the shared input / string helpers and the shared field spec rather than
+carrying their own copies, and the four input-kind constants are single-sourced in
+`utils/inputs.py`. That is a structural property with no reachable line in
+`django_strawberry_framework`, so no real GraphQL query can earn it; it is pinned here
+instead.
 
 The instrument is OBJECT IDENTITY, not a source grep: a grep is satisfied by a
 same-named local with a copied body and breaks on a legitimate import-style change,
@@ -24,11 +24,9 @@ from types import FunctionType, ModuleType
 
 import pytest
 
-from django_strawberry_framework.forms import converter as form_converter
 from django_strawberry_framework.mutations import inputs as mutation_inputs
 from django_strawberry_framework.rest_framework import inputs as serializer_inputs
 from django_strawberry_framework.rest_framework import serializer_converter
-from django_strawberry_framework.utils import converters as utils_converters
 from django_strawberry_framework.utils import inputs as utils_inputs
 from tests._idioms import module_binding
 
@@ -41,11 +39,6 @@ SHARED_BINDINGS = (
     (serializer_inputs, "pascalize_token", utils_inputs),
     (serializer_inputs, "normalize_field_name_sequence", utils_inputs),
     (serializer_inputs, "predicted_input_field_name", utils_inputs),
-    (serializer_converter, "convert_with_mro", utils_converters),
-    (serializer_converter, "make_kind_converter", utils_converters),
-    (form_converter, "convert_with_mro", utils_converters),
-    (form_converter, "make_kind_converter", utils_converters),
-    (serializer_converter, "FieldConversionBase", utils_inputs),
     (serializer_converter, "InputFieldSpec", utils_inputs),
     (serializer_converter, "SCALAR", utils_inputs),
     (serializer_converter, "FILE", utils_inputs),

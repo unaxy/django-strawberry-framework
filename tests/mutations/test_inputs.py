@@ -82,7 +82,6 @@ from django_strawberry_framework import (
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.forms.inputs import (
     FORM,
-    build_form_input_class,
     materialize_form_input_class,
 )
 from django_strawberry_framework.mutations import FieldError as FieldErrorFromPackage
@@ -135,6 +134,7 @@ from tests._idioms import (
     module_binding,
 )
 from tests._relation_fixtures import RpCompositeParent, RpGenericTag
+from tests.forms._shapes import build_form_input_class
 from tests.optimizer import _link_models
 from tests.optimizer._link_models import LnkBoth, LnkOwnKey
 
@@ -162,7 +162,7 @@ def _build_input(
 ) -> type[WithStrawberryObjectDefinition]:
     """Build ``model``'s input through ``build_mutation_input`` over its derived shape."""
     shape = mutation_input_shape(model, operation_kind, fields=fields, exclude=exclude)
-    return build_mutation_input(model, shape, overrides=overrides)
+    return build_mutation_input(shape, overrides=overrides)
 
 
 _app_label_counter = itertools.count(1)
@@ -638,34 +638,29 @@ def test_annotate_queryset_relation_raises_flavor_error_when_untyped() -> None:
         _ = annotate_queryset_relation(
             None,
             many=False,
-            python_attr="x",
             primary_of=lambda _model: None,
             missing=lambda: ConfigurationError("missing qs"),
         )
 
 
 def test_annotate_queryset_relation_packages_id_type_and_related_model() -> None:
-    """Column-less wrap returns ``(python_attr, annotation, related_model)`` over the shared id type."""
+    """Column-less wrap returns ``(annotation, related_model)`` over the shared id type."""
     relay_model, relay_type = make_relay_target()
-    python_attr, annotation, related_model = annotate_queryset_relation(
+    annotation, related_model = annotate_queryset_relation(
         _QuerySet(relay_model),
         many=False,
-        python_attr="target_id",
         primary_of=lambda _model: relay_type,
         missing=lambda: ConfigurationError("untyped"),
     )
-    assert python_attr == "target_id"
     assert annotation is strawberry.ID
     assert related_model is relay_model
 
-    python_attr, annotation, related_model = annotate_queryset_relation(
+    annotation, related_model = annotate_queryset_relation(
         _QuerySet(relay_model),
         many=True,
-        python_attr="targets",
         primary_of=lambda _model: relay_type,
         missing=lambda: ConfigurationError("untyped"),
     )
-    assert python_attr == "targets"
     assert annotation == list[strawberry.ID]
     assert related_model is relay_model
 
@@ -1789,7 +1784,6 @@ def test_generated_input_over_a_foreign_object_model_binds_its_carriers() -> Non
     )
     assert list(field_map(input_cls)) == ["p_tenant", "p_code", "name"]
     specs, _model_fields = mutation_input_field_specs(
-        _link_models.LnkPairChild,
         input_cls,
         editable_input_fields(_link_models.LnkPairChild, operation_kind=CREATE),
     )
@@ -1811,7 +1805,6 @@ def test_mutation_input_field_specs_covers_generated_input() -> None:
         operation_kind=CREATE,
     )
     specs, model_fields = mutation_input_field_specs(
-        product_models.Item,
         input_cls,
         editable_input_fields(product_models.Item, operation_kind=CREATE),
     )
@@ -1849,7 +1842,6 @@ def test_mutation_input_field_specs_record_the_bind_time_wire_name() -> None:
     merged = strawberry.input(type("BindNameItemInput", (ConsumerInput, remainder), {}))
 
     specs, _model_fields = mutation_input_field_specs(
-        product_models.Item,
         merged,
         editable_input_fields(product_models.Item, operation_kind=CREATE),
     )
@@ -1873,7 +1865,6 @@ def test_mutation_input_field_specs_record_the_column_a_to_field_relation_stores
 
     assert has_object_definition(ProfileInput)
     specs, _model_fields = mutation_input_field_specs(
-        library_models.PatronProfile,
         ProfileInput,
         editable_input_fields(library_models.PatronProfile, operation_kind=CREATE),
     )
@@ -1885,51 +1876,6 @@ def test_mutation_input_field_specs_record_the_column_a_to_field_relation_stores
     }
 
 
-def test_mutation_input_field_specs_rejects_non_column_attr() -> None:
-    """A merged-input attr no selected column generates fails at spec synthesis."""
-
-    @strawberry.input
-    class Rogue:
-        not_a_column: str
-
-    assert has_object_definition(Rogue)
-    with pytest.raises(ConfigurationError, match="not_a_column"):
-        mutation_input_field_specs(
-            product_models.Item,
-            Rogue,
-            editable_input_fields(product_models.Item, operation_kind=CREATE),
-        )
-
-
-def test_mutation_input_field_specs_rejects_a_column_outside_the_selection() -> None:
-    """A real column the shape did not select has no entry in the reverse map."""
-
-    @strawberry.input
-    class Narrowed:
-        category_id: int
-
-    assert has_object_definition(Narrowed)
-    selected = editable_input_fields(product_models.Item, fields=("name",), operation_kind=CREATE)
-    with pytest.raises(ConfigurationError, match="category_id"):
-        mutation_input_field_specs(product_models.Item, Narrowed, selected)
-
-
-def test_mutation_input_field_specs_rejects_generic_foreign_key_attr() -> None:
-    """A virtual relation (GFK) is not a concrete column, so no selected column generates it."""
-
-    @strawberry.input
-    class Rogue:
-        content_object_id: int
-
-    assert has_object_definition(Rogue)
-    with pytest.raises(ConfigurationError, match="content_object_id"):
-        mutation_input_field_specs(
-            library_models.TaggedItem,
-            Rogue,
-            editable_input_fields(library_models.TaggedItem, operation_kind=CREATE),
-        )
-
-
 def test_mutation_input_field_specs_classifies_m2m() -> None:
     """Forward M2M is ``RELATION_MULTI`` keyed by the field name, not ``<name>_id``."""
 
@@ -1939,7 +1885,6 @@ def test_mutation_input_field_specs_classifies_m2m() -> None:
 
     assert has_object_definition(Probe)
     specs, model_fields = mutation_input_field_specs(
-        library_models.Book,
         Probe,
         editable_input_fields(library_models.Book, operation_kind=CREATE),
     )
@@ -1957,7 +1902,6 @@ def test_mutation_input_field_specs_marks_excluded_kind() -> None:
 
     assert has_object_definition(Probe)
     specs, _model_fields = mutation_input_field_specs(
-        product_models.Item,
         Probe,
         editable_input_fields(product_models.Item, operation_kind=CREATE),
         excluded_attrs={"name"},

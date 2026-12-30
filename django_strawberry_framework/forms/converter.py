@@ -1,12 +1,11 @@
 """Form-field -> Strawberry annotation conversion + the decode kinds the form resolver reads.
 
-The model-less registry maps form fields to Strawberry annotations and requiredness
-(spec-038 Decision 7). ``forms/inputs.py::_input_typing_column`` decides when it types a field: one
-with no backing column, and some column-backed ones. The input build supplies relation and file
-annotations.
+``convert_form_field`` types a form field by its class (spec-038 Decision 7).
+``forms/inputs.py::_input_typing_column`` decides when it does: a field with no backing column, and
+some column-backed ones. The input build supplies relation and file annotations.
 
 There is no catch-all row for ``forms.Field``: the exact base class maps to ``str``, and a field no
-precheck or registered ancestor covers raises ``ConfigurationError``, where graphene-django's base
+special case or registered ancestor covers raises ``ConfigurationError``, where graphene-django's base
 entry converts it. The shared decode kinds live in ``utils/inputs.py``.
 """
 
@@ -15,36 +14,24 @@ from __future__ import annotations
 import datetime
 import decimal
 import uuid
-from collections.abc import Callable, Mapping
 from types import MappingProxyType
+from typing import TYPE_CHECKING
 
 import strawberry
 from django import forms
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils import introspection
-from django_strawberry_framework.utils.converters import (
-    convert_with_mro,
-    make_kind_converter,
-)
 from django_strawberry_framework.utils.imports import import_class_if_importable
 from django_strawberry_framework.utils.inputs import (
     FILE,
     RELATION_MULTI,
     RELATION_SINGLE,
     SCALAR,
-    FieldConversionBase,
 )
 
-# The off-column conversion uses the field's declared requiredness except for the
-# exact built-in ``NullBooleanField``, which is optional without a column. The input
-# builder supplies relation and file annotations for conversions that carry ``None``.
-FormFieldConversion = FieldConversionBase
-
-
-# The value shape of every form converter table entry: a ``forms.Field`` in, its
-# ``FormFieldConversion`` out.
-FormFieldConverter = Callable[[forms.Field], FormFieldConversion]
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 
 def form_field_kind(field: forms.Field) -> str:
@@ -82,16 +69,6 @@ def form_field_required(field: forms.Field, *, column: object = None) -> bool:
     """
     nullable = column is None or getattr(column, "null", True)
     return field.required and not (type(field) is forms.NullBooleanField and nullable)
-
-
-def _kind_converter(kind: str, annotation: object = None) -> FormFieldConverter:
-    """Return a form kind or scalar-table converter (``form_field_required`` for requiredness)."""
-    return make_kind_converter(
-        FormFieldConversion,
-        kind,
-        annotation=annotation,
-        required_of=form_field_required,
-    )
 
 
 # Each supported form-field class with its scalar, registered individually: a base
@@ -134,49 +111,28 @@ def form_field_scalar(field: object) -> object | None:
     return None if entry is None else entry[1]
 
 
-# ``FORM_FIELD_SCALARS`` as ``convert_form_field``'s scalar registry: each class -> a
-# ``SCALAR`` ``make_kind_converter`` callable. The input build widens an optional field's
-# annotation with ``None``, so a required ``NullBooleanField`` subclass publishes ``Boolean!``.
-_SCALAR_FORM_FIELDS: dict[type[forms.Field], FormFieldConverter] = {
-    cls: _kind_converter(SCALAR, scalar) for cls, scalar in FORM_FIELD_SCALARS.items()
-}
+def convert_form_field(field: forms.Field) -> object:
+    """Return the annotation of a ``scalar``-kind form field no column types.
 
-
-_SCALAR_FORM_FIELD_CLASSES = tuple(_SCALAR_FORM_FIELDS)
-
-
-# The relation / file kinds ``form_field_kind`` answers, each converted before the scalar
-# walk could reach a parent class (``ModelChoiceField`` subclasses ``ChoiceField`` -> ``str``).
-# Relation / file annotations are finalized at the build site (``annotation=None``).
-_CONVERT_KIND: dict[str, FormFieldConverter] = {
-    kind: _kind_converter(kind) for kind in (RELATION_MULTI, RELATION_SINGLE, FILE)
-}
-
-
-_CONVERT_EXACT_FIELD = _kind_converter(SCALAR, str)
-_MULTIPLE_CHOICE_PRECHECK = ((forms.MultipleChoiceField, _kind_converter(SCALAR, list[str])),)
-
-
-def convert_form_field(field: forms.Field) -> FormFieldConversion:
-    """Map a form field to its Strawberry annotation and decode kind without a column.
-
-    Relation and file kinds are matched first, with an annotation of ``None`` the input build
-    supplies. The exact base field maps to ``str``, and ``MultipleChoiceField`` to ``list[str]``
-    before its ``ChoiceField`` ancestor can match it as a single choice. Any other field takes its
-    nearest registered class, or raises ``ConfigurationError``. Requiredness is
-    ``form_field_required`` without a column.
+    The exact base field maps to ``str``, and ``MultipleChoiceField`` to ``list[str]`` before its
+    ``ChoiceField`` ancestor can match it as a single choice. Any other field takes its nearest
+    registered class (``form_field_scalar``), or raises ``ConfigurationError``. Read
+    ``form_field_kind`` first: a ``ModelChoiceField`` here is its ``ChoiceField`` parent's ``str``.
+    The input build annotates the relation and file kinds itself and widens an optional field.
     """
-    kind = form_field_kind(field)
-    if kind != SCALAR:
-        return _CONVERT_KIND[kind](field)
     if type(field) is forms.Field:
-        return _CONVERT_EXACT_FIELD(field)
-    return convert_with_mro(
-        field,
-        isinstance_prechecks=_MULTIPLE_CHOICE_PRECHECK,
-        scalar_registry=_SCALAR_FORM_FIELDS,
-        fallthrough_error_factory=_unsupported_form_field,
-    )
+        return str
+    if isinstance(field, forms.MultipleChoiceField):
+        return list[str]
+    annotation = form_field_scalar(field)
+    if annotation is None:
+        raise ConfigurationError(
+            f"Unsupported form field type {introspection.kind(field)!r} on form "
+            f"field {field!r}. convert_form_field has no mapping "
+            "for it and no supported ancestor; subclass a supported form field, or, if the "
+            "field is optional, drop it via Meta.fields / Meta.exclude.",
+        )
+    return annotation
 
 
 # The form field classes that read a list (``form_field_reads_list``), each matched with its
@@ -212,19 +168,9 @@ def form_field_reads_list(field: forms.Field) -> bool:
 def form_field_reads_one_value(field: forms.Field) -> bool:
     """Return whether ``field`` is a built-in form field reading a single value.
 
-    A class ``convert_form_field`` registers (``_SCALAR_FORM_FIELDS``), subclasses included, that
-    does not read a list (``form_field_reads_list``). A bare ``forms.Field`` and a consumer
-    subclass no registered class covers answer ``False``: their ``to_python`` may read anything, a
-    list included, so nothing states they read one value.
+    A class ``FORM_FIELD_SCALARS`` registers, subclasses included, that does not read a list
+    (``form_field_reads_list``). A bare ``forms.Field`` and a consumer subclass no registered class
+    covers answer ``False``: their ``to_python`` may read anything, a list included, so nothing
+    states they read one value.
     """
-    return not form_field_reads_list(field) and isinstance(field, _SCALAR_FORM_FIELD_CLASSES)
-
-
-def _unsupported_form_field(field: forms.Field) -> ConfigurationError:
-    """Build the ``ConfigurationError`` for a form field no precheck or registry row matches."""
-    return ConfigurationError(
-        f"Unsupported form field type {introspection.kind(field)!r} on form "
-        f"field {field!r}. convert_form_field has no mapping "
-        "for it and no supported ancestor; subclass a supported form field, or, if the "
-        "field is optional, drop it via Meta.fields / Meta.exclude.",
-    )
+    return not form_field_reads_list(field) and form_field_scalar(field) is not None

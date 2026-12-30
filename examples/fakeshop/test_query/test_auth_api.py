@@ -21,7 +21,8 @@ once it is over; ``OwnAsyncAccessorMiddleware`` gives the request a project's ow
 A test-local ``/graphql-test/`` holder arms optimizer ``strictness="raise"``
 around a groups-exposing user type so an unplanned relation under ``me`` /
 ``login { node }`` is the ``OptimizerError`` on the wire; shipped ``UserType``
-has no relation field. A ``MIDDLEWARE`` override naming ``PlantedActorMiddleware``
+has no relation field. Another such holder declares a model mutation over ``register``'s own
+columns beside it. A ``MIDDLEWARE`` override naming ``PlantedActorMiddleware``
 plants a consumer's own actor object on the request, so ``logout { ok }`` and ``me``
 show which actors count as anonymous and that a raising ``is_authenticated`` reaches
 the error policy before any session teardown.
@@ -77,12 +78,14 @@ from strawberry import relay
 from typing_extensions import TypedDict, Unpack, override
 
 from django_strawberry_framework import (
+    DjangoMutation,
+    DjangoMutationField,
     DjangoSchema,
     DjangoType,
     finalize_django_types,
     strawberry_config,
 )
-from django_strawberry_framework.auth import current_user, login_mutation
+from django_strawberry_framework.auth import current_user, login_mutation, register_mutation
 from django_strawberry_framework.optimizer import DjangoOptimizerExtension
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient
@@ -2194,3 +2197,69 @@ def test_an_unplanned_relation_under_login_node_is_strictness_visible_over_http(
         "node",
         "groupsConnection",
     ], payload
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+def test_register_beside_a_mutation_over_the_same_columns_keeps_its_own_input() -> None:
+    """A project create over register's three columns publishes its own input and stores as sent.
+
+    Both inputs select ``username``, ``email`` and ``password``, but register's ``password`` is
+    hashed, so the two never share an input class: ``RegisterInput`` stays register's alone, and
+    the project's create, a plain model write, stores the text it was sent.
+    """
+    create_users(1)
+    declared: dict[str, object] = {"model": User, "fields": ("id", "username"), "primary": True}
+    type("AuthProbeUser", (DjangoType, relay.Node), {"Meta": type("Meta", (), declared)})
+
+    @strawberry.type
+    class Query:
+        me = current_user()
+
+    register_field = register_mutation()
+
+    class AddUser(DjangoMutation):
+        class Meta:
+            model = User
+            operation = "create"
+            fields = ("username", "email", "password")
+            permission_classes = []
+
+    @strawberry.type
+    class Mutation:
+        register = register_field
+        add_user = DjangoMutationField(AddUser)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, mutation=Mutation)
+
+    arguments = _post_auth_holder(
+        schema,
+        '{ __type(name: "Mutation") { fields { name args { type { ofType { name } } } } } }',
+    )
+    assert json_list(arguments, "data", "__type", "fields") == [
+        {"name": "register", "args": [{"type": {"ofType": {"name": "RegisterInput"}}}]},
+        {
+            "name": "addUser",
+            "args": [{"type": {"ofType": {"name": "UserEmailPasswordUsernameInput"}}}],
+        },
+    ]
+
+    written = _post_auth_holder(
+        schema,
+        "mutation($r: RegisterInput!, $a: UserEmailPasswordUsernameInput!){ "
+        "register(data: $r){ node{ username } errors{ field } } "
+        "addUser(data: $a){ node{ username } errors{ field } } }",
+        variables={
+            "r": {"username": "registered", "password": _STRONG_PASSWORD},
+            "a": {"username": "added", "password": _STRONG_PASSWORD},
+        },
+    )
+    assert written == {
+        "data": {
+            "register": {"node": {"username": "registered"}, "errors": []},
+            "addUser": {"node": {"username": "added"}, "errors": []},
+        },
+    }
+    assert User.objects.get(username="registered").check_password(_STRONG_PASSWORD)
+    assert User.objects.get(username="added").password == _STRONG_PASSWORD

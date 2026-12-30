@@ -715,10 +715,9 @@ def _item_serializer_with_required_extra() -> type[ModelSerializerBase[product_m
 def test_create_required_guard_fires_through_build_input() -> None:
     """Narrowing a required writable field away on create raises at finalize via ``build_input``.
 
-    The bind's own wiring: ``build_input``'s ``_build`` closure runs
-    ``guard_create_required_serializer_fields`` (only on ``CREATE``) BEFORE the
-    per-shape descriptor dedupe. Dropping the required column-less ``confirm`` via
-    ``Meta.fields`` makes the guard fire.
+    The bind's own wiring: ``build_input`` runs ``guard_create_required_serializer_fields``
+    (only on ``CREATE``) BEFORE the per-shape descriptor dedupe. Dropping the required
+    column-less ``confirm`` via ``Meta.fields`` makes the guard fire.
     """
     declare_products_primaries()
     serializer_cls = _item_serializer_with_required_extra()
@@ -2644,6 +2643,165 @@ def test_schema_hook_override_shapes_the_bound_input() -> None:
     assert "description" not in input_fields
 
 
+def test_each_stage_calls_the_schema_hook_at_most_once() -> None:
+    """Class creation, the mount and the bind each read ``get_serializer_for_schema()`` once at most.
+
+    The hook may build a serializer of the project's own, so a stage reading it twice doubles what
+    the project's code costs there.
+    """
+    declare_products_primaries()
+    serializer_cls = _item_serializer()
+    calls: list[str] = []
+
+    class HookMut(SerializerMutation):
+        class Meta:
+            serializer_class = serializer_cls
+            operation = "create"
+
+        @classmethod
+        @override
+        def get_serializer_for_schema(cls) -> dict[str, DRFField]:
+            calls.append(cls.__name__)
+            return super().get_serializer_for_schema()
+
+    at_creation = len(calls)
+    _ = DjangoMutationField(HookMut)
+    at_mount = len(calls) - at_creation
+    finalize_django_types()
+    at_bind = len(calls) - at_creation - at_mount
+
+    assert at_creation == 1
+    assert max(at_mount, at_bind) <= 1
+
+
+def _pick_serializer(choice: str) -> type[ModelSerializerBase[library_models.Genre]]:
+    """A ``PickSerializer`` over ``Genre`` whose column-less ``pick`` lists ``choice`` alone."""
+
+    class PickSerializer(ModelSerializerBase[library_models.Genre]):
+        pick = serializers.ChoiceField(choices=[choice], required=False)
+        shade = serializers.CharField(required=False)
+
+        class Meta:
+            model = library_models.Genre
+            fields = ("name", "pick", "shade")
+
+    return PickSerializer
+
+
+def _create_without_pick(
+    serializer_cls: type[ModelSerializerBase[library_models.Genre]],
+) -> type[SerializerMutation]:
+    class CreateWithoutPick(SerializerMutation):
+        class Meta:
+            serializer_class = serializer_cls
+            operation = "create"
+            exclude = ("pick",)
+
+    return CreateWithoutPick
+
+
+def _create_with_hook_choices(
+    serializer_cls: type[ModelSerializerBase[library_models.Genre]],
+) -> type[SerializerMutation]:
+    class CreateWithHookChoices(SerializerMutation):
+        class Meta:
+            serializer_class = serializer_cls
+            operation = "create"
+            exclude = ("shade",)
+
+        @classmethod
+        @override
+        def get_serializer_for_schema(cls) -> dict[str, DRFField]:
+            return dict(bound_fields(_pick_serializer("b")()))
+
+    return CreateWithHookChoices
+
+
+@pytest.mark.parametrize(
+    "declarations",
+    [
+        pytest.param((_create_without_pick, _create_with_hook_choices), id="left-out-first"),
+        pytest.param((_create_with_hook_choices, _create_without_pick), id="published-first"),
+    ],
+)
+def test_a_choice_field_one_mutation_leaves_out_claims_no_enum_name(
+    declarations: tuple[
+        Callable[[type[ModelSerializerBase[library_models.Genre]]], type[SerializerMutation]],
+        Callable[[type[ModelSerializerBase[library_models.Genre]]], type[SerializerMutation]],
+    ],
+) -> None:
+    """A mutation publishing no ``pick`` binds beside one whose hook gives ``pick`` other choices.
+
+    Both name the enum of ``pick`` alike, and only the mutation that publishes the field may claim
+    the name, so the pair binds in either declaration order with the hook's choices.
+    """
+    _declare_primary(library_models.Genre, status_field="name", exposes_status=False)
+    serializer_cls = _pick_serializer("a")
+    declare_first, declare_second = declarations
+    first, second = declare_first(serializer_cls), declare_second(serializer_cls)
+
+    @strawberry.type
+    class Mutation:
+        first_write = DjangoMutationField(first)
+        second_write = DjangoMutationField(second)
+
+    finalize_django_types()
+
+    sdl = DjangoSchema(query=PingQuery, mutation=Mutation).as_str()
+    assert "enum PickSerializerInputPickEnum {\n  b\n}" in sdl
+
+
+class _OddField(serializers.Field[object, object, object, object]):
+    """A DRF field no converter is registered for."""
+
+
+def _odd_field_mutation(write_operation: str) -> type[SerializerMutation]:
+    """Declare a write dropping the required ``name`` and keeping an unconvertible ``odd``."""
+
+    class OddSerializer(ModelSerializerBase[library_models.Genre]):
+        odd = _OddField(required=False)
+
+        class Meta:
+            model = library_models.Genre
+            fields = ("name", "odd")
+
+    class WriteOdd(SerializerMutation):
+        class Meta:
+            serializer_class = OddSerializer
+            operation = write_operation
+            exclude = ("name",)
+
+    return WriteOdd
+
+
+@pytest.mark.parametrize(
+    ("operation", "refusal"),
+    [
+        pytest.param(
+            "create",
+            "SerializerMutation create input for OddSerializer drops required serializer "
+            "field(s) ['name']",
+            id="create",
+        ),
+        pytest.param(
+            "update",
+            "odd: Unsupported serializer field type '_OddField' on serializer field 'odd'.",
+            id="update",
+        ),
+    ],
+)
+def test_a_create_refuses_a_dropped_required_field_before_an_unconvertible_one(
+    operation: str,
+    refusal: str,
+) -> None:
+    """A create with both mistakes names the dropped required field; an update has only the other."""
+    _declare_primary(library_models.Genre, status_field="name", exposes_status=False)
+    mutation = _odd_field_mutation(operation)
+    assert mutation in iter_mutations()
+
+    assert _finalize_refusal().startswith(refusal)
+
+
 # ---------------------------------------------------------------------------
 # Meta.injected_fields explicit contract
 # ---------------------------------------------------------------------------
@@ -2775,6 +2933,19 @@ def test_nested_narrowing_keeping_required_child_fields_or_updating_binds(
     finalize_django_types()
 
     assert read_attr(mutation, "_input_class") is not None
+
+
+def test_an_unknown_nested_optional_field_is_refused_at_the_bind() -> None:
+    """A misspelt ``NestedSerializerConfig.optional_fields`` name fails finalize, not the class.
+
+    The nested input is walked when it is built, so the declaration itself succeeds.
+    """
+    _nested_narrow_mutation("create", NestedSerializerConfig(optional_fields=("nope",)))
+
+    assert _finalize_refusal() == (
+        "shelves: SerializerMutation for NestedShelfSerializer declares `optional_fields` naming "
+        "field(s) not in the effective input set: ['nope']."
+    )
 
 
 def test_unknown_injected_fields_meta_key_still_rejected() -> None:

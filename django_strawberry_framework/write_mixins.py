@@ -17,8 +17,7 @@ own allowed keys. The shared machinery covers:
   (``own_backing_class`` / ``resolve_meta_model`` / ``resolve_backed_model_or_raise``);
 - the declaration ledger and the ``Meta``-validating metaclass
   (``DeclarationRegistry`` / ``DjangoMutationMetaclass``);
-- the input build / stash helpers and the phase-2.5 drain
-  (``build_and_stash_input`` / ``bind_write_declarations``).
+- the input publisher and the phase-2.5 drain (``stash_input`` / ``bind_write_declarations``).
 
 The ``Meta``-key typo guard each ``_validate_meta`` runs
 (``utils/inputs.py::reject_unknown_meta_keys``) is not here: the set
@@ -51,7 +50,7 @@ from .utils.lazy import unwrap_lazy_object
 from .utils.relations import is_model_class
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
     from typing import Protocol, TypeAlias
 
     from django.db import models
@@ -65,11 +64,8 @@ if TYPE_CHECKING:
     from .rest_framework.inputs import NestedSerializerConfig
     from .rest_framework.serializer_converter import DRFSerializer
     from .types.base import DjangoType
-    from .utils.inputs import InputFieldSpec
+    from .utils.inputs import InputFieldSpec, MaterializeFn
 
-    # The per-flavor stash value a build answers
-    # beside its input class (the form's ``field_specs`` list, the serializer shape).
-    _PayloadT = TypeVar("_PayloadT")
     # The class ``require_subclass`` gates against.
     _ExpectedT = TypeVar("_ExpectedT")
 
@@ -135,23 +131,18 @@ def normalize_meta_field_selection(
     return normalize_field_selection(fields, exclude, flavor, ordered=fields_ordered)
 
 
-def build_and_stash_input(
+def stash_input(
     cls: WriteMutationClass,
-    *,
-    build: Callable[[], tuple[type[object], _PayloadT]],
-    materialize: Callable[[str, type[object], str], None],
-    specs_of: Callable[[_PayloadT], list[InputFieldSpec]],
+    input_cls: type[object],
+    specs: Sequence[InputFieldSpec],
+    materialize: MaterializeFn,
 ) -> type[object]:
-    """Materialize a built input + stash its reverse map on the mutation.
+    """Publish a built input under its own name and stash its reverse map on the mutation.
 
-    ``build()`` returns the input class and a flavor-specific value. Materialize
-    the class in the flavor's input namespace, then store the reverse map
-    ``specs_of`` returns on the declaration. The owner label identifies ``cls``
-    in a name collision.
+    The owner label identifies ``cls`` in a name collision.
     """
-    input_cls, payload = build()
     materialize(input_cls.__name__, input_cls, f"the input of {cls.__module__}.{cls.__qualname__}")
-    cls._input_field_specs = specs_of(payload)
+    cls._input_field_specs = specs
     return input_cls
 
 

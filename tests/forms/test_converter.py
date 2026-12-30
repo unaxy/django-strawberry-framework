@@ -44,7 +44,6 @@ from django.db import models
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.forms.converter import (
-    _SCALAR_FORM_FIELDS,
     FORM_FIELD_SCALARS,
     convert_form_field,
     form_field_kind,
@@ -90,13 +89,13 @@ from tests._idioms import ListReadingField, MultipartTextarea
         (forms.TimeField(), datetime.time),
         (forms.MultipleChoiceField(), list[str]),
         (forms.TypedMultipleChoiceField(), list[str]),
+        (type("TagsField", (forms.MultipleChoiceField,), {})(), list[str]),
     ],
 )
 def test_scalar_field_annotations(field: forms.Field, expected: object) -> None:
     """Each supported scalar form field maps to its Strawberry annotation, kind ``scalar``."""
-    conversion = convert_form_field(field)
-    assert conversion.annotation == expected
-    assert conversion.kind == SCALAR
+    assert convert_form_field(field) == expected
+    assert form_field_kind(field) == SCALAR
 
 
 def test_null_boolean_field_is_optional_bool() -> None:
@@ -105,12 +104,10 @@ def test_null_boolean_field_is_optional_bool() -> None:
     Optionality holds regardless of the field's declared required flag; the input build
     widens it to ``bool | None``.
     """
-    conversion = convert_form_field(forms.NullBooleanField())
-    assert conversion.annotation is bool
-    assert conversion.kind == SCALAR
-    assert conversion.required is False
-    assert convert_form_field(forms.NullBooleanField(required=True)).required is False
-    assert convert_form_field(forms.NullBooleanField(required=False)).required is False
+    assert convert_form_field(forms.NullBooleanField()) is bool
+    assert form_field_required(forms.NullBooleanField()) is False
+    assert form_field_required(forms.NullBooleanField(required=True)) is False
+    assert form_field_required(forms.NullBooleanField(required=False)) is False
 
 
 def test_null_boolean_subclass_with_real_validation_stays_required() -> None:
@@ -123,7 +120,7 @@ def test_null_boolean_subclass_with_real_validation_stays_required() -> None:
         flag = RequiredNullableBoolean(required=True)
 
     field = ProbeForm.base_fields["flag"]
-    assert convert_form_field(field).required is True
+    assert form_field_required(field) is True
     assert ProbeForm(data={}).is_valid() is False
     assert ProbeForm(data={}).errors["flag"] == ["This field is required."]
 
@@ -135,9 +132,7 @@ def test_json_field_maps_to_json_scalar_not_charfield_str() -> None:
     ``str`` and the generated input would reject object / array literals that
     Django's form field (and the serializer / model scalar tables) accept.
     """
-    conversion = convert_form_field(forms.JSONField())
-    assert conversion.annotation is strawberry.scalars.JSON
-    assert conversion.kind == SCALAR
+    assert convert_form_field(forms.JSONField()) is strawberry.scalars.JSON
 
 
 def test_the_form_converter_registry_is_derived_from_the_one_form_field_table() -> None:
@@ -147,9 +142,7 @@ def test_the_form_converter_registry_is_derived_from_the_one_form_field_table() 
     so a form field publishes one scalar in a form mutation and in a filter input. Each row
     converts to its table scalar.
     """
-    converted = {
-        cls: converter(cls()).annotation for cls, converter in _SCALAR_FORM_FIELDS.items()
-    }
+    converted = {cls: convert_form_field(cls()) for cls in FORM_FIELD_SCALARS}
     assert converted == dict(FORM_FIELD_SCALARS)
     assert list(converted) == list(FORM_FIELD_SCALARS)
 
@@ -181,7 +174,7 @@ def test_form_field_scalar_reads_the_nearest_registered_class(
 @pytest.mark.parametrize("required", [True, False], ids=["required", "optional"])
 def test_required_ness_reflects_field_required(*, required: bool) -> None:
     """A non-NullBoolean conversion preserves its field's requiredness."""
-    assert convert_form_field(forms.CharField(required=required)).required is required
+    assert form_field_required(forms.CharField(required=required)) is required
 
 
 # ---------------------------------------------------------------------------
@@ -198,9 +191,7 @@ def test_model_choice_field_is_relation_single() -> None:
     Relay-vs-raw-pk id-type assertions live in ``test_inputs.py``.
     """
     field: forms.ModelChoiceField[models.Model] = forms.ModelChoiceField(queryset=None)
-    conversion = convert_form_field(field)
-    assert conversion.kind == RELATION_SINGLE
-    assert conversion.annotation is None
+    assert form_field_kind(field) == RELATION_SINGLE
 
 
 def test_model_multiple_choice_field_is_relation_multi() -> None:
@@ -208,15 +199,13 @@ def test_model_multiple_choice_field_is_relation_multi() -> None:
     field: forms.ModelMultipleChoiceField[models.Model] = forms.ModelMultipleChoiceField(
         queryset=None,
     )
-    conversion = convert_form_field(field)
-    assert conversion.kind == RELATION_MULTI
-    assert conversion.annotation is None
+    assert form_field_kind(field) == RELATION_MULTI
 
 
 @pytest.mark.parametrize("field_class", [forms.FileField, forms.ImageField], ids=["file", "image"])
 def test_file_and_image_fields_are_file_kind(field_class: type[forms.FileField]) -> None:
     """Each upload form-field flavor has file kind before input-build annotation."""
-    assert convert_form_field(field_class()).kind == FILE
+    assert form_field_kind(field_class()) == FILE
 
 
 class _UnsupportedField(forms.Field):
@@ -340,21 +329,17 @@ def test_form_field_required_column_backed_variations(
 
 
 @pytest.mark.parametrize(
-    ("kind", "expected", "annotation"),
+    ("kind", "expected"),
     [
-        pytest.param("single", RELATION_SINGLE, None, id="model-choice"),
-        pytest.param("multi", RELATION_MULTI, None, id="model-multiple-choice"),
-        pytest.param("file", FILE, None, id="file"),
-        pytest.param("image", FILE, None, id="image"),
-        pytest.param("scalar-list", SCALAR, list[str], id="multiple-choice"),
+        pytest.param("single", RELATION_SINGLE, id="model-choice"),
+        pytest.param("multi", RELATION_MULTI, id="model-multiple-choice"),
+        pytest.param("file", FILE, id="file"),
+        pytest.param("image", FILE, id="image"),
+        pytest.param("scalar-list", SCALAR, id="multiple-choice"),
     ],
 )
-def test_custom_subclasses_of_precheck_kinds(kind: str, expected: str, annotation: object) -> None:
-    """A supported field subclass keeps the converter's precheck kind and its annotation.
-
-    A relation or file kind carries no scalar annotation; a ``MultipleChoiceField``
-    subclass is the ``list[str]`` scalar its base converts to.
-    """
+def test_custom_subclasses_of_precheck_kinds(kind: str, expected: str) -> None:
+    """A subclass of a supported field keeps its base's decode kind."""
 
     class CustomModelChoiceField(forms.ModelChoiceField[models.Model]):
         pass
@@ -378,8 +363,7 @@ def test_custom_subclasses_of_precheck_kinds(kind: str, expected: str, annotatio
         "image": CustomImageField(),
         "scalar-list": CustomMultipleChoiceField(),
     }
-    conversion = convert_form_field(fields[kind])
-    assert (conversion.kind, conversion.annotation) == (expected, annotation)
+    assert form_field_kind(fields[kind]) == expected
 
 
 @pytest.mark.parametrize(
@@ -464,4 +448,4 @@ def test_postgres_array_form_fields_read_a_list() -> None:
     assert form_field_reads_list(simple)
     assert form_field_reads_list(SplitArrayField(forms.CharField(), size=2))
     assert form_field_reads_list(TagList(forms.CharField()))
-    assert convert_form_field(simple).annotation is str
+    assert convert_form_field(simple) is str

@@ -849,7 +849,6 @@ def test_model_decode_step_keeps_scalar_id_suffix_field_provided() -> None:
     data = Probe(object_id=5, tag="x", content_type_id=saved_pk(content_type))
     assert has_object_definition(Probe)
     specs, model_fields = mutation_input_field_specs(
-        library_models.TaggedItem,
         Probe,
         editable_input_fields(library_models.TaggedItem, operation_kind=CREATE),
     )

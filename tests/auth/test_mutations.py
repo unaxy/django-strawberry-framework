@@ -794,6 +794,90 @@ def test_register_only_surface_keyed_bind_emits_no_login_logout_payloads() -> No
     assert spec_by_attr["username"].kind != EXCLUDED
 
 
+def _create_over_a_model_named_register() -> type[DjangoMutation]:
+    """Declare a create over a project model named ``Register``, which publishes ``RegisterInput``."""
+
+    class Register(djmodels.Model):
+        title: djmodels.TextField[str, str] = djmodels.TextField()
+
+        class Meta:
+            app_label = _unique_app_label()
+
+        @override
+        def __str__(self) -> str:
+            return self.title
+
+    class RegisterT(DjangoType):
+        class Meta:
+            model = Register
+            fields = ("id",)
+
+    assert registry.get(Register) is RegisterT
+
+    class AddRegister(DjangoMutation):
+        class Meta:
+            model = Register
+            operation = "create"
+
+    return AddRegister
+
+
+def _delete_mutation_named_register() -> type[DjangoMutation]:
+    """Declare a mutation class named ``Register``, which publishes ``RegisterPayload``."""
+
+    class Register(DjangoMutation):
+        class Meta:
+            model = User
+            operation = "delete"
+
+    return Register
+
+
+@pytest.mark.parametrize(
+    (
+        "declare",
+        "name",
+        "slot",
+        "register_owner",
+    ),
+    [
+        pytest.param(
+            _create_over_a_model_named_register,
+            "RegisterInput",
+            "input",
+            "the auth register mutation",
+            id="model",
+        ),
+        pytest.param(
+            _delete_mutation_named_register,
+            "RegisterPayload",
+            "payload",
+            f"{auth_mutations.__name__}._synthesize_register_rider.<locals>.Register",
+            id="mutation",
+        ),
+    ],
+)
+def test_a_project_class_publishing_a_register_name_is_refused_naming_both(
+    declare: Callable[[], type[DjangoMutation]],
+    name: str,
+    slot: str,
+    register_owner: str,
+) -> None:
+    """A project's ``Register`` model or mutation meets the auth surface's fixed name at finalize."""
+    _declare_user_type()
+    mutation = declare()
+    register_mutation()
+
+    with pytest.raises(ConfigurationError) as exc_info:
+        finalize_django_types()
+
+    assert str(exc_info.value).startswith(
+        f"{name!r} is materialized by two distinct DjangoMutation input classes: "
+        f"the {slot} of {mutation.__module__}.{mutation.__qualname__} vs "
+        f"the {slot} of {register_owner}. ",
+    )
+
+
 def test_reload_idempotence_cycle_rebuilds_the_full_auth_surface() -> None:
     """Finalize -> ``registry.clear()`` -> re-declare -> finalize reconstructs everything."""
     first = _login_logout_schema()
@@ -1535,7 +1619,6 @@ def test_exclusion_seam_captures_password_and_preserves_the_provided_marker() ->
     data = ProbeRegisterInput(username="seam_probe", password="raw-secret")
     assert has_object_definition(ProbeRegisterInput)
     specs, model_fields = mutation_input_field_specs(
-        User,
         ProbeRegisterInput,
         editable_input_fields(User, operation_kind=CREATE),
         excluded_attrs={"password"},
@@ -1578,7 +1661,6 @@ def test_model_decode_step_without_exclusion_captures_no_excluded_values() -> No
     input_cls = ProbeInput
     assert has_object_definition(input_cls)
     specs, model_fields = mutation_input_field_specs(
-        User,
         input_cls,
         editable_input_fields(User, operation_kind=CREATE),
     )
