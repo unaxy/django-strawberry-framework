@@ -813,6 +813,12 @@ def _keyset_window_slice_from_arguments(
     return bounds, seeks.get("after")
 
 
+#: Fallback reason for a payload carrying sidecar arguments. The keyset-order
+#: refusal in ``plan_connection_relation`` matches it to keep those keys
+#: strictness-visible, so both sites spell this one token.
+_SIDECAR_ARGUMENTS_REASON = "sidecar arguments"
+
+
 def _divergent_key_windows(
     response_key_arguments: Mapping[str | None, Mapping[str, object]],
     info: GraphQLResolveInfo[object] | None,
@@ -860,7 +866,7 @@ def _divergent_key_windows(
     fallbacks: list[tuple[str | None, str]] = []
     for resp_key, key_arguments in response_key_arguments.items():
         if has_connection_sidecar_kwargs(key_arguments):
-            fallbacks.append((resp_key, "sidecar arguments"))
+            fallbacks.append((resp_key, _SIDECAR_ARGUMENTS_REASON))
             continue
         seek: KeysetSeek | None = None
         try:
@@ -1267,7 +1273,9 @@ def plan_connection_relation(
         # strictness must not preempt the field's own error with an N+1
         # error. A sidecar key stays strictness-visible: its ``orderBy:`` /
         # ``filter:`` is the shipped per-parent fallback.
-        sidecar_keys = {key for key, reason in argument_pass[2] if reason == "sidecar arguments"}
+        sidecar_keys = {
+            key for key, reason in argument_pass[2] if reason == _SIDECAR_ARGUMENTS_REASON
+        }
         keys.account([key for key in response_key_arguments if key not in sidecar_keys])
         return plan
     child_queryset, order_by, keyset_window_state = ordered

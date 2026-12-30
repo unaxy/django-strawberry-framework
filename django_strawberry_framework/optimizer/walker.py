@@ -332,7 +332,7 @@ def _build_child_queryset(
         queryset = (
             base_queryset(related_model) if field.is_many_side else related_queryset(related_model)
         )
-    if target_definition is not None and target_definition.has_custom_get_queryset:
+    if target_definition is not None and _target_has_custom_get_queryset(target_definition):
         # The slice axis is the one axis the two child policies differ on, and it
         # differs because the paths do.
         #
@@ -550,9 +550,9 @@ def _read_row(
             first.hinted |= hint.prefetch_obj is not None
             for passed, hop_name in trail if hint.prefetch_obj is not None else ():
                 passed.hints.add(hop_name)
-            first.skips |= hint.skip
+            first.skips |= hint_is_skip(hint)
             own = django_field.consumer_assigned
-            first.apart |= hint.skip or hint.prefetch_obj is not None or own
+            first.apart |= hint_is_skip(hint) or hint.prefetch_obj is not None or own
         if not django_field.one_to_one:
             level = row.others.setdefault(python_name, _Row(related, origin, fetched=fetched))
             level.behind |= behind
