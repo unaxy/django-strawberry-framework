@@ -4568,8 +4568,7 @@ class RelatedFilter(RelatedSetTargetMixin["FilterSet"], ModelChoiceFilter):
             model = _set_model(self.filterset)
             if model is not None:
                 return base_queryset(require(model, is_model_class))
-            owner: type[object] | None = getattr(self, self._owner_attr, None)
-            owner_label = owner.__qualname__ if is_class(owner) else "<unbound>"
+            owner_label = self._owner_label()
             raise ConfigurationError(
                 f"{owner_label}: RelatedFilter {self.field_name!r} has no target FilterSet and "
                 "no queryset=, so its form field has no rows to look a value up in and "

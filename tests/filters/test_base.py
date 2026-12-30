@@ -4473,6 +4473,25 @@ def test_related_filter_gate_rejection_message_is_pinned() -> None:
     )
 
 
+def test_related_filter_placeholder_refusal_names_unbound_owner() -> None:
+    """A never-bound placeholder reports ``<unbound>`` as its owner label.
+
+    The target gate's twin: ``RelatedFilter.get_queryset`` names the same bound
+    owner (pinned bound at finalize in ``test_finalizer.py`` and live in
+    ``test_placeholder_related_filter_api.py``); the never-bound arm reads
+    ``<unbound>`` from the one owner-label derivation both sites compose.
+    """
+    related = RelatedFilter(None, field_name="branch")
+    with pytest.raises(ConfigurationError) as exc_info:
+        _ = related.get_queryset(None)
+    assert str(exc_info.value) == (
+        "<unbound>: RelatedFilter 'branch' has no target FilterSet and no queryset=, so its "
+        "form field has no rows to look a value up in and every form build would fail. "
+        "Bind a target FilterSet (RelatedFilter(SomeFilterSet)), pass queryset=, or "
+        "redeclare the placeholder in the subclass that binds it."
+    )
+
+
 def test_relation_identity_column_follows_a_relation_valued_primary_key() -> None:
     """A target whose own key is a one-to-one types by the column that key points at.
 

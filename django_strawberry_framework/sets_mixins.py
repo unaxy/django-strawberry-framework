@@ -214,6 +214,18 @@ class RelatedSetTargetMixin(LazyRelatedClassMixin, Generic[_SetT_co]):
         if not hasattr(self, self._owner_attr):
             setattr(self, self._owner_attr, owner)
 
+    def _owner_label(self) -> str:
+        """Return the refusal subject naming this declaration's owner.
+
+        ``_bind_owner`` is the one writer of the owner slot, and it stores a set
+        class: a bound declaration reads its owner's qualname, an unbound one
+        (slot absent, or not a class) reads ``<unbound>``. Both refusals that
+        name the owner -- this mixin's target gate and the filter family's
+        placeholder-queryset refusal -- compose this one derivation.
+        """
+        owner: type[object] | None = getattr(self, self._owner_attr, None)
+        return owner.__qualname__ if is_class(owner) else "<unbound>"
+
     def _resolved_target(self) -> type[_SetT_co] | None:
         """Resolve and validate the target, reusing the previous successful class by identity.
 
@@ -246,9 +258,7 @@ class RelatedSetTargetMixin(LazyRelatedClassMixin, Generic[_SetT_co]):
         have already been through ``resolve_lazy_class``.
         """
         if not (is_class(resolved) and issubclass(resolved, self._family_class)):
-            # ``_bind_owner`` is the one writer of the owner slot, and it stores a set class.
-            owner: type[object] | None = getattr(self, self._owner_attr, None)
-            owner_label = owner.__qualname__ if is_class(owner) else "<unbound>"
+            owner_label = self._owner_label()
             declaration, family, twin, verb = self._gate_words
             raise ConfigurationError(
                 f"{owner_label} declares {declaration} {read_attr(self, 'field_name')!r} "
