@@ -5483,3 +5483,17 @@ def test_a_child_row_is_served_as_its_parents_proxy_and_any_other_object_as_give
     assert row_as(served, proxy) is served
     genre = Genre(name="Essay")
     assert row_as(genre, proxy) is genre
+
+
+@pytest.mark.django_db
+def test_a_child_row_that_deferred_its_parents_key_is_served_with_it() -> None:
+    """The child loads its own key; the parent's relations load by the one it is known by there."""
+    _ = SelfServeDesk.objects.create(name="Front")
+    desk = SelfServeDesk.objects.only("pk").get()
+    assert "id" in desk.get_deferred_fields()
+
+    served = require_instance(row_as(desk, Venue), Venue)
+
+    assert type(served) is Venue
+    assert served.pk == desk.pk
+    assert served == Venue.objects.get()

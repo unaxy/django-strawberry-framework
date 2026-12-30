@@ -9,8 +9,8 @@ primary's rule, and staff, whom the secondary admits, reads every row. The optim
 plans the level below such a relation against the secondary's own fields, so a relation
 only the secondary publishes is fetched in the plan's statements, never lazily per row,
 and a connection only the secondary synthesizes is window-planned. A relation annotated
-through ``strawberry.lazy`` reads the secondary it names. A relation targeting a proxy
-model reads a secondary declared over its concrete model the same way.
+through ``strawberry.lazy`` reads the secondary it names, or names an alias of. A relation
+targeting a proxy model reads a secondary declared over its concrete model the same way.
 
 A type over a proxy, a sibling proxy or the concrete model serves the relation's rows as its
 own model's: its hook gets that model's queryset, planned or not, and each row is an instance
@@ -413,9 +413,11 @@ def test_secondary_connection_below_an_override_is_window_planned() -> None:
 
 @_OPTIMIZER
 @pytest.mark.django_db
+@pytest.mark.parametrize("aliased", [False, True], ids=["the-type", "an-alias-of-it"])
 def test_a_lazily_annotated_relation_applies_the_secondary_rule(
     monkeypatch: pytest.MonkeyPatch,
     *,
+    aliased: bool,
     optimizer: bool,
 ) -> None:
     """A ``strawberry.lazy`` annotation publishes the secondary it names, whose rule hides a row."""
@@ -441,7 +443,8 @@ def test_a_lazily_annotated_relation_applies_the_secondary_rule(
         ) -> QuerySet[models.Shelf]:
             return queryset.exclude(topic="secret")
 
-    monkeypatch.setattr(sys.modules[__name__], "LazyShelfType", LazyShelfType, raising=False)
+    named = Annotated[LazyShelfType, "A shelf the reader may see."] if aliased else LazyShelfType
+    monkeypatch.setattr(sys.modules[__name__], "LazyShelfType", named, raising=False)
 
     class BookType(DjangoType):
         shelf: Annotated["LazyShelfType", strawberry.lazy(__name__)] | None

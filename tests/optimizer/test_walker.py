@@ -1324,6 +1324,19 @@ def test_plan_elides_forward_fk_when_relay_target_id_reads_the_pk(shape: str) ->
     assert plan.fk_id_elisions == (f"{relation}@{relation}",)
 
 
+def test_plan_keeps_the_key_of_a_row_a_one_to_one_leads_back_to() -> None:
+    """A multi-table child's root row defers its parent's key, which the way back reads it by."""
+    _ = make_django_type("PatronType", Patron, ("name", "card"), node=False)
+    _ = make_django_type("CardType", MembershipCard, ("barcode", "patron"), node=False)
+
+    plan = plan_optimizations(
+        [_sel("patron", selections=[_sel("card", selections=[_sel("barcode")])])],
+        MembershipCard,
+    )
+
+    assert set(plan.only_fields) >= {"barcode", "id"}
+
+
 def _listed_one_to_one_pk_plan(
     namespace_extra: dict[str, object] | None = None,
 ) -> OptimizationPlan:

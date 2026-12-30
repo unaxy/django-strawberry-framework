@@ -25,23 +25,27 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable
 from types import SimpleNamespace
-from typing import NoReturn, cast
+from typing import Annotated, NoReturn, cast
 
 import pytest
+import strawberry
 from apps.library.models import (
     Book,
     Edition,
     Genre,
+    KioskFault,
     LendingDesk,
     Loan,
     MembershipCard,
     Patron,
     PatronProfile,
     RepairTicket,
+    SelfServeDesk,
     Shelf,
     TaggedItem,
     Venue,
 )
+from django.db.models import Model, QuerySet
 from graphql import GraphQLError
 from strawberry import relay
 from typing_extensions import override
@@ -709,4 +713,79 @@ def test_published_relation_target_rejects_mti_child_secondary_for_parent_fk(
 
     assert definition.published_relation_target("venue") is (
         VenueType.__django_strawberry_definition__
+    )
+
+
+class _HookedType(DjangoType):
+    """What the types below share: a ``get_queryset``, asked of each with its own ``cls``."""
+
+    @classmethod
+    @override
+    def get_queryset(
+        cls,
+        queryset: QuerySet[Model],
+        info: object,
+        **kwargs: object,
+    ) -> QuerySet[Model]:
+        return queryset
+
+
+def test_a_postponed_annotation_past_a_types_own_hook_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The module postpones its annotations, so the class body leaves the parent type as text."""
+
+    class KioskType(_HookedType):
+        class Meta:
+            model = SelfServeDesk
+            fields = ("id",)
+
+    class DeskType(_HookedType):
+        class Meta:
+            model = LendingDesk
+            fields = ("id",)
+
+    class FaultType(DjangoType):
+        kiosk: DeskType
+
+        class Meta:
+            model = KioskFault
+            fields = ("id", "kiosk")
+
+    monkeypatch.setattr(sys.modules[__name__], "DeskType", DeskType, raising=False)
+
+    assert FaultType.__annotations__["kiosk"] == "DeskType"
+    assert registry.get(SelfServeDesk) is KioskType
+    with pytest.raises(ConfigurationError, match="past the get_queryset of DeskType: "):
+        finalize_django_types()
+
+
+def test_a_postponed_union_beside_the_parent_asks_the_hook_of_the_child_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every kiosk answers as the kiosk's type, the one the relation asks."""
+
+    class KioskType(_HookedType):
+        class Meta:
+            model = SelfServeDesk
+            fields = ("id",)
+
+    class DeskType(_HookedType):
+        class Meta:
+            model = LendingDesk
+            fields = ("id",)
+
+    class FaultType(DjangoType):
+        kiosk: Annotated[DeskType | KioskType, strawberry.union("Place")]
+
+        class Meta:
+            model = KioskFault
+            fields = ("id", "kiosk")
+
+    for named in (KioskType, DeskType):
+        monkeypatch.setattr(sys.modules[__name__], named.__name__, named, raising=False)
+    finalize_django_types()
+
+    assert FaultType.__django_strawberry_definition__.published_relation_target("kiosk") is (
+        KioskType.__django_strawberry_definition__
     )

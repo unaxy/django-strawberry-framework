@@ -340,18 +340,21 @@ def queryset_as(
 
 
 def row_as(row: object, model: type[models.Model]) -> object:
-    """Return ``row`` as an instance of ``model``, a proxy of the same table; else as given.
+    """Return ``row``, of ``model``'s table or a child's, as ``model``'s own; else as given.
 
-    Django joins and lazy-loads the relation's declared model only. The result is a second
+    Django joins and lazy-loads the relation's declared model only, and a relation can hold the
+    row it was reached back from, of any model below. The result is a second
     instance, since ``row`` can be the parent another field is reading, built by ``from_db`` as
     any loaded row is; what else ``row`` holds is carried over. They share their ``_state``, so
     a relation either loads is loaded for both, and the new one joins the ``FETCH_PEERS`` peers.
     """
     row = unwrap_lazy_object(row)
     concrete = require(model._meta.concrete_model, is_model_class)
-    if isinstance(row, model) or not isinstance(row, concrete):
+    if type(row) is model or not isinstance(row, concrete):
         return row
-    held = instance_state(row)
+    # A child's row loads its own key and can defer the one it is read by here.
+    keys = {key.attname: read_attr(row, key.attname) for key in model._meta.pk_fields}
+    held = {**instance_state(row), **keys}
     names = [field.attname for field in model._meta.concrete_fields if field.attname in held]
     served = model.from_db(row._state.db, names, [held[name] for name in names])
     instance_state(served).update({**held, **instance_state(served), "_state": row._state})

@@ -22,24 +22,32 @@ and the consumer-annotation bypass of those converter raises in
 
 import enum
 import importlib
+import operator
 import sys
 import types
+import typing
 import uuid
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Annotated, ClassVar, get_args
+from typing import TYPE_CHECKING, Annotated, ClassVar, NamedTuple, get_args
 
 import pytest
 import strawberry
 from apps.library.models import (
     Book,
+    Branch,
+    BranchSignage,
     Genre,
+    KioskFault,
     LendingDesk,
     MembershipCard,
+    OpenVenue,
     Patron,
+    ProxyBranch,
     RepairTicket,
     SelfServeDesk,
     Shelf,
     Venue,
+    VisibleBranch,
 )
 from apps.products.models import Category, Entry, Item, Property
 from django.db import models
@@ -89,7 +97,7 @@ from tests._idioms import (
     is_object_list,
     resolver_function,
 )
-from tests.optimizer._link_models import LnkBoth
+from tests.optimizer._link_models import LnkBoth, LnkLeft, LnkRight, LnkRightNote
 from tests.types import fixtures
 
 if TYPE_CHECKING:
@@ -1788,6 +1796,45 @@ def test_the_list_form_a_relay_type_replaced_points_to_relation_shapes() -> None
     )
 
 
+def test_a_query_name_only_an_interface_declares_points_to_relation_shapes() -> None:
+    """A venue holds ``repairticket_set`` and no ``repairticket``: only a generated list reads it."""
+    ticket_type = make_django_type("TicketType", RepairTicket, ("id", "code"))
+    listed = strawberry.interface(
+        type("Ticketed", (), {"__annotations__": {"repairticket": list[ticket_type]}}),
+    )
+    _ = _extending(
+        (DjangoType,),
+        ("id", "repairticket"),
+        model=Venue,
+        meta={"interfaces": (relay.Node, listed)},
+    )
+
+    with pytest.raises(
+        ConfigurationError,
+        match=r'the list form of repairticket, .* Set Meta\.relation_shapes to "both" or "list"',
+    ):
+        finalize_django_types()
+
+
+def test_a_query_name_the_model_answers_itself_is_published(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The row's own ``repairticket`` is read, as any attribute an interface declares."""
+    monkeypatch.setattr(Venue, "repairticket", None, raising=False)
+    ticket_type = make_django_type("TicketType", RepairTicket, ("id", "code"))
+    latest = strawberry.interface(
+        type("Ticketed", (), {"__annotations__": {"repairticket": ticket_type | None}}),
+    )
+    child = _extending(
+        (DjangoType,),
+        ("id", "repairticket"),
+        model=Venue,
+        meta={"interfaces": (relay.Node, latest)},
+    )
+
+    assert "repairticket" in _published(child)
+
+
 def _shelf_types(*, secondary_hook: bool) -> tuple[type[DjangoType], type[DjangoType]]:
     """The primary type over a shelf, with a hook, and a secondary with one if asked."""
 
@@ -1813,8 +1860,49 @@ def _shelf_types(*, secondary_hook: bool) -> tuple[type[DjangoType], type[Django
     return first, second
 
 
-def _union(first: type[DjangoType], second: type[DjangoType]) -> object:
-    return Annotated[first | second, strawberry.union("Holder")]
+#: The module the lazy spellings below name, filled by each as it declares its types.
+_LAZY_SHELVES = "lazy_shelves"
+
+
+@pytest.fixture
+def lazy_shelves(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An importable module for ``strawberry.lazy`` to read."""
+    monkeypatch.setitem(sys.modules, _LAZY_SHELVES, types.ModuleType(_LAZY_SHELVES))
+
+
+def _lazy(name: str, held: object) -> object:
+    """``held`` by a lazy reference to ``name``, where the module holds it."""
+    setattr(sys.modules[_LAZY_SHELVES], name, held)
+    return Annotated[name, strawberry.lazy(_LAZY_SHELVES)]
+
+
+def _union(*members: object) -> object:
+    """A union of ``members``, which a type checker cannot read as types."""
+    either = object_result(operator.getitem, read_attr(typing, "Union"), members)
+    return Annotated[either, strawberry.union("Holder")]
+
+
+def _lazy_members(first: type[DjangoType], second: type[DjangoType]) -> object:
+    return _union(_lazy("First", first), _lazy("Second", second))
+
+
+def _one_lazy_member(first: type[DjangoType], second: type[DjangoType]) -> object:
+    return _union(first, _lazy("Second", second))
+
+
+def _lazy_union(first: type[DjangoType], second: type[DjangoType]) -> object:
+    return _lazy("Holder", _union(first, second))
+
+
+def _lazy_union_member(first: type[DjangoType], second: type[DjangoType]) -> object:
+    """Strawberry merges a union named by a union's member into it."""
+    return Annotated[_lazy("Holder", _union(first, second)) | first, strawberry.union("Outer")]
+
+
+def _quoted_union(first: type[DjangoType], second: type[DjangoType]) -> object:
+    """The whole annotation as text, as ``from __future__ import annotations`` leaves it."""
+    _ = _lazy_union(first, second)
+    return f"sys.modules['{_LAZY_SHELVES}'].Holder"
 
 
 def _interface(_first: type[DjangoType], _second: type[DjangoType]) -> object:
@@ -1825,10 +1913,23 @@ def _lazy_interface(_first: type[DjangoType], _second: type[DjangoType]) -> obje
     return Annotated["Coded", strawberry.lazy(__name__)]
 
 
-_ABSTRACT = pytest.mark.parametrize("abstract", [_union, _interface, _lazy_interface])
+_ABSTRACT = pytest.mark.parametrize(
+    "abstract",
+    [
+        _union,
+        _lazy_members,
+        _one_lazy_member,
+        _lazy_union,
+        _lazy_union_member,
+        _quoted_union,
+        _interface,
+        _lazy_interface,
+    ],
+)
 
 
 @_ABSTRACT
+@pytest.mark.usefixtures("lazy_shelves")
 def test_a_relation_published_past_a_members_own_hook_is_refused(
     abstract: Callable[[type[DjangoType], type[DjangoType]], object],
 ) -> None:
@@ -1839,13 +1940,14 @@ def test_a_relation_published_past_a_members_own_hook_is_refused(
     with pytest.raises(ConfigurationError) as exc:
         finalize_django_types()
     assert str(exc.value) == (
-        "ChildType.shelf is published as a union or an interface, and its rows would skip the "
-        "get_queryset of OtherShelfType: a relation is scoped by the hook of one type. Annotate "
-        "one DjangoType, or give the field a resolver."
+        "ChildType.shelf would publish rows of Shelf past the get_queryset of OtherShelfType: a "
+        "relation is scoped by the hook of one type over Shelf. Annotate one DjangoType over "
+        "Shelf, or give the field a resolver that calls each hook itself."
     )
 
 
 @_ABSTRACT
+@pytest.mark.usefixtures("lazy_shelves")
 def test_a_relation_whose_members_have_no_other_hook_is_published(
     abstract: Callable[[type[DjangoType], type[DjangoType]], object],
 ) -> None:
@@ -1854,6 +1956,247 @@ def test_a_relation_whose_members_have_no_other_hook_is_published(
     child = _extending((DjangoType,), ("id", "shelf"), __annotations__=declared)
 
     assert _published(child) == {"id", "shelf"}
+
+
+def _one(member: object) -> object:
+    return member
+
+
+def _one_lazily(member: object) -> object:
+    return _lazy("Only", member)
+
+
+def _one_quoted(member: object) -> object:
+    _ = _lazy("Only", member)
+    return f"sys.modules['{_LAZY_SHELVES}'].Only | None"
+
+
+def _place(*_members: object) -> object:
+    return Coded
+
+
+def test_an_annotated_relation_with_a_resolver_of_its_own_is_published() -> None:
+    """The resolver serves the rows, so it is what asks each member's hook."""
+    child = _extending(
+        (DjangoType,),
+        ("id", "shelf"),
+        model=Book,
+        __annotations__={"shelf": _union(*_shelf_types(secondary_hook=True))},
+        shelf=strawberry.field(resolver=lambda: None),
+    )
+
+    assert _published(child) == {"id", "shelf"}
+
+
+@pytest.mark.usefixtures("lazy_shelves")
+def test_a_refused_relation_takes_the_type_its_name_is_bound_to_next() -> None:
+    """The refusal leaves no target behind, so the next finalize reads the name afresh."""
+    first, second = _shelf_types(secondary_hook=True)
+    child = _extending(
+        (DjangoType,),
+        ("id", "shelf"),
+        model=Book,
+        __annotations__={"shelf": _lazy("Only", _union(first, second))},
+    )
+    with pytest.raises(ConfigurationError, match="past the get_queryset of OtherShelfType: "):
+        finalize_django_types()
+
+    _ = _lazy("Only", second)
+    finalize_django_types()
+
+    assert child.__django_strawberry_definition__.published_relation_target("shelf") is (
+        second.__django_strawberry_definition__
+    )
+
+
+class _Answering(NamedTuple):
+    """The types over a relation's model and the models around it, and those its field names.
+
+    A name ending in ``*`` has a ``get_queryset``, and one beginning with ``!`` an ``is_type_of``
+    of its own. ``field`` spells the annotation from the ``members``.
+    """
+
+    relation: tuple[type[models.Model], str]
+    declared: str
+    field: Callable[..., object]
+    members: str
+    skipped: str = ""
+
+
+_ANSWERING_MODELS: dict[str, type[models.Model]] = {
+    "Venue": Venue,
+    "Open": OpenVenue,
+    "Desk": LendingDesk,
+    "Kiosk": SelfServeDesk,
+    "Branch": Branch,
+    "Visible": VisibleBranch,
+    "Signed": ProxyBranch,
+    "Left": LnkLeft,
+    "Right": LnkRight,
+}
+_KIOSK = (KioskFault, "kiosk")
+_VENUE = (RepairTicket, "venue")
+_BRANCH = (BranchSignage, "branch")
+_RIGHT = (LnkRightNote, "right")
+
+
+def _answering(shape: _Answering) -> type[DjangoType]:
+    """A ``ChildType`` publishing ``shape``'s relation as its field."""
+
+    def get_queryset(
+        _cls: type[DjangoType],
+        queryset: models.QuerySet[models.Model],
+        _info: object,
+    ) -> models.QuerySet[models.Model]:
+        return queryset
+
+    def is_type_of(_row: object, _info: object) -> bool:
+        return True
+
+    made: dict[str, type[DjangoType]] = {}
+    for spelled in shape.declared.split():
+        name = spelled.strip("!*")
+        made[name] = make_django_type(
+            f"{name}Type",
+            _ANSWERING_MODELS[name],
+            ("right_key",) if name == "Right" else ("id",),
+            node=False,
+            meta_extra={"interfaces": (Coded,)},
+            namespace_extra={
+                "code": strawberry.field(resolver=_fixed_text),
+                **({"get_queryset": classmethod(get_queryset)} if "*" in spelled else {}),
+                **({"is_type_of": staticmethod(is_type_of)} if "!" in spelled else {}),
+            },
+        )
+    model, name = shape.relation
+    declared = {name: shape.field(*(made[member] for member in shape.members.split()))}
+    return _extending((DjangoType,), ("id", name), model=model, __annotations__=declared)
+
+
+@pytest.mark.usefixtures("lazy_shelves")
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param(_Answering(_KIOSK, "Kiosk* Desk*", _one, "Desk", "Desk"), id="parent"),
+        pytest.param(
+            _Answering(_KIOSK, "Kiosk Desk*", _one_quoted, "Desk", "Desk"),
+            id="parent-quoted",
+        ),
+        pytest.param(
+            _Answering(_KIOSK, "Desk*", _one_lazily, "Desk", "Desk"),
+            id="parent-lazy-and-no-type-over-the-model",
+        ),
+        pytest.param(
+            _Answering(_KIOSK, "Kiosk* Desk*", _place, "", "Desk"),
+            id="parent-beside-the-child-under-an-interface",
+        ),
+        pytest.param(
+            _Answering(_KIOSK, "Kiosk* Venue* Desk*", _union, "Venue Desk", "Desk"),
+            id="nearest-of-two-parents",
+        ),
+        pytest.param(
+            _Answering(_KIOSK, "!Kiosk* Desk*", _union, "Desk Kiosk", "Desk"),
+            id="the-nearer-can-turn-a-row-away",
+        ),
+        pytest.param(
+            _Answering(_KIOSK, "Kiosk* !Desk*", _union, "Kiosk Desk", "Desk"),
+            id="the-parent-can-take-any-row",
+        ),
+        pytest.param(
+            _Answering(
+                _VENUE,
+                "Venue Desk* Open*",
+                _union,
+                "Venue Desk Open",
+                "Desk, Open",
+            ),
+            id="models-below-an-unhooked-one",
+        ),
+        pytest.param(_Answering(_VENUE, "Venue Desk*", _one, "Desk", "Desk"), id="child"),
+        pytest.param(
+            _Answering(_VENUE, "Venue Kiosk*", _union, "Venue Kiosk", "Kiosk"),
+            id="a-child-two-levels-down",
+        ),
+        pytest.param(
+            _Answering(_VENUE, "Desk*", _one, "Desk", "Desk"),
+            id="child-and-no-type-over-the-model",
+        ),
+        pytest.param(
+            _Answering(_VENUE, "Venue* !Open*", _union, "Venue Open", "Open"),
+            id="a-proxy-that-can-take-any-row",
+        ),
+        pytest.param(
+            _Answering(_BRANCH, "Visible* Branch*", _place, "", "Branch"),
+            id="concrete-model-of-a-proxy-under-an-interface",
+        ),
+        pytest.param(
+            _Answering(_BRANCH, "Visible Branch*", _union, "Branch Visible", "Branch"),
+            id="concrete-model-of-an-unhooked-proxy",
+        ),
+        pytest.param(
+            _Answering(_BRANCH, "Visible Signed*", _union, "Visible Signed", "Signed"),
+            id="another-proxy-beside-an-unhooked-one",
+        ),
+        pytest.param(
+            _Answering(_BRANCH, "Visible Signed*", _place, "", "Signed"),
+            id="another-proxy-beside-an-unhooked-one-under-an-interface",
+        ),
+        pytest.param(
+            _Answering(_RIGHT, "Right Left*", _union, "Right Left", "Left"),
+            id="the-first-parent-of-a-child-of-two",
+        ),
+    ],
+)
+def test_a_relation_published_past_the_hook_of_a_type_over_another_model_is_refused(
+    shape: _Answering,
+) -> None:
+    """A row of the relation, or one it was reached back from, can answer as the type named."""
+    _ = _answering(shape)
+
+    skipped = ", ".join(f"{name}Type" for name in shape.skipped.split(", "))
+    with pytest.raises(ConfigurationError, match=f"past the get_queryset of {skipped}: "):
+        finalize_django_types()
+
+
+@pytest.mark.usefixtures("lazy_shelves")
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param(
+            _Answering(_KIOSK, "Kiosk* Venue* Desk*", _union, "Venue Desk Kiosk"),
+            id="a-union-with-the-relations-model",
+        ),
+        pytest.param(
+            _Answering(_VENUE, "Venue* Open* Desk*", _union, "Desk Open Venue"),
+            id="models-below-a-hooked-one",
+        ),
+        pytest.param(
+            _Answering(_VENUE, "Venue* Open* Desk*", _place, ""),
+            id="models-below-a-hooked-one-under-an-interface",
+        ),
+        pytest.param(
+            _Answering(_BRANCH, "Visible* Branch*", _union, "Branch Visible"),
+            id="a-union-with-the-relations-proxy",
+        ),
+        pytest.param(
+            _Answering(_BRANCH, "Visible* Signed*", _union, "Visible Signed"),
+            id="another-proxy-beside-a-hooked-one",
+        ),
+    ],
+)
+def test_a_relation_no_row_of_which_skips_a_hook_is_published(shape: _Answering) -> None:
+    """The hook asked is that of the one type every row answers as."""
+    assert _published(_answering(shape)) == {"id", shape.relation[1]}
+
+
+def test_an_abstract_child_of_two_models_is_no_row_of_a_relation() -> None:
+    """No installed model derives from both, so no row of the relation is a venue."""
+    options = type("Meta", (), {"app_label": "library", "abstract": True})
+    shared = type("Shared", (Venue, LnkRight), {"Meta": options, "__module__": __name__})
+    assert shared in Venue.__subclasses__()
+    child = _answering(_Answering(_RIGHT, "Right Venue*", _union, "Right Venue"))
+
+    assert _published(child) == {"id", "right"}
 
 
 @pytest.mark.parametrize(

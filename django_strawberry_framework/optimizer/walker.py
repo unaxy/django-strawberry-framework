@@ -859,7 +859,9 @@ def _walk_selections(
             dropped.update(name for name in children if f"{prefix}{name}" in plan.select_related)
         if model is row.model and dropped.isdisjoint(row.hooks | row.hints):
             every = [column.attname for column in model._meta.concrete_fields]
-            columns = every if row.whole else row.columns
+            # A child's root row, read back as ``model``'s, defers this key unless it is named.
+            keys = [key.attname for key in model._meta.pk_fields]
+            columns = every if row.whole else [*row.columns, *keys]
             append_unique_many(plan.only_fields, [f"{prefix}{name}" for name in columns])
     plan.rows_apart = around
 

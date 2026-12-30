@@ -47,11 +47,11 @@ from functools import partial
 from typing import TYPE_CHECKING, Generic, TypeVar
 
 import strawberry
+from django.apps import apps
 from django.db import models
 from strawberry import relay
 from strawberry.types.base import get_object_definition
 from strawberry.types.field import StrawberryField
-from strawberry.types.lazy_type import LazyType
 from strawberry.types.private import is_private
 from strawberry.types.union import StrawberryUnion
 from strawberry.utils.typing import is_classvar
@@ -77,7 +77,7 @@ from django_strawberry_framework.utils.relations import (
     is_model_class,
     root_key_column,
 )
-from django_strawberry_framework.utils.typing import object_result, peel_strawberry_containers
+from django_strawberry_framework.utils.typing import object_result
 
 from .base import (
     DEFAULT_RELATION_SHAPE,
@@ -88,7 +88,7 @@ from .base import (
     resolves_itself,
 )
 from .converters import resolved_relation_annotation
-from .definition import DjangoTypeDefinition, _off_pk_id_attr
+from .definition import DjangoTypeDefinition, _off_pk_id_attr, published_leaf
 from .relations import PendingRelationAnnotation
 from .relay import (
     MODEL_LABEL_STRATEGIES,
@@ -401,6 +401,14 @@ def _audit_unselected_relations(
         for field in own.model._meta.get_fields()
         if field.is_relation
     }
+    # A reverse key's query name reads nothing off a row, unless the model has its own answer.
+    relations.update(
+        {
+            name: name
+            for name, meta in own.field_map.items()
+            if meta.is_relation and not hasattr(own.model, name)
+        },
+    )
     unread = sorted(
         field.python_name
         for field in published
@@ -429,56 +437,87 @@ def _audit_unselected_relations(
         )
 
 
-def _audit_abstract_relations(own: DjangoTypeDefinition) -> None:
-    """Reject a relation published as a union or an interface that skips a member's own hook.
+def _audit_annotated_relations(own: DjangoTypeDefinition) -> None:
+    """Reject a relation whose rows its annotation publishes past a type's own hook.
 
     The resolver and the optimizer scope a relation with one type's ``get_queryset``
-    (``DjangoTypeDefinition.published_relation_target``), while the member each row is published
-    as is known row by row, so a row that member's hook hides would be served. A
-    ``GenericForeignKey``, whose rows have no one model, is asked row by row
-    (``types/resolvers.py::_row_published_as``).
+    (``DjangoTypeDefinition.published_relation_target``). A member of a union or an interface, or
+    a type over a multi-table parent or child, can answer a row another type's hook scoped, so a
+    row its own hook hides would be served. A ``GenericForeignKey``, whose rows have no one model, is
+    asked row by row (``types/resolvers.py::_row_published_as``).
     """
-    named = own.consumer_annotated_relation_fields - own.consumer_assigned_relation_fields
-    for field in get_object_definition(own.origin, strict=True).fields:
-        model = (
-            own.field_map[field.python_name].related_model if field.python_name in named else None
-        )
-        if model is None:
+    published = get_object_definition(own.origin, strict=True)
+    for name in sorted(own.consumer_annotated_relation_fields):
+        relation, field = own.field_map[name], published.get_field(name)
+        model = relation.related_model
+        if model is None or field is None or relation.consumer_assigned:
             continue
-        asked = own.published_relation_target(field.python_name)
-        members = _abstract_members(peel_strawberry_containers(field.type)[1])
-        skipped = sorted(
+        asked = own.published_relation_target(name)
+        leaf = published_leaf(field.type)
+        members = _published_members(leaf)
+        listed = members if isinstance(leaf, StrawberryUnion) else []
+        skipped = {
             member.origin.__name__
             for member in members
             if member is not asked
             and member.has_custom_get_queryset
-            and (
-                issubclass(model, member.model)
-                or member.model._meta.concrete_model is model._meta.concrete_model
-            )
-        )
+            and _answers_a_row(member, model, asked, listed)
+        }
         if skipped:
             raise ConfigurationError(
-                f"{own.origin.__name__}.{field.python_name} is published as a union or an "
-                f"interface, and its rows would skip the get_queryset of {', '.join(skipped)}: a "
-                "relation is scoped by the hook of one type. Annotate one DjangoType, or give "
-                "the field a resolver.",
+                f"{own.origin.__name__}.{name} would publish rows of "
+                f"{model.__name__} past the get_queryset of {', '.join(sorted(skipped))}: a "
+                f"relation is scoped by the hook of one type over {model.__name__}. Annotate one "
+                f"DjangoType over {model.__name__}, or give the field a resolver that calls each "
+                "hook itself.",
             )
 
 
-def _abstract_members(leaf: object) -> list[DjangoTypeDefinition]:
-    """Return the ``DjangoType`` members of a published union or interface; none of another type."""
-    named = leaf.resolve_type() if isinstance(leaf, LazyType) else leaf
-    definition = get_object_definition(named)
-    if isinstance(named, StrawberryUnion):
-        members = [registry.get_definition(member) for member in named.types]
-    elif is_class(named) and definition is not None and definition.is_interface:
-        members = [
-            each for origin, each in registry.iter_definitions() if issubclass(origin, named)
-        ]
-    else:
-        members = []
-    return [member for member in members if member is not None]
+def _published_members(leaf: object) -> list[DjangoTypeDefinition]:
+    """Return the ``DjangoType``s a field's leaf type publishes; none of another type."""
+    if isinstance(leaf, StrawberryUnion):
+        return [each for named in leaf.types for each in _published_members(published_leaf(named))]
+    definition = get_object_definition(leaf)
+    if is_class(leaf) and definition is not None and definition.is_interface:
+        return [each for origin, each in registry.iter_definitions() if issubclass(origin, leaf)]
+    member = registry.get_definition(leaf)
+    return [] if member is None else [member]
+
+
+def _answers_a_row(
+    member: DjangoTypeDefinition,
+    model: type[models.Model],
+    asked: DjangoTypeDefinition | None,
+    listed: list[DjangoTypeDefinition],
+) -> bool:
+    """Return whether a row of a relation to ``model`` can be published as ``member``.
+
+    A row ``asked``'s hook scoped is read as ``model``'s own instance. With no hook to run, the
+    relation can hold the instance it was reached back from, of any installed model below the
+    concrete one, as Django's own descriptors accept. Among the ``listed`` members of a union the
+    one over the nearest model answers (``types/relay.py::_nearer_type_accepts``); an
+    interface's depend on the schema, so none is listed. A consumer's own ``is_type_of`` can
+    take any row of the table, or turn one away.
+    """
+
+    def judges_itself(each: DjangoTypeDefinition) -> bool:
+        return read_attr(each.origin.is_type_of, "__module__") != route_is_type_of.__module__
+
+    concrete = require(model._meta.concrete_model, is_model_class)
+    if judges_itself(member) and member.model._meta.concrete_model is concrete:
+        return True
+    held = [model]
+    if asked is None or not asked.has_custom_get_queryset:
+        held += [each for each in apps.get_models() if issubclass(each, concrete)]
+    nearest = {each.model for each in listed if not judges_itself(each)}
+    return any(
+        issubclass(row, member.model)
+        and (
+            judges_itself(member)
+            or nearest.isdisjoint(row.__mro__[: row.__mro__.index(member.model)])
+        )
+        for row in held
+    )
 
 
 def _model_label_emitters(model: type[models.Model]) -> list[type[DjangoType]]:
@@ -1157,7 +1196,7 @@ def finalize_django_types() -> None:
 
     # An annotation can name a type decorated after the one it is on.
     for _type_cls, definition in registry.iter_definitions():
-        _audit_abstract_relations(definition)
+        _audit_annotated_relations(definition)
     registry.mark_finalized()
 
 

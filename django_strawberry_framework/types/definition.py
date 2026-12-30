@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from django.core.exceptions import FieldDoesNotExist
 from strawberry import relay
+from strawberry.annotation import StrawberryAnnotation
 from strawberry.relay.exceptions import NodeIDAnnotationError
 from strawberry.types.base import get_object_definition
 from strawberry.types.lazy_type import LazyType
@@ -55,6 +56,17 @@ def surface_type_name(origin: type, name: str | None) -> str:
     validates it.
     """
     return name if name is not None else to_camel_case(origin.__name__)
+
+
+def published_leaf(published: object) -> object:
+    """Return what a field's type names under its lists, optionals and lazy references.
+
+    A lazy reference can name an alias, which Strawberry resolves as an annotation of its own.
+    """
+    leaf = peel_strawberry_containers(published)[1]
+    if isinstance(leaf, LazyType):
+        return published_leaf(StrawberryAnnotation(leaf.resolve_type()).resolve())
+    return leaf
 
 
 @dataclass
@@ -264,30 +276,28 @@ class DjangoTypeDefinition:
         the related model has a type of its own. Every other
         relation answers with ``related_target_for``'s registered target, and so does an
         override read before Strawberry has decorated ``origin``; the answer is cached
-        once the registry is finalized and ``origin`` is decorated.
+        once the registry is finalized and ``origin`` is decorated. An override this passes
+        over whose own ``get_queryset`` would be skipped is refused at finalization
+        (``types/finalizer.py::_audit_annotated_relations``).
         """
         if field_name in self._published_target_cache:
             return self._published_target_cache[field_name]
         resolved = self.related_target_for(field_name)
         target = None if resolved is None else resolved[0]
-        strawberry_definition = get_object_definition(self.origin)
         if (
             field_name not in self.consumer_annotated_relation_fields
             or (related_model := self.field_map[field_name].related_model) is None
-            or strawberry_definition is None
-            or not registry.is_finalized()
+            or not self.finalized
         ):
             return target
-        published_field = strawberry_definition.get_field(field_name)
+        published_field = get_object_definition(self.origin, strict=True).get_field(field_name)
         if published_field is not None:
-            _depth, leaf = peel_strawberry_containers(published_field.type)
-            if isinstance(leaf, LazyType):
-                leaf = leaf.resolve_type()
-            published = registry.get_definition(leaf)
+            published = registry.get_definition(published_leaf(published_field.type))
             concrete_model = related_model._meta.concrete_model
             if published is not None and published.model._meta.concrete_model is concrete_model:
                 target = published
-        self._published_target_cache[field_name] = target
+        if registry.is_finalized():
+            self._published_target_cache[field_name] = target
         return target
 
     def has_custom_id_resolver_for(self, pk_name: str, *, pk_is_relation: bool = False) -> bool:

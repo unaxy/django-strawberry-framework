@@ -90,6 +90,12 @@ query shape, off the SQL the request emitted:
 - Rows at an interface, ``relay.Node``, union or connection position: a venue, its proxy, a
   desk and a kiosk answer as the possible type over the nearest model, in either type
   order; ``strawberry.cast`` decides otherwise, and an object position takes a child row.
+- A relation published as a union of a child's type and its parent's, or of a model's type and
+  its proxy's, each with a hook: every row answers as one of them, whose hook hides a place,
+  sync and async, optimized or not. A Relay type whose interface declares a reverse relation
+  by its query name serves the list ``Meta.relation_shapes`` asks for, hook applied. A badge's
+  venue that is the row it was reached from, loaded as a proxy or a desk, answers as the
+  venue's type.
 - The ``id`` filter of a Relay type over a multi-table child, on a private schema: the
   GlobalID the row publishes finds it (a child, a grandchild, a proxy of a child, a child
   naming its own parent link), directly and across a relation, in one statement; the raw
@@ -4126,6 +4132,273 @@ def test_a_relation_published_as_an_interface_answers_the_nearest_type(
         },
     ), payload
     assert len(recorded) == 1, recorded
+
+
+def _hides(name: str) -> dict[str, object]:
+    """A ``get_queryset`` that hides the rows called ``name``."""
+
+    def get_queryset(
+        _cls: type[DjangoType],
+        queryset: QuerySet[Model],
+        _info: object,
+    ) -> QuerySet[Model]:
+        return queryset.exclude(name=name)
+
+    return {"get_queryset": classmethod(get_queryset)}
+
+
+class _HeldPlace(NamedTuple):
+    """A relation to a place, and the hooked type that answers its rows beside another's."""
+
+    owner: type[Model]
+    relation: str
+    place: type[models.Venue]
+    answers: str
+    beside: str
+
+
+_HELD_PLACES = {
+    "a-child-beside-its-parent": _HeldPlace(
+        models.KioskFault,
+        "kiosk",
+        models.SelfServeDesk,
+        answers="KioskPlace",
+        beside="DeskPlace",
+    ),
+    "a-model-beside-its-proxy": _HeldPlace(
+        models.RepairTicket,
+        "venue",
+        models.Venue,
+        answers="VenuePlace",
+        beside="OpenVenuePlace",
+    ),
+}
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("optimizer", [True, False], ids=["optimized", "unoptimized"])
+@pytest.mark.parametrize("reverse", [False, True], ids=["answering-first", "answering-last"])
+@pytest.mark.parametrize("held", _HELD_PLACES)
+def test_a_relation_published_as_a_union_asks_the_hook_of_the_type_its_rows_answer_as(
+    *,
+    held: str,
+    reverse: bool,
+    optimizer: bool,
+    mode: str,
+) -> None:
+    """Both types have a hook, and each hides one place; every row answers as the same type."""
+    shape = _HELD_PLACES[held]
+    names = (shape.answers, shape.beside)
+    members = {
+        name: make_django_type(
+            name,
+            _PLACE_MODELS[name],
+            ("id", "name"),
+            namespace_extra=_hides(name),
+        )
+        for name in (names[::-1] if reverse else names)
+    }
+    first, second = members.values()
+    owner_type = make_django_type(
+        "PlaceHolder",
+        shape.owner,
+        ("id", shape.relation),
+        node=False,
+        namespace_extra={
+            "__annotations__": {
+                shape.relation: Annotated[first | second | None, strawberry.union("Held")],
+            },
+        },
+    )
+    finalize_django_types()
+    extension = DjangoOptimizerExtension()
+    schema = DjangoSchema(
+        query=strawberry.type(
+            type(
+                "Query",
+                (),
+                {
+                    "__annotations__": {"holders": list[owner_type]},
+                    "holders": DjangoListField(owner_type),
+                },
+            ),
+        ),
+        extensions=[lambda: extension] if optimizer else [],
+        error_policy={"enabled": False},
+    )
+    for name in ("Open", *names):
+        _ = shape.owner._default_manager.create(
+            **{shape.relation: shape.place._default_manager.create(name=name)},
+            **({"code": name} if shape.owner is models.RepairTicket else {}),
+        )
+
+    payload = _branch_reads(
+        schema,
+        f"{{ holders {{ {shape.relation} {{ __typename ... on Node {{ id }}"
+        f" ... on {shape.answers} {{ name }} }} }} }}",
+        mode,
+    )
+
+    assert "errors" not in payload, payload
+    answered = [json_at(row, shape.relation) for row in json_list(payload, "data", "holders")]
+    assert [row and (json_at(row, "__typename"), json_at(row, "name")) for row in answered] == [
+        (shape.answers, "Open"),
+        None,
+        (shape.answers, shape.beside),
+    ]
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize(
+    ("optimizer", "statements"),
+    [(True, 1), (False, 5)],
+    ids=["optimized", "unoptimized"],
+)
+@pytest.mark.parametrize(
+    ("loaded", "alone"),
+    [("OpenVenuePlace", False), ("DeskPlace", False), ("DeskPlace", True)],
+    ids=["a-proxy", "a-child", "a-child-whose-type-stands-alone"],
+)
+def test_a_relation_leading_back_to_a_row_serves_it_as_the_type_asked(
+    record_compiled_sql: RecordCompiledSql,
+    *,
+    loaded: str,
+    alone: bool,
+    optimizer: bool,
+    statements: int,
+    mode: str,
+) -> None:
+    """A resolver's rows are a proxy's or a child's, whose own type's hook the way back skips."""
+    venue_type, other_type = (
+        make_django_type(
+            name,
+            _PLACE_MODELS[name],
+            ("id", "name", "venuebadge") if name == "VenuePlace" else ("id", "name"),
+            namespace_extra=_hides(name),
+        )
+        for name in ("VenuePlace", loaded)
+    )
+    held = (
+        other_type | None
+        if alone
+        else Annotated[venue_type | other_type | None, strawberry.union("Held")]
+    )
+    _ = make_django_type(
+        "BadgeType",
+        models.VenueBadge,
+        ("id", "venue"),
+        node=False,
+        namespace_extra={"__annotations__": {"venue": held}},
+    )
+    finalize_django_types()
+
+    def venues() -> object:
+        return _PLACE_MODELS[loaded]._default_manager.order_by("pk")
+
+    extension = DjangoOptimizerExtension()
+    schema = DjangoSchema(
+        query=strawberry.type(
+            type(
+                "Query",
+                (),
+                {"venues": strawberry.field(resolver=venues, graphql_type=list[venue_type])},
+            ),
+        ),
+        extensions=[lambda: extension] if optimizer else [],
+        error_policy={"enabled": False},
+    )
+    for name in ("Open", loaded):
+        venue = _PLACE_MODELS[loaded]._default_manager.create(
+            name=name,
+            opened_on=datetime.date(2026, 1, 1),
+        )
+        _ = models.VenueBadge.objects.create(code=name, venue=venue)
+    recorded = record_compiled_sql()
+
+    payload = _branch_reads(
+        schema,
+        "{ venues { venuebadge { venue { __typename "
+        + ("name" if alone else "... on VenuePlace { name }")
+        + " } } } }",
+        mode,
+    )
+
+    answers = [
+        None if alone else {"__typename": "VenuePlace", "name": name} for name in ("Open", loaded)
+    ]
+    assert payload["data"] == {"venues": [{"venuebadge": {"venue": row}} for row in answers]}
+    errors = json_list(payload, "errors") if alone else []
+    assert [json_at(error, "message") for error in errors] == [
+        "Expected value of type 'DeskPlace' but got: <Venue instance>." for _error in errors
+    ], payload
+    assert len(recorded) == statements, recorded
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("optimizer", [True, False], ids=["optimized", "unoptimized"])
+@pytest.mark.parametrize("shape", ["both", "list"])
+def test_an_interface_declares_a_relay_types_reverse_relation_by_its_query_name(
+    *,
+    shape: str,
+    optimizer: bool,
+    mode: str,
+) -> None:
+    """``Meta.relation_shapes`` has the list of ``repairticket_set`` resolved, hook and all."""
+
+    def get_queryset(
+        _cls: type[DjangoType],
+        queryset: QuerySet[Model],
+        _info: object,
+    ) -> QuerySet[Model]:
+        return queryset.exclude(code="hidden")
+
+    ticket_type = make_django_type(
+        "TicketNode",
+        models.RepairTicket,
+        ("id", "code"),
+        namespace_extra={"get_queryset": classmethod(get_queryset)},
+    )
+    ticketed = strawberry.interface(
+        type("Ticketed", (), {"__annotations__": {"repairticket": list[ticket_type]}}),
+    )
+    venue_type = make_django_type(
+        "VenueNode",
+        models.Venue,
+        ("id", "repairticket"),
+        meta_extra={
+            "interfaces": (relay.Node, ticketed),
+            "relation_shapes": {"repairticket": shape},
+        },
+    )
+    finalize_django_types()
+    extension = DjangoOptimizerExtension()
+    schema = DjangoSchema(
+        query=strawberry.type(
+            type(
+                "Query",
+                (),
+                {
+                    "__annotations__": {"venues": list[venue_type]},
+                    "venues": DjangoListField(venue_type),
+                },
+            ),
+        ),
+        extensions=[lambda: extension] if optimizer else [],
+        error_policy={"enabled": False},
+    )
+    venue = models.Venue.objects.create(name="Hall")
+    for code in ("shown", "hidden"):
+        _ = models.RepairTicket.objects.create(code=code, venue=venue)
+
+    payload = _branch_reads(schema, "{ venues { repairticket { code } } }", mode)
+
+    assert payload == {"data": {"venues": [{"repairticket": [{"code": "shown"}]}]}}, payload
 
 
 class _LinkedDesk(NamedTuple):

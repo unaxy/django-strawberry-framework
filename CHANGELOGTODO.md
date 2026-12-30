@@ -1709,8 +1709,11 @@ Progress: 0 done, 338 to do.
   `strawberry.Private[...]` relation is no published field. Breaking: a request testing a `RelatedFilter` that
   `__init__` removed answers `FILTER_INVALID`, where the filter still ran; a selected field marked `strawberry.Private`
   or `ClassVar` over one a parent, an interface or a base declares by hand raises `ConfigurationError`, where the value
-  was served; and so does a relation annotated with a union or an interface when a member's own `get_queryset` would
-  not be asked
+  was served; and so does a relation whose annotation can publish a row as a type whose own `get_queryset` would not
+  be asked: a member of a union or an interface, `strawberry.lazy` spellings and aliases included, or one type over a
+  multi-table parent or child of the related model. A union whose every row answers as the type asked is accepted, a
+  lazy alias of a type over the related model's table applies that type's hook, and a relation that leads back to a row
+  your resolver loaded as a proxy or a multi-table child answers as the type asked, where each could serve a hidden row
 
 <!-- LINK DEFINITIONS -->
 

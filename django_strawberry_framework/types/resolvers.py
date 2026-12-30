@@ -561,8 +561,8 @@ def _make_relation_resolver(
     # (no optimizer, an unplanned relation, a consumer's own unsealed cache) has not
     # passed through it (``_optimizer_scoped_relation`` draws that line). Identity
     # hooks stay on the fast path, keeping prefetched-cache behaviour. Beside it, the
-    # proxy that type is over, if any, for ``row_as``. Read once, at the first call: the
-    # published annotation exists only once Strawberry has decorated ``parent_type``,
+    # model ``row_as`` builds a row as, where Django can hold it as another's. Read once, at the
+    # first call: the published annotation exists only once Strawberry has decorated ``parent_type``,
     # after this resolver is attached.
     arrived_scoped = partial(_optimizer_scoped_relation, parent_type, field_name)
     related_model = field_meta.related_model
@@ -572,8 +572,12 @@ def _make_relation_resolver(
         target = parent_definition.published_relation_target(field_name)
         if target is None or related_model is None:
             return None, None
-        row_model = None if issubclass(related_model, target.model) else target.model
-        return target.origin if target.has_custom_get_queryset else None, row_model
+        hooked = target.has_custom_get_queryset
+        # A single relation can lead back to the row it was reached from, which a consumer's
+        # queryset loads as a proxy's or a multi-table child's: a row of another type than asked.
+        held = hooked and not field_meta.is_many_side
+        row_model = target.model if held or not issubclass(related_model, target.model) else None
+        return target.origin if hooked else None, row_model
 
     if field_meta.is_many_side:
         # A related manager keys its ``prefetch_related`` result by its own cache
