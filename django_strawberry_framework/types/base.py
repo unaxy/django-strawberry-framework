@@ -162,28 +162,22 @@ RELATION_SHAPE_VALUES: frozenset[str] = frozenset({"list", "connection", "both"}
 # (``resource_policy.py::bounded_rows``) rather than unbounded.
 DEFAULT_RELATION_SHAPE = "connection"
 
-# The Relay-Node-gate lead-in: every ``Meta``-key gate composes this one
-# literal by name, as does ``global_id_for`` in ``testing/relay.py``. Every gate appends
-# ``_RELAY_NODE_GATE_INHERIT_TAIL`` but the relation_shapes gate, which
-# appends the spec-pinned "or remove the key." (spec-032 Decision 7).
-_RELAY_NODE_GATE_LEAD = "requires a Relay-Node-shaped type; add `relay.Node` to `Meta.interfaces`"
-# The tail appended beside the lead-in by every gate but the relation_shapes
-# gate, and by ``global_id_for`` in ``testing/relay.py``: byte-identical at
-# every compose site. The ``_validate_relation_shapes`` gate passes its "or
-# remove the key." tail instead; the parenthesized fifth-guard variants in
-# ``relay.py`` / ``connection.py`` are a different byte shape and stay inline.
-_RELAY_NODE_GATE_INHERIT_TAIL = "or inherit `relay.Node` directly."
-
 
 def _require_relay_shape(
     subject: str,
     *,
     relay_shaped: bool,
-    tail: str = _RELAY_NODE_GATE_INHERIT_TAIL,
+    tail: str = "or inherit `relay.Node` directly.",
 ) -> None:
-    """Raise the Relay-Node gate's ``ConfigurationError`` for ``subject`` unless ``relay_shaped``."""
+    """Raise the Relay-Node gate's ``ConfigurationError`` for ``subject`` unless ``relay_shaped``.
+
+    The relation_shapes gate passes its own ``tail``, "or remove the key." (spec-032 Decision 7).
+    """
     if not relay_shaped:
-        raise ConfigurationError(f"{subject} {_RELAY_NODE_GATE_LEAD} {tail}")
+        raise ConfigurationError(
+            f"{subject} requires a Relay-Node-shaped type; "
+            f"add `relay.Node` to `Meta.interfaces` {tail}",
+        )
 
 
 # The valid string-strategy set is the single source of truth for the

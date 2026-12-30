@@ -33,9 +33,8 @@ from strawberry import relay
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.types.base import (
-    _RELAY_NODE_GATE_INHERIT_TAIL,
-    _RELAY_NODE_GATE_LEAD,
     STRING_GLOBALID_STRATEGIES,
+    _require_relay_shape,
 )
 from django_strawberry_framework.types.relay import (
     decode_global_id,
@@ -57,6 +56,9 @@ def global_id_for(
     schema: "Schema | None" = None,
 ) -> str:
     """Return the encoded ``GlobalID`` string ``type_cls`` emits for ``id``.
+
+    ``id`` is the value the type's ``resolve_id`` gives for the row: the primary key,
+    unless a ``relay.NodeID`` or an override says otherwise.
 
     Raises ``ConfigurationError`` for a type missing from the active registry,
     an unfinalized or non-Relay-Node type, a ``callable`` or ``custom``
@@ -84,10 +86,9 @@ def global_id_for(
         )
     strategy = definition.effective_globalid_strategy
     if strategy is None:
-        raise ConfigurationError(
-            f"global_id_for: {definition.graphql_type_name} {_RELAY_NODE_GATE_LEAD} "
-            f"{_RELAY_NODE_GATE_INHERIT_TAIL}",
-        )
+        # Not before the ``if``: ``graphql_type_name`` raises for a name GraphQL does not
+        # allow, and a model-label id never uses that name.
+        _require_relay_shape(f"global_id_for: {definition.graphql_type_name}", relay_shaped=False)
     if strategy not in STRING_GLOBALID_STRATEGIES:
         raise ConfigurationError(
             f"global_id_for: {definition.graphql_type_name} records the {strategy!r} "
@@ -99,18 +100,18 @@ def global_id_for(
         # The live ``type`` slot is Strawberry's ``info.path.typename``: the name
         # the executing schema published for the type. Read it off that schema's
         # published map, the same authority the decoder resolves it through.
-        published = published_node_type_name(schema, type_cls)
-        if published is None:
+        slot = published_node_type_name(schema, type_cls)
+        if slot is None:
             raise ConfigurationError(
                 f"global_id_for: {definition.graphql_type_name} is not published as a "
                 "Relay-Node object type by the given schema; pass the schema whose "
                 "emitted id you want to mint.",
             )
-        return str(relay.GlobalID(type_name=published, node_id=str(id)))
-    # The string-strategy branches of ``encode_typename`` never touch
-    # ``root`` (only the ``callable`` branch does, and it is unreachable here per
-    # the gate above), so the model-label payload comes from the exact code path
-    # the live ``resolve_typename`` closure runs; the schema-less ``type`` payload
-    # is the default converter's spelling of the type name.
-    payload = encode_typename(definition, strategy, definition.origin, None)
-    return str(relay.GlobalID(type_name=payload, node_id=str(id)))
+    else:
+        # The string-strategy branches of ``encode_typename`` never touch
+        # ``root`` (only the ``callable`` branch does, and it is unreachable here per
+        # the gate above), so the model-label payload comes from the exact code path
+        # the live ``resolve_typename`` closure runs; the schema-less ``type`` payload
+        # is the default converter's spelling of the type name.
+        slot = encode_typename(definition, strategy, definition.origin, None)
+    return str(relay.GlobalID(type_name=slot, node_id=str(id)))
