@@ -169,7 +169,10 @@ def request_headers(environ: dict[str, object], *, enforce_csrf_checks: bool) ->
 
 
 def build_response(
-    status: int, reason: str, headers: Iterable[tuple[str, str]], body: bytes
+    status: int,
+    reason: str,
+    headers: Iterable[tuple[str, str]],
+    body: bytes,
 ) -> HttpResponse:
     """Return the ``HttpResponse`` a test reads, made from what the server sent."""
     response = HttpResponse(body, status=status, reason=reason)
@@ -186,7 +189,13 @@ def build_response(
 class LiveHandler:
     """The ``ClientHandler`` of a live batch: it sends each request to the server at ``port``."""
 
-    def __init__(self, port: int, tally: Tally, *, enforce_csrf_checks: bool) -> None:
+    def __init__(
+        self,
+        port: int,
+        tally: Tally,
+        *,
+        enforce_csrf_checks: bool,
+    ) -> None:
         """Take the server's port, the run's tally and what the client asked about CSRF."""
         self._port = port
         self._tally = tally
@@ -265,7 +274,10 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("live batch")
     group.addoption("--live-batch", action="store_true", help="run the live batch")
     group.addoption(
-        "--live-data", choices=["own", "shared"], default="own", help="what a wave shares"
+        "--live-data",
+        choices=["own", "shared"],
+        default="own",
+        help="what a wave shares",
     )
     group.addoption("--live-clients", type=int, default=200, help="the tests of one wave")
 
@@ -295,7 +307,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     problems += [f"{item.nodeid} {reason}" for item in mine if (reason := refusal(item, plain))]
     if problems:
         raise pytest.UsageError(
-            f"{TESTS_FILE} names tests the batch cannot run:\n" + "\n".join(problems)
+            f"{TESTS_FILE} names tests the batch cannot run:\n" + "\n".join(problems),
         )
     config.hook.pytest_deselected(items=[item for item in items if item not in set(mine)])
     items[:] = mine
@@ -404,7 +416,13 @@ def _run_wave(items: Sequence[pytest.Function], template: str) -> list[pytest.Ca
                 _ = run(f'DROP DATABASE "{name}" WITH (FORCE)')
 
 
-def _summary(mode: str, tests: int, seconds: float, tally: Tally, connections: int) -> list[str]:
+def _summary(
+    mode: str,
+    tests: int,
+    seconds: float,
+    tally: Tally,
+    connections: int,
+) -> list[str]:
     """Return the run's figures, one per line."""
     return [
         f"{tests} tests in {seconds:.1f} s, {mode} data",
@@ -443,7 +461,9 @@ def _run_batch(session: pytest.Session, items: Sequence[pytest.Function]) -> Non
         for first in range(0, len(items), wave):
             group = items[first : first + wave]
             for item, call in zip(
-                group, _run_wave(group, database if mode == "own" else ""), strict=True
+                group,
+                _run_wave(group, database if mode == "own" else ""),
+                strict=True,
             ):
                 report = pytest.TestReport.from_item_and_call(item, call)
                 item.ihook.pytest_runtest_logreport(report=report)
@@ -464,7 +484,8 @@ def pytest_runtestloop(session: pytest.Session) -> bool | None:
 
 
 def pytest_terminal_summary(
-    terminalreporter: pytest.TerminalReporter, config: pytest.Config
+    terminalreporter: pytest.TerminalReporter,
+    config: pytest.Config,
 ) -> None:
     """Print the run's figures, and add them to the job's page."""
     lines = config.stash.get(_SUMMARY, [])
