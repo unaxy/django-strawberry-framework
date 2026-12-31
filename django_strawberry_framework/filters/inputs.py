@@ -155,7 +155,6 @@ from .base import (
     relation_identity_column,
 )
 from .provenance import (
-    _FRAMEWORK_DEFAULT_ORIGIN,
     _FRAMEWORK_GENERATED_ORIGINS,
     ChildProjection,
     _expansion_record,
@@ -533,7 +532,7 @@ def _unscalared_field_refusal(
     generated_available = False
     if owner is not None:
         origin, shape_capable = owner._generation_policy_for_field(model_field, path, "exact")
-        generated_available = origin == _FRAMEWORK_DEFAULT_ORIGIN and shape_capable
+        generated_available = origin == "framework_default" and shape_capable
     if target_type is not None:
         id_attr, id_field = _node_id_slot(target_type)
         generated_route = (
@@ -803,8 +802,7 @@ def _cleans_in_shipped_code(form_field: object) -> bool:
     is read, not only the one resolving ``clean``, since django-filter's
     ``BaseCSVField`` and ``BaseRangeField`` clean each member through the
     classes after them; a ``functools.wraps`` copy of a shipped cleaning
-    method is consumer code, as is a class claiming a shipped module it is
-    not a member of. A ``TypedChoiceField`` / ``TypedMultipleChoiceField``
+    method is consumer code. A ``TypedChoiceField`` / ``TypedMultipleChoiceField``
     also runs its ``coerce``: a class (``coerce=int``) passes, a consumer's
     included (a ``TextChoices``), since the build calls it with each sample;
     a function is read by its defining module

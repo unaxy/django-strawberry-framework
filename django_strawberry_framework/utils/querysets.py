@@ -992,18 +992,6 @@ def sync_execute_recourse(subject_clause: str) -> str:
     )
 
 
-def apply_async_recourse(subject_clause: str, async_clause: str) -> str:
-    """Build the ``SyncMisuseError`` recourse a related filter/order sync read appends.
-
-    ``FilterSet.apply_sync`` / ``OrderSet.apply_sync`` read a relation target's
-    ``get_queryset`` synchronously; their ``apply_async`` counterparts are the recourse.
-    Only the subject clause and the ``apply_async`` clause differ (the filter clause notes
-    a connection field reaches it under ``await schema.execute()``), so each set family's
-    own ``*_ASYNC_RECOURSE`` constant is computed from it.
-    """
-    return f"{subject_clause}; {async_clause} instead, or redefine get_queryset as a sync method."
-
-
 def is_async_only_iterable(value: object) -> TypeGuard[AsyncIterable[object]]:
     """Whether ``value`` iterates only asynchronously.
 

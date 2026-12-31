@@ -5,10 +5,8 @@
   ``classmethod`` or ``staticmethod`` wrapped around the same function is the same stored
   function, so a re-wrap is not an override. ``class_mro_attr`` reads the class's own MRO
   alone, so a name only the metaclass carries (``mro``) is absent.
-- ``defined_in`` reads which top-level package defines a class or function by module
-  spelling alone, a method unwrapped from its ``__func__``.
-- ``genuinely_defined_in`` reads whether a class is the very member its
-  ``__module__``/``__qualname__`` names in the loaded module.
+- ``defined_in`` reads which top-level package defines a class or function, a method
+  unwrapped from its ``__func__``.
 - ``mro_stores`` reads whether a shipped class in a class's MRO stores a given
   function under a name, compared by identity.
 - ``mro_entry`` finds the nearest registered ancestor in a class's MRO.
@@ -31,7 +29,6 @@ from __future__ import annotations
 import ast
 import hashlib
 import inspect
-import sys
 import textwrap
 import types
 from typing import TYPE_CHECKING, TypeVar
@@ -39,7 +36,6 @@ from typing import TYPE_CHECKING, TypeVar
 from django_strawberry_framework.utils._narrowing import (
     call_method,
     class_namespace,
-    instance_state,
     is_class,
     is_list_or_tuple,
     is_real_instance,
@@ -54,7 +50,6 @@ __all__ = (
     "class_mro_attr",
     "defined_in",
     "describe",
-    "genuinely_defined_in",
     "kind",
     "mro_attr",
     "mro_entry",
@@ -123,53 +118,18 @@ def defined_in(obj: object, packages: Container[str]) -> bool:
     return is_str(module) and module.partition(".")[0] in packages
 
 
-def genuinely_defined_in(cls: object, packages: Container[str]) -> bool:
-    """Whether ``cls`` is the class its ``__module__`` and ``__qualname__`` name in ``packages``.
-
-    The named module must be loaded, and the qualname walked through the
-    module's and each nested class's own namespace must yield ``cls`` itself,
-    so a consumer class whose ``__module__`` is reassigned into a shipped
-    package, or whose qualname names a shipped class it is not, answers
-    ``False``. A class defined in a function (its qualname carries
-    ``<locals>``) is no module member and answers ``False``.
-    """
-    if not is_class(cls):
-        return False
-    module_name = read_attr(cls, "__module__", None)
-    qualname = read_attr(cls, "__qualname__", None)
-    if not is_str(module_name) or not is_str(qualname) or not qualname:
-        return False
-    if module_name.partition(".")[0] not in packages:
-        return False
-    module = sys.modules.get(module_name)
-    if module is None:
-        return False
-    parts = qualname.split(".")
-    if any(part in ("<locals>", "<lambda>") for part in parts):
-        return False
-    member: object = instance_state(module).get(parts[0])
-    for part in parts[1:]:
-        if not is_class(member):
-            return False
-        member = class_namespace(member).get(part)
-    return member is cls
-
-
 def mro_stores(
     cls: object,
     name: str,
     method: object,
     packages: Container[str],
 ) -> bool:
-    """Whether a shipped class in ``cls``'s MRO stores ``method`` as ``name``.
+    """Whether a class of ``packages`` in ``cls``'s MRO stores ``method`` as ``name``.
 
-    Ownership is read off the storing class, and the stored functions are
-    compared by identity, unwrapping ``__func__`` as ``overrides`` does. The
-    storing class must be the very member its module names
-    (``genuinely_defined_in``): a consumer wrapper can copy a shipped
-    function's module, and a consumer class can copy a shipped module name,
-    but neither is the shipped code. Directly reusing the shipped function,
-    including a descriptor re-wrap, still runs shipped code.
+    Ownership is read off the storing class, and the stored functions are compared by
+    identity, unwrapping ``__func__`` as ``overrides`` does: ``functools.wraps`` copies a
+    shipped function's module onto a consumer wrapper, which stays distinct code. Directly
+    reusing the shipped function, a descriptor re-wrap included, still runs shipped code.
     """
     if not is_class(cls):
         return False
@@ -177,8 +137,7 @@ def mro_stores(
     return any(
         function is read_attr(stored, "__func__", stored)
         for klass in cls.__mro__
-        if genuinely_defined_in(klass, packages)
-        and (stored := class_namespace(klass).get(name)) is not None
+        if defined_in(klass, packages) and (stored := class_namespace(klass).get(name)) is not None
     )
 
 

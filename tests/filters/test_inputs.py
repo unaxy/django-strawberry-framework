@@ -129,7 +129,6 @@ from django_strawberry_framework.filters.base import (
     RangeField,
     RelationPkFilter,
     RelationPkMultipleFilter,
-    _django_prepares,
     _runs_shipped_filter,
     copied_filter,
     defers_choices,
@@ -10262,22 +10261,14 @@ def test_a_declared_operator_bag_lookup_names_its_declaration(
     assert repaired.type_name_for() in str(_converter_schema(repaired, converter))
 
 
-def test_runs_shipped_filter_refuses_wraps_and_class_module_spoofs() -> None:
+def test_runs_shipped_filter_refuses_a_wraps_copy() -> None:
     class _Wrapped(django_filters.CharFilter):
         @override
         def filter(self, qs: QuerySet[models.Model], value: object) -> QuerySet[models.Model]:
             _ = super().filter(qs, value)
             return qs
 
-    class _ClassSpoof(django_filters.CharFilter):
-        @override
-        def filter(self, qs: QuerySet[models.Model], value: object) -> QuerySet[models.Model]:
-            _ = super().filter(qs, value)
-            return qs
-
     _Wrapped.filter.__module__ = django_filters.CharFilter.filter.__module__
-    _ClassSpoof.filter.__module__ = django_filters.CharFilter.filter.__module__
-    _ClassSpoof.__module__ = "django_filters.filters"
 
     class _Plain(django_filters.CharFilter):
         pass
@@ -10286,7 +10277,6 @@ def test_runs_shipped_filter_refuses_wraps_and_class_module_spoofs() -> None:
         filter = django_filters.CharFilter.filter
 
     assert not _runs_shipped_filter(_Wrapped(field_name="name"))
-    assert not _runs_shipped_filter(_ClassSpoof(field_name="name"))
     assert _runs_shipped_filter(_Plain(field_name="name"))
     assert _runs_shipped_filter(_Reuse(field_name="name"))
 
@@ -10314,7 +10304,7 @@ def test_cleans_in_shipped_code_trusts_shipped_fields_including_ours() -> None:
     assert _cleans_in_shipped_code(forms.TypedChoiceField())
 
 
-def test_cleans_in_shipped_code_refuses_consumer_cleaning_and_spoofs() -> None:
+def test_cleans_in_shipped_code_refuses_consumer_cleaning() -> None:
     class _ConsumerClean(forms.CharField):
         @override
         def clean(self, value: object) -> object:
@@ -10325,28 +10315,11 @@ def test_cleans_in_shipped_code_refuses_consumer_cleaning_and_spoofs() -> None:
         def clean(self, value: object) -> object:
             return object_result(super().clean, value)
 
-    class _SpoofClean(forms.CharField):
-        @override
-        def clean(self, value: object) -> object:
-            return object_result(super().clean, value)
-
     _WrappedClean.clean.__module__ = forms.CharField.clean.__module__
-    _SpoofClean.__module__ = "django.forms.fields"
 
     def _identity(value: object) -> object:
         return value
 
     assert not _cleans_in_shipped_code(_ConsumerClean())
     assert not _cleans_in_shipped_code(_WrappedClean())
-    assert not _cleans_in_shipped_code(_SpoofClean())
     assert not _cleans_in_shipped_code(forms.TypedChoiceField(coerce=_identity))
-
-
-def test_django_prepares_refuses_a_spoofed_lookup_class() -> None:
-    class _SpoofLookup(models.lookups.IntegerFieldExact):
-        pass
-
-    _SpoofLookup.__module__ = "django.db.models.lookups"
-
-    assert _django_prepares(models.lookups.IntegerFieldExact)
-    assert not _django_prepares(_SpoofLookup)

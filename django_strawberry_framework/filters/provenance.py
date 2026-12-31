@@ -50,18 +50,6 @@ FilterOrigin = Literal[
 ]
 
 
-# The runtime spelling of each origin above: every stamp, decision return and
-# comparison reads its origin from these constants by name (``filters/sets.py``
-# stamps and decides with them; ``filters/inputs.py`` and ``filters/base.py``
-# compare with them), so the value a leaf carries is spelled in this block
-# alone. The alias entries are its type-level spelling, tied to these constants
-# by their annotations - a value moved in only one place fails type checking.
-_FRAMEWORK_DEFAULT_ORIGIN: FilterOrigin = "framework_default"
-_PACKAGE_REPLACEMENT_ORIGIN: FilterOrigin = "package_replacement"
-_DECLARED_ORIGIN: FilterOrigin = "declared"
-_OVERRIDE_GENERATED_ORIGIN: FilterOrigin = "override_generated"
-
-
 def filter_generation_provenance(filter_instance: object) -> FilterOrigin | None:
     """Return the ``FilterOrigin`` stamped on ``filter_instance`` at its generation.
 
@@ -104,7 +92,7 @@ def filter_generation_provenance(filter_instance: object) -> FilterOrigin | None
 # ``classify_path``. Declared / ``override_generated`` / unstamped leaves are
 # ineligible by construction (``_leaf_eligibility`` answers ``None``) and never routed.
 _FRAMEWORK_GENERATED_ORIGINS: frozenset[FilterOrigin] = frozenset(
-    {_FRAMEWORK_DEFAULT_ORIGIN, _PACKAGE_REPLACEMENT_ORIGIN},
+    {"framework_default", "package_replacement"},
 )
 
 

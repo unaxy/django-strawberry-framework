@@ -164,7 +164,6 @@ from django_strawberry_framework.utils.typing import object_result, strawberry_s
 
 from .provenance import (
     _FRAMEWORK_GENERATED_ORIGINS,
-    _OVERRIDE_GENERATED_ORIGIN,
     ChildProjection,
     _expansion_record,
     _leaf_declaration,
@@ -2090,16 +2089,14 @@ def _django_prepares(lookup: type[models.lookups.Lookup] | None) -> bool:
     """Whether ``lookup`` is one of Django's own and prepares its value through its field.
 
     Django's ``Lookup.prepare_rhs`` (``IExact``, the text patterns, ``Regex`` and
-    ``IsNull`` leave it false and never convert the value), on the very class Django's
-    module names (``utils/introspection.py::genuinely_defined_in``): only Django's own
-    comparisons read no more of a number than which side of the column's range it lies
-    on, so a project lookup (one a ``register_lookup`` adds, ``prepare_rhs`` true by
-    default) receives the value its form cleaned, as a ``method=`` filter does.
+    ``IsNull`` leave it false and never convert the value), on a class Django itself
+    defines (its ``__module__``): only Django's own comparisons read no more of a
+    number than which side of the column's range it lies on, so a project lookup (one a
+    ``register_lookup`` adds, ``prepare_rhs`` true by default) receives the value its form
+    cleaned, as a ``method=`` filter does.
     """
     return (
-        lookup is not None
-        and lookup.prepare_rhs
-        and introspection.genuinely_defined_in(lookup, ("django",))
+        lookup is not None and lookup.prepare_rhs and introspection.defined_in(lookup, ("django",))
     )
 
 
@@ -3465,7 +3462,7 @@ def _generated_null_test(filter_instance: Filter) -> bool:
     origin = filter_generation_provenance(filter_instance)
     return filter_instance.lookup_expr == "isnull" and (
         origin in _FRAMEWORK_GENERATED_ORIGINS
-        or (origin == _OVERRIDE_GENERATED_ORIGIN and _runs_shipped_filter(filter_instance))
+        or (origin == "override_generated" and _runs_shipped_filter(filter_instance))
     )
 
 
@@ -3841,9 +3838,7 @@ def refuse_identityless_relation(
 
 
 #: The packages whose form-field classes the shipped-code asks trust: Django's,
-#: django-filter's and this one's (this package ships form fields of its own,
-#: ``RangeField`` among them). The one definition; ``filters/inputs.py`` composes it
-#: by name.
+#: django-filter's and this one's (``RangeField`` among them).
 _SHIPPED_FORM_PACKAGES = frozenset({"django", "django_filters", __name__.partition(".")[0]})
 
 
@@ -3856,10 +3851,8 @@ def _field_needs_a_queryset(field_class: object) -> bool:
     keyword arguments it is given (django-filter's ``ChoiceIteratorMixin`` and
     ``BaseCSVField``), so a filter supplying no queryset builds the field without one.
     A consumer ``__init__`` before it can supply one, and is trusted.
-    Identity answers ownership (``utils/introspection.py::mro_stores``):
-    ``functools.wraps`` copies a native constructor's module onto a distinct consumer
-    function, and a consumer class can copy a shipped module name, but directly reusing a
-    shipped initializer from the same MRO still forwards the arguments unchanged.
+    Identity answers ownership (``utils/introspection.py::mro_stores``): directly reusing
+    a shipped initializer from the same MRO still forwards the arguments unchanged.
     """
     if not is_class(field_class):
         return False
@@ -4092,8 +4085,8 @@ def refuse_listless_lookup(
     if (
         lookup is None
         or field is None
-        or not introspection.genuinely_defined_in(lookup, ("django",))
-        or not introspection.genuinely_defined_in(type(field), ("django",))
+        or not introspection.defined_in(lookup, ("django",))
+        or not introspection.defined_in(type(field), ("django",))
         or array_element_field(field) is not None
         # Django's own mark first: ``FieldGetDbPrepValueIterableMixin`` (``in``, ``range``, a
         # transform's or a relation's) prepares each member as a value of the field. No seam

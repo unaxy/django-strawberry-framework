@@ -142,7 +142,6 @@ from django_strawberry_framework.utils.typing import object_result
 from tests._django_private import has_apply_rel_filters
 from tests._execution import make_execution_context
 from tests._idioms import (
-    claiming_class,
     is_object_list,
     pickle_roundtrip,
     saved_pk,
@@ -3183,21 +3182,6 @@ def test_an_extension_policy_that_is_no_resource_policy_is_refused_at_constructi
         match=r"DjangoResourcePolicyExtension\(policy=\.\.\.\) takes a ResourcePolicy; got ",
     ):
         DjangoResourcePolicyExtension(policy=MagicMock())
-
-
-def test_a_policy_whose_class_claims_resource_policy_is_refused_at_construction() -> None:
-    """Declaration-side recognition asks the real class, like resolution's.
-
-    A value whose ``__class__`` claims ``ResourcePolicy`` while its real type
-    is no subclass is refused, even though the enforcement-time carried read
-    accepts the same shape.
-    """
-    lying = claiming_class(MagicMock(), ResourcePolicy)
-    with pytest.raises(
-        ConfigurationError,
-        match=r"DjangoResourcePolicyExtension\(policy=\.\.\.\) takes a ResourcePolicy; got ",
-    ):
-        DjangoResourcePolicyExtension(policy=lying)
 
 
 def test_an_extension_configured_with_no_policy_reads_the_schemas() -> None:

@@ -499,11 +499,10 @@ def _require_temporal_reader(
     paired class (a ``DurationField``, whose input scalar a ``SCALAR_MAP`` entry decides).
     """
     paired = introspection.mro_entry(_TEMPORAL_COLUMN_FORM_CLASSES, type(column))
-    reader_entry = introspection.mro_entry(
-        dict.fromkeys(_TEMPORAL_FORM_CLASSES),
-        type(field),
+    reader = next(
+        (klass for klass in type(field).__mro__ if klass in _TEMPORAL_FORM_CLASSES),
+        None,
     )
-    reader = reader_entry[0] if reader_entry is not None else None
     if (
         paired is None
         or reader is None

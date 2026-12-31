@@ -50,7 +50,7 @@ from .utils import introspection
 from .utils._narrowing import is_queryset, iter_of, read_attr, require_instance
 from .utils.context import MISSING, clear_context_key, get_context_value, stash_on_context
 from .utils.errors import coded_error_extensions
-from .utils.policies import carried_policy, resolve_policy
+from .utils.policies import resolve_policy
 from .utils.querysets import is_async_only_iterable, manager_queryset_async, normalize_query_source
 
 if TYPE_CHECKING:
@@ -636,11 +636,8 @@ def policy_from_info(info: object) -> ResourcePolicy:
     budget = _active_budget.get()
     if budget is not None:
         return budget.policy
-    return carried_policy(
-        get_context_value(getattr(info, "context", None), DST_RESOURCE_POLICY),
-        policy_cls=ResourcePolicy,
-        default=DEFAULT_RESOURCE_POLICY,
-    )
+    value = get_context_value(getattr(info, "context", None), DST_RESOURCE_POLICY)
+    return value if isinstance(value, ResourcePolicy) else DEFAULT_RESOURCE_POLICY
 
 
 def check_deadline(info: object) -> None:

@@ -184,7 +184,6 @@ from django_strawberry_framework.utils.permissions import (
 )
 from django_strawberry_framework.utils.querysets import (
     SyncMisuseError,
-    apply_async_recourse,
     apply_type_visibility_async,
     apply_type_visibility_sync,
     base_queryset,
@@ -308,13 +307,9 @@ from .inputs import (
     refuse_unannotated_joinless_relation,
 )
 from .provenance import (
-    _DECLARED_ORIGIN,
     _EXPANSION_ATTR,
-    _FRAMEWORK_DEFAULT_ORIGIN,
     _FRAMEWORK_GENERATED_ORIGINS,
     _GENERATION_PROVENANCE_ATTR,
-    _OVERRIDE_GENERATED_ORIGIN,
-    _PACKAGE_REPLACEMENT_ORIGIN,
     ChildProjection,
     FilterOrigin,
     _expansion_record,
@@ -328,10 +323,11 @@ from .provenance import (
 #: target type's ``get_queryset`` is ``async def``: a declared hop a nested branch or
 #: a flat leaf walks (``FilterSet._declared_hop_rows``), or a model no declaration
 #: owns (``FilterSet._scoped_rows``).
-_FILTER_ASYNC_RECOURSE = apply_async_recourse(
-    "A related filter reads its target type's get_queryset",
-    "await FilterSet.apply_async from an async resolver (a connection field does "
-    "under await schema.execute() or the async view)",
+_FILTER_ASYNC_RECOURSE = (
+    "A related filter reads its target type's get_queryset; await "
+    "FilterSet.apply_async from an async resolver (a connection field does under "
+    "await schema.execute() or the async view) instead, or redefine get_queryset "
+    "as a sync method."
 )
 
 if TYPE_CHECKING:
@@ -469,10 +465,7 @@ def _lookups_for_field(
     registers, ``django_mysql``'s ``case_exact`` and ``sounds_like`` on text columns, a
     project subclass of a Django lookup) is EXCLUDED too, on every set, so the generated
     surface never depends on which apps happen to be installed. Named in ``Meta.fields``
-    it is published and served like any other lookup. This publish grammar reads the
-    module prefix (``django.`` / ``django.contrib.postgres.``); it is not the
-    member-checked shipped reading (``utils/introspection.py::genuinely_defined_in``),
-    which the filter/form asks compose.
+    it is published and served like any other lookup.
 
     The set is read on every call from the registry Django's query resolves the
     column's lookups on (``utils/relations.py::lookup_registry``): ``Field.get_lookups()`` on that
@@ -1226,7 +1219,7 @@ class FilterSetMetaclass(_FilterSetMetaclassBase):
                 declaration_name in own_declared_names
                 or filter_generation_provenance(declaration) is None
             ):
-                setattr(declaration, _GENERATION_PROVENANCE_ATTR, _DECLARED_ORIGIN)
+                setattr(declaration, _GENERATION_PROVENANCE_ATTR, "declared")
 
         return new_class
 
@@ -4668,7 +4661,7 @@ class FilterSet(
                         package_default=cls._origin_for_selection_class(
                             type(cls._selected_column(model_field)),
                         )
-                        == _FRAMEWORK_DEFAULT_ORIGIN,
+                        == "framework_default",
                     )
                     if cls._is_own_pk_under_relay_owner(model_field, field_name):
                         # A Relay node's own PK is a GlobalID over the wire, so
@@ -4827,16 +4820,16 @@ class FilterSet(
             model is not None
             and path_traverses_to_many(model, field_name)
             and generation_shape_capable
-            and effective_origin == _FRAMEWORK_DEFAULT_ORIGIN
+            and effective_origin == "framework_default"
         )
         requires_distinct = default.distinct or framework_added_distinct
-        if framework_added_distinct or effective_origin == _FRAMEWORK_DEFAULT_ORIGIN:
+        if framework_added_distinct or effective_origin == "framework_default":
             default.distinct = requires_distinct
 
         setattr(default, _GENERATION_PROVENANCE_ATTR, effective_origin)
         if (
             not generation_shape_capable
-            or effective_origin != _FRAMEWORK_DEFAULT_ORIGIN
+            or effective_origin != "framework_default"
             or not isinstance(default, _RELATION_IDENTITY_FILTER_CLASSES)
         ):
             # A non-identity leaf (a non-relation column, or a null test, which keeps the
@@ -4850,7 +4843,7 @@ class FilterSet(
         # (field, lookup) pair (the own primary key under a Relay owner, or a relation key),
         # and ``super().filter_for_field`` built ``default`` from it with ``distinct``
         # already settled above.
-        setattr(default, _GENERATION_PROVENANCE_ATTR, _PACKAGE_REPLACEMENT_ORIGIN)
+        setattr(default, _GENERATION_PROVENANCE_ATTR, "package_replacement")
         if not getattr(field, "is_relation", False):
             return default
         # A relation whose link onto the target reads NON-pk columns (a ``to_field``
@@ -4896,14 +4889,14 @@ class FilterSet(
         origin = cls._generation_origin_for_field(field, lookup_expr)
         shape_capable = not introspection.overrides(cls, FilterSet, *FilterSet._GENERATION_SEAMS)
         if (
-            origin == _FRAMEWORK_DEFAULT_ORIGIN
+            origin == "framework_default"
             and introspection.overrides(cls, FilterSet, "filter_for_lookup")
             and (
                 cls._is_own_pk_under_relay_owner(field, field_name)
                 or getattr(field, "is_relation", False)
             )
         ):
-            origin = _OVERRIDE_GENERATED_ORIGIN
+            origin = "override_generated"
         return origin, shape_capable
 
     @classmethod
@@ -4974,7 +4967,7 @@ class FilterSet(
                     lookup_expr or "exact",
                 )
         except FieldLookupError:
-            return _OVERRIDE_GENERATED_ORIGIN
+            return "override_generated"
         selection_cls = (
             models.BooleanField
             if lookup_type == "isnull"
@@ -4999,7 +4992,7 @@ class FilterSet(
         # ``_entry_by_mro`` is ``try_dbfield``'s walk: each read is one of its mapping's values.
         selected = _entry_by_mro(cls._merged_filter_defaults(), selection_cls)
         upstream = _entry_by_mro({**filterset.BaseFilterSet.FILTER_DEFAULTS}, selection_cls)
-        return _FRAMEWORK_DEFAULT_ORIGIN if selected == upstream else _OVERRIDE_GENERATED_ORIGIN
+        return "framework_default" if selected == upstream else "override_generated"
 
     @classmethod
     def _merged_filter_defaults(cls) -> dict[type[ModelField], dict[str, object]]:
@@ -5298,7 +5291,7 @@ class FilterSet(
         generating = _generating_key_var.get()
         own_key = generating[1] if generating is not None and generating[0] is cls else None
         if cls._is_own_pk_under_relay_owner(field, own_key):
-            if cls._generation_origin_for_field(field, lookup_type) != _FRAMEWORK_DEFAULT_ORIGIN:
+            if cls._generation_origin_for_field(field, lookup_type) != "framework_default":
                 return default_class, params
             # Own-PK GlobalID. A Relay node's wire id supports only equality
             # (``exact`` -> a single GlobalID), membership (``in`` -> a list of
@@ -5336,7 +5329,7 @@ class FilterSet(
                 # (``utils/relations.py::lookup_registry``), never a generated field's copy.
                 and _is_text_pattern_lookup(lookup_registry(field).get_lookup(lookup_type))
                 and cls._origin_for_selection_class(type(cls._selected_column(field)))
-                == _FRAMEWORK_DEFAULT_ORIGIN
+                == "framework_default"
             ):
                 # A text-pattern lookup matches the column's text rendering against a string
                 # pattern (``_TEXT_PATTERN_LOOKUPS``), so on a date, number, Boolean or UUID
@@ -5416,7 +5409,7 @@ class FilterSet(
         # consumer-origin (the ``_generation_origin_for_field`` oracle stamps
         # ``override_generated`` on ``filter_for_field``'s ``default``, so it is
         # ineligible). Only the proven framework default is converted below.
-        if cls._generation_origin_for_field(field, lookup_type) != _FRAMEWORK_DEFAULT_ORIGIN:
+        if cls._generation_origin_for_field(field, lookup_type) != "framework_default":
             return default_class, params
         # The identity a relation key filters by: a GlobalID when the relation's
         # target type is a Relay node, otherwise the raw target primary key. The raw

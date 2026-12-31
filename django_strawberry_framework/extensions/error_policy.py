@@ -89,7 +89,6 @@ from django_strawberry_framework.error_policy import (
     ErrorPolicy,
     new_correlation_id,
 )
-from django_strawberry_framework.utils.policies import carried_policy
 
 from .operation_state import OperationState, _OperationBoundExtension
 
@@ -324,11 +323,8 @@ def schema_error_policy(schema: object) -> ErrorPolicy:
     whole job is to mask must not become a no-op because it could not find its
     configuration. ``DjangoSchema`` always supplies one, validated at construction.
     """
-    return carried_policy(
-        getattr(schema, "error_policy", None),
-        policy_cls=ErrorPolicy,
-        default=DEFAULT_ERROR_POLICY,
-    )
+    policy = getattr(schema, "error_policy", None)
+    return policy if isinstance(policy, ErrorPolicy) else DEFAULT_ERROR_POLICY
 
 
 def mask_execution_result(result: _MaskableResultT, policy: ErrorPolicy) -> _MaskableResultT:

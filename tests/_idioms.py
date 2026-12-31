@@ -604,20 +604,6 @@ class ClaimsStr(ClaimsClassBase):
     claimed = str
 
 
-def claiming_class(value: _T, claimed: type) -> _T:
-    """Return ``value`` with its ``__class__`` made to claim ``claimed``.
-
-    The lying-``__class__`` shape for a value whose real type must stay what
-    it is: ``isinstance`` then answers for ``claimed`` while ``type()`` tells
-    the truth. Written here, generic in the value, so a caller passes the
-    result where the value's own type is declared and the checker follows
-    (``value.__class__`` on a bare ``MagicMock`` is typed to the mock class,
-    so the assignment cannot be written at the call site).
-    """
-    value.__class__ = claimed
-    return value
-
-
 class HostileRepr:
     """A value whose ``repr`` and ``str`` both raise."""
 
