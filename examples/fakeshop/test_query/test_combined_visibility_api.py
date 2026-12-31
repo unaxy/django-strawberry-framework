@@ -1616,6 +1616,7 @@ def _hinted_shelf_schema(books: QuerySet[Model]) -> DjangoSchema:
     return DjangoSchema(query=Query, config=strawberry_config(), extensions=[lambda: optimizer])
 
 
+@pytest.mark.usefixtures("private_registry")
 @_EVERY_SHAPE
 @pytest.mark.django_db
 def test_hinted_prefetch_of_a_combined_queryset_serves_its_rows(shape: str) -> None:

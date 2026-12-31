@@ -21,8 +21,8 @@ them for another.
 
 Two fixtures take the place of that rebuild. A test that requests ``private_registry``
 starts on an empty registry it fills with its own types. A test that requests
-``project_schema_override`` builds the project schema itself, under its own settings, and
-is served no project schema until it does.
+``project_schema_override`` builds the project schema itself, under its own settings.
+Either is served no project schema, whichever test ran before it.
 
 ``delete_after_authorization`` stands in for a concurrent transaction that deletes an
 update's located row between the locate and the write: it wraps the fakeshop mutation's
@@ -173,10 +173,11 @@ def _isolate_project_schema_for_acceptance_test(
 def private_registry(_isolate_project_schema_for_acceptance_test: None) -> None:
     """Start the test on an empty registry it fills with its own types.
 
-    The test never reads the project schema, so the autouse guard clears a registry an
-    earlier test left stale instead of rebuilding it, and leaves it stale afterward.
+    The test never reads the project schema, so the autouse guard does not rebuild one an
+    earlier test left stale, and none is served (``_withdraw_project_schema``). A test whose
+    helper clears the registry requests this too, or it waits for a rebuild it discards.
     """
-    registry.clear()
+    _withdraw_project_schema()
 
 
 @pytest.fixture

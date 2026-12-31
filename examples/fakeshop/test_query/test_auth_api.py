@@ -2001,6 +2001,7 @@ def _viewer_groups_schema() -> DjangoSchema:
     return DjangoSchema(query=Query, mutation=Mutation, error_policy={"enabled": False})
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("caller", [None, "regular_1"], ids=["anonymous", "another-user"])
 async def test_a_login_payloads_async_visibility_hook_reads_the_new_actor(
@@ -2153,6 +2154,7 @@ def _seed_staff_in_group() -> User:
     return user
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_an_unplanned_relation_under_me_is_strictness_visible_over_http() -> None:
     """``me`` returns the session actor raw, so a relation under it is unplanned.
@@ -2176,6 +2178,7 @@ def test_an_unplanned_relation_under_me_is_strictness_visible_over_http() -> Non
     assert json_object(payload, "errors", 0).get("path") == ["me", "groupsConnection"], payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_an_unplanned_relation_under_login_node_is_strictness_visible_over_http() -> None:
     """``login``'s payload object is a raw instance, so a relation under it is unplanned."""

@@ -1896,6 +1896,7 @@ _PROFILE_KEY_ORDERS = {
 }
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.parametrize("key", list(_PROFILE_KEY_ORDERS))
 @pytest.mark.parametrize("window", list(_SHUFFLED_BOOKS_WINDOWS))
 @pytest.mark.django_db
@@ -2150,6 +2151,7 @@ _LABEL_SHELF_ORDERINGS: dict[str, tuple[str, ...] | None] = {
 }
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.parametrize("window", list(_SHUFFLED_BOOKS_WINDOWS))
 @pytest.mark.parametrize("shelf_ordering", list(_LABEL_SHELF_ORDERINGS))
 @pytest.mark.parametrize("order", ["shelf", "-shelf"])
