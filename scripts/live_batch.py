@@ -63,8 +63,8 @@ from typing_extensions import TypeIs, final
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Sequence
-    from wsgiref.types import StartResponse, WSGIEnvironment
 
+    from _typeshed.wsgi import StartResponse, WSGIEnvironment
     from django.db.backends.utils import CursorWrapper
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
