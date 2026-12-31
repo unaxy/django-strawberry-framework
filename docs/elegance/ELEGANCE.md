@@ -301,9 +301,9 @@ coordination and landings. [docs/fleet/MACHINES.md][machines] lists them.
 
 - One pytest and one type check at a time per machine, other sessions included. Wait for theirs, never stop
   them.
-- A save reaches every machine by timer within minutes. In a hurry, on the machine that needs it:
+- A save reaches another machine only by hand. On the machine that needs it:
   `fleet_sync.py fetch-pins <copy> --machine <the machine that has it>`.
-- Evidence does not travel by timer. Copy it, or put what another agent needs into the records copy.
+- Evidence does not travel with a save. Copy it, or put what another agent needs into the records copy.
 - Around a landing, `sync --main-only`, not a full `sync`: that one mirrors every copy and holds the lock.
 
 ## Checks

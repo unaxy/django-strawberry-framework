@@ -55,8 +55,8 @@ rerun it rather than editing this file by hand.
   `django-strawberry-framework` forbids branches and agent commits unless the owner says so, and
   edits only in its `.work/` copies (`scripts/work.py`).
 - **`~/projects/` holds only the checkout, its two reference sources and these rules files.** The
-  checkout's `main` fast-forwards from whichever fleet machine is ahead (the save-sync timer,
-  `fleet_sync.py sync --timer`); nothing pulls from GitHub on its own. Never clone this repo again
+  checkout's `main` fast-forwards from whichever fleet machine is ahead only when someone runs
+  `fleet_sync.py sync --main-only` here; nothing pulls from GitHub on its own. Never clone this repo again
   beside it: a copy goes in the checkout's `.work/` (`scripts/work.py`), and `fleet_update.py check`
   names any other clone as a stray.
 - SSH logins auto-attach to tmux session `main`. Run long jobs in a tmux window, not under `nohup`

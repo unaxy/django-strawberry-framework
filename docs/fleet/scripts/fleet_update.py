@@ -12,8 +12,8 @@ Pins
     ``fleet_setup.load_versions``) holds one line per tool: an exact release, or
     ``latest`` for a tool whose vendor installer takes no version (Muse, grok, Antigravity:
     ``fleet_setup.VENDOR_INSTALLERS``). Bumping a version is a one-line commit
-    on main; the save-sync timers fast-forward every machine's main
-    (``docs/fleet/scripts/fleet_sync.py`` "Periodic runs"), and each machine's next
+    on main; ``docs/fleet/scripts/fleet_sync.py sync --main-only``, run by hand on each
+    machine, brings it there, and that machine's next
     ``apply`` installs exactly that version. :data:`TOOLS` must name exactly the pinned
     tools, a vendor tool must read ``latest`` and every other tool an exact release; a file
     breaking that is refused (exit 2).

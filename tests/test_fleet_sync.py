@@ -27,7 +27,6 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Generator, Sequence
-from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -3303,12 +3302,10 @@ def test_a_full_sync_reads_the_content_of_each_copy(
     assert set(trees) == {tree}
 
 
-def _timers(fleet: Fleet) -> dict[str, tuple[object, object]]:
-    """Return what ``status`` says of each machine's timer, and whether it calls it stale."""
+def _timers(fleet: Fleet) -> dict[str, object]:
+    """Return what ``status`` says of each machine's timer."""
     _, document = fleet.run("status")
-    return {
-        name: (entry["timer"], entry["timer_stale"]) for name, entry in _machines(document).items()
-    }
+    return {name: entry["timer"] for name, entry in _machines(document).items()}
 
 
 def _timer_ran_only_at_a(fleet: Fleet) -> None:
@@ -3319,30 +3316,32 @@ def _timer_ran_only_at_a(fleet: Fleet) -> None:
     os.utime(ran, (past, past))
 
 
-def test_status_calls_a_timer_that_never_ran_stale(fleet: Fleet) -> None:
-    assert _timers(fleet) == {"a": ("timer never ran", True), "b": ("timer never ran", True)}
+def test_status_says_a_machine_whose_timer_never_ran_syncs_by_hand(fleet: Fleet) -> None:
+    assert _timers(fleet) == {"a": "sync by hand", "b": "sync by hand"}
 
 
 def test_a_dry_run_of_the_timer_is_not_recorded_as_a_run(fleet: Fleet) -> None:
     assert fleet.run("sync", "--timer", "--dry-run")[0] == 0
-    assert _timers(fleet)["a"] == ("timer never ran", True)
+    assert _timers(fleet)["a"] == "sync by hand"
 
 
-def test_status_says_when_each_machines_timer_last_ran(fleet: Fleet) -> None:
+def test_status_says_when_a_timer_ran_only_where_one_still_runs(fleet: Fleet) -> None:
     _timer_ran_only_at_a(fleet)
-    assert _timers(fleet) == {
-        "a": ("timer ran 0 min ago", False),
-        "b": ("timer ran 39 days ago", True),
-    }
+    assert _timers(fleet) == {"a": "timer ran 0 min ago", "b": "sync by hand"}
 
 
-def test_status_prints_a_warning_under_the_one_machine_whose_timer_is_dead(fleet: Fleet) -> None:
+def test_status_prints_each_machines_timer_and_never_asks_for_one(fleet: Fleet) -> None:
     _timer_ran_only_at_a(fleet)
     _ = fleet.capsys.readouterr()
     assert fleet_sync.main(["status", "--remote-scripts", SCRIPTS]) == 0
-    lines = fleet.capsys.readouterr().out.splitlines()
-    warned = [above for above, line in pairwise(lines) if "TIMER NOT RUNNING" in line]
-    assert [line.split()[0] for line in warned] == ["b"]
+    out = fleet.capsys.readouterr().out
+    said = {
+        line.split()[0]: line.rpartition("; ")[2]
+        for line in out.splitlines()
+        if "timer ran" in line or "sync by hand" in line
+    }
+    assert said == {"a": "timer ran 0 min ago", "b": "sync by hand"}
+    assert "schedule --install" not in out
 
 
 def _left_out(document: dict[object, object]) -> list[tuple[str, str, str]]:

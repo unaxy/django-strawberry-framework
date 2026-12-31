@@ -316,8 +316,8 @@ Commands
         Read-only: machines found, qualified or why not; per copy its home, its
         replicas with freshness (``fresh``, ``stale``, ``changed``, ``syncing``)
         and conflicts; main ahead or behind per machine (commits a peer has and
-        this machine lacks read ``unknown`` until a sync fetches them); when each machine's
-        timer last ran, ``TIMER NOT RUNNING`` under one that has not for half an hour.
+        this machine lacks read ``unknown`` until a sync fetches them); ``sync by hand`` per
+        machine, or when its timer last ran if one did in the last half hour.
     ``sync [--dry-run] [--machine M]... [--copy NAME]... [--main-only | --pins-only | --timer]``
         Sync with every qualifying peer (or those ``--machine`` names: a row
         name, ssh alias or machine name). ``--copy`` limits the run to those copies
@@ -355,15 +355,15 @@ Commands
         without waiting for a replica. M needs the existing pin agent operations,
         not this new public command; ``--remote-scripts`` applies as above.
     ``schedule [--every SECONDS] [--install]``
-        Print this machine's timer for ``sync --timer --json`` every
-        ``--every`` seconds (default 120, at least 30): a launchd agent on macOS,
-        in the user's own launchd domain (no login at the Mac needed after a restart, once
-        one ssh login reaches it), a systemd user service and timer on Linux, each logging to the checkout's
-        ``.work/fleet-pins.log``. Each start is put off a random 0 to 30 seconds
-        (``SCHEDULE_JITTER``) so the fleet's timers never start in lockstep: the
-        systemd timer's ``RandomizedDelaySec=30s`` with ``AccuracySec=1s``, and in the
-        launchd agent's line a ``sleep`` after the stop-flag check (a stopped machine
-        never sleeps) and a second check after it.
+        Print this machine's timer (none is installed: "Running it" below) for ``sync --timer
+        --json`` every ``--every`` seconds (default 120, at least 30): a launchd agent on macOS,
+        in the user's own launchd domain (no login at the Mac needed after a restart, once one
+        ssh login reaches it), a systemd user service and timer on Linux, each logging to the
+        checkout's ``.work/fleet-pins.log``. Each start is put off a random 0 to 30 seconds
+        (``SCHEDULE_JITTER``) so the fleet's timers never start in lockstep: the systemd timer's
+        ``RandomizedDelaySec=30s`` with ``AccuracySec=1s``, and in the launchd agent's line a
+        ``sleep`` after the stop-flag check (a stopped machine never sleeps) and a second check
+        after it.
         ``--install`` writes it and loads it (``launchctl bootstrap``,
         ``systemctl --user enable --now``); run it from the shared checkout, once
         per machine, and again on each machine whenever the timer files change (a
@@ -387,13 +387,18 @@ Stopping
     written while a run is under way stops its main pass: the fast-forward reads it
     under ``.work/land.lock`` and leaves main where it is.
 
-Running it periodically
-    ``schedule --install`` (above) runs ``sync --timer`` every two minutes, so
+Running it
+    By hand: the maintainer had every timer removed on 2026-12-31, and only the maintainer
+    installs one again. ``sync --pins-only`` carries saves and tombstones both ways between this
+    machine and every peer; ``sync --main-only`` moves only this machine's main, so a commit
+    reaches a peer once that peer runs it too. The full ``sync`` (replicas, evidence and
+    its deletions) stays the maintainer's to run.
+
+    With ``schedule --install`` (above) ``sync --timer`` runs every two minutes, so
     every machine sees every save and every tombstone (no evidence file is deleted
     there) and every machine's main converges on the fleet's newest by
     fast-forward; a timer installed before ``--timer`` existed runs ``sync
-    --pins-only`` until ``schedule --install`` runs again. The full ``sync``
-    (replicas, evidence and its deletions) stays the maintainer's to run or time. With
+    --pins-only`` until ``schedule --install`` runs again. With
     every machine's timer pairing with every peer, locks are often held: a timer run waits
     a bounded time for its own, notes the pins it could not carry (the next tick carries
     them) and fast-forwards main regardless (``sync`` above). A cron line
@@ -596,7 +601,7 @@ LOCK_POLL = 1.0
 #: The file under ``.work/fleet/`` a ``--timer`` run touches as it ends: this machine's timer
 #: is alive.
 TIMER_RAN = "timer-ran"
-#: Seconds after its latest run a timer counts as dead: past any run's
+#: Seconds after its latest run a timer counts as gone: past any run's
 #: :data:`SCHEDULE_TIME_LIMIT` and a few skipped ticks.
 TIMER_STALE = 1800.0
 
@@ -2734,21 +2739,12 @@ class Probe:
 
     @property
     def timer(self) -> str:
-        """When its save-sync timer last ran, in words; ``""`` from an older script."""
+        """When its save-sync timer last ran, or that it has none; ``""`` from an older script."""
         if self.timer_age is None:
             return ""
-        if self.timer_age < 0:
-            return "timer never ran"
-        minutes = int(self.timer_age // 60)
-        if minutes < 120:
-            return f"timer ran {minutes} min ago"
-        hours = minutes // 60
-        return f"timer ran {hours} h ago" if hours < 48 else f"timer ran {hours // 24} days ago"
-
-    @property
-    def timer_stale(self) -> bool:
-        """Whether its timer is known not to run (:data:`TIMER_STALE`)."""
-        return self.timer_age is not None and not 0 <= self.timer_age <= TIMER_STALE
+        if not 0 <= self.timer_age <= TIMER_STALE:
+            return "sync by hand"
+        return f"timer ran {int(self.timer_age // 60)} min ago"
 
     @classmethod
     def parse(cls, answer: Mapping[str, object]) -> Probe:
@@ -5164,7 +5160,6 @@ def machine_rows(here: Machine, others: Sequence[Machine]) -> list[dict[str, obj
         }
         if machine.probe is not None and machine.probe.timer:
             entry["timer"] = machine.probe.timer
-            entry["timer_stale"] = machine.probe.timer_stale
         if machine.qualified and not machine.row:
             entry["suggested_row"] = machine.suggested_row()
         entries.append(entry)
@@ -5190,8 +5185,6 @@ def _render(document: Mapping[str, object], *, as_json: bool) -> None:
             f"  {_string(entry, 'machine'):<22} {where:<24} {state}"
             + (f"; {timer}" if timer else ""),
         )
-        if entry.get("timer_stale") is True:
-            print("    TIMER NOT RUNNING: run `fleet_sync.py schedule --install` there")
         if "suggested_row" in entry:
             print(f"    not in machines.json; suggested row: {json.dumps(entry['suggested_row'])}")
     for section in ("copies", "rows"):
