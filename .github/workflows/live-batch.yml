@@ -21,20 +21,16 @@ concurrency:
 
 jobs:
   live-batch:
-    name: Live batch - ${{ matrix.data }} data
+    name: One server, many clients
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        data: ["own", "shared"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # This job never pushes, so the checkout credential has no consumer.
           persist-credentials: false
-      # `postgres.yml` explains the image's digest and the durability switches. A wave holds
-      # two connections per test, one in the test and one in the server.
+      # `postgres.yml` explains the image's digest and the durability switches. A test holds two
+      # connections at once, its own and its request's in the server.
       - name: Start tuned throwaway Postgres (digest-pinned)
         run: |
           docker run -d --name postgres \
@@ -73,9 +69,8 @@ jobs:
       - name: Send the batch
         env:
           FAKESHOP_PG_DSN: postgres://fakeshop:fakeshop@127.0.0.1:5432/fakeshop
-          DATA: ${{ matrix.data }}
         run: >-
-          uv run --no-sync python -m pytest -p scripts.live_batch --live-batch --live-data "$DATA"
+          uv run --no-sync python -m pytest -p scripts.live_batch --live-batch
           -o addopts="--tb=short" examples/fakeshop/test_query
       - name: Show the server's log
         if: failure()
