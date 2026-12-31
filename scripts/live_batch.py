@@ -38,9 +38,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from functools import partial
 from http.client import HTTPConnection
 from http.cookies import SimpleCookie
+from itertools import repeat
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -57,9 +57,13 @@ from django.test.utils import setup_databases, setup_test_environment
 from django.urls import resolve
 from django.utils.crypto import get_random_string
 from pytest_django.plugin import blocking_manager_key
+from typing_extensions import TypeIs, final
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Sequence
+    from collections.abc import Callable, Generator, Iterable, Sequence
+    from wsgiref.types import StartResponse, WSGIEnvironment
+
+    from django.db.backends.utils import CursorWrapper
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TESTS_FILE = "scripts/live_batch_tests.json"
@@ -74,7 +78,8 @@ _PLAIN_MARKS = frozenset({"django_db", "parametrize"})
 _CONNECTION_HEADERS = frozenset({"connection", "date", "server"})
 
 
-_COUNT_CONNECTIONS = "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend'"
+#: One row per connection a client holds.
+_COUNT_CONNECTIONS = "SELECT 1 FROM pg_stat_activity WHERE backend_type = 'client backend'"
 
 
 class Gate:
@@ -110,7 +115,7 @@ class Tally:
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     @contextmanager
-    def request(self) -> Iterator[None]:
+    def request(self) -> Generator[None]:
         """Time one request."""
         with self._lock:
             self._in_flight += 1
@@ -168,14 +173,20 @@ def request_headers(environ: dict[str, object], *, enforce_csrf_checks: bool) ->
     return headers
 
 
+class LiveResponse(HttpResponse):
+    """A response read off the wire, with the request a test client keeps beside it."""
+
+    wsgi_request: WSGIRequest
+
+
 def build_response(
     status: int,
     reason: str,
     headers: Iterable[tuple[str, str]],
     body: bytes,
-) -> HttpResponse:
-    """Return the ``HttpResponse`` a test reads, made from what the server sent."""
-    response = HttpResponse(body, status=status, reason=reason)
+) -> LiveResponse:
+    """Return the response a test reads, made from what the server sent."""
+    response = LiveResponse(body, status=status, reason=reason)
     del response.headers["Content-Type"]
     for name, value in headers:
         if name.lower() == "set-cookie":
@@ -186,6 +197,7 @@ def build_response(
     return response
 
 
+@final
 class LiveHandler:
     """The ``ClientHandler`` of a live batch: it sends each request to the server at ``port``."""
 
@@ -201,7 +213,7 @@ class LiveHandler:
         self._tally = tally
         self._enforce_csrf_checks = enforce_csrf_checks
 
-    def __call__(self, environ: dict[str, object]) -> HttpResponse:
+    def __call__(self, environ: dict[str, object]) -> LiveResponse:
         """Send ``environ``'s request, the test's first one when the whole wave is ready."""
         if environ["wsgi.url_scheme"] != "http":
             raise ValueError("the live server speaks plain HTTP")
@@ -213,9 +225,9 @@ class LiveHandler:
             url = f"{url}?{environ['QUERY_STRING']}"
         request = WSGIRequest(environ)
         body = request.body
-        if _SEAT.gate is not None:
-            gate, _SEAT.gate = _SEAT.gate, None
-            gate.arrive()
+        gate = _SEAT.gate
+        if gate is not None:
+            _leave()
             gate.wait()
         connection = HTTPConnection("127.0.0.1", self._port, timeout=PATIENCE_SECONDS)
         try:
@@ -231,9 +243,20 @@ class LiveHandler:
         return response
 
 
+#: ``json.loads`` typed as the ``object`` a decode returns.
+_loads: Callable[[str], object] = json.loads
+
+
+def _is_listing(value: object) -> TypeIs[dict[str, list[str]]]:
+    """Whether ``value`` maps each module's path to the names of its tests."""
+    return isinstance(value, dict) and all(isinstance(names, list) for names in value.values())
+
+
 def load_tests(root: Path) -> set[str]:
     """Return the node ids, without their parameters, the batch runs."""
-    listed: dict[str, list[str]] = json.loads((root / TESTS_FILE).read_text(encoding="utf-8"))
+    listed = _loads((root / TESTS_FILE).read_text(encoding="utf-8"))
+    if not _is_listing(listed):
+        raise pytest.UsageError(f"{TESTS_FILE} is not an object of module paths and test names")
     return {f"{module}::{name}" for module, names in listed.items() for name in names}
 
 
@@ -245,13 +268,21 @@ def refusal(item: pytest.Item, plain_fixtures: frozenset[str]) -> str:
     """
     if not isinstance(item, pytest.Function) or item.cls is not None:
         return "is not a plain function"
-    if inspect.iscoroutinefunction(item.obj):
+    if inspect.iscoroutinefunction(_function(item)):
         return "is async, and only the sync client is sent to the server"
     marks = {mark.name for mark in item.iter_markers()} - _PLAIN_MARKS
     if marks:
         return f"is marked {', '.join(sorted(marks))}"
     fixtures = set(item.fixturenames) - plain_fixtures - set(_arguments(item))
     return f"takes the fixtures {', '.join(sorted(fixtures))}" if fixtures else ""
+
+
+def _function(item: pytest.Function) -> Callable[..., object]:
+    """Return the function ``item`` calls."""
+    function: object = getattr(item, "obj", None)
+    if not callable(function):
+        raise TypeError(f"{item.nodeid} holds no function")
+    return function
 
 
 def _arguments(item: pytest.Function) -> dict[str, object]:
@@ -267,6 +298,11 @@ def _plain_fixtures(items: Iterable[pytest.Item]) -> frozenset[str]:
 
 def _wanted(config: pytest.Config) -> bool:
     return bool(config.getoption("--live-batch"))
+
+
+def _option(config: pytest.Config, name: str) -> str:
+    value: object = config.getoption(name)
+    return str(value)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -314,7 +350,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 
 @contextmanager
-def _server(dsn: str) -> Iterator[int]:
+def _server(dsn: str) -> Generator[int]:
     """Serve fakeshop from the database ``dsn`` names; yield its port."""
     environ = {**os.environ, "FAKESHOP_PG_DSN": dsn}
     with (REPO_ROOT / SERVER_LOG).open("w", encoding="utf-8") as log:
@@ -336,33 +372,28 @@ def _server(dsn: str) -> Iterator[int]:
 
 
 @contextmanager
-def _maintenance() -> Iterator[Callable[[str], int]]:
-    """Yield a callable that runs one statement beside the tests and returns its first number."""
+def _maintenance() -> Generator[CursorWrapper]:
+    """Yield a cursor on a connection beside the tests' own."""
     maintenance = connections.create_connection(DEFAULT_DB_ALIAS)
     maintenance.settings_dict = {**maintenance.settings_dict, "NAME": "postgres"}
-
-    def run(statement: str) -> int:
-        with maintenance.cursor() as cursor:
-            cursor.execute(statement)
-            row: tuple[int, ...] | None = cursor.fetchone() if cursor.description else None
-        return row[0] if row else 0
-
     try:
-        yield run
+        with maintenance.cursor() as cursor:
+            yield cursor
     finally:
         maintenance.close()
 
 
 @contextmanager
-def _peak_connections(peaks: list[int]) -> Iterator[None]:
+def _peak_connections(peaks: list[int]) -> Generator[None]:
     """Append the most database connections open at once during the block to ``peaks``."""
     done = threading.Event()
 
     def watch() -> None:
         most = 0
-        with _maintenance() as run:
+        with _maintenance() as cursor:
             while not done.wait(0.1):
-                most = max(most, run(_COUNT_CONNECTIONS))
+                cursor.execute(_COUNT_CONNECTIONS)
+                most = max(most, cursor.rowcount)
         peaks.append(most)
 
     watcher = threading.Thread(target=watch)
@@ -382,38 +413,42 @@ def _use_database(name: str) -> None:
         mine.settings_dict = {**mine.settings_dict, "NAME": name}
 
 
-def _run_test(item: pytest.Function, gate: Gate, database: str) -> pytest.CallInfo[None]:
+def _leave() -> None:
+    """Count this thread's test at its gate if it finished without a request."""
+    gate, _SEAT.gate = _SEAT.gate, None
+    if gate is not None:
+        gate.arrive()
+
+
+def _run_test(item: pytest.Function, database: str, gate: Gate) -> pytest.CallInfo[None]:
     """Run one test on this thread; its first request waits for the wave."""
     _SEAT.gate, _SEAT.database = gate, database
     if database:
         _use_database(database)
-    test: Callable[..., object] = item.obj
 
     def call() -> None:
-        _ = test(**_arguments(item))
+        _ = _function(item)(**_arguments(item))
 
     try:
         return pytest.CallInfo[None].from_call(call, when="call")
     finally:
-        if _SEAT.gate is not None:
-            _SEAT.gate = None
-            gate.arrive()
+        _leave()
         connections.close_all()
 
 
 def _run_wave(items: Sequence[pytest.Function], template: str) -> list[pytest.CallInfo[None]]:
     """Run ``items`` at the same time, each on a copy of ``template`` when it names one."""
     databases = [f"live_{index}" if template else "" for index in range(len(items))]
-    with _maintenance() as run:
+    with _maintenance() as cursor:
         for name in filter(None, databases):
-            _ = run(f'CREATE DATABASE "{name}" TEMPLATE "{template}"')
+            cursor.execute(f'CREATE DATABASE "{name}" TEMPLATE "{template}"')
         gate = Gate(len(items))
         try:
             with ThreadPoolExecutor(len(items)) as pool:
-                return list(pool.map(partial(_run_test, gate=gate), items, databases))
+                return list(pool.map(_run_test, items, databases, repeat(gate)))
         finally:
             for name in filter(None, databases):
-                _ = run(f'DROP DATABASE "{name}" WITH (FORCE)')
+                cursor.execute(f'DROP DATABASE "{name}" WITH (FORCE)')
 
 
 def _summary(
@@ -442,11 +477,12 @@ _SUMMARY = pytest.StashKey[list[str]]()
 def _run_batch(session: pytest.Session, items: Sequence[pytest.Function]) -> None:
     """Start the server, run every wave and report each test."""
     config = session.config
-    mode: str = config.getoption("--live-data")
-    wave: int = config.getoption("--live-clients")
+    mode = _option(config, "--live-data")
+    wave = int(_option(config, "--live-clients"))
     setup_test_environment(debug=False)
     _ = setup_databases(verbosity=0, interactive=False)
-    database = str(connection.settings_dict["NAME"])
+    name: object = connection.settings_dict["NAME"]
+    database = str(name)
     connection.close()
     dsn = urlunsplit(urlsplit(os.environ["FAKESHOP_PG_DSN"])._replace(path=f"/{database}"))
     tally = Tally()
@@ -474,7 +510,7 @@ def _run_batch(session: pytest.Session, items: Sequence[pytest.Function]) -> Non
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtestloop(session: pytest.Session) -> bool | None:
     """Run the batch in place of pytest's own loop, which runs one test at a time."""
-    if not _wanted(session.config) or session.config.option.collectonly:
+    if not _wanted(session.config) or bool(session.config.getoption("--collect-only")):
         return None
     if session.testsfailed:
         raise session.Interrupted(f"{session.testsfailed} errors during collection")
@@ -488,8 +524,8 @@ def pytest_terminal_summary(
     config: pytest.Config,
 ) -> None:
     """Print the run's figures, and add them to the job's page."""
-    lines = config.stash.get(_SUMMARY, [])
-    if not lines:
+    lines = config.stash.get(_SUMMARY, None)
+    if lines is None:
         return
     terminalreporter.section("live batch")
     for line in lines:
@@ -512,10 +548,10 @@ def serve() -> None:
     application = get_wsgi_application()
 
     def on_the_clients_database(
-        environ: dict[str, object],
-        start_response: Callable[..., object],
+        environ: WSGIEnvironment,
+        start_response: StartResponse,
     ) -> Iterable[bytes]:
-        name = environ.pop(f"HTTP_{DATABASE_HEADER.upper().replace('-', '_')}", "")
+        name: object = environ.pop(f"HTTP_{DATABASE_HEADER.upper().replace('-', '_')}", "")
         if name:
             _use_database(str(name))
         return application(environ, start_response)
@@ -523,7 +559,7 @@ def serve() -> None:
     _ = resolve("/graphql/")  # builds the schema before the first client arrives
 
     class Server(ThreadedWSGIServer):
-        request_queue_size = 4096
+        request_queue_size: int = 4096
 
     server = Server(("127.0.0.1", 0), WSGIRequestHandler)
     server.set_app(on_the_clients_database)
