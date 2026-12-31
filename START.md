@@ -282,7 +282,7 @@ uv run python scripts/build_glossary_md.py && uv run python scripts/build_tree_m
 
 ## Agentflows
 
-Seven standing process docs. The maintainer invokes by name ("run the builder on the active spec", "start a DRY cycle"); none self-starts. All re-read AGENTS.md + this file first, only each one's Worker-0 commits, each closes own scratch.
+Eight standing process docs. The maintainer invokes by name ("run the builder on the active spec", "start a DRY cycle"); none self-starts. All re-read AGENTS.md + this file first, only each one's Worker-0 commits, each closes own scratch.
 
 | Flow | Doc | Does | Per-cycle artifacts |
 |---|---|---|---|
@@ -293,6 +293,7 @@ Seven standing process docs. The maintainer invokes by name ("run the builder on
 | **Bug hunt** | [docs/bug_hunt/HUNT.md][hunt] + `worker-0..2.md` | `Execute docs/bug_hunt/HUNT.md (You are Worker-0)`: autonomous three-role hunt (W0 coordinates + mechanical evidence checks + lands, W1 hunts in a workspace copy + fixes in a `work.py` copy, fresh W2 verifies expectation-first in a copy of its save); contract row before every probe; file items = inventory, standing + discovered scenario items = cross-file contracts; evidence record per claim; `dicta.md` = maintainer probing questions | `docs/bug_hunt/bug_hunt-<ver>.md` (progress + cycle baseline + owned changes + outcomes = durable record); scratch in the run copy's `.work/evidence/` |
 | **IOC** | [docs/ioc/IOC.md][ioc] | `Execute docs/ioc/IOC.md (You are Worker-0)` [`scope: <paths or dependencies>`]: finds package logic a dependency already owns, tries to disprove each replacement before building it, lands what survives | `docs/ioc/ioc-<ver>.md` (plan + outcomes); scratch in its `.work/evidence/` |
 | **DI** | [docs/di/DI.md][di] | `Execute docs/di/DI.md (You are Worker-0)` [`scope: <paths or carriers>`]: finds code that looks up or picks out of ambient state what its caller could hand it, tries to disprove each change before building it, lands what survives; procedure = IOC's | `docs/di/di-<ver>.md` (plan + outcomes); scratch in its `.work/evidence/` |
+| **Elegance** | [docs/elegance/ELEGANCE.md][elegance] + `worker-0..2.md` | `Execute docs/elegance/ELEGANCE.md (You are Worker-0)` [`scope: <paths>`]: asks of every definition whether it is needed, whether a dependency does it, whether it works out again a known fact, and what it would be if elegant; scouts map, items split by file ownership across the fleet; per item a contract packet + baseline, two designers blind to the code and each other, a judge who tries both, an implementer, a fresh verifier; verdicts that change the contract and every landing are the maintainer's, asked in batches; runs before the other flows | `docs/elegance/elegance-<ver>.md` (plan + outcomes), `elg-<item>.*.md` (all in a records copy until closeout); scratch in its `.work/evidence/` |
 
 Shared mechanics:
 
@@ -301,13 +302,13 @@ Shared mechanics:
 - **Builder corpus grows by mechanism, never restatement** (BUILD.md "corpus ratchet"): any edit to `BUILD.md`/`ARTIFACT.md`/`worker-*.md` reports `wc -c` before/after + names what it subsumes. Never edit a process doc while a worker is mid-pass. Role files = pointer + role delta, never restated procedure.
 - **Failability aggregates OUTSIDE the guard under test.** Inside, guard absorbs the failures being measured; plausible-wrong count graded by nobody.
 - **Harvesting items from a doc about to be deleted** = enumerate-and-tick over source's own numbering, then grep each item at destination w/ a NAMED owning card. Section sweep looks complete, leaves items unhomed.
-- **Ad hoc agent sweeps (outside the seven flows).** Digging report first, the maintainer decides; implementers get DISJOINT file ownership and one shared brief file in the scratchpad. Before an implementer's context dies, SendMessage it for helpful / misleading / missing; fold the answers into the standing doc; have one fresh agent use the doc cold; vet that agent's findings against the code and act only on what is true.
+- **Ad hoc agent sweeps (outside the eight flows).** Digging report first, the maintainer decides; implementers get DISJOINT file ownership and one shared brief file in the scratchpad. Before an implementer's context dies, SendMessage it for helpful / misleading / missing; fold the answers into the standing doc; have one fresh agent use the doc cold; vet that agent's findings against the code and act only on what is true.
 - **Per-cycle scratch closes w/ cycle.** `review-*.md`, `rev-*.md`, `dry-*.md`, `bld-*.md`, `build-*.md` (live + `DONE/`), `bug_hunt-*.md`: exempt from `path::Symbol` rule (raw `path:NN` OK), no style cleanup. Include in repo-wide greps for drift; edit only if cycle in flight. `clean_up.py` removes generated ones only.
 - **Closeout consistency.** Shipped card: realign opener + `Status:` (boxes stay unticked; Status = truth); correct wrong Decision/Test-plan/DoD prose. Clean `git status` ≠ finished cycle; read artifact `Status:` chain.
 
 ### Copies in the agentflows
 
-REVIEW, HUNT, DRY, IOC, DI and the Builder share one copy procedure ("Private working copies" owns the commands); each flow doc names its copies, roles and when each step runs, and points here.
+REVIEW, HUNT, DRY, IOC, DI, ELEGANCE and the Builder share one copy procedure ("Private working copies" owns the commands); each flow doc names its copies, roles and when each step runs, and points here.
 
 - **Copies.** A records copy `build-<release id>-<flow>` (Builder: its build copy) holds the run's tracked records, lands at closeout and owns the run's evidence stem; a fix copy per item, named by Worker-0 at dispatch; verify copies made `work.py new <name> --from <pin>`. A name `work.py list` still shows (pins alone included) is taken: pick another slug.
 - **Evidence roots are absolute**, `<shared root>/.work/evidence/<stem>/...`: `work.py run` starts in the copy, where a relative `.work/` lands inside it. Item scratch, probes, manifests, item diffs and worker memory go under the records copy's stem and leave with its `rm --evidence`, never per item by path.
@@ -331,6 +332,7 @@ REVIEW, HUNT, DRY, IOC, DI and the Builder share one copy procedure ("Private wo
 | `docs/dry/` | `DRY.md`, `worker-0..2.md` (tracked standing); `export_dry_review.py`; `dry-<ver>.md` (tracked plan, the cycle's durable record); `dry-file|rule|folder-*.md`, `dry-project.md` (per-cycle artifacts) |
 | `docs/ioc/` | `IOC.md` (tracked standing); `ioc-<ver>.md` (tracked plan) |
 | `docs/di/` | `DI.md` (tracked standing); `di-<ver>.md` (tracked plan) |
+| `docs/elegance/` | `ELEGANCE.md`, `worker-0..2.md` (tracked standing); `elegance-<ver>.md` (tracked plan); `elg-*.md` (per-item records) |
 | `docs/bug_hunt/` | `HUNT.md`, `worker-0..2.md` (tracked standing); maintainer `dicta.md` (stays); generated `bug_hunt-<ver>.md` (the hunt's durable record); `pbugs.md` (leads w/ provenance) |
 | `docs/fleet/` | the fleet: `FLEET.md` (goal + checks), `MACHINES.md` + `machines.json` (the machines), `MUSE.md`; `scripts/` = the fleet scripts (`fleet.py` machine list + ssh, `fleet_sync.py` sync ("Syncing the fleet"), `fleet_stop.py` stop, `fleet_setup.py` new-machine setup ([docs/fleet/SETUP.md][fleet-setup-doc]), `fleet_update.py` pinned tool versions and listed desktop apps (`setup/versions.json`) and OS updates, deferring a family while its agents run, `check`/`apply [--all | --deferred]`, daily timer and hourly retry, sudoers rule (SETUP.md section 7), `load_balancing.py` picker), run from the checkout root as `uv run python docs/fleet/scripts/<name>.py` (`fleet_stop.py`: `python3`) |
 | `docs/shadow/` | regenerable static-analysis output; sibling folders, one owning script each (`current/` ← snapshot; `old|new|diff/` ← diff). Read-only; never commit or cite its line numbers |
@@ -475,6 +477,7 @@ Editing it: dense. No blank lines, no periods, no code blocks.
 
 <!-- docs/ -->
 [di]: docs/di/DI.md
+[elegance]: docs/elegance/ELEGANCE.md
 [docs-readme]: docs/README.md
 [fleet-setup-doc]: docs/fleet/SETUP.md
 [dry]: docs/dry/DRY.md
