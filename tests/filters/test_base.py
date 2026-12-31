@@ -32,10 +32,12 @@ from apps.scalars import models as scalar_models
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
-from django.db import DEFAULT_DB_ALIAS
+from django.db import DEFAULT_DB_ALIAS, connections
 from django.db import connection as db_connection
 from django.db import models as db_models
+from django.db.backends.base.operations import BaseDatabaseOperations
 from django.db.models import Model, QuerySet
+from django.db.models.lookups import GreaterThanOrEqual
 from django.db.models.sql import Query
 from django.forms import (
     CharField,
@@ -48,7 +50,7 @@ from django.forms import (
 )
 from django.http import HttpRequest, JsonResponse, QueryDict
 from django.test import RequestFactory
-from django.test.utils import CaptureQueriesContext, isolate_apps
+from django.test.utils import CaptureQueriesContext, isolate_apps, register_lookup
 from django.utils.functional import SimpleLazyObject
 from django.utils.translation import gettext_lazy
 from django_filters import BaseInFilter, CharFilter
@@ -95,6 +97,7 @@ from django_strawberry_framework.filters.base import (
     _declared_field_name,
     _decode_and_validate_global_id,
     _ElementField,
+    _excluded_bounds,
     _field_needs_a_queryset,
     _filter_schema,
     _filterset_lookup_operand,
@@ -1391,18 +1394,186 @@ def test_integer_range_filter_decomposes_range_into_gte_lte() -> None:
     assert qs.captured == {"signed_big__gte": 1, "signed_big__lte": 100}
 
 
-def test_integer_range_filter_excludes_via_negated_conjunction() -> None:
-    """The integer primitive sends both bound keywords through exclude together.
+def test_integer_range_filter_excludes_via_one_negated_lookup() -> None:
+    """The integer primitive sends both bounds through ``exclude`` as one keyword.
 
-    The recording queryset captures kwargs; the actual complemented rowsets live in
+    The actual complemented rowsets live in
     ``test_scalars_api.py::test_filter_specimens_by_bigint_range_out_of_range_bound_no_overflow``.
     """
-    qs = _RecordingQs()
-
     f = IntegerRangeFilter(field_name="signed_big", lookup_expr="range", exclude=True)
-    f.filter(qs, [1, 100])
-    assert qs.captured == {"signed_big__gte": 1, "signed_big__lte": 100}
-    assert qs.exclude_calls == 1
+    sql = str(f.filter(scalar_models.ScalarSpecimen.objects.order_by(), [1, 100]).query)
+    assert (
+        sql.partition(" WHERE ")[2]
+        == 'NOT ("scalars_scalarspecimen"."signed_big" BETWEEN 1 AND 100)'
+    )
+
+
+_PAST_64_BITS = 2**70
+
+
+@pytest.mark.parametrize(
+    (
+        "model",
+        "path",
+        "bounds",
+        "lookups",
+    ),
+    [
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "signed_big",
+            (1, 100),
+            {"signed_big__range": (1, 100)},
+            id="held",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "signed_big",
+            (1.5, 9.5),
+            {"signed_big__range": (2, 9)},
+            id="floats-as-each-bound-prepares-them",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "signed_big",
+            (-_PAST_64_BITS, 5),
+            {"signed_big__lte": 5},
+            id="start-below",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "signed_big",
+            (5, _PAST_64_BITS),
+            {"signed_big__gte": 5},
+            id="end-above",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "signed_big",
+            (_PAST_64_BITS, _PAST_64_BITS + 1),
+            {"signed_big__gte": _PAST_64_BITS},
+            id="both-above",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "signed_big",
+            (-_PAST_64_BITS - 1, -_PAST_64_BITS),
+            {"signed_big__lte": -_PAST_64_BITS},
+            id="both-below",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "signed_big",
+            (-_PAST_64_BITS, _PAST_64_BITS),
+            {"signed_big__lte": _PAST_64_BITS},
+            id="wider-than-the-column",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "signed_big",
+            (_PAST_64_BITS, -_PAST_64_BITS),
+            {"signed_big__lte": -_PAST_64_BITS},
+            id="inverted-past-both-ends",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "unsigned_big",
+            (-1, 5),
+            {"unsigned_big__lte": 5},
+            id="start-below-an-unsigned-column",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "occurred_at__year",
+            (2020, 2030),
+            {"occurred_at__year__range": (2020, 2030)},
+            id="transform",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "children",
+            (1, 2),
+            {"children__id__range": (1, 2)},
+            id="relation",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "parent",
+            (1.5, 9.5),
+            {"parent__id__range": (1, 9)},
+            id="floats-as-a-relation-prepares-them",
+        ),
+        pytest.param(
+            models.PatronProfile,
+            "pk",
+            (1, 2),
+            {"pk__id__range": (1, 2)},
+            id="relation-valued-key",
+        ),
+        pytest.param(
+            models.Patron,
+            "profile",
+            (1, 2),
+            {"profile__patron__id__range": (1, 2)},
+            id="relation-to-a-relation-valued-key",
+        ),
+    ],
+)
+def test_an_excluded_range_hands_django_the_one_lookup_that_decides(
+    model: type[Model],
+    path: str,
+    bounds: tuple[object, object],
+    lookups: dict[str, object],
+) -> None:
+    """``range`` where the column holds both bounds, else the bound the other leaves to decide."""
+    assert _excluded_bounds(model._default_manager.all(), path, *bounds) == lookups
+
+
+@pytest.mark.parametrize(
+    ("model", "path"),
+    [
+        pytest.param(scalar_models.ScalarSpecimen, "payload__size", id="json-key"),
+        pytest.param(LnkPairChild, "parent", id="two-column-relation"),
+        pytest.param(scalar_models.ScalarSpecimen, "no_such_column", id="unresolved"),
+    ],
+)
+def test_an_excluded_range_no_one_lookup_reads_keeps_its_pair(
+    model: type[Model],
+    path: str,
+) -> None:
+    """Each of these compares a ``range`` otherwise than its ``gte`` and ``lte``, or not at all."""
+    assert _excluded_bounds(model._default_manager.all(), path, 1, 2) is None
+
+
+def test_an_excluded_range_reads_the_range_of_the_database_it_queries() -> None:
+    """32 bits on an alias stating Django's default ranges, whatever the default database holds."""
+
+    class DefaultRangeOperations(type(db_connection.ops)):
+        @override
+        def integer_field_range(self, internal_type: str) -> tuple[int, int]:
+            return BaseDatabaseOperations.integer_field_range(self, internal_type)
+
+    alias = "excluded_range_stand_in"
+    wrapper = connections.create_connection(DEFAULT_DB_ALIAS)
+    wrapper.ops = DefaultRangeOperations(wrapper)
+    connections[alias] = wrapper
+    try:
+        rows = models.Issue.objects.using(alias)
+        assert _excluded_bounds(rows, "number", 1, 2**40) == {"number__gte": 1}
+    finally:
+        del connections[alias]
+
+
+@pytest.mark.parametrize("name", ["gte", "lte", "range"])
+def test_an_excluded_range_over_a_projects_own_comparison_keeps_its_pair(name: str) -> None:
+    """What a project's lookup keeps is its own, so no lookup of Django's stands in for a pair."""
+
+    class Compared(GreaterThanOrEqual):
+        """A project's own comparison."""
+
+    rows = scalar_models.ScalarSpecimen.objects.all()
+    with register_lookup(db_models.BigIntegerField, Compared, lookup_name=name):
+        assert _excluded_bounds(rows, "signed_big", 1, 2) is None
 
 
 def test_integer_range_filter_passes_through_empty_value() -> None:

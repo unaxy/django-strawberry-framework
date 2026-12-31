@@ -37,7 +37,8 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from functools import cache
 from itertools import takewhile
-from typing import TYPE_CHECKING, NamedTuple, NoReturn, TypeVar, final
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, NamedTuple, NoReturn, TypeGuard, TypeVar, final
 
 from django.core.exceptions import FieldError, ValidationError
 from django.db import connections, models
@@ -128,6 +129,7 @@ from django_strawberry_framework.utils.errors import (
     FILTER_INVALID_ERROR_CODE,
     GLOBALID_INVALID_ERROR_CODE,
     GLOBALID_UNVALIDATABLE_ERROR_CODE,
+    binds_integer,
     coded_error_extensions,
     held_past_integer_range,
 )
@@ -311,6 +313,77 @@ def _apply_lookups(
     if filter_instance.distinct:
         qs = qs.distinct()
     return filter_instance.get_method(qs)(**lookups)
+
+
+def _apply_bounds(
+    filter_instance: Filter,
+    qs: models.QuerySet[_M],
+    path: str,
+    start: object,
+    end: object,
+) -> models.QuerySet[_M]:
+    """Keep the rows whose ``path`` lies between two bounds, or drop them under ``exclude``.
+
+    Kept rows compare each bound by itself (``gte`` + ``lte``), since Django's range-aware
+    integer lookups read a bound past the column where ``BETWEEN`` would overflow the backend.
+    ``exclude`` gives each lookup across a to-many relation a subquery of its own, so two
+    related rows, one meeting each bound, would drop a row no related row lies between the
+    bounds of: dropped rows are named by ONE lookup (``_excluded_bounds``), or by the pair where
+    that answers ``None``.
+    """
+    lookups = _excluded_bounds(qs, path, start, end) if filter_instance.exclude else None
+    pair = {f"{path}{LOOKUP_SEP}gte": start, f"{path}{LOOKUP_SEP}lte": end}
+    return _apply_lookups(filter_instance, qs, lookups or pair)
+
+
+def _excluded_bounds(
+    qs: models.QuerySet[_M],
+    path: str,
+    start: object,
+    end: object,
+) -> dict[str, object] | None:
+    """Return the one lookup on ``path`` that ``gte`` ``start`` and ``lte`` ``end`` come to.
+
+    ``range`` where the column holds both bounds (``utils/errors.py::binds_integer``), each as
+    its own lookup prepares it. A bound below the column leaves ``lte`` to decide, since a start
+    there holds of every value and an end of none; one above it leaves ``gte``. A relation is
+    asked on the key column it compares.
+
+    ``None`` where no one lookup reads the bounds as the pair does: a JSON key, whose ``range``
+    Django compares as raw JSON; a comparison that is not Django's own, or no ``range`` at all;
+    a relation compared on several columns.
+    """
+    at_least, at_most, between = (
+        _query_lookup_operand(qs.query, path, part) or _LookupOperand(None, null_test=False)
+        for part in ("gte", "lte", "range")
+    )
+    field = at_least.field
+    if (
+        field is None
+        or isinstance(field, models.JSONField)
+        or not (_django_prepares(at_least.lookup) and _django_prepares(at_most.lookup))
+    ):
+        return None
+    # A lookup prepares its value through its left-hand side's ``output_field`` alone, and a
+    # reverse relation is no ``Field`` a ``Value`` could hold there.
+    compared = SimpleNamespace(output_field=field)
+    low = read_attr(at_least.lookup(compared, start), "rhs")
+    high = read_attr(at_most.lookup(compared, end), "rhs")
+    if field.is_relation:
+        # Django registers no ``range`` on a relation.
+        key_path = _related_column_path(field, path, through=True)
+        return None if key_path is None else _excluded_bounds(qs, key_path, low, high)
+    if not _django_prepares(between.lookup):
+        return None
+    past = [
+        bound
+        for bound in (low, high)
+        if isinstance(bound, int) and not binds_integer(connections[qs.db], field, bound)
+    ]
+    if not past:
+        return {f"{path}{LOOKUP_SEP}range": (low, high)}
+    # Zero is in every integer column's range, so a negative bound past it lies below.
+    return {f"{path}{LOOKUP_SEP}lte": high} if min(past) < 0 else {f"{path}{LOOKUP_SEP}gte": low}
 
 
 def _apply_lookup_predicate(
@@ -1981,7 +2054,8 @@ class RangeFilter(_ColumnCleanedFilter):
         a relation. ``refuse_unresolvable_lookup`` asks the lookups ``_range_comparison``
         decides, so a field missing one is refused when the set publishes. Every shape goes
         through
-        `_apply_lookups` (``distinct`` and ``exclude`` honoured). A lone bound, the ``range``
+        `_apply_lookups` (``distinct`` and ``exclude`` honoured; an excluded pair as the one
+        lookup it comes to, where one does, ``_apply_bounds``). A lone bound, the ``range``
         and the ``gte`` + ``lte`` pair name the column the path resolves to
         (``_ResolvedField.path``), so over a relation-valued primary key they apply the stored
         column's lookups, never the relation's, which bind a bound past the column raw or,
@@ -2013,10 +2087,12 @@ class RangeFilter(_ColumnCleanedFilter):
         if start is None:
             return _apply_lookups(self, qs, {f"{bound_path}__lte": end})
         if paired:
-            return _apply_lookups(
+            return _apply_bounds(
                 self,
                 qs,
-                {f"{bound_path}__gte": start, f"{bound_path}__lte": end},
+                bound_path,
+                start,
+                end,
             )
         return _apply_lookups(self, qs, {f"{bound_path}__range": (start, end)})
 
@@ -2058,7 +2134,9 @@ def _range_comparison(
     return bound_path, bound_path == path and isinstance(field, models.IntegerField)
 
 
-def _django_prepares(lookup: type[models.lookups.Lookup] | None) -> bool:
+def _django_prepares(
+    lookup: type[models.lookups.Lookup] | None,
+) -> TypeGuard[type[models.lookups.Lookup]]:
     """Whether ``lookup`` is one of Django's own and prepares its value through its field.
 
     Django's ``Lookup.prepare_rhs`` (``IExact``, the text patterns, ``Regex`` and
@@ -2340,11 +2418,14 @@ class IntegerRangeFilter(BaseRangeFilter, NumberFilter):
     The two-bound range is therefore decomposed into a `gte` (lower) + `lte` (upper) pair
     applied in ONE predicate, so each bound flows through Django's range-aware integer
     lookup instead of a raw ``BETWEEN`` bind. This preserves inclusive-range semantics
-    (`col >= start AND col <= end`) and its exact complement under `exclude`
-    (`NOT (col >= start AND col <= end)`), while an out-of-range bound simply widens
+    (`col >= start AND col <= end`), while an out-of-range bound simply widens
     (a below-min lower / above-max upper imposes no constraint) or empties the match
     (an above-max lower / below-min upper can identify no row) - the same outcome a raw
-    ``BETWEEN`` would express if the backend could bind the value. A decimal bound past the
+    ``BETWEEN`` would express if the backend could bind the value. `exclude` drops the
+    rows the pair keeps, by the one lookup the pair comes to (``_apply_bounds``). Over a column
+    whose project registers its own ``gte``, ``lte`` or ``range`` no one lookup does: the pair
+    stays, and across a to-many relation each bound is read on a related row of its own, so two
+    rows on either side of the range drop the parent too. A decimal bound past the
     range reaches here already held by the filter set to the integer one past the same end
     (``filters/sets.py::_held_integer_value``), which the lookups read as the decimal
     without converting it.
@@ -2356,7 +2437,7 @@ class IntegerRangeFilter(BaseRangeFilter, NumberFilter):
 
     @override
     def filter(self, qs: models.QuerySet[_M], value: object) -> models.QuerySet[_M]:
-        """Apply the range as a decomposed ``gte`` + ``lte`` pair (never a raw ``BETWEEN``).
+        """Apply the range as a decomposed ``gte`` + ``lte`` pair, ``exclude`` by ``_apply_bounds``.
 
         Return the queryset unchanged when the input is neither a list nor a tuple,
         or when the copied bounds contain other than two elements. Copying an accepted
@@ -2369,8 +2450,9 @@ class IntegerRangeFilter(BaseRangeFilter, NumberFilter):
             return qs
         # ``BaseRangeField`` validates length == 2 before we run, and the generated
         # ``list[BigInt!]`` input carries non-null elements, so both bounds are present.
-        lower, upper = (f"{self.field_name}__{part}" for part in _range_bounds(self.lookup_expr))
-        return _apply_lookups(self, qs, {lower: bounds[0], upper: bounds[1]})
+        transforms = self.lookup_expr.split(LOOKUP_SEP)[:-1]
+        path = LOOKUP_SEP.join((f"{self.field_name}", *transforms))
+        return _apply_bounds(self, qs, path, *bounds)
 
 
 def _range_bounds(lookup_expr: str) -> tuple[str, str]:
