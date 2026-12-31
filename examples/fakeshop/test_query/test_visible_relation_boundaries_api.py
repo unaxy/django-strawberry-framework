@@ -11,17 +11,28 @@ the type the set is bound to.
 import asyncio
 import datetime
 from collections.abc import Awaitable, Mapping, Sequence
-from typing import NamedTuple
+from typing import NamedTuple, TypeVar
 
 import pytest
 import strawberry
 from apps.library import models
 from django.db import models as django_models
+from django.http import HttpRequest
+from django.test.utils import register_lookup
 from django_filters import BooleanFilter, CharFilter, ModelChoiceFilter, NumberFilter
 from graphql import GraphQLInputObjectType, get_named_type
-from graphql_client import JSONObject, SchemaMount, graphql_payload, response_json
+from graphql_client import (
+    JSONObject,
+    RecordCompiledSql,
+    SchemaMount,
+    graphql_payload,
+    json_at,
+    response_json,
+    statement_table,
+)
 from strategy_schemas import make_django_type
 from strawberry.scalars import JSON
+from typing_extensions import override
 
 from django_strawberry_framework import (
     DjangoConnectionField,
@@ -41,6 +52,8 @@ from django_strawberry_framework.utils.typing import (
 from tests._idioms import published_where, rows_page, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
+
+_M = TypeVar("_M", bound=django_models.Model)
 
 
 _MOUNT = SchemaMount(
@@ -90,6 +103,7 @@ def _type(
     async_hook: bool = False,
     primary: bool = True,
     node: bool = False,
+    calls: list[str] | None = None,
 ) -> type[DjangoType]:
     meta: dict[str, object] = {"primary": primary}
     if filterset is not None:
@@ -102,6 +116,7 @@ def _type(
     namespace: dict[str, object] = {}
     if hides is not None:
         lookups = dict(hides)
+        ran = [] if calls is None else calls
 
         def visible(
             _cls: type[DjangoType],
@@ -109,6 +124,7 @@ def _type(
             _info: object,
             **_kwargs: object,
         ) -> django_models.QuerySet[django_models.Model]:
+            ran.append(name)
             return queryset.exclude(**lookups)
 
         async def visible_async(
@@ -118,6 +134,7 @@ def _type(
             **_kwargs: object,
         ) -> django_models.QuerySet[django_models.Model]:
             await asyncio.sleep(0)
+            ran.append(name)
             return queryset.exclude(**lookups)
 
         namespace["get_queryset"] = classmethod(visible_async if async_hook else visible)
@@ -960,3 +977,311 @@ def test_visible_relation_keys_and_exclusions_keep_their_logical_arm_verdicts(
             ],
         },
     }, payload
+
+
+def _book(title: str, code: str, topic: str = "open") -> models.Book:
+    """A book on a shelf of its own, in a branch of its own."""
+    branch = models.Branch.objects.create(name=f"branch of {title}")
+    shelf = models.Shelf.objects.create(branch=branch, code=code, topic=topic)
+    return models.Book.objects.create(shelf=shelf, title=title)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_a_branch_a_flat_leaf_and_an_arm_over_one_relation_run_its_hook_once(
+    transport: str,
+) -> None:
+    """Every spelling one request reads Shelf through shares one run of its ``get_queryset``."""
+    calls: list[str] = []
+
+    class ShelfChild(FilterSet):
+        class Meta:
+            model = models.Shelf
+            fields = {"code": ["exact"]}
+
+    class BookParent(FilterSet):
+        shelf = RelatedFilter(ShelfChild, field_name="shelf")
+
+        class Meta:
+            model = models.Book
+            fields = {"title": ["exact"]}
+
+    target = _type(
+        "CountedShelf",
+        models.Shelf,
+        ("code",),
+        filterset=ShelfChild,
+        hides={"topic": "secret"},
+        async_hook=transport == "async",
+        calls=calls,
+    )
+    root = _type("CountedBook", models.Book, ("id", "title"), filterset=BookParent, node=True)
+    kept = _book("kept", "x")
+    _ = _book("hidden", "x", "secret")
+    _ = _book("other", "y")
+    schema = _schema(root, models.Book, (target,))
+    nested = _where(schema, ("shelf", "code", "exact"), "x")
+    where = {
+        **nested,
+        **_where(schema, ("shelf_code", "exact"), "x"),
+        **_arm(schema, "or_", [_where(schema, ("shelf_code", "exact"), "y"), nested]),
+    }
+    payload = _post(schema, _document(schema, "title"), where, transport=transport)
+    assert payload == rows_page(root, [(kept, "kept")]), payload
+    assert calls == ["CountedShelf"]
+
+
+class _DefaultingFilter(CharFilter):
+    """A consumer filter that acts on an absent value: no value means ``default``."""
+
+    @override
+    def filter(self, qs: django_models.QuerySet[_M], value: object) -> django_models.QuerySet[_M]:
+        return super().filter(qs, value or "default")
+
+
+@pytest.mark.django_db
+def test_an_absent_leaf_runs_its_relations_hook_only_where_its_filter_acts(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """An unnamed shipped leaf reads nothing; a consumer filter with a default still reads its rows."""
+    calls: list[str] = []
+
+    class BookParent(FilterSet):
+        shelf_code = CharFilter(field_name="shelf__code")
+        genre = _DefaultingFilter(field_name="genres__name")
+
+        class Meta:
+            model = models.Book
+            fields = {"title": ["exact"]}
+
+    shelf = _type(
+        "AbsentShelf",
+        models.Shelf,
+        ("code",),
+        hides={"topic": "secret"},
+        calls=calls,
+    )
+    genre = _type("AbsentGenre", models.Genre, ("name",), hides={"name": "secret"}, calls=calls)
+    root = _type("AbsentBook", models.Book, ("id", "title"), filterset=BookParent, node=True)
+    kept = _book("kept", "x", "secret")
+    kept.genres.add(models.Genre.objects.create(name="default"))
+    _ = _book("no genre", "x")
+    schema = _schema(root, models.Book, (shelf, genre))
+    sqls = record_compiled_sql()
+    payload = _post(schema, _document(schema, "title"), {})
+    assert payload == rows_page(root, [(kept, "kept")]), payload
+    assert calls == ["AbsentGenre"]
+    assert {statement_table(sql) for sql in sqls} == {models.Book._meta.db_table}, sqls
+
+    calls.clear()
+    where = _where(schema, ("shelf_code", "exact"), "x")
+    assert _post(schema, _document(schema, "title"), where) == rows_page(root, [])
+    assert sorted(calls) == ["AbsentGenre", "AbsentShelf"]
+
+
+@pytest.mark.django_db
+def test_a_path_the_constructor_moves_is_scoped_where_each_request_puts_it() -> None:
+    """The set's own ``__init__`` may name another path on every request's copy of a filter."""
+    moved = {"to": "shelf__code"}
+
+    class BookParent(FilterSet):
+        target = CharFilter(field_name="title")
+
+        class Meta:
+            model = models.Book
+            fields = {"subtitle": ["exact"]}
+
+        def __init__(
+            self,
+            data: Mapping[str, object] | None = None,
+            queryset: django_models.QuerySet[django_models.Model] | None = None,
+            *,
+            request: HttpRequest | None = None,
+            prefix: str | None = None,
+        ) -> None:
+            super().__init__(data, queryset, request=request, prefix=prefix)
+            self.filters["target"].field_name = moved["to"]
+
+    shelf = _type("MovedShelf", models.Shelf, ("code",), hides={"topic": "secret"})
+    root = _type("MovedBook", models.Book, ("id", "title"), filterset=BookParent, node=True)
+    on_x = _book("on x", "x")
+    _ = _book("on hidden x", "x", "secret")
+    titled = _book("x", "y")
+    schema = _schema(root, models.Book, (shelf,))
+    where = _where(schema, ("target", "exact"), "x")
+
+    def asked(path: str) -> JSONObject:
+        moved["to"] = path
+        return _post(schema, _document(schema, "title"), where)
+
+    assert asked("shelf__code") == rows_page(root, [(on_x, "on x")])
+    assert asked("shelf__code") == rows_page(root, [(on_x, "on x")])
+    assert asked("title") == rows_page(root, [(titled, "x")])
+    assert asked("shelf__code") == rows_page(root, [(on_x, "on x")])
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("order", [("plain", "narrowed"), ("narrowed", "plain")])
+def test_one_path_is_scoped_by_the_declarations_of_the_set_it_starts_from(
+    order: tuple[str, str],
+) -> None:
+    """A set and the one extending it read ``shelf__code``; only the second narrows the branch."""
+
+    class ShelfChild(FilterSet):
+        class Meta:
+            model = models.Shelf
+            fields = {"code": ["exact"]}
+
+    class PlainBooks(FilterSet):
+        class Meta:
+            model = models.Book
+            fields = {"shelf__code": ["exact"]}
+
+    class NarrowedBooks(PlainBooks):
+        open_shelf = RelatedFilter(
+            ShelfChild,
+            field_name="shelf",
+            queryset=models.Shelf.objects.exclude(topic="secret"),
+        )
+
+    shelf = _type("SharedPathShelf", models.Shelf, ("code",), filterset=ShelfChild)
+    plain_book, narrowed_book = (
+        _type(
+            name,
+            models.Book,
+            ("id", "title"),
+            filterset=filterset,
+            primary=primary,
+            node=True,
+        )
+        for name, filterset, primary in (
+            ("PlainPathBook", PlainBooks, True),
+            ("NarrowedPathBook", NarrowedBooks, False),
+        )
+    )
+
+    @strawberry.type
+    class Query:
+        plain = DjangoConnectionField(plain_book)
+        narrowed = DjangoConnectionField(narrowed_book)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, types=(shelf,), config=strawberry_config())
+    _ = _book("open", "x")
+    _ = _book("secret", "x", "secret")
+    asked = " ".join(
+        f'{name}(filter: {{shelfCode: {{exact: "x"}}}}) {{ edges {{ node {{ title }} }} }}'
+        for name in order
+    )
+    payload = _MOUNT.payload(schema, f"{{ {asked} }}")
+    titles = {"plain": ["open", "secret"], "narrowed": ["open"]}
+    assert payload == {
+        "data": {
+            name: {"edges": [{"node": {"title": title}} for title in titles[name]]}
+            for name in order
+        },
+    }, payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("order", [("byGenre", "byBranch"), ("byBranch", "byGenre")])
+def test_one_alias_is_scoped_by_the_relation_each_queryset_joins_it_to(
+    order: tuple[str, str],
+) -> None:
+    """``via__name`` reads Genre's visible rows on one queryset and every Branch on the other."""
+
+    class BookParent(FilterSet):
+        via_name = CharFilter(field_name="via__name")
+
+        class Meta:
+            model = models.Book
+            fields = {"title": ["exact"]}
+
+    genre = _type("AliasGenre", models.Genre, ("name",), hides={"name": "x"})
+    branch = _type("AliasBranch", models.Branch, ("name",))
+    root = _type("AliasBook", models.Book, ("id", "title"), filterset=BookParent, node=True)
+
+    def joined(relation: str) -> django_models.QuerySet[models.Book]:
+        return models.Book.objects.alias(via=django_models.FilteredRelation(relation))
+
+    def resolve_by_genre(
+        _root: object,
+        _info: strawberry.Info[object, object],
+    ) -> django_models.QuerySet[models.Book]:
+        return joined("genres")
+
+    def resolve_by_branch(
+        _root: object,
+        _info: strawberry.Info[object, object],
+    ) -> django_models.QuerySet[models.Book]:
+        return joined("shelf__branch")
+
+    @strawberry.type
+    class Query:
+        by_genre = DjangoConnectionField(root, resolver=resolve_by_genre)
+        by_branch = DjangoConnectionField(root, resolver=resolve_by_branch)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, types=(genre, branch), config=strawberry_config())
+    book = _book("kept", "c")
+    models.Branch.objects.filter(pk=book.shelf.branch_id).update(name="x")
+    book.genres.add(models.Genre.objects.create(name="x"))
+    asked = " ".join(
+        f'{name}(filter: {{viaName: {{exact: "x"}}}}) {{ edges {{ node {{ title }} }} }}'
+        for name in order
+    )
+    payload = _MOUNT.payload(schema, f"{{ {asked} }}")
+    titles: dict[str, list[str]] = {"byGenre": [], "byBranch": ["kept"]}
+    assert payload == {
+        "data": {
+            name: {"edges": [{"node": {"title": title}} for title in titles[name]]}
+            for name in order
+        },
+    }, payload
+
+
+@pytest.mark.django_db
+def test_a_lookup_registered_after_a_refused_request_filters_the_next_one() -> None:
+    """A project may register a lookup late; the set then reads the pair it refused before."""
+
+    class BookParent(FilterSet):
+        shouted = CharFilter(field_name="shelf__code", lookup_expr="shouted")
+
+        class Meta:
+            model = models.Book
+            fields = {"title": ["exact"]}
+
+    shelf = _type("ShoutedShelf", models.Shelf, ("code",), hides={"topic": "secret"})
+    output = _type("ShoutedBook", models.Book, ("title",))
+
+    def resolve_rows(
+        root: object,
+        info: strawberry.Info[object, object],
+        where: JSON,
+    ) -> django_models.QuerySet[models.Book]:
+        del root
+        return BookParent.apply_sync(where, models.Book.objects.order_by("pk"), info)
+
+    @strawberry.type
+    class Query:
+        rows: django_models.QuerySet[models.Book] = strawberry.field(
+            resolver=resolve_rows,
+            graphql_type=list[output],
+        )
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, types=(shelf,), config=strawberry_config())
+    _ = _book("open", "x")
+    _ = _book("secret", "x", "secret")
+    document = "query($where: JSON!) { rows(where: $where) { title } }"
+    where: JSONObject = {"shouted": {"shouted": "X"}}
+
+    refused = _post(schema, document, where)
+    assert json_at(refused, "errors", 0, "message") == "An unexpected error occurred.", refused
+    with register_lookup(
+        django_models.TextField,
+        django_models.lookups.IExact,
+        lookup_name="shouted",
+    ):
+        payload = _post(schema, document, where)
+    assert payload == {"data": {"rows": [{"title": "open"}]}}, payload

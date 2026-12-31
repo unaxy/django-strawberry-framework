@@ -1949,6 +1949,99 @@ def _books_titled(payload: JSONObject) -> list[str]:
     return [json_str(edge, "node", "title") for edge in edges]
 
 
+def _books_or_refusal(payload: JSONObject) -> list[str] | str:
+    """The titles a request got, or the message it was refused with."""
+    if "errors" in payload:
+        return json_str(payload, "errors", 0, "message")
+    return _books_titled(payload)
+
+
+#: Made once, at import: the filter staff's sets answer ``code`` by, then the public's.
+_CODE_FILTERS = {path: CharFilter(field_name=path) for path in ("code", "branch__city")}
+
+
+def _install_the_code(own: FilterSet, path: str) -> None:
+    own.filters["code"] = _CODE_FILTERS[path]
+
+
+def _move_the_code(own: FilterSet, path: str) -> None:
+    own.filters["code"].field_name = path
+
+
+def _swap_the_code_after_a_form_read(own: FilterSet, path: str) -> None:
+    filters = own.filters
+    own.filters["topic"] = CharFilter(field_name="topic")
+    own.form.fields["code"].help_text = "edited"
+    filters["code"] = _CODE_FILTERS[path]
+
+
+def _delete_the_code_for_the_public(own: FilterSet, path: str) -> None:
+    if path != "code":
+        del own.filters["code"]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("edit", "public"),
+    [
+        (_install_the_code, ["by branch"]),
+        (_move_the_code, ["by branch"]),
+        (_swap_the_code_after_a_form_read, ["by branch"]),
+        (_delete_the_code_for_the_public, "Invalid filter input"),
+    ],
+    ids=[
+        "installed",
+        "moved",
+        "swapped",
+        "deleted",
+    ],
+)
+@pytest.mark.parametrize(
+    "where",
+    [
+        '{ shelf: { code: { exact: "x" } } }',
+        '{ shelfCode: { exact: "x" } }',
+        '{ shelf: { or: [{ code: { exact: "x" } }] } }',
+        '{ or: [{ shelfCode: { exact: "x" } }] }',
+    ],
+    ids=[
+        "nested",
+        "flat",
+        "arm-within",
+        "arm",
+    ],
+)
+def test_each_request_reads_the_path_its_own_constructor_gave_a_filter(
+    where: str,
+    edit: Callable[[FilterSet, str], None],
+    public: list[str] | str,
+    transport: str,
+) -> None:
+    """One name reads the shelf for staff and the visible branch for the public, in any turn."""
+    services.create_users(1)
+    _ = _shelve("by code", "x", "a")
+    _ = _shelve("by branch", "y", "b", city="x")
+    _ = _shelve("by the secret branch", "z", "secret", city="x")
+
+    schema = _shelved_books_schema(
+        lambda own: edit(own, "code" if _is_staff(own.request) else "branch__city"),
+    )
+    clients = _viewer_clients()
+    document = f"{{ books(filter: {where}) {{ edges {{ node {{ title }} }} }} }}"
+    answers = [
+        _post(schema, document, transport=transport, clients=clients[turn])
+        for turn in (
+            0,
+            1,
+            0,
+            1,
+        )
+    ]
+
+    assert [_books_or_refusal(answer) for answer in answers] == [["by code"], public] * 2
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
 @pytest.mark.parametrize(

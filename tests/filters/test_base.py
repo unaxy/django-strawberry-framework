@@ -2929,7 +2929,7 @@ def test_globalid_target_own_pk_branch() -> None:
 
 
 def test_globalid_target_relation_branch() -> None:
-    """A relation head resolves through `related_target_for` to the target definition."""
+    """A relation head resolves to the type registered for its target."""
     target_def = _definition(models.Genre, "GenreType")
     owner = _owner()
     f = _global_id_filter_with_owner("genres__id", owner)
@@ -4093,6 +4093,18 @@ def test_resolve_globalid_target_walks_multihop_relation_paths() -> None:
     assert _walked_target(owner, None) is None
     # basedpyright: a non-str field name is the hostile input; the walk types it str | None
     assert _resolve_globalid_target(owner, owner.model, 123, stable=True) is None  # pyright: ignore[reportArgumentType]
+
+
+def test_a_global_id_path_crossing_a_model_no_type_exposes_waits_for_the_final_registry() -> None:
+    """A type may still be registered for ``Shelf`` before then, so the path names nothing yet."""
+    owner = _owner("type")
+    branch = _definition(models.Branch, "BranchType", "type")
+
+    def named(*, stable: bool) -> tuple[DjangoTypeDefinition, str] | None:
+        return _resolve_globalid_target(owner, owner.model, "shelf__branch", stable=stable)
+
+    assert named(stable=False) is None
+    assert named(stable=True) == (branch, "shelf__branch")
 
 
 @pytest.mark.parametrize(

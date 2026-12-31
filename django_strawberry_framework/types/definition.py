@@ -189,8 +189,8 @@ class DjangoTypeDefinition:
           refuses only the encode-only strategies). The only surviving node-id-only
           paths have no target definition at all: no owner, an unbound set's own key,
           or a path into a model no ``DjangoType`` exposes (spec-031 Decision 13).
-        - The optimizer and the GlobalID filter consult
-          ``related_target_for`` for registered relation target metadata.
+        - ``published_relation_target`` consults ``related_target_for`` for
+          registered relation target metadata.
         - ``has_custom_id_resolver_for(pk_name, pk_is_relation=...)``
           memoizes the custom id resolver check used by the optimizer's
           FK-id elision guard. It reports an ``origin`` MRO-level id

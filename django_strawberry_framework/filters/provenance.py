@@ -73,8 +73,8 @@ def filter_generation_provenance(filter_instance: object) -> FilterOrigin | None
     consumer that overrides ``filter_for_field``, calls ``super()``, and MUTATES the
     returned instance keeps the framework stamp, but that authorizes nothing:
     routability additionally requires the class to have overridden NO generation seam
-    (``FilterSet._is_generation_capable``), the leaf to be an audited family on a
-    to-many path, and the installed ``django-filter`` release to be audited. The
+    (``FilterSet._is_generation_capable``), the leaf to run a shipped
+    ``filter`` on a to-many path, and the installed ``django-filter`` release to be audited. The
     whole verdict is assembled once, at build time, in ``ExpansionSnapshot.routed``.
 
     A ``RelatedFilter`` expansion's copy carries its child filter's origin

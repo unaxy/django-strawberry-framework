@@ -38,10 +38,12 @@ import asyncio
 import copy
 import dataclasses
 import datetime
+import gc
 import importlib
 import re
 import threading
 import uuid
+import weakref
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager
@@ -97,8 +99,6 @@ from django.utils.functional import SimpleLazyObject
 from django.utils.translation import gettext_lazy
 from django_filters import (
     AllValuesFilter,
-    BaseInFilter,
-    BaseRangeFilter,
     BooleanFilter,
     CharFilter,
     ChoiceFilter,
@@ -142,15 +142,14 @@ from django_strawberry_framework.filters.base import (
     EnumLookupFilter,
     EnumMemberValue,
     IntegerInFilter,
-    MembershipInFilter,
     ProjectedChildFilter,
     RelationPkFilter,
     RelationPkMultipleFilter,
     _filterset_walked_lookup,
     _GlobalIDMultipleChoiceField,
     _integer_compared_column,
+    _runs_shipped_filter,
     _target_key_path,
-    membership_in_filter_class,
 )
 from django_strawberry_framework.filters.inputs import (
     _field_specs,
@@ -167,11 +166,9 @@ from django_strawberry_framework.filters.provenance import (
 from django_strawberry_framework.filters.sets import (
     _AUDITED_DJANGO_FILTER_RANGE,
     _DJANGO_FILTER_OPTIMIZER_AUDITED,
-    _FILTER_FAMILY_REGISTRY,
     _MODEL_CHOICE_ONLY_EXTRAS,
     ExpansionSnapshot,
     _constrains_nothing,
-    _is_audited_family,
     _leaf_eligibility,
     _lookups_for_field,
     _release_is_audited,
@@ -196,6 +193,7 @@ from django_strawberry_framework.utils.permissions import (
     DeclaredHop,
     UndeclaredHop,
     relation_path_gates,
+    walk_declared_relation_path,
 )
 from django_strawberry_framework.utils.querysets import SyncMisuseError, joinless_relation_on
 from django_strawberry_framework.utils.relations import ClassifiedPath, classify_path
@@ -10419,13 +10417,12 @@ def test_relation_tests_name_the_declaration_of_each_active_branch() -> None:
     ]
     declaration = tests[0].declaration
     assert declaration is BranchFilter.related_filters["shelves"]
-    target_type, child_filterset, child_base = BranchFilter._branch_visibility_seed(
+    target_type, child_base = BranchFilter._branch_visibility_seed(
         "shelves",
         declaration,
         None,
     )
     assert target_type is ShelfType
-    assert child_filterset is ShelfFilter
     assert child_base.model is library_models.Shelf
 
 
@@ -12795,7 +12792,6 @@ def test_a_custom_generated_child_keeps_its_class_provenance_and_no_eligibility(
     leaf = ParentBookFilter.get_filters()["loans__note__icontains"]
     assert isinstance(leaf, CustomChildGenerated)
     assert _provenance(leaf) == "framework_default"
-    assert not _is_audited_family(leaf)  # unaudited subclass -> no family
     assert _eligibility(ParentBookFilter, "loans__note__icontains") is None
 
 
@@ -12822,7 +12818,7 @@ def test_a_stock_generated_child_copy_is_owned_by_the_declared_branch() -> None:
     assert ParentBookFilter._is_generation_capable() is True
     assert ChildLoanFilter._is_generation_capable() is True
     leaf = ParentBookFilter.get_filters()["loans__note__icontains"]
-    assert _is_audited_family(leaf)
+    assert _runs_shipped_filter(leaf)
     assert _eligibility(ParentBookFilter, "loans__note__icontains") is None
 
 
@@ -12950,7 +12946,6 @@ def test_method_owned_leaf_is_ineligible_on_framework_many_side_path() -> None:
 
     leaf = CharFilter(field_name="genres", method=_passthrough_method)
     setattr(leaf, _GENERATION_PROVENANCE_ATTR, "framework_default")
-    assert _is_audited_family(leaf)  # CharFilter IS a registered family
     assert classify_path(library_models.Book, "genres").first_many_index is not None
     assert getattr(leaf, "method", None) is not None  # method IS set
     # ...ineligible SOLELY because a method is set
@@ -13673,10 +13668,10 @@ def test_benign_base_override_does_not_block_to_many_routing() -> None:
 
 
 class _UnknownFamilyFilter(Filter):
-    """A direct ``Filter`` subclass in NO registered family fails closed.
+    """A direct ``Filter`` subclass running its own ``filter`` fails closed.
 
     Stands in for a novel filter class a future unbounded ``django-filter`` (or any
-    path that places an unaudited class behind a framework origin) could introduce.
+    path that places a class of its own behind a framework origin) could introduce.
     Its ``.filter`` records that the OUTER invocation ran and returns the queryset
     unchanged, so a defence-in-depth test can prove the applicator took the fallback
     path rather than the correlated ``EXISTS`` adapter.
@@ -13686,71 +13681,6 @@ class _UnknownFamilyFilter(Filter):
     def filter(self, qs: QuerySet[_M], value: object) -> QuerySet[_M]:
         self._outer_called = True
         return qs
-
-
-def _genuine_dynamic_csv_class(lookup: str) -> type[Filter]:
-    """Return a genuine django-filter dynamic ``in`` / ``range`` CSV class (a real product).
-
-    ``FilterSet.filter_for_lookup`` on a plain scalar field returns django-filter's
-    ``class ConcreteRangeFilter(BaseRangeFilter, <scalar>): pass`` and, for ``in``, an
-    empty-body ``(MembershipInFilter, <django-filter's ConcreteInFilter>)`` wrapper, so
-    this exercises the structural validator on a REAL product rather than a hand-built
-    stand-in. A
-    ``CharField`` (``in``) / ``FloatField`` (``range``) is used because those fields carry
-    NO static package CSV class, so ``filter_for_lookup`` builds a dynamic one -- an
-    ``IntegerField`` would instead return the STATIC package ``IntegerInFilter`` /
-    ``IntegerRangeFilter`` (an exact registry key), not a dynamic class.
-    """
-    field: ModelField = dj_models.CharField() if lookup == "in" else dj_models.FloatField()
-    dynamic_class, _params = FilterSet.filter_for_lookup(field, lookup)
-    assert dynamic_class is not None
-    return dynamic_class
-
-
-@pytest.mark.parametrize(
-    ("lookup", "first_base"),
-    [
-        pytest.param("in", MembershipInFilter, id="in"),
-        pytest.param("range", BaseRangeFilter, id="range"),
-    ],
-)
-def test_genuine_dynamic_concrete_in_and_range_resolve_to_sequence_profile(
-    lookup: str,
-    first_base: type[Filter],
-) -> None:
-    """A genuine dynamic CSV class keeps the sequence family."""
-    concrete = _genuine_dynamic_csv_class(lookup)
-    assert concrete not in _FILTER_FAMILY_REGISTRY
-    assert concrete.__bases__[0] is first_base
-    assert _is_audited_family(object.__new__(concrete)) is True
-
-
-def test_genuine_dynamic_in_wrappers_inner_class_resolves_to_sequence_profile() -> None:
-    """The ``in`` membership wrapper's inner django-filter class keeps the sequence family."""
-    inner = _genuine_dynamic_csv_class("in").__bases__[1]
-    assert inner.__bases__ == (BaseInFilter, CharFilter)
-    assert issubclass(inner, Filter)
-    assert _is_audited_family(object.__new__(inner)) is True
-
-
-@pytest.mark.parametrize("shape", ["unaudited-inner", "audited-inner"])
-def test_membership_wrapper_only_unwraps_an_audited_scalar(shape: str) -> None:
-    """An unaudited inner scalar prevents sequence-family routing."""
-
-    class UnauditedScalar(Filter):
-        pass
-
-    class UnauditedIn(BaseInFilter, UnauditedScalar):
-        pass
-
-    class GenuineIn(BaseInFilter, CharFilter):
-        pass
-
-    wrapped = {
-        "unaudited-inner": membership_in_filter_class(UnauditedIn),
-        "audited-inner": membership_in_filter_class(GenuineIn),
-    }[shape]
-    assert _is_audited_family(object.__new__(wrapped)) is (shape == "audited-inner")
 
 
 def test_in_lookup_inherited_as_a_non_base_in_filter_fails_at_build() -> None:
@@ -13785,104 +13715,20 @@ def test_in_lookup_inherited_as_a_non_base_in_filter_fails_at_build() -> None:
         _ScalarInFilterSet.filter_for_lookup(django_models.CharField(name="code"), "in")
 
 
-def test_integer_in_resolves_by_exact_type_and_bare_base_in_is_unregistered() -> None:
-    """``IntegerInFilter`` is an exact member; the bare ``BaseInFilter`` base is not.
-
-    ``BaseInFilter`` / ``BaseRangeFilter`` are not registry members (the structural
-    validator does their MRO-walk job), so a bare ``BaseInFilter`` instance is no audited
-    family -- only the STATIC package ``IntegerInFilter`` (an exact member) still routes.
-    """
-    assert IntegerInFilter in _FILTER_FAMILY_REGISTRY
-    assert BaseInFilter not in _FILTER_FAMILY_REGISTRY
-    assert BaseRangeFilter not in _FILTER_FAMILY_REGISTRY
-    assert _is_audited_family(object.__new__(IntegerInFilter))
-    assert not _is_audited_family(object.__new__(BaseInFilter))
-    assert not _is_audited_family(object.__new__(BaseRangeFilter))
-
-
-@pytest.mark.parametrize(
-    "base_cls",
-    [CharFilter, ModelMultipleChoiceFilter, BaseInFilter],
-    ids=["CharFilter", "ModelMultipleChoiceFilter", "BaseInFilter"],
-)
-def test_unregistered_subclass_of_registered_category_fails_closed(base_cls: type[Filter]) -> None:
-    """An unaudited subclass of EACH broad registered category is no audited family.
-
-    The dangerous case: a subclass of a registered base (with an overridden
-    ``.filter`` and added state) is NOT accepted through its ancestor. Exact match misses
-    (it is not a registry key) and the structural validator refuses it (a single-base
-    subclass is not the ``(BaseInFilter|BaseRangeFilter, <scalar>)`` 2-tuple shape).
-    """
-
-    class _UnauditedSubclass(base_cls):
-        extra_state = True
-
-        @override
-        def filter(self, qs: QuerySet[_M], value: object) -> QuerySet[_M]:
-            return qs
-
-    assert not _is_audited_family(object.__new__(_UnauditedSubclass))
-
-
-@pytest.mark.parametrize("shape", ["unaudited-scalar", "non-csv-first-base"])
-def test_dynamic_csv_shape_off_the_audited_bases_fails_closed(shape: str) -> None:
-    """A dynamic-CSV-shaped class whose bases are not ``(CSV base, audited scalar)`` fails closed."""
-
-    class _UnauditedScalar(Filter):
-        pass
-
-    class _InUnauditedScalar(BaseInFilter, _UnauditedScalar):
-        pass
-
-    variants = {
-        "unaudited-scalar": _InUnauditedScalar,
-        "non-csv-first-base": type("_TwoBaseFirstNotCsv", (CharFilter, BooleanFilter), {}),
-    }
-    assert not _is_audited_family(object.__new__(variants[shape]))
-
-
-# Sorted by a stable key: the registry is a frozenset of classes, whose iteration
-# order follows object addresses and differs between xdist worker processes.
-_REGISTRY_FAMILIES = sorted(
-    _FILTER_FAMILY_REGISTRY,
-    key=lambda cls: (cls.__module__, cls.__qualname__),
-)
-
-
-@pytest.mark.parametrize(
-    "family_cls",
-    _REGISTRY_FAMILIES,
-    ids=[cls.__name__ for cls in _REGISTRY_FAMILIES],
-)
-def test_registry_is_a_closed_exact_allowlist(family_cls: type[Filter]) -> None:
-    """An audited family's identity is accepted, while an arbitrary subclass is refused."""
-    assert _is_audited_family(object.__new__(family_cls))
-    generated_subclass = type(f"Sub_{family_cls.__name__}", (family_cls,), {})
-    assert not _is_audited_family(object.__new__(generated_subclass))
-
-
-def test_bare_filter_base_is_not_a_registered_family() -> None:
-    """The universal ``Filter`` base is no audited family (not a catch-all member)."""
-    assert Filter not in _FILTER_FAMILY_REGISTRY
-    assert not _is_audited_family(object.__new__(Filter))
-
-
-def test_unknown_family_leaf_is_ineligible_on_framework_many_side_path() -> None:
-    """An unknown family behind a framework origin on a many-side path fails CLOSED.
+def test_a_leaf_running_its_own_filter_is_ineligible_on_framework_many_side_path() -> None:
+    """A ``filter`` override behind a framework origin on a many-side path fails CLOSED.
 
     Mirrors the ``_leaf_eligibility`` provenance tests: a synthetic filter with
     a stamped framework-generated provenance and a genuine to-many ``field_name``
     ("genres" is an M2M on ``Book``) DOES get an eligibility answer and DOES cross a
-    many-side hop, yet is INELIGIBLE because its class resolves to no registered
-    family. Without the family gate this leaf would be routable before its runtime
-    reads were audited.
+    many-side hop, yet is INELIGIBLE because its class's ``filter`` is no shipped code.
     """
     leaf = _UnknownFamilyFilter(field_name="genres")
     setattr(leaf, _GENERATION_PROVENANCE_ATTR, "framework_default")
-    assert not _is_audited_family(leaf)
+    assert not _runs_shipped_filter(leaf)
     assert classify_path(library_models.Book, "genres").first_many_index is not None
     assert getattr(leaf, "method", None) is None  # not disqualified by a method
-    # ...ineligible SOLELY because the family is unknown
+    # ...ineligible SOLELY because of its own ``filter``
     assert _leaf_eligibility(library_models.Book, leaf) is False
 
 
@@ -14275,8 +14121,7 @@ def test_a_projection_child_binds_its_own_deferred_copy_to_its_own_instance() ->
 def test_projected_leaf_gets_no_eligibility_answer() -> None:
     """A projected generated many-side leaf has eligibility ``None``.
 
-    Its class is the projected subclass, which no audited family names, and it is
-    a ``RelatedFilter`` expansion, so its eligibility is ``None``.
+    It is a ``RelatedFilter`` expansion, so its eligibility is ``None``.
     """
 
     class LoanChild(FilterSet):
@@ -14303,7 +14148,6 @@ def test_projected_leaf_gets_no_eligibility_answer() -> None:
 
     leaf = BookParent.get_filters()["loans__note__icontains"]
     assert isinstance(leaf, ProjectedChildFilter)
-    assert not _is_audited_family(leaf)
     assert _provenance(leaf) == "framework_default"
     snapshot = BookParent._expansion_snapshot()
     assert snapshot is not None
@@ -16549,6 +16393,153 @@ class _CrossingShelfFilter(FilterSet):
         fields = ()
 
 
+def _shelf_code_filter() -> type[FilterSet]:
+    """A Book set no type wires, reading Shelf by a flat leaf and Branch by a GlobalID across it."""
+
+    class ShelfCodeBooks(FilterSet):
+        branch = GlobalIDFilter(field_name="shelf__branch")
+
+        class Meta:
+            model = library_models.Book
+            fields = {"shelf__code": ["exact"]}
+
+    return ShelfCodeBooks
+
+
+def _book_sql(filterset: type[FilterSet], filter_input: object) -> str:
+    """The statement ``filterset`` answers ``filter_input`` with over every book."""
+    rows = library_models.Book.objects.all()
+    return str(filterset.apply_sync(filter_input, rows, _make_info()).query)
+
+
+_ON_SHELF_X = {"shelf_code": {"exact": "x"}}
+
+
+def _name_node(model: type[django_models.Model]) -> type[DjangoType]:
+    """Register ``model`` as a Relay node publishing its name alone."""
+    meta = {"model": model, "fields": ("name",), "interfaces": (relay.Node,)}
+    return type(f"{model.__name__}NameNode", (DjangoType,), {"Meta": type("Meta", (), meta)})
+
+
+def test_a_set_used_before_finalize_scopes_by_the_types_registered_since() -> None:
+    """No use before finalize settles visibility: Shelf gains a type, and its hook applies at once."""
+    filterset = _shelf_code_filter()
+    assert "secret" not in _book_sql(filterset, _ON_SHELF_X)
+    _hide(library_models.Shelf, ("code",), topic="secret")
+    assert "secret" in _book_sql(filterset, _ON_SHELF_X)
+    finalize_django_types()
+    assert "secret" in _book_sql(filterset, _ON_SHELF_X)
+
+
+def test_a_set_used_before_finalize_checks_an_id_against_the_types_registered_since() -> None:
+    """An id across a model no type exposes is checked once finalize settles which types there are."""
+    filterset = _shelf_code_filter()
+    asked = {"branch": {"exact": relay.to_base64("library.genre", 1)}}
+    _ = _name_node(library_models.Branch)
+    assert "branch_id" in _book_sql(filterset, asked)
+    finalize_django_types()
+    with pytest.raises(GraphQLError, match=r"expects library\.branch but received library\.genre"):
+        _ = _book_sql(filterset, asked)
+
+
+def test_a_cleared_registry_drops_the_visibility_a_set_answered_by() -> None:
+    """One set class serves two registries in turn, each by its own types."""
+    filterset = _shelf_code_filter()
+    _hide(library_models.Shelf, ("code",), topic="secret")
+    finalize_django_types()
+    assert "secret" in _book_sql(filterset, _ON_SHELF_X)
+    registry.clear()
+    _hide(library_models.Shelf, ("code",), topic="private")
+    finalize_django_types()
+    sql = _book_sql(filterset, _ON_SHELF_X)
+    assert "private" in sql
+    assert "secret" not in sql
+
+
+def test_a_global_id_over_a_plain_column_of_a_typed_model_names_no_type() -> None:
+    """Only a row's key stands for the row: over its name, the node id is a value and no type is checked."""
+    _ = _name_node(library_models.Branch)
+    finalize_django_types()
+
+    class BranchNamed(FilterSet):
+        name = GlobalIDFilter(field_name="shelf__branch__name")
+
+        class Meta:
+            model = library_models.Book
+            fields = ()
+
+    asked = {"name": {"exact": relay.to_base64("library.genre", "north")}}
+    assert '"library_branch"."name" = north' in _book_sql(BranchNamed, asked)
+
+
+def test_a_set_dropped_after_a_request_is_freed() -> None:
+    """A project that builds sets as it runs does not collect them: no request's answer holds one."""
+    _hide(library_models.Shelf, ("code",), topic="secret")
+    finalize_django_types()
+
+    def used() -> weakref.ref[type[FilterSet]]:
+        filterset = _shelf_code_filter()
+        assert "secret" in _book_sql(filterset, _ON_SHELF_X)
+        return weakref.ref(filterset)
+
+    dropped = used()
+    _ = gc.collect()
+    assert dropped() is None
+
+
+def test_a_set_forgets_the_walks_of_paths_past_its_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A constructor may read a filter's path off its data, so a caller chooses how many there are."""
+    finalize_django_types()
+    walk = mock.Mock(wraps=walk_declared_relation_path)
+    monkeypatch.setattr(sets_module, "walk_declared_relation_path", walk)
+    filterset = _shelf_code_filter()
+    for path in ("shelf__code", *(f"shelf__code__key{key}" for key in range(2000)), "shelf__code"):
+        _ = filterset._settled_walk(path)
+        _ = filterset._settled_walk(path)
+    assert walk.call_count == 2002
+
+
+def test_requests_racing_on_an_unused_set_build_one_statement() -> None:
+    """Eight threads give a set its first request together, and each builds the later one's SQL."""
+    genre_type = _name_node(library_models.Genre)
+    _hide(library_models.Shelf, ("code",), topic="secret")
+    _hide(library_models.Branch, ("name",), city="nowhere")
+    finalize_django_types()
+
+    class BranchChild(FilterSet):
+        class Meta:
+            model = library_models.Branch
+            fields = {"name": ["exact"]}
+
+    class RacedBooks(FilterSet):
+        branch = RelatedFilter(BranchChild, field_name="shelf__branch")
+
+        class Meta:
+            model = library_models.Book
+            fields = {"genres": ["exact"], "shelf__code": ["exact"]}
+
+    asked = {
+        **_ON_SHELF_X,
+        "genres": {"exact": [global_id_for(genre_type, 1)]},
+        "branch": {"name": {"exact": "b"}},
+    }
+    released = threading.Barrier(8)
+    built: list[str] = []
+
+    def ask() -> None:
+        _ = released.wait(5)
+        built.append(_book_sql(RacedBooks, asked))
+
+    threads = [threading.Thread(target=ask) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert built == [_book_sql(RacedBooks, asked)] * 8
+
+
 def test_a_lookup_crossing_a_relation_walks_the_path_django_walks() -> None:
     """A leaf whose ``lookup_expr`` crosses a relation walks, scopes and gates that hop.
 
@@ -18442,17 +18433,6 @@ def test_a_rebound_copy_keeps_the_child_filter_it_copies(how: str) -> None:
     assert _expansion_record(LoanFilter.get_filters()["book"]) is None
 
 
-def test_enum_choice_filter_resolves_to_the_choice_family_profile() -> None:
-    """The generated choice ``exact`` class shares ``ChoiceFilter``'s audited family.
-
-    ``EnumChoiceFilter`` only adds the enum-member-is-a-value predicate, so it is an exact
-    registry member; without it a generated to-many choice leaf
-    would resolve to no family and lose its row-preserving routing.
-    """
-    instance = object.__new__(EnumChoiceFilter)
-    assert _is_audited_family(instance)
-
-
 def test_generated_choice_exact_over_to_many_path_is_an_eligible_enum_choice_leaf() -> None:
     """A generated to-many choice ``exact`` is an eligible ``EnumChoiceFilter`` leaf."""
 
@@ -18521,7 +18501,7 @@ def test_every_text_choice_lookup_resolves_to_an_enum_member_filter(
     """
     leaf = _ShelfConditionLookupFilter.get_filters()[_condition_filter_name(lookup)]
     assert type(leaf) is expected
-    assert _is_audited_family(leaf)
+    assert _runs_shipped_filter(leaf)
 
 
 @pytest.mark.parametrize("clone", [copy.deepcopy, pickle_roundtrip])

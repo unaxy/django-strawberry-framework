@@ -160,7 +160,6 @@ from .provenance import (
     _expansion_record,
     _is_flat_copy,
     _leaf_declaration,
-    _LeafDeclaration,
     _projection_child_filter,
     filter_generation_provenance,
 )
@@ -475,7 +474,7 @@ def _unscalared_field_refusal(
     annotating no name of its path (``refuse_unannotated_joinless_relation``), whose
     remedy adds that annotation.
     """
-    declaration = _declaration_of(filter_instance, filterset_cls)
+    declaration = _leaf_declaration(filter_instance, filterset_cls)
     reads = "continues past" if crossed else "reads"
     subject = (
         f"{_declaration_subject(filter_instance, filterset_cls)} {reads} "
@@ -589,7 +588,7 @@ def _refuse_generated_filter_output(
     filterset_cls: type[FilterSet],
 ) -> None:
     """Apply generated-output policy before typed or active raw filter input dispatch."""
-    declaration = _declaration_of(filter_instance, filterset_cls)
+    declaration = _leaf_declaration(filter_instance, filterset_cls)
     source = _filterset_lookup_source_field(declaration.filterset, declaration.declared)
     for field in (source, model_field):
         if not is_concrete_field(field) or generated_column_source(field) is None:
@@ -602,22 +601,6 @@ def _refuse_generated_filter_output(
                 filterset_cls,
                 generated_issue=issue,
             )
-
-
-def _declaration_of(
-    filter_instance: Filter,
-    filterset_cls: type[FilterSet] | None,
-) -> _LeafDeclaration:
-    """Return the declaration a leaf of ``filterset_cls`` stands for in an error message.
-
-    ``filters/provenance.py::_leaf_declaration`` owns the answer: a ``RelatedFilter``
-    expansion's copy, projected or rebound, names the child set's declared filter,
-    its attribute and the ``RelatedFilter`` path, never the runtime-built
-    ``Projected<Class>`` or the parent's flat ``field_name``; a leaf declared on the
-    set that holds it names itself, so its messages read as they do for any root
-    filter.
-    """
-    return _leaf_declaration(filter_instance, filterset_cls)
 
 
 def _linked_by_columns(count: int) -> str:
@@ -636,16 +619,15 @@ def _relation_identity_annotation(
     """Type a raw-pk relation leaf from the column its predicate compares.
 
     The column is the one the filter's value is coerced through at request time
-    (``filters/base.py::_compared_columns``): the target's primary key for a leaf marked
-    for ``<relation>__pk`` and an ordinary link, the link's column for a declared
-    unmarked ``ForeignObject`` off the pk or a many-to-many through a ``to_field``. The
-    scalar comes from it through the shared ``SCALAR_MAP`` lookup, so the input agrees
-    with how a ``DjangoType`` types that column (``Int``, ``UUID``, ``BigInt``,
-    ``String``, ...). A relation linked by more than one column has no single column a
-    value can name, so no scalar can type it and the build refuses it naming the column
-    count. A raw-pk filter whose ``field_name`` resolves no relation on its ``FilterSet``
-    model has no column to type from; both refusals name the filter as declared
-    (``_declaration_of``).
+    (``filters/base.py::_compared_columns``): the target's primary key for a generated
+    leaf and an ordinary link, the link's column for a declared ``ForeignObject`` off the
+    pk or a many-to-many through a ``to_field``. The scalar comes from it through the
+    shared ``SCALAR_MAP`` lookup, so the input agrees with how a ``DjangoType`` types that
+    column (``Int``, ``UUID``, ``BigInt``, ``String``, ...). A relation linked by more than
+    one column has no single column a value can name, so no scalar can type it and the
+    build refuses it naming the column count. A raw-pk filter whose ``field_name`` resolves
+    no relation on its ``FilterSet`` model has no column to type from; both refusals name
+    the filter as declared (``_leaf_declaration``).
     """
     columns = (
         _compared_columns(filter_instance, model_field)
@@ -866,7 +848,7 @@ def _refuse_kind_json_cannot_encode(
     the encoder, and a declared encoder is trusted. A ``method=`` filter, a consumer
     ``filter`` override or a consumer ``get_filter_predicate``
     (``filters/base.py::_runs_shipped_filter``) owns what its value means. The refusal
-    names the filter as declared (``_declaration_of``).
+    names the filter as declared (``_leaf_declaration``).
     """
     lookup = _filterset_lookup_operand(filterset_cls, filter_instance).lookup
     if (
@@ -1225,7 +1207,7 @@ def _refuse_form_serving_no_value(
     (``DateFilter`` on a ``DateTimeField``, ``CharFilter`` on an integer) is never refused.
 
     The leaf asked is the filter the consumer wrote, on the set declaring it
-    (``_declaration_of``: a ``RelatedFilter`` expansion's copy is its child filter on the
+    (``_leaf_declaration``: a ``RelatedFilter`` expansion's copy is its child filter on the
     child set). Only a consumer's declaration is asked: a declared filter and a
     ``Meta.filter_overrides`` selection (``filters/provenance.py::filter_generation_provenance``),
     never a generated leaf, whose class django-filter selects for the column. A ``method=``
@@ -1244,7 +1226,7 @@ def _refuse_form_serving_no_value(
     """
     if filter_generation_provenance(filter_instance) in _FRAMEWORK_GENERATED_ORIGINS:
         return
-    declaration = _declaration_of(filter_instance, filterset_cls)
+    declaration = _leaf_declaration(filter_instance, filterset_cls)
     declared = declaration.declared
     owner = declaration.filterset
     operand = _filterset_lookup_operand(owner, declared)
@@ -1365,7 +1347,7 @@ def _range_axis_scalar(filter_instance: Filter, filterset_cls: type[FilterSet]) 
     and ``end`` of one type), so a
     ``MultiValueField`` whose axes clean different kinds (``fields=(forms.DateField(),
     forms.IntegerField())``) has no type that each bound's form can clean, and is a
-    ``ConfigurationError`` naming the filter as declared (``_declaration_of``).
+    ``ConfigurationError`` naming the filter as declared (``_leaf_declaration``).
     """
     scalars = {_scalar_from_form_field(axis) for axis in _form_value_fields(filter_instance)}
     if len(scalars) == 1:
@@ -1389,10 +1371,10 @@ def _model_choice_identity_annotation(
     ``queryset`` model, or for a callable ``queryset`` the model the ``field_name`` path
     ends on), read through the shared ``SCALAR_MAP`` lookup. The filter keeps its own
     form field, so its ``queryset`` still validates every value. Both refusals name the
-    filter as declared (``_declaration_of``), whose own ``queryset``, ``field_name`` and
+    filter as declared (``_leaf_declaration``), whose own ``queryset``, ``field_name`` and
     ``to_field_name`` are the ones read.
     """
-    declaration = _declaration_of(filter_instance, filterset_cls)
+    declaration = _leaf_declaration(filter_instance, filterset_cls)
     subject = _declaration_subject(filter_instance, filterset_cls)
     model = model_choice_model(declaration.filterset, declaration.declared)
     if model is None:
@@ -1439,7 +1421,7 @@ def _choice_enum_from_filter(
     ``types/converters.py::convert_choices_to_enum``, so it is shared with any sibling
     ``DjangoType`` reading the same column; the filter's own ``choices`` never feed the enum.
     Per spec-027 Decision 4, a choice filter with no backing field declaring ``choices``
-    raises ``ConfigurationError`` naming the declared filter (``_declaration_of``): a
+    raises ``ConfigurationError`` naming the declared filter (``_leaf_declaration``): a
     ``ChoiceFilter`` on a plain column, a transform's output (``lookup_expr="year"``) or a
     ``method=`` path, and django-filter's ``ChoiceFilter`` subclasses ``AllValuesFilter``
     and ``DateRangeFilter``, whose choices are the column's distinct values or fixed
@@ -1461,7 +1443,7 @@ def _choice_enum_from_filter(
 
 def _declaration_subject(filter_instance: Filter, filterset_cls: type[FilterSet] | None) -> str:
     """Return ``<owner>: <Class> on '<field_name>'<route>``, a refusal's subject for a leaf."""
-    declaration = _declaration_of(filter_instance, filterset_cls)
+    declaration = _leaf_declaration(filter_instance, filterset_cls)
     return (
         f"{declaration.owner(filterset_cls)}: {declaration.kind} on "
         f"{declaration.declared.field_name!r}{declaration.route}"
@@ -1714,7 +1696,7 @@ def _array_element_column(
     element = array_element_field(model_field)
     if element is None:
         return model_field
-    if _runs_shipped_filter(_declaration_of(filter_instance, filterset_cls).declared) and (
+    if _runs_shipped_filter(_leaf_declaration(filter_instance, filterset_cls).declared) and (
         not list_operand
         or getattr(filter_instance, "lookup_expr", None) not in _ARRAY_ELEMENT_LIST_LOOKUPS
     ):
@@ -1997,7 +1979,7 @@ def _refuse_method_without_form_field(
         or _declared_form_field(filter_instance) is not None
     ):
         return
-    declaration = _declaration_of(filter_instance, filterset_cls)
+    declaration = _leaf_declaration(filter_instance, filterset_cls)
     raise ConfigurationError(
         f"{declaration.owner(filterset_cls)}: {declaration.kind}(method={method!r}) "
         f"on {declaration.declared.field_name!r}{declaration.route} is backed by "
@@ -2044,7 +2026,7 @@ def _refuse_widget_reading_other_keys(
     keys = widget_keys(widget, _FORM_KEY)
     if keys == [_FORM_KEY] or isinstance(widget, forms.SelectDateWidget):
         return
-    declaration = _declaration_of(filter_instance, filterset_cls)
+    declaration = _leaf_declaration(filter_instance, filterset_cls)
     numeric_range = (
         " A NumericRangeFilter filters a PostgreSQL range column, which the schema does not "
         "publish."
@@ -2369,7 +2351,7 @@ def _require_list_container(
     """
     if not is_list_or_tuple(raw_value):
         raise ConfigurationError(
-            f"{_declaration_of(filter_instance, None).kind} consumes a list of values for its "
+            f"{_leaf_declaration(filter_instance, None).kind} consumes a list of values for its "
             f"{filter_instance.field_name!r} input, but received a non-list container "
             f"({introspection.kind(raw_value)} {raw_value!r}) for the {shape}; "
             "send a list (generated filter inputs deliver a list after GraphQL coercion).",
@@ -2502,7 +2484,7 @@ def _normalize_range_value(
     items = iter_input_items(raw_value)
     if items is None or any(name not in _RANGE_AXES for name, _ in items):
         raise ConfigurationError(
-            f"{_declaration_of(filter_instance, None).kind} consumes a range input with only "
+            f"{_leaf_declaration(filter_instance, None).kind} consumes a range input with only "
             f"'start' / 'end' axes for its {base!r} input, but received "
             f"{introspection.kind(raw_value)} {raw_value!r}; send a mapping or "
             "input object with 'start' / 'end' (generated filter inputs reject this shape"
@@ -2540,12 +2522,12 @@ def range_form_keys(
     ``utils/widgets.py::multi_widget_keys``. A widget that does not read exactly two keys has
     no slot for a start and an end, and neither has a field the filter builds only inside a
     bound ``FilterSet``, so each is a ``ConfigurationError`` naming the filter as declared on
-    ``filterset_cls`` (``_declaration_of``); ``convert_filter_to_input_annotation`` runs this
+    ``filterset_cls`` (``_leaf_declaration``); ``convert_filter_to_input_annotation`` runs this
     when the schema is built.
     """
     form_field = _declared_form_field(filter_instance)
     if form_field is None:
-        declaration = _declaration_of(filter_instance, filterset_cls)
+        declaration = _leaf_declaration(filter_instance, filterset_cls)
         raise ConfigurationError(
             f"{declaration.kind} consumes a range input for its {base!r} "
             f"input{declaration.site}, but its form field is built only inside a bound "
@@ -2569,7 +2551,7 @@ def _range_widget_keys(
     """Ask an actual range widget for its axes under the declaration's typed refusal."""
     keys = multi_widget_keys(widget, base)
     if keys is None or len(keys) != _RANGE_BOUNDS:
-        declaration = _declaration_of(filter_instance, filterset_cls)
+        declaration = _leaf_declaration(filter_instance, filterset_cls)
         raise ConfigurationError(
             f"{declaration.kind} consumes a range input for its {base!r} "
             f"input{declaration.site}, but its form field's widget does not read exactly two "
