@@ -2260,39 +2260,52 @@ def _end_hold_on(signum: int, _frame: FrameType | None) -> None:
 
 
 @contextlib.contextmanager
-def _hold_signals() -> Generator[None, None, None]:
+def _hold_signals() -> Generator[int | None, None, None]:
     """For the block, each of :data:`HOLD_SIGNALS` raises :class:`_HoldSignalError` (main thread only).
 
     So the hold leaves through ``holding``'s cleanup and logs why, then the handlers in place
-    before come back.
+    before come back. Yields the read end of a pipe every signal writes to (``None`` off the main
+    thread): a handler runs only between bytecodes, so a signal landing just before a wait begins
+    is seen in time only if it also makes a descriptor of that wait readable.
     """
     if threading.current_thread() is not threading.main_thread():
-        yield
+        yield None
         return
-    previous = {signum: signal.signal(signum, _end_hold_on) for signum in HOLD_SIGNALS}
+    woken, wake = os.pipe()
     try:
-        yield
+        os.set_blocking(wake, False)
+        earlier = signal.set_wakeup_fd(wake, warn_on_full_buffer=False)
+        previous = {signum: signal.signal(signum, _end_hold_on) for signum in HOLD_SIGNALS}
+        try:
+            yield woken
+        finally:
+            for signum, handler in previous.items():
+                if handler is not None:  # ``None``: a handler not set from Python, left as it is
+                    _ = signal.signal(signum, handler)
+            _ = signal.set_wakeup_fd(earlier)
     finally:
-        for signum, handler in previous.items():
-            if handler is not None:  # ``None``: a handler not set from Python, left as it is
-                _ = signal.signal(signum, handler)
+        os.close(woken)
+        os.close(wake)
 
 
-def _await_release(stdin: IO[bytes], lifetime: float) -> str:
+def _await_release(stdin: IO[bytes], lifetime: float, woken: int | None) -> str:
     """Wait while ``stdin`` stays open; return ``""`` at its end, else why the hold ends.
 
     Any bytes read are a renewal: the hold lasts ``lifetime`` seconds past the latest one (or
-    its start), then ends.
+    its start), then ends. ``woken`` (:func:`_hold_signals`) ends the wait on a signal, whose
+    handler then raises.
     """
     descriptor = stdin.fileno()
     deadline = time.monotonic() + lifetime
     with selectors.DefaultSelector() as selector:
         _ = selector.register(descriptor, selectors.EVENT_READ)
+        if woken is not None:
+            _ = selector.register(woken, selectors.EVENT_READ)
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return f"no renewal and no end from its client in {lifetime:g}s"
-            if not selector.select(remaining):
+            if descriptor not in {key.fd for key, _events in selector.select(remaining)}:
                 continue
             try:
                 chunk = os.read(descriptor, 4096)
@@ -2319,14 +2332,14 @@ def agent_hold(
     limit = HOLD_LIFETIME if lifetime is None else lifetime
     ended = ""
     try:
-        with _hold_signals(), holding(repo) as token:
+        with _hold_signals() as woken, holding(repo) as token:
             try:
                 _ = stdout.write(json.dumps({"token": token}) + "\n")
                 stdout.flush()
             except OSError as error:
                 ended = f"its client is gone: {error}"
             else:
-                ended = _await_release(stdin, limit)
+                ended = _await_release(stdin, limit, woken)
     except BusyError as error:
         _ = stdout.write(json.dumps({"error": str(error), "busy": True}) + "\n")
         return 1

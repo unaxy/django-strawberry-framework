@@ -4471,6 +4471,58 @@ def test_a_hold_its_session_signals_releases_the_lock_and_says_why(
         pass
 
 
+#: The agent, run in the main thread, with a second thread that signals itself (``argv[3]``) one
+#: second after the token: the main thread's wait is not interrupted, as when a signal lands just
+#: before the wait begins.
+MISSED_SIGNAL_HOLD = """
+import signal, sys, threading, time
+sys.path.insert(0, sys.argv[1])
+import fleet_sync
+write = sys.stdout.write
+def signal_later():
+    time.sleep(1)
+    signal.pthread_kill(threading.get_ident(), signal.Signals[sys.argv[3]])
+def write_then_signal(text):
+    threading.Thread(target=signal_later, daemon=True).start()
+    return write(text)
+sys.stdout.write = write_then_signal
+raise SystemExit(fleet_sync.main(["agent", "--repo", sys.argv[2], "hold"]))
+"""
+
+
+@pytest.mark.parametrize("name", ["SIGHUP", "SIGPIPE", "SIGTERM"])
+def test_a_signal_that_does_not_interrupt_the_holds_wait_still_ends_it(
+    fleet: Fleet,
+    name: str,
+) -> None:
+    with subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            MISSED_SIGNAL_HOLD,
+            SCRIPTS,
+            str(fleet.repo_b),
+            name,
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as process:
+        try:
+            assert process.wait(timeout=20) == 1
+            assert process.stderr is not None
+            err = os.read(process.stderr.fileno(), 65536).decode()
+        finally:
+            if process.poll() is None:
+                process.kill()
+    assert err.splitlines() == [
+        f"fleet_sync hold: released .work/fleet.lock: {name} from its session",
+    ]
+    assert not _holder_file(fleet.repo_b).exists()
+    with fleet_sync.holding(fleet.repo_b):
+        pass
+
+
 @dataclasses.dataclass(frozen=True)
 class _ShortHoldPeer(fleet_sync.Endpoint):
     """A peer whose ``hold`` is the real agent on ``repo`` with a half-second lifetime."""
