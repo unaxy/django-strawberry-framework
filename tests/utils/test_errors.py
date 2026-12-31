@@ -89,6 +89,7 @@ from django_strawberry_framework.utils.errors import (
     join_error_path,
     model_field_error_names,
     null_field_error,
+    psycopg_refuses_list_parameter,
     refuses_integer_range,
     refuses_numeric_format,
     refuses_utc_offset,
@@ -2550,6 +2551,30 @@ def test_unstorable_temporal_leaves_an_array_the_driver_is_not_asked_about(
     with postgresql_stand_in(driver, DjangoClientCursor) as alias:
         connections[alias].vendor = vendor
         assert unstorable_temporal(column, value, lambda: alias) is False
+
+
+@pytest.mark.parametrize(
+    ("outcome", "refused"),
+    [
+        pytest.param(_DriverDataError("cannot dump"), True, id="driver-refuses"),
+        pytest.param(None, False, id="driver-dumps"),
+    ],
+)
+def test_psycopg_refuses_list_parameter_asks_the_driver_for_each_list_parameter(
+    outcome: Exception | None,
+    *,
+    refused: bool,
+) -> None:
+    """A list parameter is refused exactly when the driver refuses to dump it as text.
+
+    The scalar beside it is never dumped; the list reaches the driver through the
+    module adapters while the connection is not open.
+    """
+    dumps: list[_Dump] = []
+    with postgresql_stand_in(_psycopg3_driver(outcome, dumps), DjangoClientCursor) as alias:
+        verdict = psycopg_refuses_list_parameter(connections[alias], [[_AWARE_TIME], _AWARE_TIME])
+    assert verdict is refused
+    assert dumps == [(_MODULE_ADAPTERS, [[_AWARE_TIME]], ["text"])]
 
 
 _NAIVE_TIME = datetime.time(9, 30)

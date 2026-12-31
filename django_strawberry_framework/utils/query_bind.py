@@ -34,12 +34,12 @@ from django_strawberry_framework.utils._narrowing import (
     list_of,
     read_attr,
     require,
-    require_class,
 )
 from django_strawberry_framework.utils.errors import (
     FIELD_ERROR_CODE_INVALID,
     UNBOUNDED_YEAR_IN_ZONE_MESSAGE,
     _binds_client_side,
+    _psycopg_list_dumping,
     binds_integer,
     refuses_integer_range,
     refuses_numeric_format,
@@ -316,22 +316,12 @@ def _driver_array_cast_refuses(connection: BaseDatabaseWrapper, param: object) -
     """
     if not is_list(param):
         return False
-    driver = read_attr(connection, "Database")
-    adapt = read_attr(driver, "adapt", None)
-    transformer_type = read_attr(adapt, "Transformer", None)
-    if not isinstance(transformer_type, type):
+    dumping = _psycopg_list_dumping(connection)
+    if dumping is None:
         return False
-    data_error = require_class(read_attr(driver, "DataError"), Exception)
-    raw_connection = read_attr(connection, "connection")
-    adapters = read_attr(driver if raw_connection is None else raw_connection, "adapters")
+    transformer, adapters, text_format, data_error = dumping
     try:
-        transformer = object_result(transformer_type, adapters)
-        dumper = call_method(
-            transformer,
-            "get_dumper",
-            param,
-            read_attr(read_attr(adapt, "PyFormat"), "TEXT"),
-        )
+        dumper = call_method(transformer, "get_dumper", param, text_format)
     except data_error:
         return False
     oid = read_attr(dumper, "oid")
