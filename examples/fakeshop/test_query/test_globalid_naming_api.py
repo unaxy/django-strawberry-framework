@@ -719,7 +719,6 @@ def collision_schema() -> Iterator[DjangoSchema]:
     )
 
 
-@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.usefixtures("collision_schema")
 def test_converted_name_equal_to_another_types_name_resolves_the_published_type() -> None:
@@ -735,7 +734,6 @@ def test_converted_name_equal_to_another_types_name_resolves_the_published_type(
     assert data == {"node": {"__typename": "ApiCategoryNode", "name": category.name}}
 
 
-@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.usefixtures("collision_schema")
 def test_converted_name_collision_is_a_typed_mismatch_not_a_wrong_row() -> None:
@@ -754,7 +752,6 @@ def test_converted_name_collision_is_a_typed_mismatch_not_a_wrong_row() -> None:
     ]
 
 
-@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.usefixtures("collision_schema")
 def test_typed_nodes_field_names_published_types_in_the_mismatch_error() -> None:
@@ -774,7 +771,6 @@ def test_typed_nodes_field_names_published_types_in_the_mismatch_error() -> None
     ]
 
 
-@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.usefixtures("collision_schema")
 def test_typed_mismatch_names_an_unpublished_type_by_its_own_spelling() -> None:
@@ -811,7 +807,6 @@ def _unpublished_property_error(field: str, column: int) -> JSONObject:
     }
 
 
-@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.usefixtures("collision_schema")
 def test_bare_node_refuses_an_unpublished_types_id_before_any_query() -> None:
@@ -834,7 +829,6 @@ def test_bare_node_refuses_an_unpublished_types_id_before_any_query() -> None:
     assert _table_queries(captured, "products_property") == []
 
 
-@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.usefixtures("collision_schema")
 def test_bare_nodes_refuses_a_batch_holding_an_unpublished_types_id() -> None:
@@ -854,7 +848,6 @@ def test_bare_nodes_refuses_a_batch_holding_an_unpublished_types_id() -> None:
     assert _table_queries(captured, "products_property") == []
 
 
-@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.usefixtures("collision_schema")
 def test_typed_nodes_names_an_unpublished_type_as_a_mismatch_first() -> None:
@@ -944,7 +937,6 @@ def filter_authority_schema() -> Iterator[DjangoSchema]:
     )
 
 
-@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.usefixtures("filter_authority_schema")
 def test_relation_filter_refuses_a_slot_this_schema_publishes_for_another_type() -> None:
@@ -1028,7 +1020,6 @@ def shadowing_child_schema() -> Iterator[DjangoSchema]:
     )
 
 
-@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.usefixtures("shadowing_child_schema")
 def test_shadowing_type_child_emits_its_published_name() -> None:
@@ -1065,7 +1056,6 @@ def test_shadowing_type_child_emits_its_published_name() -> None:
     }
 
 
-@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.usefixtures("shadowing_child_schema")
 def test_shadowing_type_child_refetches_the_id_it_emitted() -> None:
