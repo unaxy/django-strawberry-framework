@@ -2966,21 +2966,21 @@ def _lookup_lever(
 
     A flat copy follows its record (``ChildProjection.name``, the child table's own key,
     whatever key this set holds the copy under) to the lookup it copies and names that
-    lookup's lever on the child set; a lookup the set publishes itself names its own lever
-    (``_own_filter_lever``: a declaration keyed as the head names that declaration); any
-    other lookup its head's ``Meta.fields`` lookup list.
+    lookup's lever on the child set: its ``Meta.fields`` list, where the head copy of a
+    deeper ``RelatedFilter`` holds that key in the child's own table. A lookup the set
+    publishes itself names its own lever (``_own_filter_lever``: a declaration keyed as the
+    head names that declaration); any other lookup its head's ``Meta.fields`` lookup list.
     """
     form_key, lookup_filter = entry
     record = _flat_copy_record(filterset_cls, lookup_filter)
     if record is not None:
         child = record.filterset
-        child_head, child_entry = next(
-            (child_head, child_entry)
-            for child_head, child_bag in filter_lookup_table(child).heads.items()
-            for child_entry in child_bag.values()
-            if child_entry[0] == record.name
-        )
-        return _lookup_lever(child, child_head, child_entry, f" on {child.__qualname__}")
+        on = f" on {child.__qualname__}"
+        for child_head, child_bag in filter_lookup_table(child).heads.items():
+            for child_entry in child_bag.values():
+                if child_entry[0] == record.name:
+                    return _lookup_lever(child, child_head, child_entry, on)
+        return MemberLever(LISTED_LOOKUP, via=f"{record.name!r}{on}")
     own = _own_filter_lever(filterset_cls, form_key, member=form_key, on=on)
     return own if own is not None else MemberLever(LISTED_LOOKUP, via=f"{head!r}{on}")
 

@@ -1977,3 +1977,72 @@ def test_a_stock_parent_never_cleans_an_annotation_a_lookup_expr_names(
     assert [json_str(error, "message") for error in json_list(payload, "errors")] == [
         "An unexpected error occurred.",
     ]
+
+
+@pytest.mark.django_db
+def test_a_dotted_relation_key_a_related_filter_cycle_also_reaches_builds_and_filters() -> None:
+    """``Meta.fields`` lists ``shelf__branch``, the name the cycle's own ``branch`` head copies onto."""
+    branches = [models.Branch.objects.create(name=name) for name in ("north", "south")]
+    for branch in branches:
+        shelf = models.Shelf.objects.create(code=branch.name, branch=branch)
+        _ = models.Book.objects.create(title=branch.name, shelf=shelf)
+
+    class CycleBranch(FilterSet):
+        class Meta:
+            model = models.Branch
+            fields = {"name": ["exact"]}
+
+    class CycleShelf(FilterSet):
+        branch = RelatedFilter(CycleBranch, field_name="branch")
+        books = RelatedFilter(lambda: CycleBook, field_name="books")
+
+        class Meta:
+            model = models.Shelf
+            fields = {"code": ["exact"]}
+
+    class CycleBook(FilterSet):
+        shelf = RelatedFilter(CycleShelf, field_name="shelf")
+
+        class Meta:
+            model = models.Book
+            fields = {"shelf__branch": ["exact"]}
+
+    class BranchRow(DjangoType):
+        class Meta:
+            model = models.Branch
+            fields = ("name",)
+            filterset_class = CycleBranch
+
+    class ShelfRow(DjangoType):
+        class Meta:
+            model = models.Shelf
+            fields = ("code",)
+            filterset_class = CycleShelf
+
+    class BookRow(DjangoType):
+        class Meta:
+            model = models.Book
+            fields = ("title",)
+            interfaces = (relay.Node,)
+            filterset_class = CycleBook
+
+    @strawberry.type
+    class Query:
+        rows: DjangoConnection[BookRow] = DjangoConnectionField(BookRow)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, types=(BranchRow, ShelfRow), config=strawberry_config())
+    payload = _MOUNT.payload(
+        schema,
+        "query($where: CycleBookInputType) { rows(filter: $where) { edges { node { title } } } }",
+        {
+            "where": {
+                "shelf": {"books": {"some": {"shelf": {"branch": {"name": {"exact": "south"}}}}}},
+            },
+        },
+    )
+    assert [
+        json_str(edge, "node", "title") for edge in json_list(payload, "data", "rows", "edges")
+    ] == [
+        "south",
+    ]
