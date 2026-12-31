@@ -193,6 +193,7 @@ from django_strawberry_framework.utils.relations import (
     lookup_operand,
     lookup_registry,
     m2m_through_join_path,
+    m2m_through_link_fields,
     path_traverses_to_many,
     relation_kind,
     require_relation_path,
@@ -4690,6 +4691,9 @@ class FilterSet(
         # owner, or a relation key's, whose value is the target's primary key
         # (``base.py::_compares_target_key``).
         if field.is_relation:
+            if relation_kind(field) == "many":
+                # Refuses a through key that is no ``ForeignKey``.
+                _ = m2m_through_link_fields(field)
             setattr(default, _GENERATION_PROVENANCE_ATTR, "package_replacement")
         return default
 
