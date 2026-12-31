@@ -11,7 +11,7 @@ The plain reverse output deliberately preserves every Genre root while the
 Meta-bound set controls visibility only on its re-entered target.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Annotated, NamedTuple
 
 import pytest
@@ -19,6 +19,7 @@ import strawberry
 from apps.library import models
 from django.db import models as django_models
 from django.db.models.lookups import Exact
+from django.http import HttpRequest
 from django.test.utils import register_lookup
 from django_filters import CharFilter, ModelChoiceFilter
 from graphql_client import JSONObject, RecordCompiledSql, SchemaMount, graphql_payload
@@ -733,6 +734,63 @@ def test_a_global_id_lookup_only_a_flat_copy_cannot_compare_answers_without_the_
         where = published_where(schema, ("shelf", "holds", "same_key"), sent)
         answered = _post(schema, where, "edges { node { title } }")
     assert answered == {"data": {"rows": {"edges": [{"node": {"title": "A"}}]}}}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("key", "path"),
+    [("patron", "favorite_genre"), ("favorite_genre", "patron__id")],
+    ids=["onto", "off"],
+)
+def test_a_generated_key_moved_onto_or_off_a_to_field_key_compares_what_it_lands_on(
+    key: str,
+    path: str,
+) -> None:
+    """On the link the value is the genre's primary key, never its stored name; off it, the column's."""
+    world = _world()
+    asked = world.genres["open"] if key == "patron" else world.profiles["open"].patron
+
+    class ProfileSet(FilterSet):
+        class Meta:
+            model = models.PatronProfile
+            fields = {key: ["exact"]}
+
+        def __init__(
+            self,
+            data: Mapping[str, object] | None = None,
+            queryset: django_models.QuerySet[django_models.Model] | None = None,
+            *,
+            request: HttpRequest | None = None,
+            prefix: str | None = None,
+        ) -> None:
+            super().__init__(data, queryset, request=request, prefix=prefix)
+            self.filters[key].field_name = path
+
+    class ProfileOutput(DjangoType):
+        class Meta:
+            model = models.PatronProfile
+            fields = ("postal_code",)
+            filterset_class = ProfileSet
+
+    def resolve_rows(
+        root: object,
+        info: strawberry.Info[object, object],
+        where: Annotated[FilterInput[ProfileSet], strawberry.argument(name="filter")],
+    ) -> django_models.QuerySet[models.PatronProfile]:
+        del root
+        return ProfileSet.apply_sync(where, models.PatronProfile.objects.order_by("pk"), info)
+
+    @strawberry.type
+    class Query:
+        rows: django_models.QuerySet[models.PatronProfile] = strawberry.field(
+            resolver=resolve_rows,
+            graphql_type=list[ProfileOutput],
+        )
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, config=strawberry_config())
+    where = published_where(schema, (key, "exact"), saved_pk(asked))
+    assert _post(schema, where, "postalCode") == _profiles(world, "open")
 
 
 @pytest.mark.django_db

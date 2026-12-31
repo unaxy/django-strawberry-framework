@@ -24,7 +24,7 @@ from apps.products import services
 from apps.products.models import Category
 from django import forms
 from django.contrib.auth import get_user_model
-from django.db.models import Model, QuerySet
+from django.db.models import F, Model, QuerySet
 from django.http import HttpRequest
 from django.test import AsyncClient, Client, override_settings
 from django_filters import (
@@ -1878,6 +1878,115 @@ def test_a_constructor_edits_its_filters_by_another_name_after_reading_the_form(
 
     assert _shelf_codes(staff) == ["North-1"]
     assert anonymous["data"] == public
+
+
+def _shelved_books_schema(edit: Callable[[FilterSet], object]) -> DjangoSchema:
+    """Serve books by shelf, whose set runs ``edit`` when built; the branch ``secret`` is hidden."""
+
+    class PlacedShelfFilter(FilterSet):
+        class Meta:
+            model = models.Shelf
+            fields = {"code": ["exact"], "branch": ["exact", "in"]}
+
+        def __init__(
+            self,
+            data: Mapping[str, object] | None = None,
+            queryset: QuerySet[Model] | None = None,
+            *,
+            request: HttpRequest | None = None,
+            prefix: str | None = None,
+        ) -> None:
+            super().__init__(data=data, queryset=queryset, request=request, prefix=prefix)
+            _ = edit(self)
+
+    class ShelvedBookFilter(FilterSet):
+        shelf = RelatedFilter(PlacedShelfFilter, field_name="shelf")
+
+        class Meta:
+            model = models.Book
+            fields = {"title": ["exact"]}
+
+    def visible(
+        _cls: type[DjangoType],
+        queryset: QuerySet[models.Branch],
+        _info: object,
+    ) -> QuerySet[models.Branch]:
+        return queryset.exclude(name="secret")
+
+    _ = make_django_type(
+        "PlacedBranch",
+        models.Branch,
+        ("id", "name"),
+        node=False,
+        namespace_extra={"get_queryset": classmethod(visible)},
+    )
+    _ = make_django_type("PlacedShelf", models.Shelf, ("id", "code"))
+    book_type = make_django_type(
+        "ShelvedBook",
+        models.Book,
+        ("id", "title"),
+        meta_extra={"filterset_class": ShelvedBookFilter},
+    )
+    query = _root(_connection("books", book_type))
+    finalize_django_types()
+    return DjangoSchema(query=query, config=strawberry_config(), error_policy={"enabled": False})
+
+
+def _shelve(
+    title: str,
+    code: str,
+    branch: str,
+    city: str = "open",
+) -> models.Book:
+    """A book on a shelf of its own, in a branch of its own."""
+    home = models.Branch.objects.create(name=branch, city=city)
+    shelf = models.Shelf.objects.create(branch=home, code=code)
+    return models.Book.objects.create(shelf=shelf, title=title)
+
+
+def _books_titled(payload: JSONObject) -> list[str]:
+    edges = json_list(payload, "data", "books", "edges")
+    return [json_str(edge, "node", "title") for edge in edges]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("where", "path"),
+    [
+        ("{ shelf: { branch: %s } }", "branch__pk"),
+        ("{ shelf: { branch: %s } }", "home"),
+        ("{ shelfBranch: %s }", "branch__pk"),
+        ("{ or: [{ shelfBranch: %s }] }", "branch__id"),
+    ],
+    ids=[
+        "nested",
+        "nested-annotation",
+        "flat",
+        "arm",
+    ],
+)
+@pytest.mark.parametrize("bag", ["{ exact: %d }", "{ in: [%d] }"], ids=["exact", "in"])
+def test_a_generated_relation_key_compares_the_column_the_constructor_moves_it_to(
+    bag: str,
+    where: str,
+    path: str,
+    transport: str,
+) -> None:
+    """A key moved off its relation, onto a column or an annotation, compares that column."""
+
+    def move(own: FilterSet) -> None:
+        own.queryset = require_instance(own.queryset, QuerySet).annotate(home=F("branch_id"))
+        for name in ("branch", "branch__in"):
+            own.filters[name].field_name = path
+
+    kept = _shelve("kept", "x", "a")
+    _ = _shelve("other", "y", "b")
+    schema = _shelved_books_schema(move)
+    asked = where % (bag % kept.shelf.branch_id)
+    document = f"{{ books(filter: {asked}) {{ edges {{ node {{ title }} }} }} }}"
+
+    assert _books_titled(_post(schema, document, transport=transport)) == ["kept"]
 
 
 @pytest.mark.django_db(transaction=True)

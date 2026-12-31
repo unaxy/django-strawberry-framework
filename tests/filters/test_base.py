@@ -36,6 +36,7 @@ from django.db import DEFAULT_DB_ALIAS
 from django.db import connection as db_connection
 from django.db import models as db_models
 from django.db.models import Model, QuerySet
+from django.db.models.sql import Query
 from django.forms import (
     CharField,
     DecimalField,
@@ -83,7 +84,6 @@ from django_strawberry_framework.filters import (
 )
 from django_strawberry_framework.filters import base as base_mod
 from django_strawberry_framework.filters.base import (
-    _GLOBALID_RELATION_PK_ATTR,
     IntegerInFilter,
     IntegerRangeFilter,
     MembershipInFilter,
@@ -102,9 +102,9 @@ from django_strawberry_framework.filters.base import (
     _globalid_target,
     _held_column_value,
     _integer_compared_column,
-    _marked_pk_field_name,
     _relation_identity_members,
     _resolve_globalid_target,
+    _target_key_path,
     membership_in_filter_class,
     relation_identity_column,
 )
@@ -1730,12 +1730,12 @@ class _SourceCodedLink(db_models.Model):
         pytest.param(_CodedTarget, "source_coded_owners", id="reverse"),
     ],
 )
-def test_relay_through_to_field_generation_keeps_its_list_class_and_pk_marker(
+def test_relay_through_to_field_generation_keeps_its_list_class_and_target_key(
     source: type[Model],
     relation: str,
     lookup: str,
 ) -> None:
-    """Generated Relay lists carry a frozen pk marker, which no response can reveal.
+    """Generated Relay lists compare the target's key; the class holding it no response can reveal.
 
     ``examples/fakeshop/test_query/test_relation_identity_columns_api.py`` owns the wire results.
     """
@@ -1775,7 +1775,7 @@ def test_relay_through_to_field_generation_keeps_its_list_class_and_pk_marker(
     finalize_django_types()
     leaf = source_set.base_filters[relation if lookup == "exact" else f"{relation}__in"]
     assert isinstance(leaf, GlobalIDMultipleChoiceFilter)
-    assert getattr(leaf, _GLOBALID_RELATION_PK_ATTR) is True
+    assert _target_key_path(leaf, Query(source)) == f"{relation}__pk"
 
 
 class _CompositeKeyed(db_models.Model):
@@ -2000,6 +2000,80 @@ def test_declared_pk_leaf_over_a_composite_primary_key_is_refused_at_build() -> 
         "CompositePrimaryKey over 'left', 'right', which no one value names; filter each "
         "column it composes by name."
     )
+
+
+@isolate_apps("apps.library")
+@pytest.mark.parametrize("generated", [True, False], ids=["generated", "declared"])
+def test_a_relation_key_into_a_composite_key_model_is_refused_naming_that_key(
+    *,
+    generated: bool,
+) -> None:
+    """One foreign key links the rows: what no one value names is their primary key."""
+
+    class _Rack(db_models.Model):
+        class Meta:
+            app_label = "library"
+
+    class _Mark(db_models.Model):
+        pk = db_models.CompositePrimaryKey("left", "right")
+        left: db_models.IntegerField[float | int | str, int] = db_models.IntegerField()
+        right: db_models.IntegerField[float | int | str, int] = db_models.IntegerField()
+        rack: db_models.ForeignKey[_Rack, _Rack] = db_models.ForeignKey(
+            _Rack,
+            on_delete=db_models.CASCADE,
+            related_name="marks",
+        )
+
+        class Meta:
+            app_label = "library"
+
+    class _RackFilter(FilterSet):
+        if not generated:
+            marks = RelationPkMultipleFilter(field_name="marks")
+
+        class Meta:
+            model = _Rack
+            fields = {"marks": ["exact"]} if generated else ()
+
+    leaf = _RackFilter.get_filters()["marks"]
+    with pytest.raises(ConfigurationError) as excinfo:
+        _ = convert_filter_to_input_annotation(
+            leaf,
+            _filterset_model_field(_RackFilter, leaf),
+            None,
+            _RackFilter,
+        )
+
+    assert str(excinfo.value) == (
+        f"_RackFilter: RelationPkMultipleFilter on 'marks' reads {_Mark.__name__}.pk, a "
+        "CompositePrimaryKey over 'left', 'right', which no one value names; filter each column "
+        "it composes by name."
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("lookup", ["exact", "in"])
+def test_a_generated_to_field_key_applied_with_no_set_compares_the_target_key(lookup: str) -> None:
+    """A set's class-level filter, bound to no instance of it, still takes Genre's primary key."""
+
+    class ProfileFilter(FilterSet):
+        class Meta:
+            model = models.PatronProfile
+            fields = {"favorite_genre": [lookup]}
+
+    asked = models.Genre.objects.create(name="asked")
+    named_like_it = models.Genre.objects.create(name=str(saved_pk(asked)))
+    likes_asked, _likes_the_other = (
+        models.PatronProfile.objects.create(
+            patron=models.Patron.objects.create(name=genre.name, email=f"{genre.name}@x"),
+            favorite_genre=genre,
+        )
+        for genre in (asked, named_like_it)
+    )
+    (leaf,) = ProfileFilter.get_filters().values()
+    value = saved_pk(asked) if lookup == "exact" else [saved_pk(asked)]
+    kept = leaf.filter(models.PatronProfile.objects.all(), value)
+    assert set(kept) == {likes_asked}
 
 
 @pytest.mark.parametrize(
@@ -2488,31 +2562,29 @@ def test_filterset_model_field_walks_related_path() -> None:
 
 
 def test_global_id_filter_fk_to_pk_predicate_is_byte_identical() -> None:
-    """An unmarked primitive forwards its stored text key to the bare relation, no pk segment.
+    """A primitive no generation stamped forwards its stored text key to the bare relation, no pk segment.
 
-    Exact kwargs and marker absence stay private. Real target-key comparisons live in
+    The exact kwargs stay private. Real target-key comparisons live in
     ``test_library_api.py::test_global_id_filter_over_a_non_pk_to_field_compares_the_target_key_over_http``.
     """
     qs = _RecordingQs()
 
     encoded = relay.to_base64("ShelfType", "7")
     f = GlobalIDFilter(field_name="shelf", lookup_expr="exact")
-    assert getattr(f, _GLOBALID_RELATION_PK_ATTR, False) is not True
     f.filter(qs, encoded)
     assert qs.captured == {"shelf": "7"}
 
 
 def test_global_id_multiple_choice_filter_in_predicate_is_byte_identical() -> None:
-    """An unmarked primitive forwards its decoded text list under the unchanged in keyword.
+    """A primitive no generation stamped forwards its decoded text list under the in keyword.
 
-    Exact kwargs and marker absence stay private. Actual GlobalID memberships live in
+    The exact kwargs stay private. Actual GlobalID memberships live in
     ``test_library_api.py::test_library_genres_filter_by_relay_own_pk_global_id_in_list``.
     """
     qs = _RecordingQs()
 
     encoded = [relay.to_base64("GenreType", "1"), relay.to_base64("GenreType", "2")]
     f = GlobalIDMultipleChoiceFilter(field_name="genres", lookup_expr="in")
-    assert getattr(f, _GLOBALID_RELATION_PK_ATTR, False) is not True
     # ``MultipleChoiceFilter`` defaults ``distinct=True``; the stub must accept it.
     f.filter(qs, encoded)
     assert qs.captured == {"genres__in": ["1", "2"]}
@@ -3680,10 +3752,10 @@ def test_raw_key_input_is_typed_from_the_column_the_predicate_compares(
     filter_class: type[RelationPkFilter | RelationPkMultipleFilter],
     annotation: object,
 ) -> None:
-    """A declared unmarked raw-key leaf publishes the scalar of the column it compares.
+    """A declared raw-key leaf publishes the scalar of the column it compares.
 
     ``LnkSlugObjectChild.parent`` compares ``LnkParent.slug`` and a many-to-many through a
-    ``to_field`` compares that ``code`` / ``slug``, and an unmarked ``ForeignKey`` with a
+    ``to_field`` compares that ``code`` / ``slug``, and a declared one over a ``ForeignKey`` with a
     text ``to_field`` (``InterlibraryLoan.lender`` -> ``Branch.isil``) compares that
     column, so their inputs are strings, never the integer primary key the value is not
     compared with; an ordinary key keeps the target's primary-key scalar.
@@ -3785,7 +3857,7 @@ def test_unresolved_link_column_compares_the_value_the_link_holds(
     wrap: bool,
     encoded: bool,
 ) -> None:
-    """An unmarked relation compared on a link column coerces its value through that column.
+    """A declared relation compared on a link column coerces its value through that column.
 
     A ``ForeignObject`` off the pk, and a many-to-many whose through foreign key onto the
     target has a ``to_field``, compare the link's column (Django's own
@@ -4133,20 +4205,6 @@ def test_integer_range_filter_malformed_values_pass_through(value: object) -> No
     f = IntegerRangeFilter(field_name="id")
 
     assert f.filter(qs, value) is qs
-
-
-def test_filters_base_edge_cases() -> None:
-    """Edge cases for the relation-pk marker helpers."""
-    # _marked_pk_field_name: unmarked or missing field_name
-    f = GlobalIDFilter()
-    assert _marked_pk_field_name(f) is None
-
-    setattr(f, _GLOBALID_RELATION_PK_ATTR, True)
-    f.field_name = None
-    assert _marked_pk_field_name(f) is None
-
-    f.field_name = "target"
-    assert _marked_pk_field_name(f) == "target__pk"
 
 
 def test_related_filter_get_queryset_mistyped_target_is_typed() -> None:
@@ -4508,7 +4566,7 @@ def test_relation_identity_column_is_none_without_a_resolved_relation() -> None:
     assert relation_identity_column(SimpleNamespace(is_relation=True, related_model=None)) is None
 
 
-def test_raw_non_pk_to_field_leaves_are_primary_key_marked_relation_filters() -> None:
+def test_raw_non_pk_to_field_leaves_are_relation_filters_on_the_target_key() -> None:
     """Only private metadata or callback observations remain here.
 
     Live sibling: ``examples/fakeshop/test_query/test_raw_relation_key_forms_api.py``.
@@ -4523,8 +4581,9 @@ def test_raw_non_pk_to_field_leaves_are_primary_key_marked_relation_filters() ->
     in_leaf = ProfileFilter.base_filters["favorite_genre__in"]
     assert isinstance(exact_leaf, RelationPkFilter)
     assert isinstance(in_leaf, RelationPkMultipleFilter)
-    assert getattr(exact_leaf, _GLOBALID_RELATION_PK_ATTR) is True
-    assert getattr(in_leaf, _GLOBALID_RELATION_PK_ATTR) is True
+    profiles = Query(models.PatronProfile)
+    assert _target_key_path(exact_leaf, profiles) == "favorite_genre__pk"
+    assert _target_key_path(in_leaf, profiles) == "favorite_genre__pk"
 
 
 @pytest.mark.django_db

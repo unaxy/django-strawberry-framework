@@ -87,6 +87,7 @@ from django.db.backends.base.operations import BaseDatabaseOperations
 from django.db.backends.sqlite3.operations import DatabaseOperations as SQLiteOperations
 from django.db.models import Count, Exists, Lookup, Q, QuerySet
 from django.db.models.functions import Length, Upper
+from django.db.models.sql import Query
 from django.forms import ModelChoiceField, ModelMultipleChoiceField
 from django.forms.utils import ErrorDict
 from django.http import HttpRequest, QueryDict
@@ -137,7 +138,6 @@ from django_strawberry_framework.filters import (
 )
 from django_strawberry_framework.filters import sets as sets_module
 from django_strawberry_framework.filters.base import (
-    _GLOBALID_RELATION_PK_ATTR,
     EnumChoiceFilter,
     EnumLookupFilter,
     EnumMemberValue,
@@ -149,6 +149,7 @@ from django_strawberry_framework.filters.base import (
     _filterset_walked_lookup,
     _GlobalIDMultipleChoiceField,
     _integer_compared_column,
+    _target_key_path,
     membership_in_filter_class,
 )
 from django_strawberry_framework.filters.inputs import (
@@ -5226,14 +5227,12 @@ def test_filter_for_field_picks_global_id_filter_for_relay_forward_fk_target() -
     assert not isinstance(resolved, GlobalIDMultipleChoiceFilter)
 
 
-def test_filter_for_field_marks_non_pk_to_field_relation_globalid_with_pk_path() -> None:
-    """A forward FK on a non-pk ``to_field`` gets the pk-qualification flag.
+def test_filter_for_field_gives_a_non_pk_to_field_relation_globalid_its_pk_path() -> None:
+    """A generated key over a non-pk ``to_field`` names its target's primary key.
 
-    The generated ``GlobalIDFilter`` must carry the boolean
-    ``_GLOBALID_RELATION_PK_ATTR`` flag set ``True`` so its predicate derives
-    ``f"{field_name}__pk"`` and compares the target's primary key (which a Relay
-    GlobalID carries) rather than the raw FK-stored ``name`` column of
-    ``PatronProfile.favorite_genre``.
+    The predicate is ``f"{field_name}__pk"`` (``_target_key_path``), which compares the
+    target's primary key (which a Relay GlobalID carries) rather than the raw FK-stored
+    ``name`` column of ``PatronProfile.favorite_genre``.
     """
     _register_relay_target(library_models.Genre)
 
@@ -5245,11 +5244,11 @@ def test_filter_for_field_marks_non_pk_to_field_relation_globalid_with_pk_path()
     field = library_models.PatronProfile._meta.get_field("favorite_genre")
     resolved = ChildFilter.filter_for_field(field, "favorite_genre")
     assert isinstance(resolved, GlobalIDFilter)
-    assert getattr(resolved, _GLOBALID_RELATION_PK_ATTR, None) is True
+    assert _target_key_path(resolved, Query(library_models.PatronProfile)) == "favorite_genre__pk"
 
 
-def test_filter_for_field_fk_to_pk_relation_globalid_carries_no_marker() -> None:
-    """An ordinary FK-to-pk GlobalID relation filter must NOT carry the marker."""
+def test_filter_for_field_fk_to_pk_relation_globalid_compares_the_relation() -> None:
+    """An ordinary FK-to-pk key stores what a GlobalID carries, so its filter names the relation."""
     _register_relay_target(library_models.Shelf)
 
     class BookFilter(FilterSet):
@@ -5260,7 +5259,7 @@ def test_filter_for_field_fk_to_pk_relation_globalid_carries_no_marker() -> None
     field = library_models.Book._meta.get_field("shelf")
     resolved = BookFilter.filter_for_field(field, "shelf")
     assert isinstance(resolved, GlobalIDFilter)
-    assert getattr(resolved, _GLOBALID_RELATION_PK_ATTR, False) is not True
+    assert _target_key_path(resolved, Query(library_models.Book)) is None
 
 
 def test_generated_forward_fk_in_is_multiple_choice_over_fk_to_pk() -> None:
@@ -5284,8 +5283,8 @@ def test_generated_forward_fk_in_is_multiple_choice_over_fk_to_pk() -> None:
     in_leaf = generated["shelf__in"]
     assert isinstance(in_leaf, GlobalIDMultipleChoiceFilter)
     assert convert_filter_to_input_annotation(in_leaf, field, None, BookFilter) == list[str] | None
-    # An ordinary FK-to-pk relation carries no pk-qualification marker.
-    assert getattr(in_leaf, _GLOBALID_RELATION_PK_ATTR, False) is not True
+    # An ordinary FK-to-pk relation compares the key it stores.
+    assert _target_key_path(in_leaf, Query(library_models.Book)) is None
 
     exact_leaf = generated["shelf"]
     assert isinstance(exact_leaf, GlobalIDFilter)
@@ -5311,11 +5310,9 @@ def test_generated_forward_fk_to_field_in_is_pk_qualified_multiple_choice() -> N
 
     ``PatronProfile.favorite_genre`` binds on ``Genre.name`` (a non-pk column), so the
     generated ``favorite_genre__in`` leaf must be a ``GlobalIDMultipleChoiceFilter``
-    that STILL carries the boolean ``_GLOBALID_RELATION_PK_ATTR`` marker (stamped after
-    the lookup-aware class is chosen) so its predicate derives
-    ``favorite_genre__pk__in`` and compares the genre primary key a Relay GlobalID
-    carries. The sibling exact leaf
-    keeps the marked scalar ``GlobalIDFilter`` shape.
+    whose predicate is ``favorite_genre__pk__in`` (``_target_key_path``) and compares the
+    genre primary key a Relay GlobalID carries. The sibling exact leaf keeps the scalar
+    ``GlobalIDFilter`` shape.
     """
     _register_relay_target(library_models.Genre)
 
@@ -5329,7 +5326,7 @@ def test_generated_forward_fk_to_field_in_is_pk_qualified_multiple_choice() -> N
 
     in_leaf = generated["favorite_genre__in"]
     assert isinstance(in_leaf, GlobalIDMultipleChoiceFilter)
-    assert getattr(in_leaf, _GLOBALID_RELATION_PK_ATTR, None) is True
+    assert _target_key_path(in_leaf, Query(library_models.PatronProfile)) == "favorite_genre__pk"
     assert (
         convert_filter_to_input_annotation(in_leaf, field, None, ChildFilter) == list[str] | None
     )
@@ -5337,21 +5334,26 @@ def test_generated_forward_fk_to_field_in_is_pk_qualified_multiple_choice() -> N
     exact_leaf = generated["favorite_genre"]
     assert isinstance(exact_leaf, GlobalIDFilter)
     assert not isinstance(exact_leaf, GlobalIDMultipleChoiceFilter)
-    assert getattr(exact_leaf, _GLOBALID_RELATION_PK_ATTR, None) is True
+    assert (
+        _target_key_path(exact_leaf, Query(library_models.PatronProfile)) == "favorite_genre__pk"
+    )
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    ("child_name", "marked"),
-    [("LnkSlugObjectChild", True), ("LnkPairChild", True), ("LnkColumnChild", False)],
+    ("child_name", "path"),
+    [
+        ("LnkSlugObjectChild", "parent__pk"),
+        ("LnkPairChild", "parent__pk"),
+        ("LnkColumnChild", None),
+    ],
     ids=["one_column_fo_non_pk_target", "two_column_fo", "one_column_fo_pk_target"],
 )
-def test_generated_foreign_object_filter_keeps_its_pk_qualification_marker(
+def test_generated_foreign_object_filter_names_the_key_its_link_does_not_store(
     child_name: str,
-    *,
-    marked: bool,
+    path: str | None,
 ) -> None:
-    """Generated ForeignObject filters keep their Python class and per-shape pk marker."""
+    """Generated ForeignObject filters keep their Python class; one off the pk compares the key."""
     child_model = read_attr(_link_models, child_name)
     assert isinstance(child_model, type)
     assert issubclass(child_model, django_models.Model)
@@ -5371,12 +5373,12 @@ def test_generated_foreign_object_filter_keeps_its_pk_qualification_marker(
     )
     leaf = child_filter.get_filters()["parent"]
     assert isinstance(leaf, GlobalIDFilter)
-    assert getattr(leaf, _GLOBALID_RELATION_PK_ATTR, False) is marked
+    assert _target_key_path(leaf, Query(child_model)) == path
 
 
 @pytest.mark.django_db
-def test_expanded_globalid_leaf_keeps_its_live_path_and_marker() -> None:
-    """The expanded filter copy retains its full live path and boolean pk-qualification marker."""
+def test_expanded_globalid_leaf_keeps_its_live_path_and_target_key() -> None:
+    """The expanded filter copy retains its full live path and compares the target's key there."""
     _register_relay_target(library_models.Genre)
 
     class ChildFilter(FilterSet):
@@ -5391,12 +5393,15 @@ def test_expanded_globalid_leaf_keeps_its_live_path_and_marker() -> None:
             model = library_models.Genre
             fields = {"name": ["exact"]}
 
-    # (a) The expanded leaf's LIVE field_name is the full relation path, and the
-    # boolean pk-qualification flag rode the deepcopy through unchanged.
+    # (a) The expanded leaf's LIVE field_name is the full relation path, and
+    # the target's key is read off it.
     expanded_leaf = ParentFilter.get_filters()["favoring_profiles__favorite_genre"]
     assert isinstance(expanded_leaf, GlobalIDFilter)
     assert expanded_leaf.field_name == "favoring_profiles__favorite_genre"
-    assert getattr(expanded_leaf, _GLOBALID_RELATION_PK_ATTR, False) is True
+    assert (
+        _target_key_path(expanded_leaf, Query(library_models.Genre))
+        == "favoring_profiles__favorite_genre__pk"
+    )
 
 
 def _register_relay_target(model: type[django_models.Model]) -> type[DjangoType]:
@@ -5645,8 +5650,8 @@ def test_generated_to_field_scalar_candidate_filters_by_one_routed_exists() -> N
 
 
 @pytest.mark.django_db
-def test_generated_to_field_membership_keeps_its_marker_annotation_and_routed_exists() -> None:
-    """A generated membership copy retains its Python annotation, marker and one outer-rooted ``EXISTS``."""
+def test_generated_to_field_membership_keeps_its_target_key_annotation_and_routed_exists() -> None:
+    """A generated membership copy keeps its annotation, target key and one outer-rooted ``EXISTS``."""
 
     class GenreType(DjangoType):
         class Meta:
@@ -5668,7 +5673,6 @@ def test_generated_to_field_membership_keeps_its_marker_annotation_and_routed_ex
 
     expanded_leaf = ParentFilter.get_filters()["favoring_profiles__favorite_genre__in"]
     assert isinstance(expanded_leaf, GlobalIDMultipleChoiceFilter)
-    assert getattr(expanded_leaf, _GLOBALID_RELATION_PK_ATTR, None) is True
     child_target_field = library_models.PatronProfile._meta.get_field("favorite_genre")
     assert (
         convert_filter_to_input_annotation(expanded_leaf, child_target_field, None, ParentFilter)
@@ -5688,7 +5692,7 @@ def test_generated_to_field_membership_keeps_its_marker_annotation_and_routed_ex
     )
     query = bound.qs
     live = bound.filters["favoring_profiles__favorite_genre__in"]
-    assert getattr(live, _GLOBALID_RELATION_PK_ATTR, None) is True
+    assert _target_key_path(live, query.query) == "favoring_profiles__favorite_genre__pk"
     assert len(_routed_exists(query)) == 1
     _ = str(query.query)
     outer_tables = sorted({join.table_name for join in query.query.alias_map.values()})
@@ -11734,8 +11738,8 @@ def test_generation_provenance_framework_default_for_generated_leaf() -> None:
     assert _expansion_record(leaf) is None
 
 
-def test_generation_provenance_package_replacement_for_own_pk_global_id() -> None:
-    """The own-PK GlobalID branch stamps ``package_replacement`` on the returned instance."""
+def test_generation_provenance_framework_default_for_own_pk_global_id() -> None:
+    """The own-PK GlobalID branch keeps the ``framework_default`` stamp: no relation, so no target key."""
     CategoryType = _register_relay_target(Category)
 
     CategoryFilter = _category_filter()
@@ -11746,7 +11750,7 @@ def test_generation_provenance_package_replacement_for_own_pk_global_id() -> Non
     resolved = CategoryFilter.filter_for_field(pk_field, "id", "exact")
     assert isinstance(resolved, GlobalIDFilter)
     record = filter_generation_provenance(resolved)
-    assert record == "package_replacement"
+    assert record == "framework_default"
     assert resolved.distinct is False
 
 
@@ -11812,10 +11816,9 @@ def test_generation_provenance_stamps_each_literal_origin() -> None:
                 },
             }
 
-    CategoryType = _register_relay_target(Category)
-    CategoryFilter = _category_filter()
-    CategoryFilter._owner_definition = CategoryType.__django_strawberry_definition__
-    resolved = CategoryFilter.filter_for_field(Category._meta.pk, "id", "exact")
+    _register_relay_target(library_models.Shelf)
+    shelf = library_models.Book._meta.get_field("shelf")
+    resolved = GeneratedFilter.filter_for_field(shelf, "shelf")
 
     assert filter_generation_provenance(DeclaredFilter.get_filters()["title_search"]) == (
         "declared"
@@ -12225,8 +12228,8 @@ def test_leaf_eligibility_is_none_for_override_generated_leaf() -> None:
     assert _eligibility(BookFilter, "title") is None
 
 
-def test_leaf_eligibility_answers_a_package_replacement_global_id_leaf() -> None:
-    """An own-PK GlobalID ``package_replacement`` leaf gets an answer (ineligible per path)."""
+def test_leaf_eligibility_answers_an_own_key_global_id_leaf() -> None:
+    """An own-PK GlobalID leaf gets an answer (ineligible per path)."""
     GenreType = _register_relay_target(library_models.Genre)
 
     class GenreFilter(FilterSet):
@@ -12240,7 +12243,7 @@ def test_leaf_eligibility_answers_a_package_replacement_global_id_leaf() -> None
     snapshot = GenreFilter._expansion_snapshot()
     assert snapshot is not None
     id_provenance = filter_generation_provenance(snapshot.filters["id"])
-    assert id_provenance == "package_replacement"
+    assert id_provenance == "framework_default"
     # The own PK is a local column (no many-side hop), so it is ineligible.
     assert _eligibility(GenreFilter, "id") is False
     assert classify_path(library_models.Genre, "id").first_many_index is None

@@ -381,31 +381,6 @@ def _match_none_queryset(filter_instance: Filter, qs: models.QuerySet[_M]) -> mo
     return qs.exclude(pk__in=[]) if filter_instance.exclude else qs.none()
 
 
-# Private instance-attribute slot a generated GlobalID RELATION filter carries a
-# BOOLEAN flag under, set ``True`` when, and only when, its relation's link onto
-# the target model reads NON-pk columns (a ``to_field`` FK/O2O, a ``ForeignObject``
-# off the pk, a many-to-many whose through foreign key onto the target has a
-# ``to_field``). The raw-pk siblings (``RelationPkFilter`` /
-# ``RelationPkMultipleFilter``) carry the same flag, because their value is the
-# target's primary key too. ``filters/sets.py::FilterSet.filter_for_field`` stamps the
-# flag when ``utils/relations.py::non_pk_forward_link`` answers a link for the relation's
-# link onto the target; marked filters read it through
-# ``_marked_pk_field_name`` and DERIVE the pk-qualified path
-# ``f"{self.field_name}__pk"`` at filter time from the LIVE ``field_name``. Storing
-# a boolean flag (never a frozen absolute path) is what makes the marker immune to
-# re-prefixing: ``_expand_related_filter`` deepcopies a child leaf and rebases its
-# ``field_name`` to ``"<relation>__<child_field>"``, and a boolean survives that
-# rebase while a saved absolute string (e.g. ``"target__pk"``) would go stale and
-# compile against the wrong relation (a ``FieldError`` on the parent model). Absent
-# / falsy (the common FK-to-pk / M2M-to-pk / reverse / own-PK case) the predicate compares
-# the relation itself (``{field_name: node_id}`` for ``exact``) - a raw key,
-# and a Relay GlobalID of a target whose id is its primary key, carry the target
-# PK, which Django already resolves to the local FK column for an FK-to-pk, so only
-# the genuine non-pk-``to_field`` case needs the ``__pk`` qualification. A GlobalID
-# whose target's id is another column (a consumer ``relay.NodeID[...]``) compiles
-# on that column and never reads the flag (``_globalid_predicate_path``).
-_GLOBALID_RELATION_PK_ATTR = "_dst_globalid_relation_pk"
-
 # A copy of a relation-key filter whose ``field_name`` names a ``FilteredRelation`` alias
 # the package joins its relation through (``filters/sets.py::FilterSet._relation_view``)
 # carries a ``_RelationView``: its GlobalID target resolves from the relation path, and a
@@ -470,24 +445,35 @@ class _KeyLeaf:
     aliases: Mapping[str, str] = dataclass_field(default_factory=lambda: _NO_ALIASES)
 
 
-def _marked_pk_field_name(filter_instance: Filter) -> str | None:
-    """Derive the pk-qualified relation path for a marked GlobalID filter, else ``None``.
+def _compares_target_key(filter_instance: Filter, field: ModelField) -> bool:
+    """Whether a generated relation key, asked of ``field``, compares the key past the link.
 
-    The single home for the ``_GLOBALID_RELATION_PK_ATTR`` read: a marked
-    filter (a relation whose link onto its target reads non-pk columns) compiles against
-    ``f"{self.field_name}__pk"`` DERIVED from the LIVE ``field_name`` at filter time
-    (immune to ``_expand_related_filter`` rebasing, per ``_GLOBALID_RELATION_PK_ATTR``);
-    every other target compares the relation itself (``None``). Sharing the derivation
-    keeps marked filters from drifting apart: a per-method copy would let the
-    empty-``node_id`` guard reach only one of them.
-    A GlobalID filter reads it through ``_globalid_predicate_path``, which puts a
-    target whose id is not its primary key first.
+    Such a filter's value is the target's primary key, which a link reading other columns (a
+    ``to_field`` key, a ``ForeignObject`` off the key, a many-to-many whose through key onto
+    the target has a ``to_field``) does not store. A declared raw key compares the link's own
+    column, and a copy re-bound to the target's key (``_KeyLeaf``) names that key already.
     """
-    if getattr(filter_instance, _GLOBALID_RELATION_PK_ATTR, False):
-        field_name = getattr(filter_instance, "field_name", None)
-        if field_name:
-            return f"{field_name}__pk"
-    return None
+    if (
+        filter_generation_provenance(filter_instance) != "package_replacement"
+        or _KEY_LEAF_ATTR in instance_state(filter_instance)
+        or not isinstance(field, _JOINED_RELATIONS)
+    ):
+        return False
+    target = require(field.related_model, is_model_class)
+    return field.path_infos[-1].target_fields != (target._meta.pk,)
+
+
+def _target_key_path(filter_instance: Filter, query: Query) -> str | None:
+    """Return ``<relation>__pk`` where ``_compares_target_key``, ``None`` for the filter's own path.
+
+    Read off the path the filter walks over ``query``, the rows it filters, when it is applied:
+    a ``RelatedFilter`` expansion rebases that path and a set's ``__init__`` can move it.
+    """
+    path = _bound_field_name(filter_instance)
+    field = _query_path_field(query, path)
+    if field is None or not _compares_target_key(filter_instance, field):
+        return None
+    return f"{path}__pk"
 
 
 def _declared_field_name(filter_instance: Filter) -> str:
@@ -3103,10 +3089,10 @@ def _globalid_predicate_path(
     that column on the target rows, ``<row path>__<id_attr>`` (the bare ``id_attr`` for the
     owner's own id), the predicate the node field filters ``{id_attr: node_id}`` by: a link
     stored on another column (a ``to_field``) is joined through, never compared. No known
-    target keeps ``_marked_pk_field_name``.
+    target keeps ``_target_key_path``.
     """
     if target is None:
-        return _marked_pk_field_name(filter_instance)
+        return _target_key_path(filter_instance, query)
     compared = lookup_target_fields(query, _bound_field_name(filter_instance))
     if target.slot is None:
         id_attr = "pk"
@@ -3161,12 +3147,9 @@ class GlobalIDFilter(Filter):
         The target resolves once (``_globalid_target``) and the predicate path comes
         from ``_globalid_predicate_path``, DERIVED from the LIVE ``field_name`` at
         filter time so it stays correct after ``_expand_related_filter`` rebases the
-        leaf. A target whose id is a consumer ``relay.NodeID[...]`` column compiles
-        on that column of the target rows (``<row path>__<id_attr>``). A forward
-        relation bound on a non-pk ``to_field`` (flagged at generation via the
-        boolean ``_GLOBALID_RELATION_PK_ATTR``) into a target whose id is its
-        primary key compiles on ``f"{self.field_name}__pk"``, so the decoded key
-        never compares the raw FK-stored ``to_field`` column. Every other case
+        leaf. A path that does not itself compare a known target's id column compiles on
+        that column of the target rows (``<row path>__<id_attr>``), so the decoded id
+        never compares the raw ``to_field`` column a link stores. Every other case
         compares the filter's own walked path; each applies one predicate
         (``_apply_lookup_predicate``, which spells ``exact`` as the bare path).
         """
@@ -3569,11 +3552,11 @@ def _compared_columns(filter_instance: Filter, field: ModelField) -> tuple[Concr
     own key and the target key column a to-many key leaf walking a visibility hop names
     on the hop's target rows (``filters/sets.py::FilterSet._leaf_chain``), a
     relation-valued primary key such as a one-to-one onto a non-pk ``to_field``
-    included; an unmarked forward key into an unresolved target raises the
+    included; a declared forward key into an unresolved target raises the
     ``ValueError`` Django's own query raises for it.
 
-    A forward relation carrying the ``_GLOBALID_RELATION_PK_ATTR`` marker compiles
-    against ``<relation>__pk`` and meets the target's primary-key fields. Every other
+    A generated key over a link reading other columns than the target's primary key compiles
+    against ``<relation>__pk`` (``_compares_target_key``) and meets that key's fields. Every other
     relation compared as a relation (a ``ForeignObject``, a reverse relation, a
     many-to-many) meets the target fields of the last join Django builds for it
     (``path_infos[-1].target_fields``, Django's own answer): the target's primary
@@ -3586,9 +3569,9 @@ def _compared_columns(filter_instance: Filter, field: ModelField) -> tuple[Concr
     (``refuse_identityless_relation``), and any other leaf running shipped code there
     (``filters/inputs.py::refuse_joinless_relation``).
     """
-    marked = bool(getattr(filter_instance, _GLOBALID_RELATION_PK_ATTR, False))
+    past_link = _compares_target_key(filter_instance, field)
     if isinstance(field, models.ForeignKey) or not field.is_relation:
-        if field.is_relation and marked:
+        if past_link:
             column = relation_identity_column(field)
             return () if column is None else (column,)
         column = stored_value_link(field)[0]
@@ -3596,7 +3579,7 @@ def _compared_columns(filter_instance: Filter, field: ModelField) -> tuple[Concr
     related = getattr(field, "related_model", None)
     if not is_model_class(related) or not isinstance(field, _JOINED_RELATIONS):
         return ()
-    targets = related._meta.pk_fields if marked else field.path_infos[-1].target_fields
+    targets = related._meta.pk_fields if past_link else field.path_infos[-1].target_fields
     return tuple(stored_value_link(target)[0] for target in targets)
 
 
@@ -3690,7 +3673,7 @@ class RelationPkFilter(Filter):
     it for ``exact`` on a single-valued relation (forward FK, one-to-one) when the target
     type is not a Relay node or no ``DjangoType`` exposes the target model. The input is
     typed from the column its predicate compares (``_compared_columns``): the target's
-    primary key for a generated leaf, the link's column for a declared unmarked one. The
+    primary key for a generated leaf, the link's column for a declared one. The
     form field is django-filter's plain ``Field``, never a ``ModelChoiceField``, so a key
     for a missing row and one ``get_queryset`` hides are indistinguishable: both reach the
     predicate and match by value.
@@ -3702,16 +3685,20 @@ class RelationPkFilter(Filter):
 
         ``None`` is omission. A key the column cannot hold identifies no row and matches
         nothing (every row under ``exclude``), never django-filter's empty-value skip. A
-        forward relation bound on a non-pk ``to_field`` carries the
-        ``_GLOBALID_RELATION_PK_ATTR`` marker and compiles against ``<relation>__pk``,
-        so the value is always the target's primary key.
+        generated key over a non-pk ``to_field`` compiles against ``<relation>__pk``
+        (``_target_key_path``), so its value is always the target's primary key.
         """
         if value is None:
             return qs
         kept = _relation_identity_members(self, [value], qs.db)
         if not kept:
             return _match_none_queryset(self, qs)
-        return _apply_lookup_predicate(self, qs, kept[0], field_name=_marked_pk_field_name(self))
+        return _apply_lookup_predicate(
+            self,
+            qs,
+            kept[0],
+            field_name=_target_key_path(self, qs.query),
+        )
 
 
 class RelationPkMultipleFilter(Filter):
@@ -3732,8 +3719,8 @@ class RelationPkMultipleFilter(Filter):
 
         ``exact`` on a multi-valued relation and ``in`` on any relation both mean "related
         to at least one of these rows", which a single ``__in`` over one join expresses
-        for both (and for its ``exclude`` complement). The non-pk ``to_field`` marker
-        qualifies the path with ``__pk`` exactly as on ``RelationPkFilter``. Everything the
+        for both (and for its ``exclude`` complement). A generated key over a non-pk
+        ``to_field`` compares ``<relation>__pk`` as ``RelationPkFilter`` does. Everything the
         filter's path applies ahead of its lookup stays (``_lookup_lhs_path``): a relation
         the ``lookup_expr`` continues across, and every transform
         (``<column>__<transform>__in`` for a transform whose output is a relation, a bare
@@ -3748,7 +3735,10 @@ class RelationPkMultipleFilter(Filter):
         path = _lookup_lhs_path(
             qs.query,
             LOOKUP_SEP.join(
-                (_marked_pk_field_name(self) or _bound_field_name(self), _bound_lookup_expr(self)),
+                (
+                    _target_key_path(self, qs.query) or _bound_field_name(self),
+                    _bound_lookup_expr(self),
+                ),
             ),
         )
         return _apply_lookups(self, qs, {f"{path}{LOOKUP_SEP}in": kept})

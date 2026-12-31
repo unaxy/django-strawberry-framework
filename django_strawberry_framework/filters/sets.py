@@ -202,8 +202,6 @@ from django_strawberry_framework.utils.relations import (
     lookup_operand,
     lookup_registry,
     m2m_through_join_path,
-    m2m_through_link_fields,
-    non_pk_forward_link,
     path_traverses_to_many,
     relation_kind,
     require_relation_path,
@@ -214,7 +212,6 @@ from django_strawberry_framework.utils.typing import call_forwarded, object_resu
 from django_strawberry_framework.utils.widgets import widget_keys
 
 from .base import (
-    _GLOBALID_RELATION_PK_ATTR,
     _KEY_LEAF_ATTR,
     _PREPARATION_REFUSALS,
     _RELATION_IDENTITY_FILTER_CLASSES,
@@ -245,6 +242,7 @@ from .base import (
     _cleaned_value_column,
     _ColumnCleanedFilter,
     _compares_target_annotation,
+    _compares_target_key,
     _declared_field_name,
     _ElementField,
     _filterset_lookup_operand,
@@ -4845,35 +4843,11 @@ class FilterSet(
             # compiles the null semantics inside the pk-correlated inner root,
             # row-preservingly).
             return default
-        # ``filter_for_lookup`` chose the GlobalID / relation-key identity class for this
-        # (field, lookup) pair (the own primary key under a Relay owner, or a relation key),
-        # and ``super().filter_for_field`` built ``default`` from it with ``distinct``
-        # already settled above.
-        setattr(default, _GENERATION_PROVENANCE_ATTR, "package_replacement")
-        if not getattr(field, "is_relation", False):
-            return default
-        # A relation whose link onto the target reads NON-pk columns (a ``to_field``
-        # FK/O2O, a ``ForeignObject`` off the pk, a many-to-many whose through foreign
-        # key onto the target has a ``to_field``) stores and joins on those columns,
-        # but a raw-pk leaf, and a Relay GlobalID of a target whose id is its primary
-        # key, both carry the target's PK. Set the BOOLEAN pk-qualification flag so the
-        # filter DERIVES the ``<relation>__pk`` path from its LIVE ``field_name`` at
-        # filter time (``base.py::_GLOBALID_RELATION_PK_ATTR``); a GlobalID whose
-        # target's id is another column compiles on that column instead
-        # (``base.py::_globalid_predicate_path``). The link onto the target is the
-        # relation itself for a forward single relation and the through model's foreign
-        # key onto the target for a many-to-many, either side
-        # (``utils/relations.py::m2m_through_link_fields``; a ``to_field`` on the foreign
-        # key onto the source never enters); ``utils/relations.py::non_pk_forward_link``
-        # answers whether it is keyed off the target's primary key, and ``None`` for
-        # every other relation kind. A boolean (not a frozen absolute path) survives
-        # ``_expand_related_filter``'s deepcopy + ``field_name`` rebase, so an expanded
-        # leaf compiles against the rebased relation path instead of a stale absolute
-        # ``"<relation>__pk"``. The common FK-to-pk / M2M-to-pk / reverse case is not
-        # marked and compares the relation itself.
-        link_field = m2m_through_link_fields(field)[1] if relation_kind(field) == "many" else field
-        if non_pk_forward_link(link_field) is not None:
-            setattr(default, _GLOBALID_RELATION_PK_ATTR, True)
+        # The identity class ``filter_for_lookup`` chose is the own primary key's under a Relay
+        # owner, or a relation key's, whose value is the target's primary key
+        # (``base.py::_compares_target_key``).
+        if field.is_relation:
+            setattr(default, _GENERATION_PROVENANCE_ATTR, "package_replacement")
         return default
 
     @classmethod
@@ -7477,7 +7451,6 @@ class FilterSet(
             # visible target rows only: the key compares it there, as its trailing-pk twin
             # does, whichever direction the relation runs.
             terminal = bind(filter_instance, last, target_pk.name)
-            setattr(terminal, _GLOBALID_RELATION_PK_ATTR, False)
             setattr(terminal, _KEY_LEAF_ATTR, _KeyLeaf(filter_instance, aliases))
             return _LeafChain(hops, terminal)
         owner_model = _hop_source_model(hops, len(hops) - 1)
@@ -7499,17 +7472,16 @@ class FilterSet(
             return replace(chain, null_view=_head_null_view(filter_instance, hops))
         # The relation's last link names the target column Django's relation lookup
         # compares: the target's primary key, or a single non-key ``to_field``. A
-        # GlobalID / raw-key leaf marked for a non-pk ``to_field`` carries the pk.
+        # generated leaf carries the primary key whatever the link stores.
         relation_field = cast(
             "models.ForeignObject[object, object] | _ManyToManyFieldAny | models.ForeignObjectRel",
             get_model_field(owner_model, relation),
         )
         target = _relation_key_target(relation_field)
         key_name, key_attname = target_pk.name, "pk"
-        if target and not getattr(filter_instance, _GLOBALID_RELATION_PK_ATTR, False):
+        if target and not _compares_target_key(filter_instance, relation_field):
             key_name, key_attname = target.name, target.attname
         terminal = bind(filter_instance, last, key_name)
-        setattr(terminal, _GLOBALID_RELATION_PK_ATTR, False)
         # The key names a row of the relation's target as the leaf as declared reads it,
         # whichever type the face of the target rows answers for (a re-entry's scoping type).
         setattr(terminal, _KEY_LEAF_ATTR, _KeyLeaf(filter_instance, aliases))
