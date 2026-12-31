@@ -10,15 +10,19 @@ module's docstring for why a partial reload leaves the combined build raising a
 
 ``reload_all_project_schemas`` rebuilds the full project schema by reloading every
 contributing app in a dependency-safe order, so the rebuild is complete and
-order-independent. A module-scoped fixture applies that discipline once per worker
-receiving tests from a module. A function-scoped guard then empties the served
-schema's optimizer plan cache for every test and fingerprints the complete
-registration state. If a test changes any app registration or contributing module,
-teardown marks the registry stale, including after an assertion failure, and the next
-test that reads the project schema runs the full rebuild under ambient settings first;
-the module fixture runs it on the way out if the module's last test left it stale. A
-test that requests ``private_registry`` starts on an empty registry it fills with its
-own types, so a stale registry is cleared for it rather than rebuilt.
+order-independent. It takes seconds, so a worker runs it only for a test that reads the
+result. A function-scoped guard empties the served schema's optimizer plan cache for
+every test and fingerprints the complete registration state. If a test changes any app
+registration or contributing module, teardown marks the registry stale, including after
+an assertion failure, and the next test that reads the project schema runs the full
+rebuild under ambient settings first. The registry also counts as stale when a worker
+reaches these suites from another one, and a stale registry is rebuilt when it leaves
+them for another.
+
+Two fixtures take the place of that rebuild. A test that requests ``private_registry``
+starts on an empty registry it fills with its own types. A test that requests
+``project_schema_override`` builds the project schema itself, under its own settings, and
+is served no project schema until it does.
 
 ``delete_after_authorization`` stands in for a concurrent transaction that deletes an
 update's located row between the locate and the write: it wraps the fakeshop mutation's
@@ -35,10 +39,12 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pytest
 from django.core.exceptions import EmptyResultSet
 from django.db.models.sql.compiler import SQLCompiler
+from django.urls import clear_url_caches
 from graphql_client import DeleteAfterAuthorization, RecordCompiledSql, read_attr
 from schema_reload import _PROJECT_APP_SCHEMA_MODULES, reload_all_project_schemas
 from strawberry.types import Info
@@ -48,8 +54,33 @@ from django_strawberry_framework.optimizer import DjangoOptimizerExtension
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils.write_transaction import pipeline_write_phase
 
-#: Whether a test changed this worker's registrations since the last full rebuild.
-_PROJECT_SCHEMA: dict[str, bool] = {"stale": False}
+_LIVE_SUITES = Path(__file__).parent
+
+#: ``stale``: whether this worker's registrations are anything but the last full rebuild's.
+#: ``leaving``: whether the worker's next test belongs to another suite.
+_PROJECT_SCHEMA: dict[str, bool] = {"stale": True, "leaving": False}
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_teardown(nextitem: pytest.Item | None) -> None:
+    """Note whether this worker's next test is outside the acceptance suites."""
+    _PROJECT_SCHEMA["leaving"] = nextitem is not None and not nextitem.path.is_relative_to(
+        _LIVE_SUITES,
+    )
+
+
+def _withdraw_project_schema() -> None:
+    """Serve no project schema: an empty registry, no routes and no ``config.schema.schema``.
+
+    A test that reads the project schema before building its own fails on any of the three,
+    whichever test ran before it. The rebuild puts them all back.
+    """
+    registry.clear()
+    if hasattr(sys.modules["config.schema"], "schema"):
+        del vars(sys.modules["config.schema"])["schema"]
+    if "config.urls" in sys.modules:
+        vars(sys.modules["config.urls"])["urlpatterns"] = []
+    clear_url_caches()
 
 
 def _registry_registration_identity() -> tuple[object, ...]:
@@ -92,17 +123,16 @@ def reload_all_project_app_schemas() -> Callable[[], None]:
 def _reload_project_schema_for_acceptance_tests(
     reload_all_project_app_schemas: Callable[[], None],
 ) -> Iterator[None]:
-    """Rebuild the full project schema once per module on every assigned worker.
+    """Leave the full project schema to a suite that runs after these on this worker.
 
-    A registry the module's last test left stale is rebuilt on the way out, so the
-    suites that run after this module start from the full project schema.
+    That suite may change what the registration fingerprint does not see, so the registry
+    counts as stale once the worker comes back.
     """
-    reload_all_project_app_schemas()
-    _PROJECT_SCHEMA["stale"] = False
     yield
-    if _PROJECT_SCHEMA["stale"]:
-        reload_all_project_app_schemas()
-        _PROJECT_SCHEMA["stale"] = False
+    if _PROJECT_SCHEMA["leaving"]:
+        if _PROJECT_SCHEMA["stale"]:
+            reload_all_project_app_schemas()
+        _PROJECT_SCHEMA["stale"] = True
 
 
 @pytest.fixture(autouse=True)
@@ -114,11 +144,18 @@ def _isolate_project_schema_for_acceptance_test(
     """Start each test on the full project schema with an empty plan cache.
 
     A registry an earlier test left stale is rebuilt first unless this test requests
-    ``private_registry``. ``config/schema.py`` serves one module-level optimizer, so
+    ``private_registry`` or ``project_schema_override``; the latter is served no project
+    schema until it builds one. ``config/schema.py`` serves one module-level optimizer, so
     emptying its plan cache makes every test's hit and miss counts absolute. A test
     that changes any registration leaves the registry stale for the next test.
     """
-    if _PROJECT_SCHEMA["stale"] and "private_registry" not in request.fixturenames:
+    if "config.schema" not in sys.modules:
+        reload_all_project_app_schemas()
+        _PROJECT_SCHEMA["stale"] = False
+    if "project_schema_override" in request.fixturenames:
+        _withdraw_project_schema()
+        _PROJECT_SCHEMA["stale"] = True
+    elif _PROJECT_SCHEMA["stale"] and "private_registry" not in request.fixturenames:
         reload_all_project_app_schemas()
         _PROJECT_SCHEMA["stale"] = False
     optimizer = read_attr(sys.modules["config.schema"], "_optimizer")
@@ -146,7 +183,11 @@ def private_registry(_isolate_project_schema_for_acceptance_test: None) -> None:
 def project_schema_override(
     reload_all_project_app_schemas: Callable[[], None],
 ) -> Callable[[], None]:
-    """Rebuild under temporary settings; the autouse state guard restores afterward."""
+    """Build the project schema under temporary settings, which this test must call itself.
+
+    Until the first call the test is served no project schema (``_withdraw_project_schema``);
+    the autouse guard rebuilds the ambient one for the next test that reads it.
+    """
     return reload_all_project_app_schemas
 
 

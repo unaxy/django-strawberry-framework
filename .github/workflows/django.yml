@@ -213,12 +213,11 @@ jobs:
           uv run python scripts/build_tree_md.py --check
 
   test:
-    name: Python ${{ matrix.python }} - Django ${{ matrix.django }} - ${{ matrix.database }}${{ matrix.compatibility_only == '1' && ' [compatibility floor]' || '' }} - ${{ matrix.shard }}
+    name: Python ${{ matrix.node.python }} - Django ${{ matrix.node.django }} - ${{ matrix.node.database }}${{ matrix.node.compatibility_only == '1' && ' [compatibility floor]' || '' }} - ${{ matrix.shard }}
     runs-on: ubuntu-latest
     # Inherits the workflow-level `contents: read`: nothing in this job writes to
     # the repository (spec-049 Decision 3).
-    # A healthy shard takes 20 to 45 minutes, depending on the runner it gets.
-    timeout-minutes: 60
+    timeout-minutes: 30
     strategy:
       # If one version fails, don't stop the others
       fail-fast: false
@@ -230,11 +229,12 @@ jobs:
         # feedback stays fast. Push/PR runs only the minimum-support combo and the latest combo,
         # single-DB only (covers both ends without doubling CI wall-clock).
         #
-        # Every node runs as two `shard` jobs on separate runners, because one
-        # runner's four workers no longer finish the suite inside the timeout.
-        # `library-keyset` is the two largest live-API modules, which together
-        # take about half the suite's time; `remainder` is everything else. The
-        # run step below maps each shard to its paths.
+        # Every node runs as several `shard` jobs, each on a runner of its own:
+        # `scripts/django_shards.py` gives every test to exactly one of them. Setup
+        # costs a shard well under a minute, so a push or PR uses nearly all of the
+        # 20 jobs GitHub runs at once for this repository (two nodes of nine, and
+        # lint). The full matrix has far more nodes than runners, where more shards
+        # per node would only add setup.
         #
         # `compatibility_only: "1"` marks the exact-Django-5.2.20 nodes. They
         # prove the ADVERTISED API FLOOR still imports and behaves -- a
@@ -260,54 +260,36 @@ jobs:
         # install every other dependency at its floor (the step after it).
         # tests/test_ci_governance.py holds each floor literal in this file to
         # its pyproject.toml lower bound.
-        include: >-
+        node: >-
           ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && fromJSON('[
-            {"django": "5.2.20", "python": "3.10", "database": "single DB", "fakeshop_sharded": "0", "strawberry": "0.328.0", "compatibility_only": "1", "shard": "library-keyset"},
-            {"django": "5.2.20", "python": "3.10", "database": "single DB", "fakeshop_sharded": "0", "strawberry": "0.328.0", "compatibility_only": "1", "shard": "remainder"},
-            {"django": "5.2.20", "python": "3.10", "database": "multi DB", "fakeshop_sharded": "1", "strawberry": "0.328.0", "compatibility_only": "1", "shard": "library-keyset"},
-            {"django": "5.2.20", "python": "3.10", "database": "multi DB", "fakeshop_sharded": "1", "strawberry": "0.328.0", "compatibility_only": "1", "shard": "remainder"},
-            {"django": "5.2.*", "python": "3.11", "database": "single DB", "fakeshop_sharded": "0", "shard": "library-keyset"},
-            {"django": "5.2.*", "python": "3.11", "database": "single DB", "fakeshop_sharded": "0", "shard": "remainder"},
-            {"django": "5.2.*", "python": "3.11", "database": "multi DB", "fakeshop_sharded": "1", "shard": "library-keyset"},
-            {"django": "5.2.*", "python": "3.11", "database": "multi DB", "fakeshop_sharded": "1", "shard": "remainder"},
-            {"django": "5.2.*", "python": "3.12", "database": "single DB", "fakeshop_sharded": "0", "shard": "library-keyset"},
-            {"django": "5.2.*", "python": "3.12", "database": "single DB", "fakeshop_sharded": "0", "shard": "remainder"},
-            {"django": "5.2.*", "python": "3.12", "database": "multi DB", "fakeshop_sharded": "1", "shard": "library-keyset"},
-            {"django": "5.2.*", "python": "3.12", "database": "multi DB", "fakeshop_sharded": "1", "shard": "remainder"},
-            {"django": "5.2.*", "python": "3.13", "database": "single DB", "fakeshop_sharded": "0", "shard": "library-keyset"},
-            {"django": "5.2.*", "python": "3.13", "database": "single DB", "fakeshop_sharded": "0", "shard": "remainder"},
-            {"django": "5.2.*", "python": "3.13", "database": "multi DB", "fakeshop_sharded": "1", "shard": "library-keyset"},
-            {"django": "5.2.*", "python": "3.13", "database": "multi DB", "fakeshop_sharded": "1", "shard": "remainder"},
-            {"django": "6.0.*", "python": "3.12", "database": "single DB", "fakeshop_sharded": "0", "shard": "library-keyset"},
-            {"django": "6.0.*", "python": "3.12", "database": "single DB", "fakeshop_sharded": "0", "shard": "remainder"},
-            {"django": "6.0.*", "python": "3.12", "database": "multi DB", "fakeshop_sharded": "1", "shard": "library-keyset"},
-            {"django": "6.0.*", "python": "3.12", "database": "multi DB", "fakeshop_sharded": "1", "shard": "remainder"},
-            {"django": "6.0.*", "python": "3.13", "database": "single DB", "fakeshop_sharded": "0", "shard": "library-keyset"},
-            {"django": "6.0.*", "python": "3.13", "database": "single DB", "fakeshop_sharded": "0", "shard": "remainder"},
-            {"django": "6.0.*", "python": "3.13", "database": "multi DB", "fakeshop_sharded": "1", "shard": "library-keyset"},
-            {"django": "6.0.*", "python": "3.13", "database": "multi DB", "fakeshop_sharded": "1", "shard": "remainder"},
-            {"django": "6.0.*", "python": "3.14", "database": "single DB", "fakeshop_sharded": "0", "shard": "library-keyset"},
-            {"django": "6.0.*", "python": "3.14", "database": "single DB", "fakeshop_sharded": "0", "shard": "remainder"},
-            {"django": "6.0.*", "python": "3.14", "database": "multi DB", "fakeshop_sharded": "1", "shard": "library-keyset"},
-            {"django": "6.0.*", "python": "3.14", "database": "multi DB", "fakeshop_sharded": "1", "shard": "remainder"},
-            {"django": "6.1.*", "python": "3.12", "database": "single DB", "fakeshop_sharded": "0", "shard": "library-keyset"},
-            {"django": "6.1.*", "python": "3.12", "database": "single DB", "fakeshop_sharded": "0", "shard": "remainder"},
-            {"django": "6.1.*", "python": "3.12", "database": "multi DB", "fakeshop_sharded": "1", "shard": "library-keyset"},
-            {"django": "6.1.*", "python": "3.12", "database": "multi DB", "fakeshop_sharded": "1", "shard": "remainder"},
-            {"django": "6.1.*", "python": "3.13", "database": "single DB", "fakeshop_sharded": "0", "shard": "library-keyset"},
-            {"django": "6.1.*", "python": "3.13", "database": "single DB", "fakeshop_sharded": "0", "shard": "remainder"},
-            {"django": "6.1.*", "python": "3.13", "database": "multi DB", "fakeshop_sharded": "1", "shard": "library-keyset"},
-            {"django": "6.1.*", "python": "3.13", "database": "multi DB", "fakeshop_sharded": "1", "shard": "remainder"},
-            {"django": "latest", "python": "3.14", "database": "single DB", "fakeshop_sharded": "0", "coverage": "1", "shard": "library-keyset"},
-            {"django": "latest", "python": "3.14", "database": "single DB", "fakeshop_sharded": "0", "coverage": "1", "shard": "remainder"},
-            {"django": "latest", "python": "3.14", "database": "multi DB", "fakeshop_sharded": "1", "shard": "library-keyset"},
-            {"django": "latest", "python": "3.14", "database": "multi DB", "fakeshop_sharded": "1", "shard": "remainder"}
+            {"django": "5.2.20", "python": "3.10", "database": "single DB", "fakeshop_sharded": "0", "strawberry": "0.328.0", "compatibility_only": "1"},
+            {"django": "5.2.20", "python": "3.10", "database": "multi DB", "fakeshop_sharded": "1", "strawberry": "0.328.0", "compatibility_only": "1"},
+            {"django": "5.2.*", "python": "3.11", "database": "single DB", "fakeshop_sharded": "0"},
+            {"django": "5.2.*", "python": "3.11", "database": "multi DB", "fakeshop_sharded": "1"},
+            {"django": "5.2.*", "python": "3.12", "database": "single DB", "fakeshop_sharded": "0"},
+            {"django": "5.2.*", "python": "3.12", "database": "multi DB", "fakeshop_sharded": "1"},
+            {"django": "5.2.*", "python": "3.13", "database": "single DB", "fakeshop_sharded": "0"},
+            {"django": "5.2.*", "python": "3.13", "database": "multi DB", "fakeshop_sharded": "1"},
+            {"django": "6.0.*", "python": "3.12", "database": "single DB", "fakeshop_sharded": "0"},
+            {"django": "6.0.*", "python": "3.12", "database": "multi DB", "fakeshop_sharded": "1"},
+            {"django": "6.0.*", "python": "3.13", "database": "single DB", "fakeshop_sharded": "0"},
+            {"django": "6.0.*", "python": "3.13", "database": "multi DB", "fakeshop_sharded": "1"},
+            {"django": "6.0.*", "python": "3.14", "database": "single DB", "fakeshop_sharded": "0"},
+            {"django": "6.0.*", "python": "3.14", "database": "multi DB", "fakeshop_sharded": "1"},
+            {"django": "6.1.*", "python": "3.12", "database": "single DB", "fakeshop_sharded": "0"},
+            {"django": "6.1.*", "python": "3.12", "database": "multi DB", "fakeshop_sharded": "1"},
+            {"django": "6.1.*", "python": "3.13", "database": "single DB", "fakeshop_sharded": "0"},
+            {"django": "6.1.*", "python": "3.13", "database": "multi DB", "fakeshop_sharded": "1"},
+            {"django": "latest", "python": "3.14", "database": "single DB", "fakeshop_sharded": "0", "coverage": "1"},
+            {"django": "latest", "python": "3.14", "database": "multi DB", "fakeshop_sharded": "1"}
           ]') || fromJSON('[
-            {"django": "5.2.20", "python": "3.10", "database": "single DB", "fakeshop_sharded": "0", "strawberry": "0.328.0", "compatibility_only": "1", "shard": "library-keyset"},
-            {"django": "5.2.20", "python": "3.10", "database": "single DB", "fakeshop_sharded": "0", "strawberry": "0.328.0", "compatibility_only": "1", "shard": "remainder"},
-            {"django": "latest", "python": "3.14", "database": "single DB", "fakeshop_sharded": "0", "coverage": "1", "shard": "library-keyset"},
-            {"django": "latest", "python": "3.14", "database": "single DB", "fakeshop_sharded": "0", "coverage": "1", "shard": "remainder"}
+            {"django": "5.2.20", "python": "3.10", "database": "single DB", "fakeshop_sharded": "0", "strawberry": "0.328.0", "compatibility_only": "1"},
+            {"django": "latest", "python": "3.14", "database": "single DB", "fakeshop_sharded": "0", "coverage": "1"}
           ]') }}
+        shard: >-
+          ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+          && fromJSON('["1-of-3", "2-of-3", "3-of-3"]')
+          || fromJSON('["1-of-9", "2-of-9", "3-of-9", "4-of-9", "5-of-9", "6-of-9", "7-of-9", "8-of-9", "9-of-9"]') }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -321,22 +303,22 @@ jobs:
           enable-cache: true
           # One cache per matrix node: nodes sharing a Python (e.g. several 3.12
           # combos on a full dispatch) would otherwise share a key and race / thrash.
-          cache-suffix: test-${{ matrix.python }}-${{ matrix.django }}-${{ matrix.fakeshop_sharded }}
+          cache-suffix: test-${{ matrix.node.python }}-${{ matrix.node.django }}-${{ matrix.node.fakeshop_sharded }}
 
-      - name: Set up Python ${{ matrix.python }}
+      - name: Set up Python ${{ matrix.node.python }}
         # Matrix values reach a script through `env:`, never a `${{ }}` inside
         # `run:`, which pastes the value into the script text before the shell
         # parses it (zizmor `template-injection`).
         env:
-          PYTHON: ${{ matrix.python }}
+          PYTHON: ${{ matrix.node.python }}
         run: uv python install "$PYTHON"
 
       - name: Install dependencies
         env:
-          PYTHON: ${{ matrix.python }}
+          PYTHON: ${{ matrix.node.python }}
         run: uv sync --locked --python "$PYTHON"
 
-      - name: Install Django ${{ matrix.django }}
+      - name: Install Django ${{ matrix.node.django }}
         # ``--upgrade-package Django`` is not redundant with the pin beside it:
         # a bare constraint is a no-op whenever the synced version already
         # satisfies it, so ``Django==5.2.*`` resolves to the newest 5.2 patch on
@@ -347,7 +329,7 @@ jobs:
         # requirements force it up (e.g. asgiref, sqlparse), directly or
         # through another package's bound.
         env:
-          DJANGO: ${{ matrix.django }}
+          DJANGO: ${{ matrix.node.django }}
         run: |
           if [ "$DJANGO" == "latest" ]; then
             uv pip install --upgrade-package Django "Django"
@@ -356,7 +338,7 @@ jobs:
           fi
           uv run --no-sync django-admin --version
 
-      - name: Install Strawberry ${{ matrix.strawberry }} (minimum supported floor)
+      - name: Install Strawberry ${{ matrix.node.strawberry }} (minimum supported floor)
         # Only the minimum-support nodes pin the exact floor; the other nodes run
         # the uv.lock-resolved (latest compatible) strawberry-graphql. Recording
         # the resolved version makes the exercised floor auditable in the log.
@@ -375,9 +357,9 @@ jobs:
         # top (.github/dependabot.yml), and that PR going red IS the intended
         # notification -- do not pin strawberry-graphql on the coverage node to
         # float, which would move the alarm onto main.
-        if: matrix.strawberry
+        if: matrix.node.strawberry
         env:
-          STRAWBERRY: ${{ matrix.strawberry }}
+          STRAWBERRY: ${{ matrix.node.strawberry }}
         run: |
           uv pip install "strawberry-graphql==$STRAWBERRY"
           uv run --no-sync python -c "import importlib.metadata as m; print('strawberry-graphql', m.version('strawberry-graphql'))"
@@ -389,51 +371,41 @@ jobs:
         # uv.lock carries, so the minimum-support nodes replace each with its
         # exact floor and the whole suite runs at it; the other nodes run the
         # locked releases. The second line records the versions.
-        if: matrix.compatibility_only == '1'
+        if: matrix.node.compatibility_only == '1'
         run: |
           uv pip install "graphql-core==3.3.1" "django-filter==25.2" "typing-extensions==4.14.0" "asgiref==3.9.1" "cross-web==0.6.0" "channels[daphne]==4.3.2" "cryptography==44.0.0" "django-debug-toolbar==7.0.0" "djangorestframework==3.17.0"
           uv pip show graphql-core django-filter typing-extensions asgiref cross-web channels cryptography django-debug-toolbar djangorestframework
 
-      - name: Run Tests (${{ matrix.database }}, ${{ matrix.shard }})
-        # The latest single-DB node's two shards trace coverage; the `coverage`
-        # job below combines them and owns the fail_under=100 gate and the
-        # Coveralls upload, so a shard reports nothing and fails under nothing.
+      - name: Run Tests (${{ matrix.node.database }}, ${{ matrix.shard }})
+        # The latest single-DB node's shards trace coverage; the `coverage` job
+        # below combines them and owns the fail_under=100 gate and the Coveralls
+        # upload, so a shard reports nothing and fails under nothing.
         # Compatibility nodes run the identical test selection without tracing
         # it again: Coverage.py 7.14 uses its fast sys.monitoring core on Python
         # 3.14, while Python <=3.13 must use the much slower sys.settrace core.
         # `-o addopts` replaces pytest.ini's addopts wholesale, so the
         # compatibility branch drops --cov without --no-cov's warning.
         #
-        # `library-keyset` spreads single tests across the workers (`load`), as
-        # the Postgres tier does for the live-API modules: each module is too
-        # large for one worker. `remainder` keeps `loadscope`, which the package
-        # tests' global-registry fixtures require.
+        # The plugin picks the shard's tests and how they spread over the workers.
         env:
-          FAKESHOP_SHARDED: ${{ matrix.fakeshop_sharded }}
+          FAKESHOP_SHARDED: ${{ matrix.node.fakeshop_sharded }}
           SHARD: ${{ matrix.shard }}
-          COVERAGE: ${{ matrix.coverage }}
+          COVERAGE: ${{ matrix.node.coverage }}
         run: |
-          live=examples/fakeshop/test_query
-          if [ "$SHARD" = "library-keyset" ]; then
-            addopts="-v -n auto --dist load --durations=25"
-            targets="$live/test_library_api.py $live/test_keyset_api.py"
-          else
-            addopts="-v -n auto --dist loadscope --durations=25"
-            targets="--ignore=$live/test_library_api.py --ignore=$live/test_keyset_api.py"
-          fi
+          addopts="-v -n auto --durations=25"
           if [ "$COVERAGE" = "1" ]; then
             addopts="$addopts --cov --cov-report= --cov-fail-under=0"
           fi
-          uv run --no-sync pytest -o addopts="$addopts" $targets
+          uv run --no-sync python -m pytest -p scripts.django_shards --shard "$SHARD" -o addopts="$addopts"
 
       - name: Keep the shard's coverage data
-        if: matrix.coverage == '1'
+        if: matrix.node.coverage == '1'
         env:
           SHARD: ${{ matrix.shard }}
         run: mv .coverage ".coverage.$SHARD"
 
       - name: Upload the shard's coverage data
-        if: matrix.coverage == '1'
+        if: matrix.node.coverage == '1'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-${{ matrix.shard }}
@@ -455,19 +427,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The `test` job's two shards; `tests/test_ci_governance.py` holds their
-        # targets to its.
-        include:
-          - shard: library-keyset
-            distribution: load
-            targets: >-
-              examples/fakeshop/test_query/test_library_api.py
-              examples/fakeshop/test_query/test_keyset_api.py
-          - shard: remainder
-            distribution: loadscope
-            targets: >-
-              --ignore=examples/fakeshop/test_query/test_library_api.py
-              --ignore=examples/fakeshop/test_query/test_keyset_api.py
+        shard: ["1-of-3", "2-of-3", "3-of-3"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -487,15 +447,13 @@ jobs:
         # order. `--randomly-dont-reset-seed` leaves the generators Faker and the tests
         # draw from as every other run has them, so the order is the only difference.
         env:
-          DISTRIBUTION: ${{ matrix.distribution }}
-          TARGETS: ${{ matrix.targets }}
+          SHARD: ${{ matrix.shard }}
         run: >-
-          uv run --no-sync pytest
-          -o addopts="-v -n auto --dist $DISTRIBUTION --randomly-dont-reset-seed"
-          $TARGETS
+          uv run --no-sync python -m pytest -p scripts.django_shards --shard "$SHARD"
+          -o addopts="-v -n auto --randomly-dont-reset-seed"
 
   coverage:
-    # Combines the coverage node's two shards into one report and gates it at
+    # Combines the coverage node's shards into one report and gates it at
     # fail_under=100. Every shard runs from the same checkout path on the same
     # runner image, so the recorded file paths combine as they stand.
     name: Coverage
@@ -529,7 +487,7 @@ jobs:
 
       - name: Combine and report
         run: |
-          uv run --no-sync coverage combine .coverage.library-keyset .coverage.remainder
+          uv run --no-sync coverage combine .coverage.*-of-*
           uv run --no-sync coverage report
 
       - name: Upload Coverage to Coveralls

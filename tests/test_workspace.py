@@ -3259,15 +3259,11 @@ def _django_workflow_job(name: str) -> YAMLMapping:
 
 
 def _ci_floor_node(pins: dict[str, str]) -> YAMLMapping:
-    """The push/PR node of ``django.yml``'s ``test`` job at the floor Python and Django of ``pins``.
-
-    The node runs as two shard jobs that differ in ``shard`` alone.
-    """
+    """The push/PR node of ``django.yml``'s ``test`` job at the floor Python and Django of ``pins``."""
     push_nodes = matrix_node_lists(_django_workflow_job("test"))[-1]
     floor = [node for node in push_nodes if at_floor(node, pins["python"], pins["Django"])]
     assert floor, f"no push/PR node runs python {pins['python']} with Django {pins['Django']}"
-    assert [node.pop("shard") for node in floor] == ["library-keyset", "remainder"]
-    assert floor[0] == floor[1]
+    assert len(floor) == 1
     return floor[0]
 
 
@@ -3440,9 +3436,9 @@ def test_the_floor_gate_suite_installs_and_runs_what_the_ci_floor_cell_does(
     ``--upgrade-package Django``, then strawberry-graphql, then every other
     dependency in one install, and runs pytest with ``addopts`` that drop
     ``--cov``; the suite does each of those against its own virtualenv and only
-    adds ``-p no:cacheprovider``. CI splits the run into a ``load`` shard of two
-    live-API modules and a ``loadscope`` shard of the rest; the suite runs the
-    whole selection at once with the ``loadscope`` shard's ``addopts``.
+    adds ``-p no:cacheprovider``. CI splits the run into shards whose
+    plugin schedules them (``scripts/django_shards.py``); the suite runs the whole
+    selection at once and names ``loadscope`` itself.
     """
     lines = job_segments(_django_workflow_job("test"))
     ci_addopts: list[str] = re.findall(r'addopts="(-[^"]*)"', "\n".join(lines))
@@ -3489,16 +3485,14 @@ def test_the_floor_gate_suite_installs_and_runs_what_the_ci_floor_cell_does(
     ]
     arguments, cell = workspace.GATE_SUITES[workspace.FLOOR_SUITE]
     no_cov = [opts for opts in ci_addopts if "--cov" not in opts]
-    assert no_cov == [
-        "-v -n auto --dist load --durations=25",
-        "-v -n auto --dist loadscope --durations=25",
-    ]
+    assert no_cov == ["-v -n auto --durations=25"]
+    unsharded = no_cov[0].replace("-n auto", "-n auto --dist loadscope")
     assert arguments == (
         "pytest",
         "-p",
         "no:cacheprovider",
         "-o",
-        f"addopts={no_cov[1]}",
+        f"addopts={unsharded}",
     )
     assert cell == "default"
     assert list(workspace.GATE_SUITES)[:3] == ["lint", "default", "floor"]

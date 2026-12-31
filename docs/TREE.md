@@ -534,6 +534,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── test_consumers.py             # Construction-time and handshake-projection units for the WebSocket consumer.
 ├── test_count_queries.py         # Script tests for the N+1 detector's verdict and comparison logic.
 ├── test_definition_builder.py    # Smoke test proving the shared ``tests/_definition.py`` builder hands out what it promises.
+├── test_django_shards.py         # Script tests for ``scripts/django_shards.py``, the shard assignment of ``django.yml``.
 ├── test_error_policy.py          # ``ErrorPolicy`` construction, precedence, and install position.
 ├── test_exceptions.py            # Exception hierarchy: inheritance, GraphQL translation, typed-message renders.
 ├── test_execution.py             # Smoke tests proving the shared ``tests/_execution.py`` builder hands out what it promises.
@@ -964,6 +965,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── test_consumers.py             # Construction-time and handshake-projection units for the WebSocket consumer.
 ├── test_count_queries.py         # Script tests for the N+1 detector's verdict and comparison logic.
 ├── test_definition_builder.py    # Smoke test proving the shared ``tests/_definition.py`` builder hands out what it promises.
+├── test_django_shards.py         # Script tests for ``scripts/django_shards.py``, the shard assignment of ``django.yml``.
 ├── test_error_policy.py          # ``ErrorPolicy`` construction, precedence, and install position.
 ├── test_exceptions.py            # Exception hierarchy: inheritance, GraphQL translation, typed-message renders.
 ├── test_execution.py             # Smoke tests proving the shared ``tests/_execution.py`` builder hands out what it promises.

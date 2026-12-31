@@ -257,9 +257,9 @@ def job_segments(job: YAMLMapping) -> list[str]:
 
 
 def matrix_node_lists(job: YAMLMapping) -> list[list[dict[object, object]]]:
-    """The node lists ``job``'s ``strategy.matrix.include`` embeds, one per ``fromJSON('[...]')``."""
-    include = str(json_at(job, "strategy", "matrix", "include"))
-    texts: list[str] = re.findall(r"fromJSON\('(\[.*?\])'\)", include, re.DOTALL)
+    """The node lists ``job``'s ``strategy.matrix.node`` embeds, one per ``fromJSON('[...]')``."""
+    nodes = str(json_at(job, "strategy", "matrix", "node"))
+    texts: list[str] = re.findall(r"fromJSON\('(\[.*?\])'\)", nodes, re.DOTALL)
     return [list(map(json_object, json_list(json_loads(text)))) for text in texts]
 
 

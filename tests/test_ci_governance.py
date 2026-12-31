@@ -357,8 +357,8 @@ def test_vendor_and_full_matrix_tiers_run_on_a_schedule(name: str) -> None:
 def test_the_scheduled_django_run_selects_the_full_matrix() -> None:
     """A scheduled Django CI run takes the dispatch matrix, not the two push cells."""
     jobs = workflow_jobs(load_workflow(WORKFLOW_DIR / "django.yml"))
-    include = json_at(jobs, "test", "strategy", "matrix", "include")
-    assert "github.event_name == 'schedule'" in str(include)
+    nodes = json_at(jobs, "test", "strategy", "matrix", "node")
+    assert "github.event_name == 'schedule'" in str(nodes)
 
 
 def _environment_name(job: YAMLMapping) -> object:
@@ -1081,8 +1081,9 @@ def test_the_floor_bounds_refuse_a_marker_split_floor_row() -> None:
 
 
 #: The ``if`` of the ``test`` job's strawberry-graphql floor step and of its soft-dependency one.
-STRAWBERRY_FLOOR_IF = "matrix.strawberry"
-SOFT_FLOOR_IF = "matrix.compatibility_only == '1'"
+STRAWBERRY_FLOOR_IF = "matrix.node.strawberry"
+SOFT_FLOOR_IF = "matrix.node.compatibility_only == '1'"
+POSTGRES_FLOOR_IF = "matrix.compatibility_only == '1'"
 #: ``(later, earlier)``: each step that must run after the other in the ``test`` job.
 _STEP_ORDER = (
     ("Django install", "uv sync"),
@@ -1293,7 +1294,7 @@ def test_the_postgres_tier_runs_every_shard_at_the_floor_its_pyproject_rows_stat
     rows = [yaml_mapping(row) for row in json_list(matrix, "include")]
     ends = [row for row in rows if "django" in row]
     steps = job_steps(job)
-    floor = [index for index, step in enumerate(steps) if step.get("if") == SOFT_FLOOR_IF]
+    floor = [index for index, step in enumerate(steps) if step.get("if") == POSTGRES_FLOOR_IF]
     syncs = [index for index, step in enumerate(steps) if "uv sync" in step_script(step)]
     runs = [index for index, step in enumerate(steps) if "pytest" in step_script(step)]
 
@@ -1307,21 +1308,8 @@ def test_the_postgres_tier_runs_every_shard_at_the_floor_its_pyproject_rows_stat
     assert _floor_pins(steps[floor[0]]) == [(name, bounds[name]) for name in _FLOOR_ROWS]
 
 
-def test_the_shuffled_job_runs_the_test_jobs_shards_with_the_shuffler_only_it_installs() -> None:
-    """Every module the ``test`` job runs also runs shuffled, and no other job shuffles.
-
-    The ``shuffled`` job spells the shard targets a second time, so they are held to the
-    ones the ``test`` job's script assigns. ``pytest-randomly`` shuffles any run it is
-    installed for, so the ``shuffle`` group is synced by that job alone.
-    """
-    jobs = workflow_jobs(load_workflow(WORKFLOW_DIR / "django.yml"))
-    script = "\n".join(step_script(step) for step in job_steps(jobs["test"]))
-    lives: list[str] = re.findall(r"^ *live=(\S+)$", script, re.MULTILINE)
-    targets: list[str] = re.findall(r'targets="([^"]+)"', script)
-    rows = [
-        yaml_mapping(row)
-        for row in json_list(json_at(jobs["shuffled"], "strategy", "matrix", "include"))
-    ]
+def test_only_the_shuffled_job_installs_the_shuffler() -> None:
+    """``pytest-randomly`` shuffles any run it is installed for, so one job syncs its group."""
     syncing = [
         (path.name, name)
         for path in sorted(WORKFLOW_DIR.glob("*.yml"))
@@ -1329,10 +1317,6 @@ def test_the_shuffled_job_runs_the_test_jobs_shards_with_the_shuffler_only_it_in
         if any("--group shuffle" in step_script(step) for step in job_steps(job))
     ]
 
-    assert len(lives) == 1
-    assert [row["targets"] for row in rows] == [
-        text.replace("$live", lives[0]) for text in targets
-    ]
     assert syncing == [("django.yml", "shuffled")]
 
 
@@ -1413,16 +1397,16 @@ _FLOOR_MUTATIONS: dict[str, tuple[Callable[[str, dict[str, str]], str], list[str
             f'{_MULTI_DB_FLOOR_NODE}{bounds["strawberry-graphql"]}", "compatibility_only": "1"',
             f'{_MULTI_DB_FLOOR_NODE}{bounds["strawberry-graphql"]}"',
         ),
-        ["node list 0, node 2: at the floor without compatibility_only"],
+        ["node list 0, node 1: at the floor without compatibility_only"],
     ),
     "push-list-node-unmarked": (
         lambda text, _bounds: _replace_once(
             text,
-            ', "compatibility_only": "1", "shard": "remainder"',
-            ', "shard": "remainder"',
+            ', "compatibility_only": "1"}',
+            "}",
             last=True,
         ),
-        ["node list 1, node 1: at the floor without compatibility_only"],
+        ["node list 1, node 0: at the floor without compatibility_only"],
     ),
     "floor-node-strawberry-drifts": (
         lambda text, bounds: _replace_once(
@@ -1430,7 +1414,7 @@ _FLOOR_MUTATIONS: dict[str, tuple[Callable[[str, dict[str, str]], str], list[str
             f'{_MULTI_DB_FLOOR_NODE}{bounds["strawberry-graphql"]}"',
             f'{_MULTI_DB_FLOOR_NODE}{bounds["strawberry-graphql"]}.1"',
         ),
-        ["node list 0, node 2: marked but off the floor"],
+        ["node list 0, node 1: marked but off the floor"],
     ),
     "soft-pin-drifts": (
         lambda text, bounds: _replace_once(
@@ -1740,7 +1724,9 @@ _LINT_SYNC = "        run: uv sync --locked\n"
 _KANBAN_SYNC = "        run: uv sync --locked --python 3.12\n"
 _POSTGRES_SYNC = 'uv sync --python "$PYTHON" --group pg --upgrade-package Django'
 _POSTGRES_STEP = "job 'test-postgres', step 'Install dependencies with latest Django'"
-_TEST_STEP = "job 'test', step 'Run Tests (${{ matrix.database }}, ${{ matrix.shard }})'"
+_TEST_STEP = "job 'test', step 'Run Tests (${{ matrix.node.database }}, ${{ matrix.shard }})'"
+_TEST_RUN = "uv run --no-sync python -m pytest"
+_SHARD_ARGUMENTS = '-p scripts.django_shards --shard "$SHARD" -o addopts="$addopts"'
 _LINT_STEP = "job 'lint', step 'Install dependencies'"
 _EXTRA_STEP = "job 'extra', step 'Render'"
 _POSTGRES_CHECK = "          uv lock --check\n"
@@ -1794,20 +1780,20 @@ _UV_LOCK_MUTATIONS: dict[str, tuple[str, Callable[[str], str], list[str]]] = {
     ),
     "test-run-locked-after-the-pins": (
         "django.yml",
-        lambda text: _replace_once(text, "uv run --no-sync pytest", "uv run --locked pytest"),
-        [f'{_TEST_STEP}: uv run --locked pytest -o addopts="$addopts" $targets {_PINS_REVERTED}'],
+        lambda text: _replace_once(text, _TEST_RUN, "uv run --locked python -m pytest"),
+        [f"{_TEST_STEP}: uv run --locked python -m pytest {_SHARD_ARGUMENTS} {_PINS_REVERTED}"],
     ),
     "test-run-frozen-after-the-pins": (
         "django.yml",
-        lambda text: _replace_once(text, "uv run --no-sync pytest", "uv run --frozen pytest"),
-        [f'{_TEST_STEP}: uv run --frozen pytest -o addopts="$addopts" $targets {_PINS_REVERTED}'],
+        lambda text: _replace_once(text, _TEST_RUN, "uv run --frozen python -m pytest"),
+        [f"{_TEST_STEP}: uv run --frozen python -m pytest {_SHARD_ARGUMENTS} {_PINS_REVERTED}"],
     ),
     "test-run-tolerates-flags-before-no-sync": (
         "django.yml",
         lambda text: _replace_once(
             text,
-            "uv run --no-sync pytest",
-            "uv run --frozen --no-sync pytest",
+            _TEST_RUN,
+            "uv run --frozen --no-sync python -m pytest",
         ),
         [],
     ),
@@ -1837,8 +1823,8 @@ _UV_LOCK_MUTATIONS: dict[str, tuple[str, Callable[[str], str], list[str]]] = {
     ),
     "test-run-child-no-sync-after-the-pins": (
         "django.yml",
-        lambda text: _replace_once(text, "uv run --no-sync pytest", "uv run pytest --no-sync"),
-        [f'{_TEST_STEP}: uv run pytest --no-sync -o addopts="$addopts" $targets {_PINS_REVERTED}'],
+        lambda text: _replace_once(text, _TEST_RUN, "uv run python -m pytest --no-sync"),
+        [f"{_TEST_STEP}: uv run python -m pytest --no-sync {_SHARD_ARGUMENTS} {_PINS_REVERTED}"],
     ),
     "uv-run-valued-option-then-locked-without-a-sync": (
         "django.yml",
