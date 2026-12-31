@@ -11,7 +11,7 @@ import base64
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import AbstractContextManager
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, NoReturn, Protocol, TypeVar, runtime_checkable
+from typing import TYPE_CHECKING, Annotated, NoReturn, Protocol, TypeVar, runtime_checkable
 
 import pytest
 import strawberry
@@ -47,6 +47,7 @@ from django.utils.text import camel_case_to_spaces
 from graphql import GraphQLResolveInfo, OperationType
 from strategy_schemas import make_django_type
 from strawberry import relay
+from strawberry.permission import BasePermission
 from strawberry.relay.utils import to_base64
 from strawberry.schema.config import StrawberryConfig
 from strawberry.types.nodes import SelectedField, Selection
@@ -131,6 +132,7 @@ from django_strawberry_framework.utils.connections import (
     ConnectionWindowBounds,
 )
 from django_strawberry_framework.utils.querysets import _COMBINED_WHAT
+from django_strawberry_framework.utils.typing import object_result
 from tests._idioms import as_django_type, instances_of, saved_pk
 from tests._info import make_info, raw_info_of
 
@@ -846,7 +848,7 @@ def test_unregistered_field_map_stamps_a_multi_column_forward_foreign_object() -
 def test_selected_scalar_names_returns_none_without_model() -> None:
     """Defensive branch: FK-id elision is unsafe without a concrete model."""
     # Deliberately impossible in normal walker flow; covers the helper guard.
-    assert _selected_scalar_names([_sel("id")], None) is None
+    assert _selected_scalar_names([_sel("id")], None, None) is None
 
 
 def test_plan_resolves_selections_by_their_published_python_name() -> None:
@@ -1433,6 +1435,182 @@ def test_plan_does_not_elide_when_relay_target_keyed_off_id_resolves_id_custom()
 
     assert plan.select_related == ("edition",)
     assert plan.fk_id_elisions == ()
+
+
+@pytest.mark.parametrize(
+    "named",
+    [("isbn_13", "imprint"), ("imprint",)],
+    ids=["listed", "left-out"],
+)
+@pytest.mark.parametrize("own_id", ["primary", "secondary"])
+def test_plan_asks_the_type_a_relation_is_published_as_for_its_id(
+    own_id: str,
+    named: tuple[str, ...],
+) -> None:
+    """A ``resolve_id`` keeps the join on the type the relation is sent as, not on the primary."""
+    custom = {"resolve_id": classmethod(_edition_imprint_node_id)}
+    _ = make_django_type(
+        "PrimaryEdition",
+        Edition,
+        named,
+        meta_extra={"primary": True},
+        namespace_extra=custom if own_id == "primary" else {},
+    )
+    secondary = make_django_type(
+        "SecondaryEdition",
+        Edition,
+        named,
+        meta_extra={"primary": False},
+        namespace_extra=custom if own_id == "secondary" else {},
+    )
+    source = make_django_type(
+        "SourcePrinting",
+        Printing,
+        ("edition",),
+        node=False,
+        namespace_extra={"__annotations__": {"edition": secondary}},
+    )
+    finalize_django_types()
+
+    plan = plan_optimizations(
+        [_sel("edition", selections=[_global_id()])],
+        Printing,
+        source_type=source,
+    )
+
+    elided = own_id == "primary"
+    assert plan.select_related == (() if elided else ("edition",))
+    assert plan.fk_id_elisions == (("SourcePrinting.edition@edition",) if elided else ())
+
+
+@strawberry.interface
+class _HasId:
+    """An interface that declares the key a type's ``Meta.fields`` leaves out."""
+
+    id: strawberry.ID
+
+
+@pytest.mark.parametrize("rank", ["primary", "secondary"])
+@pytest.mark.parametrize("how", ["annotation", "interface"])
+def test_plan_elides_a_key_published_outside_meta_fields(how: str, rank: str) -> None:
+    """A key an annotation or an interface declares is the target's key, as a listed one is."""
+    declared = how == "annotation"
+    target = make_django_type(
+        "PublicBranch",
+        Branch,
+        ("name",),
+        node=False,
+        meta_extra={"primary": rank == "primary", "interfaces": () if declared else (_HasId,)},
+        namespace_extra={"__annotations__": {"id": strawberry.ID}} if declared else {},
+    )
+    if rank == "secondary":
+        _ = make_django_type(
+            "PrimaryBranch",
+            Branch,
+            ("id", "name"),
+            node=False,
+            meta_extra={"primary": True},
+        )
+    source = make_django_type(
+        "SourceShelf",
+        Shelf,
+        ("branch",),
+        node=False,
+        namespace_extra={"__annotations__": {"branch": target}},
+    )
+    finalize_django_types()
+
+    key, column = (
+        plan_optimizations(
+            [_sel("branch", selections=[_sel(name)])],
+            Shelf,
+            source_type=source,
+        )
+        for name in ("id", "name")
+    )
+
+    assert (key.select_related, key.fk_id_elisions) == ((), ("SourceShelf.branch@branch",))
+    assert (column.select_related, column.fk_id_elisions) == (("branch",), ())
+
+
+class _AnyCaller(BasePermission):
+    @override
+    def has_permission(self, source: object, info: object, **kwargs: object) -> bool:
+        return True
+
+
+def test_plan_elides_below_a_relation_with_a_permission_class() -> None:
+    """The class is handed the source row, so the key alone still answers."""
+    branch = make_django_type("KeyBranch", Branch, ("id",), node=False)
+    source = make_django_type(
+        "SourceShelf",
+        Shelf,
+        ("branch",),
+        node=False,
+        namespace_extra={
+            "branch": object_result(strawberry.field, permission_classes=[_AnyCaller]),
+            "__annotations__": {"branch": branch},
+        },
+    )
+    finalize_django_types()
+
+    plan = plan_optimizations(
+        [_sel("branch", selections=[_sel("id")])],
+        Shelf,
+        source_type=source,
+    )
+
+    assert plan.fk_id_elisions == ("SourceShelf.branch@branch",)
+
+
+def _patron_key(root: PatronProfile) -> int:
+    return root.patron_id
+
+
+@pytest.mark.parametrize("coded", [False, True], ids=["plain", "resolver"])
+def test_plan_asks_each_union_member_for_the_field_of_a_one_to_one_key(
+    *,
+    coded: bool,
+) -> None:
+    """A member resolving the key's column itself is handed the row, so the join stays."""
+    published: dict[str, object] = {"__annotations__": {"patron_id": int}}
+    planned, other = (
+        make_django_type(
+            name,
+            PatronProfile,
+            ("postal_code",),
+            node=False,
+            meta_extra={"primary": name == "PlannedProfile"},
+            namespace_extra=namespace,
+        )
+        for name, namespace in (
+            ("PlannedProfile", published),
+            (
+                "OtherProfile",
+                {"patron_id": strawberry.field(resolver=_patron_key)} if coded else published,
+            ),
+        )
+    )
+    source = make_django_type(
+        "SourceNote",
+        Annotation,
+        ("profile",),
+        node=False,
+        namespace_extra={
+            "__annotations__": {
+                "profile": Annotated[planned | other, strawberry.union("EitherProfile")],
+            },
+        },
+    )
+    finalize_django_types()
+
+    plan = plan_optimizations(
+        [_sel("profile", selections=[_sel("patronId")])],
+        Annotation,
+        source_type=source,
+    )
+
+    assert plan.fk_id_elisions == (() if coded else ("SourceNote.profile@profile",))
 
 
 def test_plan_does_not_elide_when_relay_target_node_id_is_not_the_pk() -> None:

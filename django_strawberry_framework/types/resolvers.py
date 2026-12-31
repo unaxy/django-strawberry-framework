@@ -779,6 +779,7 @@ def _make_relation_resolver(
         if key in elisions and field_node_is_key_only(
             getattr(info, "_raw_info", None),
             field_meta,
+            parent_definition.published_relation_target(field_name),
         ):
             # spec-035 Decision 5: ``_FK_ELISION_UNSAFE`` is not-elided, and the normal
             # read below is the one strictness watches.

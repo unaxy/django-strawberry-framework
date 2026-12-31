@@ -11,7 +11,7 @@ those from the 2026-12-25 spec sweep from 1201, and those from [`docs/bug_hunt/b
 from 1236. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 340 to do.
+Progress: 0 done, 341 to do.
 
 ## From dry-0_0_15_3
 
@@ -1728,6 +1728,12 @@ Progress: 0 done, 340 to do.
   resolves and its callable `queryset=` receives the request; a named `method=` raised `AssertionError` before. Each
   set runs a deep copy, so one object made at import serves every request. One holding an object a deep copy refuses
   (a lock) raises `ConfigurationError`, and state the filter writes on itself no longer outlasts the request
+- [ ] 1259. CHANGELOG entry: a forward relation of which only the key is selected is served from the stored key by the
+  type it is published as, whatever the model's primary type is, and also where an annotation or an interface
+  publishes the key outside `Meta.fields`; each kept a join before, with the same answer. It is joined where code is
+  handed the related row: permission classes or extensions on the key, an extension on the relation, a declared
+  `is_type_of`, or an interface's `resolve_type`. Under the optimizer that row held only the key, every other column
+  at its default, so a check on such a column decided on the wrong value
 
 <!-- LINK DEFINITIONS -->
 

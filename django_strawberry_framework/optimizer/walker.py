@@ -20,7 +20,7 @@ from strawberry.types.field import StrawberryField
 
 from django_strawberry_framework.exceptions import ConfigurationError, OptimizerError
 from django_strawberry_framework.registry import register_subsystem_clear, registry
-from django_strawberry_framework.types.definition import _class_has_custom_id_resolver
+from django_strawberry_framework.types.definition import _class_has_custom_id_resolver, has_guards
 from django_strawberry_framework.types.relay import _node_id_slot, implements_relay_node
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
@@ -401,7 +401,7 @@ def _relay_id_field(type_cls: type[DjangoType] | None) -> ConcreteField | None:
     readers in this module share: ``_walk_selections`` projects the field's column (its
     ``attname``: a forward key's column, or the key column of a primary key that
     is a one-to-one key; spec-015 Decision 7), and ``_selected_scalar_names``
-    counts the selection as the field it reads.
+    counts the selection as that column.
     """
     if type_cls is None or not implements_relay_node(type_cls):
         return None
@@ -677,17 +677,21 @@ def _elides_key(
     a hint that plans it loads the row whatever is selected. A target key that is a relation is
     asked as one (``pk_is_relation``): its own name holds the relation resolver the framework
     installs rather than an id resolver. ``definition`` is the source row's: the annotation it
-    publishes the relation by can send the row as a type whose id the key does not hold.
+    publishes the relation by can send the row as a type whose id the key does not hold, and code
+    handed the row (``relation_hands_out_row``) would find only its key.
     """
     if django_field.consumer_assigned or not django_field.fk_id_elision_eligible:
         return False
-    if definition is not None and definition.publishes_off_key(django_field.name):
+    if definition is not None and (
+        definition.publishes_off_key(django_field.name)
+        or definition.relation_hands_out_row(django_field.name)
+    ):
         return False
     if target_definition is not None:
         key = target_definition.model._meta.pk
         if target_definition.has_custom_id_resolver_for(key.name, pk_is_relation=key.is_relation):
             return False
-    return _selects_only_target_key(selections, django_field)
+    return _selects_only_target_key(selections, django_field, target_definition)
 
 
 def _walk_selections(
@@ -1452,25 +1456,23 @@ def _prefetch_hint_for_path(
 def _selected_scalar_names(
     selections: Sequence[ConvertedSelection],
     model: type[models.Model] | None,
+    target: DjangoTypeDefinition | None,
 ) -> set[str] | None:
-    """Return selected scalar Django field names, or ``None`` when elision is unsafe.
+    """Return the ``attname`` of each selected column, or ``None`` when elision is unsafe.
 
     Each selection resolves by the Python name the schema published its field
-    from. On a Relay target the GlobalID selection (the field ``relay.Node``
-    declares) counts as the model field its id is read from (``_relay_id_field``,
-    by field ``name``: the caller compares against the target key's name, and a
-    one-to-one primary key's name is not its column), whether or not
-    ``Meta.fields`` lists that field and whatever it is named, so it equals the
-    target key exactly when the GlobalID reads the key. An id read from no
-    column resolves under the name ``relay.Node`` declares the field as (``id``),
-    like any selection: a consumer ``resolve_id`` on a target keyed by a scalar
-    column named otherwise is refused here too, since no field of that target is
-    named ``id``.
+    from, on ``target``, the type the relation is published as, and counts as the column
+    it reads (``_selected_columns``), whether or not ``Meta.fields`` lists it: a GlobalID as
+    the column its id is read from, so it equals the target key exactly when it reads the key.
+    A field that reads no column is refused, and so is one with permission classes or
+    extensions, which are handed the row and would find only its key.
     """
     if model is None:
         return None
-    # Use the registered primary at this child-only FK-id elision lookup.
-    type_cls, _definition, field_map = _resolve_field_map(model)
+    type_cls, _definition, field_map = _resolve_field_map(
+        model,
+        source_type=None if target is None else target.origin,
+    )
     # TODO(BACKLOG polymorphic_interface_connections - the abstract-return optimizer entry card): audit
     # this FK-id-elision helper as the walker's second ``included_field_selections`` consumer. This
     # is a requirement spec-035 Decision 6 sets that card, and it is unreachable until the same
@@ -1486,36 +1488,39 @@ def _selected_scalar_names(
     # scalar into a relation. Skipping the merge avoids a redundant second pass
     # over the same child selections the caller re-walks when elision does not
     # fire (the common case: any non-pk scalar selected).
-    relay_id_field = _relay_id_field(type_cls)
+    held = None if type_cls is None else get_object_definition(type_cls)
     scalar_names: set[str] = set()
     for sel in included_field_selections(selections):
         python_name = selection_python_name(sel)
-        if python_name == _RELAY_ID_PYTHON_NAME and type_cls and implements_relay_node(type_cls):
-            if relay_id_field is not None:
-                scalar_names.add(relay_id_field.name)
-                continue
-            python_name = _RELAY_ID_DECLARED_NAME
         if python_name is None:
             return None
         django_field = field_map.get(python_name)
-        if django_field is None or django_field.is_relation:
+        published = None if held is None else held.get_field(python_name)
+        if (django_field is not None and django_field.is_relation) or (
+            published is not None and has_guards(published)
+        ):
             return None
-        scalar_names.add(python_name)
+        columns = _selected_columns(python_name, django_field, type_cls)
+        if not columns:
+            return None
+        scalar_names.update(columns)
     return scalar_names
 
 
 def _selects_only_target_key(
     selections: Sequence[ConvertedSelection],
     django_field: FieldMeta,
+    target: DjangoTypeDefinition | None,
 ) -> bool:
     """Return whether ``selections`` below a relation read its target key and nothing else."""
-    names = _selected_scalar_names(selections, django_field.related_model)
-    return names == {django_field.target_pk_name}
+    names = _selected_scalar_names(selections, django_field.related_model, target)
+    return names == {django_field.target_pk_attname}
 
 
 def field_node_is_key_only(
     info: GraphQLResolveInfo[object] | None,
     django_field: FieldMeta,
+    target: DjangoTypeDefinition | None,
 ) -> bool:
     """Return whether the relation ``info`` resolves selects its target key and nothing else.
 
@@ -1532,7 +1537,7 @@ def field_node_is_key_only(
         return True
     relation = ast_to_converted_selections(info, info.field_nodes)
     children = included_field_selections([child for node in relation for child in node.selections])
-    return not children or _selects_only_target_key(children, django_field)
+    return not children or _selects_only_target_key(children, django_field, target)
 
 
 def field_node_reads_deferred_column(

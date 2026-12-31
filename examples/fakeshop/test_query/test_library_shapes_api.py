@@ -100,12 +100,18 @@ One shape per planner rule, each read off the wire and off the SQL the request e
   relation, connection and file column the parent generated. A base's unguarded field
   (or a plain value nearer than a guarded one) leaves the type its generated relation,
   connection and Relay id, and a guard on a Relay type's unpublished key refuses nothing.
+- A key alone below a forward relation, published outside ``Meta.fields`` by an
+  annotation or an interface, also a one-to-one key under its column's name: read off the
+  source row, no join. One with a permission class joins, listed or not, so the class
+  reads the row's own columns, and so does one below a relation whose extension,
+  ``is_type_of`` or interface ``resolve_type`` reads the row.
 """
 
 import enum
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from types import new_class
+from typing import Annotated, ClassVar
 
 import pytest
 import strawberry
@@ -159,6 +165,7 @@ from graphql_client import (
 )
 from strategy_schemas import make_django_type
 from strawberry import relay
+from strawberry.extensions.field_extension import FieldExtension
 from strawberry.permission import BasePermission
 from strawberry.relay.utils import to_base64
 from strawberry.schema.name_converter import NameConverter
@@ -2722,6 +2729,322 @@ def test_a_guarded_column_a_child_leaves_out_keeps_the_guard_it_was_declared_wit
     book_type = require_class(type("BookType", (parent(),), {"Meta": meta}), DjangoType)
 
     assert _books_payload(book_type, "title", client=client()) == expected
+
+
+@strawberry.interface
+class _HasId:
+    """Declares the key the type's ``Meta.fields`` leaves out."""
+
+    id: strawberry.ID
+
+
+class _NorthOnly(BasePermission):
+    """Reads a column of the branch no selection names."""
+
+    message = "refused to all but North"
+
+    @override
+    def has_permission(self, source: object, info: strawberry.Info, **kwargs: object) -> bool:
+        return read_attr(source, "name") == "North"
+
+
+def _shelves() -> QuerySet[models.Shelf]:
+    return models.Shelf.objects.all()
+
+
+def _notes() -> QuerySet[models.Annotation]:
+    return models.Annotation.objects.all()
+
+
+def _optimized_schema(query: type[object], types: Sequence[type[DjangoType]] = ()) -> DjangoSchema:
+    """A schema over ``query`` with an optimizer of its own."""
+    optimizer = DjangoOptimizerExtension()
+    return DjangoSchema(
+        query=query,
+        types=types,
+        config=strawberry_config(),
+        extensions=[lambda: optimizer],
+    )
+
+
+def _shelved_key(
+    fields: tuple[str, ...],
+    namespace: dict[str, object],
+    interfaces: tuple[type[object], ...] = (),
+) -> tuple[JSONObject, list[str]]:
+    """The ``shelves { branch { id } }`` envelope over the branch ``North`` and its SQL."""
+    make_django_type(
+        "BranchType",
+        models.Branch,
+        fields,
+        node=False,
+        meta_extra={"interfaces": interfaces},
+        namespace_extra=namespace,
+    )
+    shelf_type = make_django_type("ShelfType", models.Shelf, ("branch",), node=False)
+    finalize_django_types()
+
+    @strawberry.type
+    class Query:
+        shelves: object = strawberry.field(resolver=_shelves, graphql_type=list[shelf_type])
+
+    schema = _optimized_schema(Query)
+    models.Shelf.objects.create(code="A1", branch=models.Branch.objects.create(name="North"))
+    with CaptureQueriesContext(connection) as captured:
+        payload = _post("{ shelves { branch { id } } }", schema=schema)
+    return payload, _sql_touching(captured, "library_shelf")
+
+
+def _north_payload() -> JSONObject:
+    """The envelope that serves the one branch's key."""
+    key = str(models.Branch.objects.get().pk)
+    return {"data": {"shelves": [{"branch": {"id": key}}]}}
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("namespace", "interfaces"),
+    [({"__annotations__": {"id": strawberry.ID}}, ()), ({}, (_HasId,))],
+    ids=["annotation", "interface"],
+)
+def test_a_key_published_outside_meta_fields_is_read_off_the_source_row(
+    namespace: dict[str, object],
+    interfaces: tuple[type[object], ...],
+) -> None:
+    """One shelf statement answers the branch's key, and names no branch table."""
+    payload, statements = _shelved_key(("name",), namespace, interfaces)
+
+    assert payload == _north_payload()
+    [statement] = statements
+    assert '"library_branch"' not in statement
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+@pytest.mark.parametrize("fields", [("id", "name"), ("name",)], ids=["listed", "left-out"])
+def test_a_guarded_key_joins_the_row_its_permission_class_reads(fields: tuple[str, ...]) -> None:
+    """The class reads the stored name, so the key it guards is served, off the joined row."""
+    payload, statements = _shelved_key(
+        fields,
+        {
+            "id": object_result(strawberry.field, permission_classes=[_NorthOnly]),
+            "__annotations__": {"id": strawberry.ID},
+        },
+    )
+
+    assert payload == _north_payload()
+    [statement] = statements
+    assert '"library_branch"' in statement
+
+
+class _HidesClosed(FieldExtension):
+    """On a relation: a branch in the city ``closed`` is not shown."""
+
+    @override
+    def resolve(
+        self,
+        next_: Callable[..., object],
+        source: object,
+        info: strawberry.Info,
+        **kwargs: object,
+    ) -> object:
+        row = next_(source, info, **kwargs)
+        return None if read_attr(row, "city") == "closed" else row
+
+
+def _is_open(row: object, _info: object) -> bool:
+    return isinstance(row, models.Branch) and row.city != "closed"
+
+
+def _is_closed(row: object, _info: object) -> bool:
+    return isinstance(row, models.Branch) and row.city == "closed"
+
+
+def _names_the_type(row: object, _info: object, _abstract: object) -> str:
+    return "ClosedBranchType" if _is_closed(row, None) else "OpenBranchType"
+
+
+@strawberry.interface
+class _CityBranch:
+    """Reads the row to name the type that takes it."""
+
+    id: strawberry.ID
+    resolve_type: ClassVar[Callable[[object, object, object], str]] = staticmethod(_names_the_type)
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("hook", "fields"),
+    [
+        ("extension", ("id", "name")),
+        ("extension", ("name",)),
+        ("is_type_of", ("id", "name")),
+        ("is_type_of", ("name",)),
+        ("resolve_type", ("name",)),
+    ],
+)
+def test_a_key_alone_joins_the_row_a_hook_of_its_relation_reads(
+    hook: str,
+    fields: tuple[str, ...],
+) -> None:
+    """The city, which no selection names, decides as it does for a loaded row.
+
+    An extension on the relation hides the closed branch, and a declared ``is_type_of`` and an
+    interface's ``resolve_type`` send it as ``ClosedBranchType``.
+    """
+    interfaces = (_CityBranch,) if hook == "resolve_type" else ()
+    opened, closed = (
+        make_django_type(
+            name,
+            models.Branch,
+            fields,
+            node=False,
+            meta_extra={"primary": name == "OpenBranchType", "interfaces": interfaces},
+            namespace_extra={
+                **({} if hook == "resolve_type" else {"__annotations__": {"id": strawberry.ID}}),
+                **({"is_type_of": staticmethod(judge)} if hook == "is_type_of" else {}),
+            },
+        )
+        for name, judge in (("OpenBranchType", _is_open), ("ClosedBranchType", _is_closed))
+    )
+    published: dict[str, object] = {
+        "extension": opened | None,
+        "is_type_of": Annotated[opened | closed, strawberry.union("EitherBranch")],
+        "resolve_type": _CityBranch,
+    }
+    namespace: dict[str, object] = {"__annotations__": {"branch": published[hook]}}
+    if hook == "extension":
+        namespace["branch"] = object_result(strawberry.field, extensions=[_HidesClosed()])
+    shelf_type = make_django_type(
+        "ShelfType",
+        models.Shelf,
+        ("branch",),
+        node=False,
+        namespace_extra=namespace,
+    )
+    finalize_django_types()
+
+    @strawberry.type
+    class Query:
+        shelves: object = strawberry.field(resolver=_shelves, graphql_type=list[shelf_type])
+
+    schema = _optimized_schema(Query, types=[opened, closed])
+    for city in ("open", "closed"):
+        branch = models.Branch.objects.create(name=city, city=city)
+        models.Shelf.objects.create(code=city, branch=branch)
+    selection = (
+        "id"
+        if hook == "extension"
+        else ("... on OpenBranchType { open: id } ... on ClosedBranchType { closed: id }")
+    )
+    payload = _post(f"{{ shelves {{ branch {{ {selection} }} }} }}", schema=schema)
+
+    first, second = (str(branch.pk) for branch in models.Branch.objects.order_by("pk"))
+    expected: list[object] = (
+        [{"id": first}, None] if hook == "extension" else [{"open": first}, {"closed": second}]
+    )
+    assert payload == {"data": {"shelves": [{"branch": branch} for branch in expected]}}
+
+
+def _takes_no_row(_row: object, _info: object) -> bool:
+    return False
+
+
+def _takes_every_row(_row: object, _info: object) -> bool:
+    return True
+
+
+def _north_key(root: models.Branch) -> str:
+    """The key as a resolver answers it from a column no selection names."""
+    return f"{root.name}-{root.pk}"
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("key", "answer"),
+    [
+        (lambda: object_result(strawberry.field, permission_classes=[_NorthOnly]), "{}"),
+        (lambda: strawberry.field(resolver=_north_key), "North-{}"),
+    ],
+    ids=["guarded", "resolver"],
+)
+def test_a_union_member_whose_key_runs_code_joins_the_row_that_code_reads(
+    key: Callable[[], object],
+    answer: str,
+) -> None:
+    """The member that takes the row is not the type the relation is planned as."""
+    plain = make_django_type(
+        "BranchType",
+        models.Branch,
+        ("id",),
+        node=False,
+        meta_extra={"primary": True},
+        namespace_extra={"is_type_of": staticmethod(_takes_no_row)},
+    )
+    coded = make_django_type(
+        "CodedBranchType",
+        models.Branch,
+        ("name",),
+        node=False,
+        meta_extra={"primary": False},
+        namespace_extra={
+            "is_type_of": staticmethod(_takes_every_row),
+            "id": key(),
+            "__annotations__": {"id": strawberry.ID},
+        },
+    )
+    either = Annotated[plain | coded, strawberry.union("EitherBranch")]
+    shelf_type = make_django_type(
+        "ShelfType",
+        models.Shelf,
+        ("branch",),
+        node=False,
+        namespace_extra={"__annotations__": {"branch": either}},
+    )
+    finalize_django_types()
+
+    @strawberry.type
+    class Query:
+        shelves: object = strawberry.field(resolver=_shelves, graphql_type=list[shelf_type])
+
+    schema = _optimized_schema(Query)
+    branch = models.Branch.objects.create(name="North")
+    models.Shelf.objects.create(code="A1", branch=branch)
+    payload = _post("{ shelves { branch { ... on CodedBranchType { id } } } }", schema=schema)
+
+    assert payload == {"data": {"shelves": [{"branch": {"id": answer.format(branch.pk)}}]}}
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_a_one_to_one_key_published_as_its_column_is_read_off_the_source_row() -> None:
+    """``profile { patronId }`` is the annotation's stored key, one statement and no join."""
+    make_django_type(
+        "ProfileType",
+        models.PatronProfile,
+        ("postal_code",),
+        node=False,
+        namespace_extra={"__annotations__": {"patron_id": int}},
+    )
+    note_type = make_django_type("NoteType", models.Annotation, ("profile",), node=False)
+    finalize_django_types()
+
+    @strawberry.type
+    class Query:
+        notes: object = strawberry.field(resolver=_notes, graphql_type=list[note_type])
+
+    schema = _optimized_schema(Query)
+    first, _second = _seed_two_patron_profiles()
+    models.Annotation.objects.create(profile=first, body="only note")
+    with CaptureQueriesContext(connection) as captured:
+        payload = _post("{ notes { profile { patronId } } }", schema=schema)
+
+    assert payload == {"data": {"notes": [{"profile": {"patronId": first.patron_id}}]}}
+    [statement] = _sql_touching(captured, "library_annotation")
+    assert '"library_patronprofile"' not in statement
 
 
 def _fixed_title() -> str:

@@ -83,7 +83,6 @@ from .base import (
     DEFAULT_RELATION_SHAPE,
     _validated_globalid_setting,
     annotates_node_id,
-    has_guards,
     inherited_field,
     resolves_itself,
 )
@@ -91,6 +90,7 @@ from .converters import resolved_relation_annotation
 from .definition import (
     DjangoTypeDefinition,
     _off_pk_id_attr,
+    has_guards,
     published_leaf,
     published_members,
 )
@@ -493,21 +493,17 @@ def _answers_a_row(
     interface's depend on the schema, so none is listed. A consumer's own ``is_type_of`` can
     take any row of the table, or turn one away.
     """
-
-    def judges_itself(each: DjangoTypeDefinition) -> bool:
-        return read_attr(each.origin.is_type_of, "__module__") != route_is_type_of.__module__
-
     concrete = require(model._meta.concrete_model, is_model_class)
-    if judges_itself(member) and member.model._meta.concrete_model is concrete:
+    if member.declares_is_type_of and member.model._meta.concrete_model is concrete:
         return True
     held = [model]
     if asked is None or not asked.has_custom_get_queryset:
         held += [each for each in apps.get_models() if issubclass(each, concrete)]
-    nearest = {each.model for each in listed if not judges_itself(each)}
+    nearest = {each.model for each in listed if not each.declares_is_type_of}
     return any(
         issubclass(row, member.model)
         and (
-            judges_itself(member)
+            member.declares_is_type_of
             or nearest.isdisjoint(row.__mro__[: row.__mro__.index(member.model)])
         )
         for row in held

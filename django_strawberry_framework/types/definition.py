@@ -8,7 +8,9 @@ from typing import TYPE_CHECKING
 from django.core.exceptions import FieldDoesNotExist
 from strawberry import relay
 from strawberry.annotation import StrawberryAnnotation
+from strawberry.permission import PermissionExtension
 from strawberry.relay.exceptions import NodeIDAnnotationError
+from strawberry.relay.fields import ConnectionExtension, NodeExtension
 from strawberry.types.base import get_object_definition
 from strawberry.types.lazy_type import LazyType
 from strawberry.types.union import StrawberryUnion
@@ -26,7 +28,12 @@ from django_strawberry_framework.utils.relations import is_model_class
 from django_strawberry_framework.utils.strings import check_graphql_name
 from django_strawberry_framework.utils.typing import peel_strawberry_containers
 
-from .relay import _FRAMEWORK_RESOLVE_IDS, MODEL_LABEL_STRATEGIES, TYPE_NAME_STRATEGIES
+from .relay import (
+    _FRAMEWORK_RESOLVE_IDS,
+    MODEL_LABEL_STRATEGIES,
+    TYPE_NAME_STRATEGIES,
+    install_is_type_of,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -50,6 +57,19 @@ if TYPE_CHECKING:
     GlobalIDEncoder: TypeAlias = Callable[[type[DjangoType], type[models.Model], object], object]
     #: A validated ``globalid_strategy``: a ``STRING_GLOBALID_STRATEGIES`` name or an encoder.
     GlobalIDStrategy: TypeAlias = str | GlobalIDEncoder
+
+
+# The extensions ``relay.connection()`` and ``relay.node()`` resolve their field with.
+RESOLVING_EXTENSIONS = (ConnectionExtension, NodeExtension)
+
+
+def has_guards(field: StrawberryField) -> bool:
+    """Whether ``field`` declares permission classes or extensions.
+
+    Strawberry adds an extension for ``permission_classes``. The ones ``relay.connection()``
+    and ``relay.node()`` add resolve the field and guard nothing.
+    """
+    return any(type(extension) not in RESOLVING_EXTENSIONS for extension in field.extensions)
 
 
 def surface_type_name(origin: type, name: str | None) -> str:
@@ -327,7 +347,8 @@ class DjangoTypeDefinition:
         ``published_relation_target`` answers with one type over the related model. An annotation
         can name others that take the row: one over a multi-table parent, or a proxy of it, whose
         key is a column of its own, or a member of a union or an interface, whose id a resolver of
-        the consumer's can compute from the row. Which member takes a row is not asked, since a
+        the consumer's can compute from the row, or whose key's own field is handed it
+        (``_hands_out_row``). Which member takes a row is not asked, since a
         consumer's ``is_type_of`` and the schema both decide it: a parent's type anywhere among
         them counts.
         """
@@ -339,10 +360,50 @@ class DjangoTypeDefinition:
         rows, key = model._meta.concrete_model, model._meta.pk
         return any(
             each.has_custom_id_resolver_for(key.name, pk_is_relation=key.is_relation)
+            or each._hands_out_row(key.attname)
             if each.model._meta.concrete_model is rows
             else issubclass(model, require(each.model._meta.concrete_model, is_model_class))
             for each in published_members(self._annotated_leaf(field_name))
             if each is not target
+        )
+
+    def relation_hands_out_row(self, field_name: str) -> bool:
+        """Return whether relation ``field_name`` hands its row to code, whatever it selects.
+
+        An extension on its own field is handed it, and so are the ``is_type_of`` a type that can
+        take the row declares and the ``resolve_type`` of an interface it is published as.
+        Permission classes are handed the source row. An ``origin`` Strawberry has yet to
+        decorate publishes nothing.
+        """
+        source = get_object_definition(self.origin)
+        published = None if source is None else source.get_field(field_name)
+        if published is None:
+            return False
+        leaf = published_leaf(published.type)
+        held = get_object_definition(leaf)
+        return (
+            any(type(each) is not PermissionExtension for each in published.extensions)
+            or (
+                held is not None
+                and held.is_interface
+                and read_attr(held, "resolve_type") is not None
+            )
+            or any(each.declares_is_type_of for each in published_members(leaf))
+        )
+
+    @property
+    def declares_is_type_of(self) -> bool:
+        """Whether ``origin`` answers ``is_type_of`` with a function of the consumer's."""
+        return read_attr(self.origin.is_type_of, "__module__") != install_is_type_of.__module__
+
+    def _hands_out_row(self, name: str) -> bool:
+        """Return whether the field ``origin`` publishes under ``name`` hands its row to code.
+
+        A resolver of the consumer's is, and so are permission classes and extensions.
+        """
+        published = get_object_definition(self.origin, strict=True).get_field(name)
+        return published is not None and (
+            read_attr(published, "base_resolver") is not None or has_guards(published)
         )
 
     def has_custom_id_resolver_for(self, pk_name: str, *, pk_is_relation: bool = False) -> bool:

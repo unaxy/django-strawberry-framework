@@ -57,7 +57,6 @@ from typing import (
 from django.db import models
 from django.utils.functional import Promise
 from strawberry import relay
-from strawberry.relay.fields import ConnectionExtension, NodeExtension
 from strawberry.relay.types import NodeIDPrivate
 from strawberry.types.auto import StrawberryAuto
 from strawberry.types.base import get_object_definition
@@ -105,7 +104,12 @@ from django_strawberry_framework.utils.strings import check_graphql_name
 from django_strawberry_framework.utils.typing import is_async_callable, object_result
 
 from .converters import _field_output_type_for, convert_field_output
-from .definition import DjangoTypeDefinition, surface_type_name
+from .definition import (
+    RESOLVING_EXTENSIONS,
+    DjangoTypeDefinition,
+    has_guards,
+    surface_type_name,
+)
 from .relations import PendingRelationAnnotation
 from .relay import install_is_type_of
 
@@ -992,10 +996,6 @@ def _consumer_assigned_fields(
     return assigned
 
 
-# The extensions ``relay.connection()`` and ``relay.node()`` resolve their field with.
-_RESOLVING_EXTENSIONS = (ConnectionExtension, NodeExtension)
-
-
 def inherited_field(cls: type[object], name: str) -> tuple[type[object], StrawberryField] | None:
     """Return the base class Python reads ``name`` from and the Strawberry field it assigns.
 
@@ -1011,19 +1011,10 @@ def inherited_field(cls: type[object], name: str) -> tuple[type[object], Strawbe
     return None
 
 
-def has_guards(field: StrawberryField) -> bool:
-    """Whether ``field`` declares permission classes or extensions.
-
-    Strawberry adds an extension for ``permission_classes``. The ones ``relay.connection()``
-    and ``relay.node()`` add resolve the field and guard nothing.
-    """
-    return any(type(extension) not in _RESOLVING_EXTENSIONS for extension in field.extensions)
-
-
 def resolves_itself(field: StrawberryField) -> bool:
     """Whether ``field`` has a resolver of its own: a function, or Strawberry's Relay lookup."""
     return read_attr(field, "base_resolver") is not None or any(
-        type(extension) in _RESOLVING_EXTENSIONS for extension in field.extensions
+        type(extension) in RESOLVING_EXTENSIONS for extension in field.extensions
     )
 
 

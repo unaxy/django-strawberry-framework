@@ -92,7 +92,7 @@ def test_from_django_field_scalar() -> None:
     assert fm.is_relation is False
     assert fm.nullable is False
     assert fm.related_model is None
-    assert fm.target_pk_name is None
+    assert fm.target_pk_attname is None
     assert fm.fk_id_elision_eligible is False
 
 
@@ -113,7 +113,7 @@ def test_from_django_field_forward_fk() -> None:
     assert fm.is_relation is True
     assert fm.related_model is Category
     assert fm.attname == "category_id"
-    assert fm.target_pk_name == "id"
+    assert fm.target_pk_attname == "id"
     assert fm.fk_id_elision_eligible is True
     assert fm.relation_kind == "forward_single"
     assert fm.nullable is False
@@ -131,7 +131,7 @@ def test_from_django_field_reverse_fk() -> None:
     fm = FieldMeta.from_django_field(items_field)
     assert fm.is_relation is True
     assert fm.relation_kind == "reverse_many_to_one"
-    assert fm.target_pk_name == "id"
+    assert fm.target_pk_attname == "id"
     assert fm.fk_id_elision_eligible is False
     # Many-side metadata forces false even though Django's reverse
     # descriptor has ``null=True``.
@@ -173,7 +173,7 @@ def test_from_django_field_reverse_many_to_many() -> None:
     assert fm.is_relation is True
     assert fm.relation_kind == "many"
     assert fm.related_model is Book
-    assert fm.target_pk_name == "id"
+    assert fm.target_pk_attname == "id"
     assert fm.fk_id_elision_eligible is False
     assert fm.link_table == "library_book_genres"
     assert fm.nullable is False
@@ -188,7 +188,7 @@ def test_from_django_field_many_to_many() -> None:
     assert fm.relation_kind == "many"
     assert fm.related_model is Genre
     assert fm.one_to_one is False
-    assert fm.target_pk_name == "id"
+    assert fm.target_pk_attname == "id"
     assert fm.fk_id_elision_eligible is False
     assert fm.link_table == "library_book_genres"
     # Forward M2M also gets the forced many-side nullability value.
@@ -279,7 +279,7 @@ def test_from_django_field_one_to_one() -> None:
     assert fm.one_to_one is True
     assert fm.related_model is Patron
     assert fm.attname == "patron_id"
-    assert fm.target_pk_name == "id"
+    assert fm.target_pk_attname == "id"
     assert fm.fk_id_elision_eligible is True
     # Forward OneToOne (``MembershipCard.patron``) declares no ``null=True``,
     # so the rule falls through both clauses (not reverse_one_to_one + no
@@ -297,7 +297,7 @@ def test_from_django_field_reverse_one_to_one_is_nullable() -> None:
     assert fm.is_relation is True
     assert fm.one_to_one is True
     assert fm.relation_kind == "reverse_one_to_one"
-    assert fm.target_pk_name == "id"
+    assert fm.target_pk_attname == "id"
     assert fm.fk_id_elision_eligible is False
     assert fm.nullable is True
 
@@ -318,7 +318,7 @@ def test_field_meta_slots_hashing_and_copy() -> None:
         is_relation=True,
         related_model=Category,
         attname="category_id",
-        target_pk_name="id",
+        target_pk_attname="id",
         fk_id_elision_eligible=True,
     )
     assert not hasattr(fm, "__dict__")
@@ -330,7 +330,7 @@ def test_field_meta_slots_hashing_and_copy() -> None:
         is_relation=True,
         related_model=Category,
         attname="category_id",
-        target_pk_name="id",
+        target_pk_attname="id",
         fk_id_elision_eligible=True,
     )
     assert fm == fm_same
@@ -355,7 +355,7 @@ def test_fk_id_elision_edge_cases() -> None:
 
     # Non-PK to_field: not eligible
     fm_to_field = FieldMeta.from_django_field(PatronProfile._meta.get_field("favorite_genre"))
-    assert fm_to_field.target_pk_name == "id"
+    assert fm_to_field.target_pk_attname == "id"
     assert fm_to_field.fk_id_elision_eligible is False
 
     # Composite PK target (``tests/_relation_fixtures.py::RpCompositeParent``): not eligible
@@ -589,7 +589,7 @@ def test_resolve_field_map_unregistered_stamps_field_meta_under_raw_name() -> No
     assert cat.is_relation is True
     assert cat.related_model is Category
     assert cat.fk_id_elision_eligible is True
-    assert cat.target_pk_name == "id"
+    assert cat.target_pk_attname == "id"
 
 
 def test_mti_child_type_renders_parent_link_non_null() -> None:

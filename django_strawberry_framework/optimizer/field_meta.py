@@ -60,8 +60,8 @@ class FieldMeta:
             ``category_id`` for a foreign key or ``title`` for a scalar.
             A non-concrete or many-to-many relation leaves it unset.
             The FK-id stub uses it to check and read the instance attribute.
-        target_pk_name: The related model's primary-key field name,
-            including a composite key field's name, or ``None`` for an
+        target_pk_attname: The ``attname`` of the related model's primary key
+            (``patron_id`` for a one-to-one key), or ``None`` for an
             unresolved target.
         fk_id_elision_eligible: Whether a forward single relation can
             satisfy an id-only child selection from the source row's
@@ -117,7 +117,7 @@ class FieldMeta:
     nullable: bool = False
     related_model: type[models.Model] | None = None
     attname: str | None = None
-    target_pk_name: str | None = None
+    target_pk_attname: str | None = None
     fk_id_elision_eligible: bool = False
     source_link_attnames: tuple[str, ...] = ()
     joinable: bool = True
@@ -193,7 +193,9 @@ class FieldMeta:
             nullable=relation_bool(field, "null") and not is_many_side_relation_kind(kind),
             related_model=related_model,
             attname=attname,
-            target_pk_name=related_model._meta.pk.name if related_model is not None else None,
+            target_pk_attname=related_model._meta.pk.attname
+            if related_model is not None
+            else None,
             link_table=link.carriers[0].model._meta.db_table if is_m2m and link.carriers else None,
             fk_id_elision_eligible=(
                 related_model is not None
