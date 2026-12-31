@@ -37,7 +37,7 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from functools import cache
 from itertools import takewhile
-from typing import TYPE_CHECKING, NamedTuple, TypeVar, final
+from typing import TYPE_CHECKING, NamedTuple, NoReturn, TypeVar, final
 
 from django.core.exceptions import FieldError, ValidationError
 from django.db import connections, models
@@ -143,6 +143,7 @@ from django_strawberry_framework.utils.querysets import (
     _names_to_path,
     base_queryset,
     coerce_field_value_or_none,
+    lookup_target_fields,
     split_lookup,
     truncates_to_integer,
 )
@@ -334,9 +335,8 @@ def _apply_lookup_predicate(
     key (the lookup is always the walk's). A GlobalID or raw-key
     filter passes the path its value compares (``_globalid_predicate_path``,
     computed from the walked path at filter time): the target column a
-    consumer ``relay.NodeID[...]`` names, or the pk-qualified relation path
-    ``f"{live_field_name}__pk"`` for a forward relation stored on a non-pk
-    ``to_field``, so the predicate never compares the raw FK-stored column.
+    consumer ``relay.NodeID[...]`` names, or the pk-qualified relation path, so the
+    predicate never compares the raw column a ``to_field`` link stores.
     ``exact`` is the bare path, as ``MultipleChoiceFilter.get_filter_predicate`` spells it:
     Django reads ``shelf__exact`` as a related column named ``exact`` where the target has
     one (``Query.names_to_path`` tries a name as a field first), never the bare ``shelf``.
@@ -3093,24 +3093,36 @@ def _unresolved_target_node_id(
 def _globalid_predicate_path(
     filter_instance: Filter,
     target: _GlobalIDTarget | None,
+    query: Query,
 ) -> str | None:
     """Return the ORM path a decoded node id compiles on, ``None`` for the filter's own.
 
-    A target whose id slot is not its primary key compares that slot on the
-    target rows, ``<row path>__<id_attr>`` (the bare ``id_attr`` for the owner's
-    own id), the predicate the node field filters ``{id_attr: node_id}`` by; the
-    slot names the target column itself, so a forward relation's stored link
-    (a non-pk ``to_field`` included) is joined through, never compared. Every
-    other target keeps ``_marked_pk_field_name``: ``<relation>__pk`` for a
-    relation whose link onto the target reads non-pk columns, else ``None``.
+    A filter whose own path compares the target's id column over ``query``, the rows it
+    filters (``utils/querysets.py::lookup_target_fields``), keeps that path, and a relation
+    there its own lookups (``ForeignKey.register_lookup``). Any other known target compares
+    that column on the target rows, ``<row path>__<id_attr>`` (the bare ``id_attr`` for the
+    owner's own id), the predicate the node field filters ``{id_attr: node_id}`` by: a link
+    stored on another column (a ``to_field``) is joined through, never compared. No known
+    target keeps ``_marked_pk_field_name``.
     """
-    if target is not None and target.slot is not None:
+    if target is None:
+        return _marked_pk_field_name(filter_instance)
+    compared = lookup_target_fields(query, _bound_field_name(filter_instance))
+    if target.slot is None:
+        id_attr = "pk"
+        held = len(compared) == 1 and holds_row_primary_key(
+            require(compared[0], is_concrete_field),
+            target.definition.model,
+        )
+    else:
         id_attr = target.slot.id_attr
-        view = _relation_view_of(filter_instance)
-        # A relation-view copy's target is its relation's, whose rows it reads through the alias.
-        row_path = target.row_path if view is None else view.alias
-        return f"{row_path}__{id_attr}" if row_path else id_attr
-    return _marked_pk_field_name(filter_instance)
+        held = compared == (target.slot.field,)
+    if held:
+        return None
+    view = _relation_view_of(filter_instance)
+    # A relation-view copy's target is its relation's, whose rows it reads through the alias.
+    row_path = target.row_path if view is None else view.alias
+    return f"{row_path}__{id_attr}" if row_path else id_attr
 
 
 class GlobalIDFilter(Filter):
@@ -3172,7 +3184,7 @@ class GlobalIDFilter(Filter):
             self,
             qs,
             node_id,
-            field_name=_globalid_predicate_path(self, target),
+            field_name=_globalid_predicate_path(self, target, qs.query),
         )
 
 
@@ -3296,10 +3308,9 @@ class GlobalIDMultipleChoiceFilter(MultipleChoiceFilter):
         explodes to ``IN ('2','6')``, right only for a single-digit pk.
         Non-``in`` lookups (per-element semantics, e.g. a multi-valued
         relation's ``exact``) keep the upstream OR delegation for non-empty
-        lists only, on a copy carrying the predicate path when the target's id
-        is not its primary key. The copy carries no ``null_value``: a decoded id
-        equal to the filter's null sentinel (django-filter's ``NULL_CHOICE_VALUE``)
-        compares as that value, never as ``IS NULL``.
+        lists only, on a copy carrying the predicate path and no ``null_value``: a
+        decoded id equal to the filter's null sentinel (django-filter's
+        ``NULL_CHOICE_VALUE``) compares as that value, never as ``IS NULL``.
         """
         if value is None:
             return super().filter(qs, None)
@@ -3322,7 +3333,7 @@ class GlobalIDMultipleChoiceFilter(MultipleChoiceFilter):
             )
             for idx, item in enumerate(members)
         ]
-        path = _globalid_predicate_path(self, target)
+        path = _globalid_predicate_path(self, target, qs.query)
         lookup_expr = _bound_lookup_expr(self)
         if lookup_expr != "in":
             # Upstream's per-element predicates read ``field_name``, ``lookup_expr`` and
@@ -3334,18 +3345,6 @@ class GlobalIDMultipleChoiceFilter(MultipleChoiceFilter):
                 rebound.field_name = path
                 rebound.lookup_expr = lookup_expr
             return super(GlobalIDMultipleChoiceFilter, rebound).filter(qs, node_ids)
-        # ``_globalid_predicate_path`` DERIVES the path from the LIVE ``field_name``
-        # (immune to ``_expand_related_filter`` rebasing): the target's id column for a
-        # consumer ``relay.NodeID[...]`` target, the pk-qualified relation path
-        # ``f"{self.field_name}__pk"`` for a non-pk-``to_field`` relation into a
-        # pk-id target; every other target passes ``None``, leaving the predicate
-        # byte-identical to the raw ``{field_name__in: node_ids}`` form. Framework
-        # generation stamps the marker on this filter for a many-to-many whose through
-        # foreign key onto the target has a non-pk ``to_field``, and for a forward,
-        # single-valued FK bound on a non-pk ``to_field`` whose ``in`` lookup is
-        # list-shaped: ``filter_for_field`` selects ``GlobalIDMultipleChoiceFilter`` for
-        # such an ``in`` and applies the marker, so the path is honored identically to
-        # ``GlobalIDFilter``'s single-value ``in`` (shared derivation, one home).
         return _apply_lookup_predicate(self, qs, node_ids, field_name=path)
 
 
@@ -4025,14 +4024,80 @@ def refuse_unresolvable_lookup(
     )
     if refused is None:
         return
+    _raise_unresolvable_lookup(filterset_cls, filter_name, filter_instance, refused, path)
+
+
+def refuse_unresolvable_id_lookup(
+    filterset_cls: type[FilterSet],
+    filter_name: str,
+    filter_instance: Filter,
+    site: Filter,
+) -> None:
+    """Refuse a GlobalID filter whose lookup the column its id is compared on does not register.
+
+    A relation answers lookups of its own (one a project registers on ``ForeignKey``), which
+    ``refuse_unresolvable_lookup`` asks it. An id its link does not store, or one compared on
+    a walked hop's rows, meets the target's id column instead (``_globalid_predicate_path``),
+    and that column has to know the lookup too. ``site`` is a filter a request running
+    ``filter_instance`` decodes in (``filters/sets.py::FilterSet._globalid_decode_sites``).
+    Asked as ``refuse_unresolvable_lookup`` is, but once every type is collected: by the
+    finalizer for a served set, at first use for an unserved one. The finalizer asks a flat copy
+    after every set's own filters, so one refused there answers on its set and nested: the
+    message names the copy and the ``RelatedFilter`` publishing it, and ``flat=False``.
+    """
+    target = _globalid_target(site, stable=True)
+    if target is None or not _runs_shipped_filter(filter_instance):
+        return
+    model = require(_set_model(read_attr(site, "parent")), is_model_class)
+    path = _globalid_predicate_path(site, target, Query(model)) or _bound_field_name(site)
+    refused = _unresolvable_lookup(model, path, _bound_lookup_expr(site), bounds=False)
+    if refused is not None:
+        declaration = _leaf_declaration(filter_instance, filterset_cls)
+        _raise_unresolvable_lookup(
+            declaration.filterset or filterset_cls,
+            (declaration.attribute or filter_name).rpartition(".")[2],
+            declaration.declared,
+            refused,
+            path,
+            flat_copy=(f"{filterset_cls.__name__}.{filter_name}", declaration.through[-1])
+            if declaration.through
+            else None,
+        )
+
+
+def _raise_unresolvable_lookup(
+    filterset_cls: type[BaseFilterSet],
+    filter_name: str,
+    filter_instance: Filter,
+    refused: tuple[ModelField, LookupValidationError],
+    path: str,
+    *,
+    flat_copy: tuple[str, str] | None = None,
+) -> NoReturn:
+    """Raise the refusal of a filter whose ``path`` ends on a field ``_unresolvable_lookup`` refused.
+
+    ``flat_copy`` is the copy refused where the filter itself answers, and the
+    ``RelatedFilter`` publishing it, each as ``<set>.<name>``.
+    """
     field, refusal = refused
+    field_name = _declared_field_name(filter_instance)
+    lookup_expr = introspection.text(filter_instance.lookup_expr)
     related_key = _related_column_hint(field, path)
+    if flat_copy is None:
+        outcome = "so every request naming the filter would be refused. Spell"
+    else:
+        copied, branch = flat_copy
+        outcome = (
+            f"the column its flat copy {copied} compares, so every request naming that copy would "
+            f"be refused. RelatedFilter {branch} publishes the copy: declare it with flat=False to "
+            "publish none, spell"
+        )
     raise ConfigurationError(
         f"FilterSet {filterset_cls.__qualname__}: {introspection.kind(filter_instance)} "
         f"{filter_name!r} has field_name {field_name!r} and lookup_expr {lookup_expr!r}, "
         "but Django resolves no transform or "
         f"lookup {refusal.part!r} on {_field_label(field)} ({introspection.kind(field)}), "
-        "so every request naming the filter would be refused. Spell the transforms and lookup "
+        f"{outcome} the transforms and lookup "
         "the field registers (a column's lookups belong in lookup_expr, not field_name"
         f"{related_key}), register a project lookup at startup (Field.register_lookup in "
         "AppConfig.ready), or read the value in `method=`.",

@@ -18,18 +18,30 @@ import pytest
 import strawberry
 from apps.library import models
 from django.db import models as django_models
+from django.db.models.lookups import Exact
+from django.test.utils import register_lookup
 from django_filters import CharFilter, ModelChoiceFilter
 from graphql_client import JSONObject, RecordCompiledSql, SchemaMount, graphql_payload
+from strawberry import relay
 from typing_extensions import override
 
 from django_strawberry_framework import (
+    DjangoConnection,
+    DjangoConnectionField,
     DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
     finalize_django_types,
     strawberry_config,
 )
-from django_strawberry_framework.filters import FilterInput, FilterSet, RelatedFilter
+from django_strawberry_framework.exceptions import ConfigurationError
+from django_strawberry_framework.filters import (
+    FilterInput,
+    FilterSet,
+    GlobalIDFilter,
+    GlobalIDMultipleChoiceFilter,
+    RelatedFilter,
+)
 from tests._idioms import published_where, root_table_sql, rows_filter_input, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
@@ -250,6 +262,527 @@ def test_to_field_raw_pk_and_model_choice_carriers_do_not_compare_the_stored_nam
     where = published_where(schema, (leaf, "exact"), saved_pk(world.genres[target]))
     assert _post(schema, where, "postalCode") == _profiles(world, *names)
     _assert_profile_request_sql(sqls)
+
+
+def _global_id_schema(*, over_patrons: bool) -> DjangoSchema:
+    """Serve profiles, or their patrons, by sets declaring GlobalID filters over ``favorite_genre``."""
+
+    class ProfileSet(FilterSet):
+        liked = GlobalIDFilter(field_name="favorite_genre")
+        liked_any = GlobalIDMultipleChoiceFilter(field_name="favorite_genre", lookup_expr="in")
+        not_liked = GlobalIDFilter(field_name="favorite_genre", exclude=True)
+
+        class Meta:
+            model = models.PatronProfile
+            fields = {"postal_code": ["exact"]}
+
+    class PatronSet(FilterSet):
+        profile = RelatedFilter(ProfileSet, field_name="profile")
+        liked_across = GlobalIDFilter(field_name="profile__favorite_genre")
+
+        class Meta:
+            model = models.Patron
+            fields = {"name": ["exact"]}
+
+    class GenreNode(DjangoType):
+        class Meta:
+            model = models.Genre
+            fields = ("name",)
+            interfaces = (relay.Node,)
+
+    class ProfileOutput(DjangoType):
+        class Meta:
+            model = models.PatronProfile
+            fields = ("postal_code",)
+            filterset_class = ProfileSet
+
+    class PatronOutput(DjangoType):
+        class Meta:
+            model = models.Patron
+            fields = ("name",)
+            filterset_class = PatronSet
+
+    def profile_rows(
+        root: object,
+        info: strawberry.Info[object, object],
+        where: Annotated[FilterInput[ProfileSet], strawberry.argument(name="filter")],
+    ) -> django_models.QuerySet[models.PatronProfile]:
+        del root
+        queryset = models.PatronProfile.objects.order_by("pk")
+        return ProfileSet.apply_sync(where, queryset, info)
+
+    @strawberry.type
+    class ProfileQuery:
+        rows: django_models.QuerySet[models.PatronProfile] = strawberry.field(
+            resolver=profile_rows,
+            graphql_type=list[ProfileOutput],
+        )
+
+    def patron_rows(
+        root: object,
+        info: strawberry.Info[object, object],
+        where: Annotated[FilterInput[PatronSet], strawberry.argument(name="filter")],
+    ) -> django_models.QuerySet[models.Patron]:
+        del root
+        queryset = models.Patron.objects.order_by("pk")
+        return PatronSet.apply_sync(where, queryset, info)
+
+    @strawberry.type
+    class PatronQuery:
+        rows: django_models.QuerySet[models.Patron] = strawberry.field(
+            resolver=patron_rows,
+            graphql_type=list[PatronOutput],
+        )
+
+    finalize_django_types()
+    return DjangoSchema(
+        query=PatronQuery if over_patrons else ProfileQuery,
+        types=(GenreNode,),
+        config=strawberry_config(),
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("path", "names"),
+    [
+        (("liked", "exact"), ["open"]),
+        (("liked_any", "in_"), ["open"]),
+        (("not_liked", "exact"), ["secret", "none", "decoy"]),
+        (("liked_across", "exact"), ["open"]),
+        (("profile_liked", "exact"), ["open"]),
+        (("profile", "liked", "exact"), ["open"]),
+    ],
+    ids=[
+        "one",
+        "list",
+        "excluded",
+        "across",
+        "flat-copy",
+        "nested",
+    ],
+)
+def test_a_declared_global_id_over_a_to_field_key_compares_the_target_key(
+    path: tuple[str, ...],
+    names: list[str],
+) -> None:
+    """The id names Genre's primary key, never the profile whose stored genre name equals it."""
+    world = _world()
+    over_patrons = path[0] in {"liked_across", "profile_liked", "profile"}
+    schema = _global_id_schema(over_patrons=over_patrons)
+    sent = relay.to_base64("library.genre", saved_pk(world.genres["open"]))
+    where = published_where(schema, path, [sent] if path[0] == "liked_any" else sent)
+    label = "name" if over_patrons else "postalCode"
+    prefix = "patron-" if over_patrons else ""
+    assert _post(schema, where, label) == {
+        "data": {"rows": [{label: prefix + name} for name in names]},
+    }
+
+
+def _same_key_set(relation: str) -> type[FilterSet]:
+    """A set comparing the ids of ``relation`` with a project lookup, ``same_key``."""
+
+    class ProfileSet(FilterSet):
+        one = GlobalIDFilter(field_name=relation, lookup_expr="same_key")
+        some = GlobalIDMultipleChoiceFilter(field_name=relation, lookup_expr="same_key")
+
+        class Meta:
+            model = models.PatronProfile
+            fields = ()
+
+    return ProfileSet
+
+
+def _same_key_schema(filterset: type[FilterSet] | None) -> DjangoSchema:
+    """Serve every profile through ``filterset``, or none, beside the Relay types its ids name."""
+
+    class GenreNode(DjangoType):
+        class Meta:
+            model = models.Genre
+            fields = ("name",)
+            interfaces = (relay.Node,)
+
+    class PatronNode(DjangoType):
+        class Meta:
+            model = models.Patron
+            fields = ("name",)
+            interfaces = (relay.Node,)
+
+    class ProfileNode(DjangoType):
+        class Meta:
+            model = models.PatronProfile
+            fields = ("postal_code",)
+            interfaces = (relay.Node,)
+            filterset_class = filterset
+
+    @strawberry.type
+    class Query:
+        rows: DjangoConnection[ProfileNode] = DjangoConnectionField(ProfileNode)
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, types=(GenreNode, PatronNode), config=strawberry_config())
+
+
+def _same_key_rows(schema: DjangoSchema, leaf: str, sent: str) -> JSONObject:
+    where = published_where(schema, (leaf, "same_key"), [sent] if leaf == "some" else sent)
+    return _post(schema, where, "edges { node { postalCode } }")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("leaf", ["one", "some"])
+def test_a_global_id_over_a_plain_key_answers_a_lookup_only_the_relation_registers(
+    leaf: str,
+) -> None:
+    """The key stores the id itself, so the relation's own lookup compares it, unjoined."""
+    world = _world()
+    with register_lookup(django_models.ForeignKey, Exact, lookup_name="same_key"):
+        schema = _same_key_schema(_same_key_set("patron"))
+        patron = world.profiles["secret"].patron
+        answered = _same_key_rows(
+            schema,
+            leaf,
+            relay.to_base64("library.patron", saved_pk(patron)),
+        )
+    assert answered == {"data": {"rows": {"edges": [{"node": {"postalCode": "secret"}}]}}}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("leaf", ["one", "some"])
+def test_a_global_id_over_a_to_field_key_compares_by_a_lookup_of_the_target_key(
+    leaf: str,
+) -> None:
+    """Registered on the relation and on the id column alike, the lookup compares Genre's own id."""
+    world = _world()
+    with (
+        register_lookup(django_models.ForeignKey, Exact, lookup_name="same_key"),
+        register_lookup(django_models.AutoField, Exact, lookup_name="same_key"),
+        register_lookup(django_models.BigAutoField, Exact, lookup_name="same_key"),
+    ):
+        schema = _same_key_schema(_same_key_set("favorite_genre"))
+        answered = _same_key_rows(
+            schema,
+            leaf,
+            relay.to_base64("library.genre", saved_pk(world.genres["open"])),
+        )
+    assert answered == {"data": {"rows": {"edges": [{"node": {"postalCode": "open"}}]}}}
+
+
+@pytest.mark.django_db
+def test_a_declared_global_id_over_a_two_column_link_compares_the_target_key() -> None:
+    """A label's shelf is linked by branch and code, neither of which is the id."""
+
+    class LabelSet(FilterSet):
+        on = GlobalIDFilter(field_name="shelf")
+        off = GlobalIDMultipleChoiceFilter(field_name="shelf", exclude=True)
+
+        class Meta:
+            model = models.ShelfLabel
+            fields = ()
+
+    class ShelfNode(DjangoType):
+        class Meta:
+            model = models.Shelf
+            fields = ("code",)
+            interfaces = (relay.Node,)
+
+    class LabelNode(DjangoType):
+        class Meta:
+            model = models.ShelfLabel
+            fields = ("text",)
+            interfaces = (relay.Node,)
+            filterset_class = LabelSet
+
+    @strawberry.type
+    class Query:
+        rows: DjangoConnection[LabelNode] = DjangoConnectionField(LabelNode)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, types=(ShelfNode,), config=strawberry_config())
+    branch = models.Branch.objects.create(name="north")
+    shelves = [models.Shelf.objects.create(code=code, branch=branch) for code in ("A", "B")]
+    for shelf in shelves:
+        _ = models.ShelfLabel.objects.create(
+            branch=branch,
+            shelf_code=shelf.code,
+            text=shelf.code,
+        )
+    sent = relay.to_base64("library.shelf", saved_pk(shelves[0]))
+    answers = {
+        leaf: _post(
+            schema,
+            published_where(schema, (leaf, "exact"), [sent] if leaf == "off" else sent),
+            "edges { node { text } }",
+        )
+        for leaf in ("on", "off")
+    }
+    assert answers == {
+        leaf: {"data": {"rows": {"edges": [{"node": {"text": text}}]}}}
+        for leaf, text in (("on", "A"), ("off", "B"))
+    }
+
+
+@pytest.mark.django_db
+def test_a_global_id_over_an_inherited_key_answers_a_lookup_of_that_column() -> None:
+    """A desk's id is its venue's, so the venue's column is compared, not the link storing it."""
+
+    class DeskSet(FilterSet):
+        desk = GlobalIDFilter(field_name="id", lookup_expr="same_key")
+
+        class Meta:
+            model = models.LendingDesk
+            fields = ()
+
+    class DeskNode(DjangoType):
+        class Meta:
+            model = models.LendingDesk
+            fields = ("name",)
+            interfaces = (relay.Node,)
+            filterset_class = DeskSet
+
+    @strawberry.type
+    class Query:
+        rows: DjangoConnection[DeskNode] = DjangoConnectionField(DeskNode)
+
+    asked, _ = (models.LendingDesk.objects.create(name=name) for name in ("front", "back"))
+    with (
+        register_lookup(django_models.AutoField, Exact, lookup_name="same_key"),
+        register_lookup(django_models.BigAutoField, Exact, lookup_name="same_key"),
+    ):
+        finalize_django_types()
+        schema = DjangoSchema(query=Query, config=strawberry_config())
+        sent = relay.to_base64("library.lendingdesk", saved_pk(asked))
+        where = published_where(schema, ("desk", "same_key"), sent)
+        answered = _post(schema, where, "edges { node { name } }")
+    assert answered == {"data": {"rows": {"edges": [{"node": {"name": "front"}}]}}}
+
+
+@pytest.mark.parametrize("served", [True, False], ids=["served", "unserved"])
+def test_a_global_id_lookup_the_target_key_does_not_register_is_refused_at_build(
+    *,
+    served: bool,
+) -> None:
+    """A ``to_field`` key stores no id, so a lookup only the relation knows compares none."""
+    filterset = _same_key_set("favorite_genre")
+    with register_lookup(django_models.ForeignKey, Exact, lookup_name="same_key"):
+        if not served:
+            _ = _same_key_schema(None)
+        with pytest.raises(ConfigurationError) as refused:
+            _ = _same_key_schema(filterset) if served else filterset.get_filters()
+    assert (
+        "GlobalIDFilter 'one' has field_name 'favorite_genre' and lookup_expr 'same_key', but "
+        "Django resolves no transform or lookup 'same_key' on Genre.id"
+    ) in str(refused.value)
+
+
+@pytest.mark.django_db
+def test_a_global_id_filter_building_its_own_predicate_keeps_a_lookup_the_target_key_lacks() -> (
+    None
+):
+    """What a project's own predicate compares is its own, so the build does not judge it."""
+    world = _world()
+
+    class NamedFilter(GlobalIDMultipleChoiceFilter):
+        @override
+        def get_filter_predicate(self, v: object) -> dict[str, object]:
+            return {"postal_code": "open"}
+
+    class ProfileSet(FilterSet):
+        some = NamedFilter(field_name="favorite_genre", lookup_expr="same_key")
+
+        class Meta:
+            model = models.PatronProfile
+            fields = ()
+
+    with register_lookup(django_models.ForeignKey, Exact, lookup_name="same_key"):
+        schema = _same_key_schema(ProfileSet)
+        sent = relay.to_base64("library.genre", saved_pk(world.genres["secret"]))
+        answered = _same_key_rows(schema, "some", sent)
+    assert answered == {"data": {"rows": {"edges": [{"node": {"postalCode": "open"}}]}}}
+
+
+def _shelf_holding_schema(*, flat: bool) -> DjangoSchema:
+    """Serve books through a set reaching ``ShelfSet.holds``, a reverse key's ``same_key``, by its shelf."""
+
+    class ShelfSet(FilterSet):
+        holds = GlobalIDFilter(field_name="books", lookup_expr="same_key")
+
+        class Meta:
+            model = models.Shelf
+            fields = ()
+
+    class BookSet(FilterSet):
+        shelf = RelatedFilter(ShelfSet, field_name="shelf", flat=flat)
+
+        class Meta:
+            model = models.Book
+            fields = ()
+
+    class ShelfNode(DjangoType):
+        class Meta:
+            model = models.Shelf
+            fields = ("code",)
+            interfaces = (relay.Node,)
+            filterset_class = ShelfSet
+
+    class BookNode(DjangoType):
+        class Meta:
+            model = models.Book
+            fields = ("title",)
+            interfaces = (relay.Node,)
+            filterset_class = BookSet
+
+    @strawberry.type
+    class Query:
+        rows: DjangoConnection[BookNode] = DjangoConnectionField(BookNode)
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, types=(ShelfNode,), config=strawberry_config())
+
+
+def test_a_global_id_lookup_a_flat_copy_cannot_compare_is_refused_naming_its_declaration() -> None:
+    """The reverse key answers it, but the copy a ``RelatedFilter`` publishes compares the id column."""
+    with (
+        register_lookup(django_models.ForeignKey, Exact, lookup_name="same_key"),
+        pytest.raises(ConfigurationError) as refused,
+    ):
+        _ = _shelf_holding_schema(flat=True)
+    message = str(refused.value)
+    assert (
+        "ShelfSet: GlobalIDFilter 'holds' has field_name 'books' and lookup_expr 'same_key', but "
+        "Django resolves no transform or lookup 'same_key' on Book.id"
+    ) in message
+    assert (
+        "the column its flat copy BookSet.shelf__holds compares, so every request naming that copy "
+        "would be refused. RelatedFilter BookSet.shelf publishes the copy: declare it with "
+        "flat=False to publish none, "
+    ) in message
+    assert "every request naming the filter" not in message
+
+
+def test_a_global_id_lookup_a_copy_two_hops_away_cannot_compare_names_the_inner_related_filter() -> (
+    None
+):
+    """The set declaring the ``RelatedFilter`` next to the filter publishes every copy of it."""
+
+    class ShelfSet(FilterSet):
+        holds = GlobalIDFilter(field_name="books", lookup_expr="same_key")
+
+        class Meta:
+            model = models.Shelf
+            fields = ()
+
+    class BookSet(FilterSet):
+        shelf = RelatedFilter(ShelfSet, field_name="shelf")
+
+        class Meta:
+            model = models.Book
+            fields = ()
+
+    class LoanSet(FilterSet):
+        book = RelatedFilter(BookSet, field_name="book")
+
+        class Meta:
+            model = models.Loan
+            fields = ()
+
+    class ShelfNode(DjangoType):
+        class Meta:
+            model = models.Shelf
+            fields = ("code",)
+            interfaces = (relay.Node,)
+
+    class BookNode(DjangoType):
+        class Meta:
+            model = models.Book
+            fields = ("title",)
+            interfaces = (relay.Node,)
+
+    class LoanNode(DjangoType):
+        class Meta:
+            model = models.Loan
+            fields = ("note",)
+            interfaces = (relay.Node,)
+            filterset_class = LoanSet
+
+    del ShelfNode, BookNode, LoanNode
+    with (
+        register_lookup(django_models.ForeignKey, Exact, lookup_name="same_key"),
+        pytest.raises(ConfigurationError) as refused,
+    ):
+        finalize_django_types()
+    assert (
+        "its flat copy LoanSet.book__shelf__holds compares, so every request naming that copy "
+        "would be refused. RelatedFilter BookSet.shelf publishes the copy: "
+    ) in str(refused.value)
+
+
+@pytest.mark.django_db
+def test_a_global_id_lookup_only_a_flat_copy_cannot_compare_answers_without_the_copy() -> None:
+    """``flat=False`` is the remedy the refusal names: the filter itself compares the reverse key."""
+    branch = models.Branch.objects.create(name="north")
+    books = [
+        models.Book.objects.create(
+            title=code,
+            shelf=models.Shelf.objects.create(code=code, branch=branch),
+        )
+        for code in ("A", "B")
+    ]
+    with register_lookup(django_models.ForeignKey, Exact, lookup_name="same_key"):
+        schema = _shelf_holding_schema(flat=False)
+        sent = relay.to_base64("library.book", saved_pk(books[0]))
+        where = published_where(schema, ("shelf", "holds", "same_key"), sent)
+        answered = _post(schema, where, "edges { node { title } }")
+    assert answered == {"data": {"rows": {"edges": [{"node": {"title": "A"}}]}}}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("leaf", ["one", "some"])
+def test_a_declared_global_id_into_a_model_no_type_exposes_compares_the_stored_name(
+    leaf: str,
+) -> None:
+    """With no Genre type to say what an id carries, it stands for the link's own column."""
+    world = _world()
+
+    class ProfileSet(FilterSet):
+        one = GlobalIDFilter(field_name="favorite_genre")
+        some = GlobalIDMultipleChoiceFilter(field_name="favorite_genre", lookup_expr="in")
+
+        class Meta:
+            model = models.PatronProfile
+            fields = {"postal_code": ["exact"]}
+
+    class ProfileOutput(DjangoType):
+        class Meta:
+            model = models.PatronProfile
+            fields = ("postal_code",)
+            filterset_class = ProfileSet
+
+    def resolve_rows(
+        root: object,
+        info: strawberry.Info[object, object],
+        where: Annotated[FilterInput[ProfileSet], strawberry.argument(name="filter")],
+    ) -> django_models.QuerySet[models.PatronProfile]:
+        del root
+        queryset = models.PatronProfile.objects.order_by("pk")
+        return ProfileSet.apply_sync(where, queryset, info)
+
+    @strawberry.type
+    class Query:
+        rows: django_models.QuerySet[models.PatronProfile] = strawberry.field(
+            resolver=resolve_rows,
+            graphql_type=list[ProfileOutput],
+        )
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, config=strawberry_config())
+
+    def asked(node_id: object) -> JSONObject:
+        sent = relay.to_base64("library.genre", str(node_id))
+        path, value = ((leaf, "in_"), [sent]) if leaf == "some" else ((leaf, "exact"), sent)
+        return _post(schema, published_where(schema, path, value), "postalCode")
+
+    assert asked("open") == _profiles(world, "open")
+    assert asked(saved_pk(world.genres["open"])) == _profiles(world, "decoy")
 
 
 @pytest.mark.django_db

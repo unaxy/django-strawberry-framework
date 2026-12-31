@@ -271,6 +271,7 @@ from .base import (
     refuse_identityless_relation,
     refuse_listless_lookup,
     refuse_querysetless_choice,
+    refuse_unresolvable_id_lookup,
     refuse_unresolvable_lookup,
 )
 from .form_binding import (
@@ -4171,7 +4172,8 @@ class FilterSet(
         ``filter`` (``_runs_shipped_filter``) whose ``field_name`` names a relation Django
         builds no join for (``filters/inputs.py::refuse_joinless_relation``), whose
         ``field_name`` and ``lookup_expr`` Django resolves on no queryset
-        (``filters/base.py::refuse_unresolvable_lookup``) or, on a ``ListFilter`` /
+        (``filters/base.py::refuse_unresolvable_lookup``), a GlobalID one's on the column its
+        id is compared on (``filters/base.py::refuse_unresolvable_id_lookup``), or, on a ``ListFilter`` /
         ``ArrayFilter``, whose lookup compares one value where the filter applies a list
         (``filters/base.py::refuse_listless_lookup``), and a model-choice filter with no
         queryset (``filters/base.py::refuse_querysetless_choice``) unless the set overrides
@@ -4196,7 +4198,8 @@ class FilterSet(
                 filter_instance,
                 expansion.get(filter_name),
             )
-            # An expanded copy is its declaring set's filter, refused when that set published.
+            # An expanded copy's declaration is asked where its own set publishes it. The id column
+            # the copy itself compares is asked by the finalizer alone, so of a served set only.
             if _expansion_record(filter_instance) is None:
                 shipped = _runs_shipped_filter(filter_instance)
                 refuse_identityless_relation(cls, filter_name, filter_instance, shipped=shipped)
@@ -4206,6 +4209,9 @@ class FilterSet(
                     refuse_joinless_relation(cls, filter_instance)
                     refuse_unresolvable_lookup(cls, filter_name, filter_instance)
                     refuse_listless_lookup(cls, filter_name, filter_instance)
+                    if registry.is_finalized() and _decodes_before_binding(filter_instance):
+                        for site in cls._globalid_decode_sites(filter_instance):
+                            refuse_unresolvable_id_lookup(cls, filter_name, filter_instance, site)
         model = cls._meta.model
         routed: set[str] = set()
         if model is not None:
