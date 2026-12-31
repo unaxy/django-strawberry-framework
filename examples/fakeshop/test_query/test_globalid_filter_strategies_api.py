@@ -42,7 +42,8 @@ error on the async view, unless the type's ``get_queryset`` projects it, which t
 connection root runs and a hand-written root resolver does not. A source-side
 ``.only("branch__name")`` (the resolver's queryset, or the source type's ``get_queryset``)
 keeps that column in the one joined statement, and a ``relay.NodeID`` on the one column the
-id reads is projected on every path.
+id reads is projected on every path. A relation published as a secondary type whose id reads
+the key is served from the stored key, whatever ``resolve_id`` the model's primary type has.
 """
 
 import asyncio
@@ -4934,7 +4935,8 @@ def _shelf_branch_schema(shape: str, *, optimized: bool, lever: str = "") -> Dja
     """Shelves whose ``branch`` targets a Relay type the ``shape`` strategy names.
 
     ``resolve-id`` gives the branch type a consumer ``resolve_id`` instead of a strategy,
-    ``node-id`` a ``relay.NodeID`` on ``name``. ``lever`` names the projection carrying
+    ``node-id`` a ``relay.NodeID`` on ``name``, and ``secondary`` leaves it none but gives
+    the primary branch type one. ``lever`` names the projection carrying
     ``name``: ``target-hook`` a branch-type ``get_queryset`` projecting it, ``source-hook``
     a shelf-type ``get_queryset`` projecting ``branch__name``, ``resolver`` the ``shelves``
     resolver's queryset projecting ``branch__name``. ``shelves`` and ``branches`` are
@@ -4955,6 +4957,15 @@ def _shelf_branch_schema(shape: str, *, optimized: bool, lever: str = "") -> Dja
         namespace["resolve_id"] = classmethod(_branch_id_from_name)
     elif shape == "node-id":
         namespace["__annotations__"] = {"name": relay.NodeID[str]}
+    elif shape == "secondary":
+        meta["primary"] = False
+        _ = make_django_type(
+            "OwnIdBranchNode",
+            models.Branch,
+            ("id", "name"),
+            meta_extra={"primary": True},
+            namespace_extra={"resolve_id": classmethod(_branch_id_from_name)},
+        )
     else:
         meta["globalid_strategy"] = _branch_slot_from_name if shape == "callable" else shape
     branch_type = make_django_type(
@@ -4964,6 +4975,8 @@ def _shelf_branch_schema(shape: str, *, optimized: bool, lever: str = "") -> Dja
         meta_extra=meta,
         namespace_extra=namespace,
     )
+    if shape == "secondary":
+        shelf_namespace["__annotations__"] = {"branch": branch_type}
     shelf_type = make_django_type(
         "SlotShelf",
         models.Shelf,
@@ -5061,6 +5074,24 @@ def test_the_model_strategy_elides_an_id_only_relation_in_one_statement() -> Non
 
     slots = [relay.GlobalID.from_id(value).type_name for value in id_only]
     assert slots == ["library.branch", "library.branch"]
+    assert table_reads(sql, "library_shelf") == {"library_shelf": 1}, sql
+    assert tables_named(sql, "library_branch") == [], sql
+
+
+@pytest.mark.django_db
+def test_an_id_only_relation_sent_as_a_secondary_type_ignores_the_primarys_resolve_id() -> None:
+    """A ``resolve_id`` on the model's primary type keeps no join for a relation sent as another.
+
+    The secondary type's id reads the branch key, which the shelf row stores, so one shelf
+    statement answers ``branch { id }`` with the ids ``branch { id name }`` and the
+    unoptimized schema answer, and no statement names ``library_branch``.
+    """
+    id_only, sql = _id_only_branch_ids("secondary")
+
+    branches = models.Branch.objects.order_by("pk")
+    assert [relay.GlobalID.from_id(value).node_id for value in id_only] == [
+        str(branch.pk) for branch in branches
+    ]
     assert table_reads(sql, "library_shelf") == {"library_shelf": 1}, sql
     assert tables_named(sql, "library_branch") == [], sql
 

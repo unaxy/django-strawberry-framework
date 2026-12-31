@@ -1418,10 +1418,8 @@ def _edition_imprint_node_id(_cls: type[object], root: Edition, *, info: object)
 def test_plan_does_not_elide_when_relay_target_keyed_off_id_resolves_id_custom() -> None:
     """A consumer ``resolve_id`` on a target keyed by ``isbn_13`` keeps the join.
 
-    The definition's custom-resolver check looks for ``resolve_<key>`` and so
-    does not see a ``resolve_id`` on a key named otherwise; the GlobalID
-    selection names no column then (``optimizer/walker.py::_relay_id_field``)
-    and resolves under ``id``, which no field of ``Edition`` holds.
+    The definition's custom-resolver check counts a Relay type's ``resolve_id``
+    whatever its key is named, so the stored key does not answer ``{ id }``.
     """
     make_django_type(
         "CustomIdEditionType",
