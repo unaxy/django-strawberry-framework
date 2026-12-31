@@ -111,7 +111,7 @@ import enum
 import re
 from collections.abc import Callable, Sequence
 from types import new_class
-from typing import Annotated, ClassVar
+from typing import Annotated
 
 import pytest
 import strawberry
@@ -2861,16 +2861,15 @@ def _is_closed(row: object, _info: object) -> bool:
     return isinstance(row, models.Branch) and row.city == "closed"
 
 
-def _names_the_type(row: object, _info: object, _abstract: object) -> str:
-    return "ClosedBranchType" if _is_closed(row, None) else "OpenBranchType"
-
-
 @strawberry.interface
 class _CityBranch:
     """Reads the row to name the type that takes it."""
 
     id: strawberry.ID
-    resolve_type: ClassVar[Callable[[object, object, object], str]] = staticmethod(_names_the_type)
+
+    @staticmethod
+    def resolve_type(row: object, _info: object, _abstract: object) -> str:
+        return "ClosedBranchType" if _is_closed(row, None) else "OpenBranchType"
 
 
 @pytest.mark.usefixtures("private_registry")
