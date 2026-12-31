@@ -1446,7 +1446,7 @@ _PINS_REVERTED = "syncs away the job's uv pip install pins without --no-sync"
 #: The problem of an upgrading ``uv sync`` no lock check it can rely on precedes.
 _UNCHECKED_UPGRADE = "upgrades with no unconditional uv lock --check before it"
 #: The workflow files that run a ``uv sync``; the check must read one in each.
-_UV_SYNCING_WORKFLOWS = ("django.yml", "kanban-pages.yml", "postgres.yml")
+_UV_SYNCING_WORKFLOWS = ("django.yml", "kanban-pages.yml", "live-batch.yml", "postgres.yml")
 
 
 def _local_actions_dir_problems(root: Path) -> list[str]:
