@@ -8,6 +8,7 @@ visibility hook and an explicit RelatedFilter admission remain separate modes.
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 from collections.abc import Generator, Sequence
 from decimal import Decimal
@@ -21,7 +22,13 @@ from django.db import connection as db_connection
 from django.db import models as db_models
 from django.db.models import Model, QuerySet, Transform
 from django.utils.functional import cached_property
-from graphql_client import JSONObject, SchemaMount, graphql_payload, json_list
+from graphql_client import (
+    JSONObject,
+    SchemaMount,
+    graphql_payload,
+    json_list,
+    response_json,
+)
 from strawberry import relay
 from strawberry.scalars import JSON
 from typing_extensions import override
@@ -34,10 +41,16 @@ from django_strawberry_framework import (
     finalize_django_types,
     strawberry_config,
 )
-from django_strawberry_framework.filters import FilterSet, RelatedFilter
+from django_strawberry_framework.filters import (
+    FilterSet,
+    GlobalIDFilter,
+    GlobalIDMultipleChoiceFilter,
+    RelatedFilter,
+)
 from django_strawberry_framework.filters.base import (
     RelationPkMultipleFilter,
 )
+from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import (
     call_method,
@@ -54,7 +67,11 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.usefixtures("private_registry")
 
 
-_MOUNT = SchemaMount(__name__, "graphql-identity-columns/")
+_MOUNT = SchemaMount(
+    __name__,
+    "graphql-identity-columns/",
+    async_route="graphql-identity-columns-async/",
+)
 urlpatterns = _MOUNT.urlpatterns
 
 
@@ -453,9 +470,27 @@ class _HttpSourceCodedLink(_IdentityRow):
         db_table = "live_identity_source_coded_link"
 
 
+class _HttpCodedSeat(_IdentityRow):
+    """A row holding one ``_HttpCodedTarget`` of its own by its ``code``, not its primary key."""
+
+    name: db_models.TextField[str, str] = db_models.TextField()
+    target: db_models.OneToOneField[_HttpCodedTarget, _HttpCodedTarget] = db_models.OneToOneField(
+        _HttpCodedTarget,
+        on_delete=db_models.CASCADE,
+        to_field="code",
+        related_name="+",
+    )
+
+    class Meta(_IdentityRow.Meta):
+        managed = False
+        app_label = "library"
+        db_table = "live_identity_coded_seat"
+
+
 _CODED_MODELS: tuple[type[Model], ...] = (
     _HttpCodedOwner,
     _HttpCodedTarget,
+    _HttpCodedSeat,
     _HttpTargetCodedLink,
     _HttpSourceCodedLink,
 )
@@ -468,8 +503,8 @@ def coded_links() -> Generator[None, None, None]:
     Owners ``alpha`` (pk 1, code 2), ``beta`` (pk 2, code 1) and the hidden ``gamma`` (pk 3,
     code 3); targets ``one`` (pk 1, code 2), ``two`` (pk 2, code 1) and the hidden ``three``
     (pk 3, code 3). Both many-to-manys link ``alpha``-``one``, ``beta``-``two`` and
-    ``gamma``-``three``, so a leaf comparing a code where it takes a primary key answers
-    the swapped partner.
+    ``gamma``-``three``, and each target has a seat named after it, so a leaf comparing a code
+    where it takes a primary key answers the swapped partner.
     """
     with db_connection.schema_editor() as editor:
         for model in _CODED_MODELS:
@@ -503,6 +538,7 @@ def coded_links() -> Generator[None, None, None]:
                 visible=visible,
             )
             target = _HttpCodedTarget.objects.create(pk=pk, code=code, name=name, visible=visible)
+            _ = _HttpCodedSeat.objects.create(name=f"seat-{name}", target=target)
             _ = _HttpTargetCodedLink.objects.create(owner=owner, target=target)
             _ = _HttpSourceCodedLink.objects.create(owner=owner, target=target)
         # Root and target visibility deliberately disagree on this extra link.
@@ -1023,6 +1059,88 @@ def test_relay_through_target_to_field_uses_the_decoded_primary_key(
             variables={"ids": [global_id_for(target_type, 1)]},
             url="/graphql-identity-columns/",
         )
+    assert payload == {"data": {"rows": {"edges": [{"node": {"name": name}}]}}}, payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("coded_links")
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize("leaf", ["one", "some"], ids=["equality", "membership"])
+@pytest.mark.parametrize(
+    ("source", "relation", "name"),
+    [
+        pytest.param(_HttpCodedSeat, "target", "seat-one", id="one-to-one"),
+        pytest.param(_HttpCodedOwner, "targets", "alpha", id="many-to-many"),
+        pytest.param(_HttpCodedTarget, "source_coded_owners", "one", id="reverse-many-to-many"),
+    ],
+)
+def test_a_declared_global_id_over_a_coded_link_compares_the_target_key(
+    source: type[Model],
+    relation: str,
+    name: str,
+    leaf: str,
+    transport: str,
+) -> None:
+    """The id names the target's primary key, never the row whose stored target code equals it."""
+    target = require(source._meta.get_field(relation).related_model, is_model_class)
+    source_set = type(
+        "DeclaredCodedFilter",
+        (FilterSet,),
+        {
+            "one": GlobalIDFilter(field_name=relation),
+            "some": GlobalIDMultipleChoiceFilter(field_name=relation, lookup_expr="in"),
+            "Meta": type("Meta", (), {"model": source, "fields": ()}),
+        },
+    )
+    target_type, source_type = (
+        type(
+            f"Declared{role}",
+            (DjangoType,),
+            {
+                "Meta": type(
+                    "Meta",
+                    (),
+                    {
+                        "model": model,
+                        "fields": ("id", "name"),
+                        "interfaces": (relay.Node,),
+                        **extra,
+                    },
+                ),
+            },
+        )
+        for role, model, extra in (
+            ("Target", target, {}),
+            ("Root", source, {"filterset_class": source_set}),
+        )
+    )
+
+    @strawberry.type
+    class Query:
+        rows = DjangoConnectionField(source_type)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, types=[target_type], config=strawberry_config())
+    sent = global_id_for(target_type, 1)
+    lookup = {leaf: {"exact": sent} if leaf == "one" else {"in": [sent]}}
+    query = (
+        "query($where: DeclaredCodedFilterInputType) "
+        "{ rows(filter: $where) { edges { node { name } } } }"
+    )
+
+    async def send() -> JSONObject:
+        answered = await AsyncTestClient(path="/graphql-identity-columns-async/").query(
+            query,
+            variables={"where": lookup},
+            assert_no_errors=False,
+        )
+        return response_json(answered.response)
+
+    if transport == "sync":
+        payload = _MOUNT.payload(schema, query, {"where": lookup})
+    else:
+        with _MOUNT.serving(schema):
+            payload = asyncio.run(send())
     assert payload == {"data": {"rows": {"edges": [{"node": {"name": name}}]}}}, payload
 
 

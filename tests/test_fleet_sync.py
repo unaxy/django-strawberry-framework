@@ -27,7 +27,6 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Generator, Sequence
-from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -3303,12 +3302,10 @@ def test_a_full_sync_reads_the_content_of_each_copy(
     assert set(trees) == {tree}
 
 
-def _timers(fleet: Fleet) -> dict[str, tuple[object, object]]:
-    """Return what ``status`` says of each machine's timer, and whether it calls it stale."""
+def _timers(fleet: Fleet) -> dict[str, object]:
+    """Return what ``status`` says of each machine's timer."""
     _, document = fleet.run("status")
-    return {
-        name: (entry["timer"], entry["timer_stale"]) for name, entry in _machines(document).items()
-    }
+    return {name: entry["timer"] for name, entry in _machines(document).items()}
 
 
 def _timer_ran_only_at_a(fleet: Fleet) -> None:
@@ -3319,30 +3316,32 @@ def _timer_ran_only_at_a(fleet: Fleet) -> None:
     os.utime(ran, (past, past))
 
 
-def test_status_calls_a_timer_that_never_ran_stale(fleet: Fleet) -> None:
-    assert _timers(fleet) == {"a": ("timer never ran", True), "b": ("timer never ran", True)}
+def test_status_says_a_machine_whose_timer_never_ran_syncs_by_hand(fleet: Fleet) -> None:
+    assert _timers(fleet) == {"a": "sync by hand", "b": "sync by hand"}
 
 
 def test_a_dry_run_of_the_timer_is_not_recorded_as_a_run(fleet: Fleet) -> None:
     assert fleet.run("sync", "--timer", "--dry-run")[0] == 0
-    assert _timers(fleet)["a"] == ("timer never ran", True)
+    assert _timers(fleet)["a"] == "sync by hand"
 
 
-def test_status_says_when_each_machines_timer_last_ran(fleet: Fleet) -> None:
+def test_status_says_when_a_timer_ran_only_where_one_still_runs(fleet: Fleet) -> None:
     _timer_ran_only_at_a(fleet)
-    assert _timers(fleet) == {
-        "a": ("timer ran 0 min ago", False),
-        "b": ("timer ran 39 days ago", True),
-    }
+    assert _timers(fleet) == {"a": "timer ran 0 min ago", "b": "sync by hand"}
 
 
-def test_status_prints_a_warning_under_the_one_machine_whose_timer_is_dead(fleet: Fleet) -> None:
+def test_status_prints_each_machines_timer_and_never_asks_for_one(fleet: Fleet) -> None:
     _timer_ran_only_at_a(fleet)
     _ = fleet.capsys.readouterr()
     assert fleet_sync.main(["status", "--remote-scripts", SCRIPTS]) == 0
-    lines = fleet.capsys.readouterr().out.splitlines()
-    warned = [above for above, line in pairwise(lines) if "TIMER NOT RUNNING" in line]
-    assert [line.split()[0] for line in warned] == ["b"]
+    out = fleet.capsys.readouterr().out
+    said = {
+        line.split()[0]: line.rpartition("; ")[2]
+        for line in out.splitlines()
+        if "timer ran" in line or "sync by hand" in line
+    }
+    assert said == {"a": "timer ran 0 min ago", "b": "sync by hand"}
+    assert "schedule --install" not in out
 
 
 def _left_out(document: dict[object, object]) -> list[tuple[str, str, str]]:
@@ -4459,6 +4458,58 @@ def test_a_hold_its_session_signals_releases_the_lock_and_says_why(
             assert json_object(json_loads(line))["token"]
             process.send_signal(signal.Signals[name])
             assert process.wait(timeout=20) == 1
+            err = os.read(process.stderr.fileno(), 65536).decode()
+        finally:
+            if process.poll() is None:
+                process.kill()
+    assert err.splitlines() == [
+        f"fleet_sync hold: released .work/fleet.lock: {name} from its session",
+    ]
+    assert not _holder_file(fleet.repo_b).exists()
+    with fleet_sync.holding(fleet.repo_b):
+        pass
+
+
+#: The agent, run in the main thread, with a second thread that signals itself (``argv[3]``) one
+#: second after the token: the main thread's wait is not interrupted, as when a signal lands just
+#: before the wait begins.
+MISSED_SIGNAL_HOLD = """
+import signal, sys, threading, time
+sys.path.insert(0, sys.argv[1])
+import fleet_sync
+write = sys.stdout.write
+def signal_later():
+    time.sleep(1)
+    signal.pthread_kill(threading.get_ident(), signal.Signals[sys.argv[3]])
+def write_then_signal(text):
+    threading.Thread(target=signal_later, daemon=True).start()
+    return write(text)
+sys.stdout.write = write_then_signal
+raise SystemExit(fleet_sync.main(["agent", "--repo", sys.argv[2], "hold"]))
+"""
+
+
+@pytest.mark.parametrize("name", ["SIGHUP", "SIGPIPE", "SIGTERM"])
+def test_a_signal_that_does_not_interrupt_the_holds_wait_still_ends_it(
+    fleet: Fleet,
+    name: str,
+) -> None:
+    with subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            MISSED_SIGNAL_HOLD,
+            SCRIPTS,
+            str(fleet.repo_b),
+            name,
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as process:
+        try:
+            assert process.wait(timeout=20) == 1
+            assert process.stderr is not None
             err = os.read(process.stderr.fileno(), 65536).decode()
         finally:
             if process.poll() is None:

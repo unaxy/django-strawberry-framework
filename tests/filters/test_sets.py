@@ -117,6 +117,7 @@ from django_filters.widgets import SuffixedMultiWidget
 from graphql import GraphQLError
 from graphql_client import captured_sql, statement_counts
 from strategy_schemas import make_django_type
+from strawberry import relay
 from typing_extensions import Never, override
 
 from django_strawberry_framework import (
@@ -8813,6 +8814,42 @@ def test_a_flat_copy_of_an_in_over_a_two_column_alias_hands_its_members_on() -> 
     assert form.is_valid(), form.errors
     cleaned = require(read_attr(form, "cleaned_data"), is_dict)["pairs__owners"]
     assert cleaned == ["1", "north"]
+
+
+def test_a_global_id_over_a_two_column_link_compares_the_column_the_id_names() -> None:
+    """The link joins on tenant and code: an id over the tenant alone is one value, not a pair."""
+
+    class PairChildFilter(FilterSet):
+        owner = GlobalIDFilter(field_name="parent")
+
+        class Meta:
+            model = _link_models.LnkPairChild
+            fields = []
+
+    class PairParentType(DjangoType):
+        tenant: relay.NodeID[int]
+
+        class Meta:
+            model = _link_models.LnkParent
+            fields = ("tenant",)
+            interfaces = (relay.Node,)
+
+    class PairChildType(DjangoType):
+        class Meta:
+            model = _link_models.LnkPairChild
+            fields = ("id",)
+            filterset_class = PairChildFilter
+
+    assert registry.get(_link_models.LnkPairChild) is PairChildType
+    assert registry.get(_link_models.LnkParent) is PairParentType
+    finalize_django_types()
+    rows = PairChildFilter(
+        data={"owner": relay.to_base64("products.lnkparent", 7)},
+        queryset=_link_models.LnkPairChild.objects.all(),
+    ).qs
+    assert str(rows.query).endswith(
+        'WHERE "products_lnkpairchild"."p_tenant" = 7 ORDER BY "products_lnkpairchild"."id" ASC',
+    )
 
 
 @pytest.mark.parametrize(

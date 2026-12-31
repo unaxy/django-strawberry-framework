@@ -4,7 +4,7 @@ The procedure for a new machine, from a bare Ubuntu install to a fleet member th
 [docs/fleet/scripts/fleet_sync.py][fleet-sync], [docs/fleet/scripts/fleet_stop.py][fleet-stop] and
 [docs/fleet/scripts/load_balancing.py][load-balancing] reach. [docs/fleet/scripts/fleet_setup.py][fleet-setup] does
 every step it can; its module docstring is the full rule. What it cannot do (sudo's password,
-logins, the timers, the sudoers rule) is the maintainer's, marked **by hand** below. The machines themselves are
+logins, the update timers, the sudoers rule) is the maintainer's, marked **by hand** below. The machines themselves are
 in [MACHINES.md][machines]; the North Star in [FLEET.md][fleet].
 
 `<host>` is the new machine's one name: its hostname, its Tailscale name, its ssh alias and its
@@ -54,7 +54,7 @@ machine reruns as a no-op. In order:
 | Step | Kind | What |
 | --- | --- | --- |
 | `packages` | sudo | `git rsync curl direnv tmux ripgrep` from apt (a fresh Ubuntu Desktop lacks git) |
-| `linger` | sudo | `loginctl enable-linger`: the save-sync timer is a systemd user timer, which stops at logout without it |
+| `linger` | sudo | `loginctl enable-linger`: the update timers are systemd user timers, which stop at logout without it |
 | `uv` | user | uv's installer for the pinned release into `~/.local/bin` |
 | `pythons` | user | CPython 3.10 to 3.13, then 3.14 with `--default` (one version per `--default` call) |
 | `direnv-hook` | user | `eval "$(direnv hook bash)"` in `~/.bashrc` |
@@ -73,7 +73,6 @@ machine reruns as a no-op. In order:
 | `django-graphene-filters` | user | the reference clone `~/projects/django-graphene-filters`: an https clone of `riodw/django-graphene-filters` detached at the pinned tag (section 2a) |
 | `graphene-django` | user | `uv sync --frozen` in that clone, so its `.venv` holds the pinned graphene-django (section 2a) |
 | `logins` | by hand | reported only, below |
-| `timer` | by hand | reported only, below |
 
 `--skip sudo,keys` runs only what needs no password and writes no key (how an agent tests
 the script); `box check` / `box install --only <step>,...` on the machine itself run part of
@@ -143,11 +142,7 @@ codex login
 `box check` reports each as `missing hand logins` until its credential file exists (only its
 existence is checked; the file is never read).
 
-The save-sync timer comes last, once sync testing on the machine has passed:
-
-```sh
-cd ~/projects/django-strawberry-framework && uv run python docs/fleet/scripts/fleet_sync.py schedule --install
-```
+Fleet sync is run by hand; install no timer for it (START.md "Syncing the fleet", "By hand").
 
 ## 5a. Personalize (optional): `setup/ubuntu/personal.py`
 
@@ -288,8 +283,8 @@ runs), nothing when none waits. A `busy` row is not trouble: `apply` exits 0 on 
 
 **Bump a version**: edit its one line in `setup/versions.json` (the current release: `npm view <package>
 version`, the project's GitHub releases), run `fleet_update.py check` to see the drift, commit on
-main. The save-sync timers fast-forward every machine's main and each machine's next daily
-`apply` installs it.
+main, then run `fleet_sync.py sync --main-only` on each machine; its next daily `apply` installs
+it.
 
 **By hand, once per Linux machine, and again whenever the app list changes**: the sudoers rule
 letting `apply` run exactly `/usr/bin/apt-get update`, `/usr/bin/apt-get upgrade -y`,
@@ -315,10 +310,10 @@ install:
 cd ~/projects/django-strawberry-framework && uv run python docs/fleet/scripts/fleet_update.py schedule --install
 ```
 
-On a Mac both this and the save-sync timer load in the user's own launchd domain (`user/<uid>`),
+On a Mac they load in the user's own launchd domain (`user/<uid>`),
 not the desktop login's (`gui/<uid>`), which does not exist after a restart until someone logs in at
-the Mac. A Mac whose timers were installed before that needs both `schedule --install` commands
-once more; they unload the old ones.
+the Mac. A Mac whose timers were installed before that needs the `schedule --install` command
+once more; it unloads the old ones.
 
 **By hand, once per Mac**: Codex is npm under nvm's default node everywhere. A Mac's older Codex
 (rio-air: npm with prefix `~/.local`; rio-mini: a standalone binary in `~/.local/bin`) shows as a
@@ -370,7 +365,7 @@ by hand:
 
 Check from another machine after a restart with nobody logged in: `tailscale status` lists the
 Mac as online, `ssh <mac> true` succeeds, and `uv run python docs/fleet/scripts/fleet_sync.py`
-shows its timer ran within the last few minutes (`TIMER NOT RUNNING` names one that did not).
+lists it as `qualified`.
 
 <!-- LINK DEFINITIONS -->
 

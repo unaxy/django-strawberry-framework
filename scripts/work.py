@@ -1181,7 +1181,7 @@ def grave_moments(
     record once: a record never changes under its name, so its moment is kept in
     ``.work/fleet/moments-<folder_name>.json`` and read again only when the file's size or
     mtime differs. An evidence record lists every file it deleted (tens of MB for one), and
-    the fleet timer lists all records on both machines of every pair, every two minutes.
+    every sync lists all records on both machines of every pair.
     The kept file is a cache: missing, unreadable or unwritable, the records are read.
     """
     folder = work_dir(repo) / folder_name

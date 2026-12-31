@@ -31,6 +31,7 @@ from .base import (
     RelatedFilter,
     _globalid_target,
     copied_declared_filter,
+    refuse_unresolvable_id_lookup,
 )
 from .factories import FilterArgumentsFactory
 from .inputs import _served_branches, _served_reach, materialize_input_class
@@ -120,7 +121,7 @@ def _audit_unregistered_related_filter_targets(wired: list[type[FilterSet]]) -> 
 
 
 def _audit_globalid_filter_strategies(wired: list[type[FilterSet]]) -> None:
-    """Filter-only subpass 2.5: refuse a GlobalID filter decoding against an encode-only type.
+    """Filter-only subpass 2.5: refuse a GlobalID filter no id its target emits can filter by.
 
     Runs AFTER every Relay type's ``effective_globalid_strategy`` is stamped
     (Phase 2.5 install; see the ``filterset_binder`` docstring and
@@ -142,7 +143,9 @@ def _audit_globalid_filter_strategies(wired: list[type[FilterSet]]) -> None:
     ``custom``, the strategy is encode-only: ``decode_global_id`` has no decode
     path for it, so the filter input refuses every nonempty value
     (``GLOBALID_UNVALIDATABLE``); refusing the schema at build also removes the
-    ``null`` and ``[]`` values such a leaf answers without decoding. A rebound flat copy
+    ``null`` and ``[]`` values such a leaf answers without decoding. So is one whose lookup the
+    column the id is compared on does not register
+    (``filters/base.py::refuse_unresolvable_id_lookup``). A rebound flat copy
     is asked where it is published, since its walk starts on that set, and is named by
     the declaration it stands for (``filters/provenance.py::_leaf_declaration``). Every reached
     set's own leaves are asked before any expansion copy, so a leaf a wired set declares
@@ -202,6 +205,12 @@ def _audit_globalid_filter_strategies(wired: list[type[FilterSet]]) -> None:
                             f"{type_name} a decodable globalid strategy "
                             "(model / type / type+model).",
                         )
+                    refuse_unresolvable_id_lookup(
+                        filterset_cls,
+                        key,
+                        filter_instance,
+                        site,
+                    )
 
 
 def _audit_filter_copies(wired: list[type[FilterSet]]) -> None:

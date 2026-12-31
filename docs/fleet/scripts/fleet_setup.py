@@ -17,7 +17,7 @@ and on the new machine itself (``add`` copies this file there and runs it)::
 
 ``docs/fleet/SETUP.md`` is the procedure around it: what to do before (Tailscale, an
 ssh alias, this machine's key on the box), what this script does, and what stays by hand
-(the agent CLI logins, the save-sync timer).
+(the agent CLI logins).
 
 Steps
     ``box`` runs the ordered list :data:`STEPS`. Each step has a read-only check (done, or
@@ -41,7 +41,7 @@ Steps
         hook, direnv.
     ``hand``
         Never run: the check reports and the step prints what the maintainer does
-        (logging in to Claude Code and Codex, installing the save-sync timer).
+        (logging in to Claude Code and Codex).
 
 ``path-block``
     The one PATH block every fleet machine carries, ``setup/files/path.sh`` between
@@ -330,8 +330,6 @@ SSH_OPTIONS = (
     "-o",
     "ServerAliveCountMax=3",
 )
-#: The save-sync timer ``docs/fleet/scripts/fleet_sync.py schedule --install`` loads on Linux.
-TIMER_UNIT = "dsf-fleet-pins.timer"
 KINDS = (
     "sudo",
     "keys",
@@ -1451,24 +1449,6 @@ def _lines_logins(_box: Box) -> list[str]:
     return ["claude    # log in once, then /exit", "codex login"]
 
 
-def _check_timer(box: Box) -> str | None:
-    code, _ = run_quiet(
-        [
-            "systemctl",
-            "--user",
-            "is-enabled",
-            TIMER_UNIT,
-        ],
-        box,
-    )
-    return None if code == 0 else TIMER_UNIT
-
-
-def _lines_timer(box: Box) -> list[str]:
-    repo = shlex.quote(str(box.repo))
-    return [f"cd {repo} && uv run python docs/fleet/scripts/fleet_sync.py schedule --install"]
-
-
 def block(mark: str, body: str) -> str:
     """Return ``body`` between the ``# >>> mark >>>`` and ``# <<< mark <<<`` lines."""
     return f"# >>> {mark} >>>\n{body.rstrip()}\n# <<< {mark} <<<\n"
@@ -1614,7 +1594,6 @@ STEPS: tuple[Step, ...] = (
         (LINUX, MACOS),
     ),
     Step("logins", "hand", "agent CLI logins", _check_logins, _lines_logins),
-    Step("timer", "hand", "save-sync timer", _check_timer, _lines_timer),
 )
 
 

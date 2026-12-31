@@ -116,6 +116,7 @@ from ._narrowing import (
     list_of,
     read_attr,
     require,
+    require_class,
     require_instance,
 )
 from .lazy import unwrap_lazy_object
@@ -1267,6 +1268,33 @@ def psycopg_refuses_list_parameter(
     )
 
 
+def _psycopg_list_dumping(
+    connection: BaseDatabaseWrapper,
+) -> tuple[object, object, object, type[Exception]] | None:
+    """Return ``(transformer, adapters, text format, DataError)``, psycopg 3's list dumping.
+
+    The adapters are the open connection's, else the driver module's own, and the
+    transformer is the driver's ``Transformer`` over them; the connection is never
+    opened. ``None`` when the driver has no ``adapt.Transformer`` class (psycopg 2).
+    Built fresh on each call; nothing is cached.
+    """
+    driver = read_attr(connection, "Database")
+    adapt = read_attr(driver, "adapt", None)
+    transformer_cls = read_attr(adapt, "Transformer", None)
+    if not is_class(transformer_cls):
+        return None
+    refusal = require_class(read_attr(driver, "DataError"), Exception)
+    raw_connection = read_attr(connection, "connection", None)
+    adapters = read_attr(driver if raw_connection is None else raw_connection, "adapters")
+    text_format = read_attr(read_attr(adapt, "PyFormat"), "TEXT")
+    return (
+        object_result(transformer_cls, adapters),
+        adapters,
+        text_format,
+        refusal,
+    )
+
+
 def _psycopg_refuses_list(
     connection: BaseDatabaseWrapper,
     values: Sequence[object],
@@ -1278,10 +1306,9 @@ def _psycopg_refuses_list(
     of the list, so a list whose elements each bind alone can still be refused: a naive
     time dumped by the aware-time dumper raises the driver's ``DataError`` ("cannot
     calculate the offset of tzinfo 'None' without a date") when the query or save binds
-    it. The list is asked of the driver itself, as it will be bound: dumped as text by
-    the driver's ``adapt.Transformer`` over the open connection's adapters
-    (``connection.connection``, only when already connected; the connection is never
-    opened), else the driver module's own ``adapters``. Only the driver's ``DataError``
+    it. The list is asked of the driver itself, as it will be bound: dumped as text
+    through ``_psycopg_list_dumping`` (``connection.connection``, only when already
+    connected; the connection is never opened). Only the driver's ``DataError``
     refuses; any other exception propagates. ``values`` are the elements of an
     ``ArrayField`` write, each one its ``base_field`` converts as Django prepares it for
     the save (``unstorable_temporal``) and every other one as it stands, ``None``
@@ -1290,27 +1317,18 @@ def _psycopg_refuses_list(
     when every one is ``None`` or an instance of ``stored_type``, the type the column
     stores (any other element of a write is converted by the column's ``to_python`` at
     the save, not dumped as it stands). A connection that is not PostgreSQL, and psycopg
-    2 (no ``adapters`` / ``adapt.Transformer``), are not asked.
+    2 (no ``adapt.Transformer``), are not asked.
     """
     if connection.vendor != "postgresql" or not all(
         element is None or isinstance(element, stored_type) for element in values
     ):
         return False
-    driver = read_attr(connection, "Database")
-    adapt = read_attr(driver, "adapt", None)
-    transformer_cls = read_attr(adapt, "Transformer", None)
-    text_format = read_attr(read_attr(adapt, "PyFormat", None), "TEXT", None)
-    refusal = read_attr(driver, "DataError", None)
-    raw_connection = read_attr(connection, "connection", None)
-    adapters = read_attr(driver if raw_connection is None else raw_connection, "adapters", None)
-    if (
-        adapters is None
-        or not callable(transformer_cls)
-        or not (is_class(refusal) and issubclass(refusal, Exception))
-    ):
+    dumping = _psycopg_list_dumping(connection)
+    if dumping is None:
         return False
+    transformer, _adapters, text_format, refusal = dumping
     try:
-        _ = call_method(transformer_cls(adapters), "dump_sequence", [values], [text_format])
+        _ = call_method(transformer, "dump_sequence", [values], [text_format])
     except refusal:
         return True
     return False
