@@ -22,7 +22,7 @@ are read wherever the trace leads and edited only as the media of a package chan
 
 [IOC.md][ioc] asks whether a rule should be ours at all; [DRY.md][dry] whether a rule of ours has
 one owner; this flow whether the code that needs an object is given it. The procedure is IOC's:
-roles, briefs, stages, landing and closeout are defined there and only the differences are written
+roles, briefs, stages, branch and closeout are defined there and only the differences are written
 here. Where this doc is silent, IOC.md holds.
 
 ## Vocabulary
@@ -234,28 +234,30 @@ Ground truth is computed apart from both versions. "Same rows, fewer statements"
 
 ## Cycle
 
-IOC.md "Cycle", with these names: plan `docs/di/di-<release>.md`; records copy
-`build-<release id>-di`; build copies `fix-di-<slug>` with at most 10 characters of slug, so that
-`-verify` fits. `## Areas` gains a second table, `## Carriers`, with one row per carrier: ends, ways
-in, verdict. Differences by stage:
+IOC.md "Cycle", its branch rule included: Worker-0 keeps the run on a branch of its own, merges each
+checked group into it, catches it up with main, and hands the finished branch to the maintainer, who
+decides. Names: plan `docs/di/di-<release>.md`; records copy `build-<release id>-di`, on the branch
+`run/build-<release id>-di`; build copies `fix-di-<slug>` with at most 10 characters of slug, so
+that `-verify` fits. `## Areas` gains a second table, `## Carriers`, with one row per carrier: ends,
+ways in, verdict. Differences by stage:
 
 1. **Read.** Both passes. The reader of an area gets the carriers that end in its files as questions
    to settle, by name; open questions produced most of the survey's finds.
 2. **Disprove.** The disprover gets the reader's draft files and the reader's own list of what was
    not probed.
-3. **Group.** Defects first, alone. Two changes to one carrier's module land in the order that
+3. **Group.** Defects first, alone. Two changes to one carrier's module merge in the order that
    leaves the package working after each.
 4. **Build.** From the disprover's version, never the reader's draft. The import of the example
    schema is in every builder's checks.
 5. **Check.** Mandatory also for anything that moves work between build and request, or replaces a
    ContextVar.
 
-Agents at once, effort, copies, gates, landing: [START.md][start] and the maintainer's standing
+Agents at once, effort, copies, gates, branch: [START.md][start] and the maintainer's standing
 limits, as in IOC.md.
 
 ### When to stop
 
-A run is complete when every carrier in scope has a verdict and every surviving record is landed,
+A run is complete when every carrier in scope has a verdict and every surviving record is merged,
 dropped or waiting under `## Rulings`. The stock is small: a second pass over the same code is
 started only by a trigger: a new carrier, a new way in (a transport, an operation kind, a public
 entry point), or an upstream release that adds a seam to a foreign frame named below. New carriers

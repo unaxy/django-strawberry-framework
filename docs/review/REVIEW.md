@@ -127,21 +127,23 @@ this item like the target's), their tests, the ledger rows the item lands.
       pytest <node> --no-cov
   uv run python scripts/workspace.py run review/<item>/<role> --cell pg -- pytest <node> --no-cov
   ```
-- Worker-0 commits each verified item's landing ("Copies") and the records at "Final gate and
-  closeout"; Worker-1 and Worker-2 never commit, even if asked.
+- The run works on its own branch and never lands on main; the maintainer decides what happens to
+  the finished branch ([START.md][start] "The run's own branch"). Worker-0 alone commits, there:
+  each verified item and the records. Worker-1 and Worker-2 never commit, even if asked.
 
 ## Scripts
 
 Every script the flow runs, from the repo root as `uv run python scripts/<name>.py`. The section
 named in the last column owns the command form; `--help` gives flags and defaults, the module
-docstring is the manual. "Shared" = the shared checkout, read-only; "workspace" = through
-`workspace.py run <address> -- python scripts/<name>.py ...` ("Workspace"); "fix copy" and
-"verify copy" = through `work.py run <copy> -- python scripts/<name>.py ...` ("Copies").
+docstring is the manual. "Shared" = the records copy, which holds the run's branch, read-only
+(`work.py` alone starts from the shared checkout); "workspace" = through `workspace.py run <address>
+-- python scripts/<name>.py ...` ("Workspace"); "fix copy" and "verify copy" = through `work.py run
+<copy> -- python scripts/<name>.py ...` ("Copies").
 
 | Script | Run by | Where | For |
 |---|---|---|---|
 | [workspace.py][workspace] | `run`, `prove`, `path`, `audit` (read-only; Worker-0's is the binding check): every role; `release`, `gate`, `gc`: Worker-0 | shared; runs everything else in workspace copies | probes, cells, provenance, run ids, gate ("Workspace") |
-| [work.py][work] | `new`, `run`, `save`, `gate`: Worker-2; `new --from`, `run`, `gate`, `save`: verifiers; `new`, `gate`, `save`, `land`, `commit`, `rm`: Worker-0 | shared | the records, fix and verify copies ("Copies") |
+| [work.py][work] | `new`, `run`, `save`, `gate`: Worker-2; `new --from`, `run`, `gate`, `save`: verifiers; `new`, `gate`, `save`, `rm`: Worker-0 | the shared checkout | the records, fix and verify copies ("Copies") |
 | [review_plan.py][review-plan] | Worker-0 | shared, `--output` / `--plan` in the records copy | `scope`, `plan`, `resume`, `reconcile` ("Plan") |
 | [review_inspect.py][review-inspect] | every Worker-1; `--code-digest`: Comments roles, Worker-2 | shared; `--code-digest`: fix or verify copy; `--output-dir <scratch>` | AST orientation, never imports ("Worker-1 reviews"); prose-only identity ("Comments") |
 | [count_queries.py][count-queries] | Performance roles | fix or verify copy; probes, bench baseline: workspace | queries per cardinality + verdict ("Performance") |
@@ -350,10 +352,9 @@ line; an item it carries w/ `Status: out-of-scope` is set `pending` by Worker-0)
 edits the plan; nobody erases prior lines. A plan w/o `## Cycle baseline` predates this flow: its
 ticks are history and every item is re-verified under the new run.
 
-[review_plan.py][review-plan] owns the plan's shape and inventory; Worker-0 runs it from the shared
-checkout (it reads main's git and inventory) on the plan in the records copy, and never hand-builds
-an inventory (`<plan>` = `.work/clones/build-<release id>-review/docs/review/review-<release>.md`;
-`reconcile` reads the artifacts beside it):
+[review_plan.py][review-plan] owns the plan's shape and inventory; Worker-0 runs it from the records
+copy (it reads the branch's git and inventory), and never hand-builds an inventory (`<plan>` =
+`docs/review/review-<release>.md`; `reconcile` reads the artifacts beside it):
 
 ```shell
 uv run python scripts/review_plan.py plan --changed --output <plan>
@@ -429,17 +430,15 @@ match is reopened, whatever its checkbox says.
 
 ## Baseline and ownership
 
-Cycle entry: Worker-0 appends `CYCLE_BASELINE=$(git stash create)` (empty → the sha of
-`git rev-parse HEAD`, never the word `HEAD`, which would move) + untracked
-files under the package to `## Cycle baseline`, once. Everything dirty there = concurrent work:
-never edited, reverted, tidied. The block is never rewritten; fingerprints, not the block, decide
-staleness. When `HEAD` moves or `git status --short` names a path the block lacks, Worker-0
-appends one `Drift: <date> HEAD <old>..<new>; dirty + <paths>` line under the current run heading
-(the header `Run:` line on the first run, `## Run <release> <date>-<n>` afterwards), continuation
-lines indented two spaces. `resume` writes a run's first `Drift:` line; drift found later in the
-run is appended by hand.
+Cycle entry: Worker-0 appends `CYCLE_BASELINE=$(git stash create)` (empty → the sha of `git
+rev-parse HEAD`, never the word `HEAD`, which would move), run in the records copy, to `## Cycle
+baseline`, once. The block is never rewritten; fingerprints, not the block, decide staleness. Each
+catch-up with main ([START.md][start] "The run's own branch") appends one `Drift: <date> main
+<old>..<new>` line under the current run heading (the header `Run:` line on the first run, `## Run
+<release> <date>-<n>` afterwards), continuation lines indented two spaces. `resume` writes a run's
+first `Drift:` line; drift found later in the run is appended by hand.
 
-Each item's committed landing appends to `## Owned changes`: path, item, axis, symbols changed,
+Each merged item appends to `## Owned changes`: path, item, axis, symbols changed, save pin and
 commit ("Copies").
 
 A test failing before the item's first edit is pre-existing: Worker-2 reproduces it in its fix copy
@@ -479,26 +478,25 @@ uv run python scripts/workspace.py path review/<item>/<role>
 
 `<item>` is the target path (`optimizer/walker.py`), a folder item's folder (`optimizer`), or
 `project`; `<role>` is `performance`, `mechanics` or `comments` (reviewers) or `verify-<axis>-<n>`
-(verifiers of pass `<n>`). `<command>` is what follows `uv run` (`pytest <node> --no-cov`,
-`python scripts/count_queries.py ...`); its relative paths resolve inside the copy. An address's
-first run syncs a copy from the shared tree as it stands; later runs reuse that copy as it stands,
+(verifiers of pass `<n>`). `<command>` is what follows `uv run` (`pytest <node> --no-cov`, `python
+scripts/count_queries.py ...`); its relative paths resolve inside the copy. An address's first run
+syncs a copy from the records copy's tree as it stands; later runs reuse that copy as it stands,
 edits included; `--fresh` resyncs it. `path` prints the copy for reading or editing, syncing it
-first when unbound or its sync never finished. Reverse-apply a diff inside a copy w/
-`patch -R -p1 -d <copy> < <diff>`; `git apply` run from inside a checkout resolves paths from that
-checkout's root and skips a hunk it cannot place w/o failing.
+first when unbound or its sync never finished. Reverse-apply a diff inside a copy w/ `patch -R -p1
+-d <copy> < <diff>`; `git apply` run from inside a checkout resolves paths from that checkout's root
+and skips a hunk it cannot place w/o failing.
 
 Every run prints a provenance header on stderr: run id, copy, the package file it imports and its
-digest, cell and every database `NAME`, whether the copy is `fresh` or `modified`, whether the
-shared tree moved since the sync. The tool refuses to run (exit 125) when the package, the
-interpreter or a database resolves outside the copy, so a measurement cannot read the wrong tree. A
-record cites the run id; the run's full output stays in the flow's evidence folder, and
-`workspace.py audit <record>` checks every id a record cites: a log entry exists and its package
-and databases lay in its copy. It prints each run's address and `fresh | modified`; whether that
-address is the record's own is Worker-0's reading. A workspace copy holds no `.git`, so provenance
-comes from the header's digests, never a `HEAD` sha. `prove` runs `scripts/prove_failability.py` in
-its workspace form (`--workspace` = the copy, `--scratch-root` and `--json` in the evidence
-folder), so a proof never touches the shared tree and parallel verifiers never share pristine
-copies.
+digest, cell and every database `NAME`, whether the copy is `fresh` or `modified`, whether that tree
+moved since the sync. The tool refuses to run (exit 125) when the package, the interpreter or a
+database resolves outside the copy, so a measurement cannot read the wrong tree. A record cites the
+run id; the run's full output stays in the flow's evidence folder, and `workspace.py audit <record>`
+checks every id a record cites: a log entry exists and its package and databases lay in its copy. It
+prints each run's address and `fresh | modified`; whether that address is the record's own is
+Worker-0's reading. A workspace copy holds no `.git`, so provenance comes from the header's digests,
+never a `HEAD` sha. `prove` runs `scripts/prove_failability.py` in its workspace form (`--workspace`
+= the copy, `--scratch-root` and `--json` in the evidence folder), so a proof never touches the
+records copy's tree and parallel verifiers never share pristine copies.
 
 A workspace copy serves reviewers' and verifiers' probes of the tree as it stands, never a figure
 for the change. Worker-0 alone manages the pool: `release review/<item>` between phases so the
@@ -516,10 +514,12 @@ is collecting. A `--json` or other output path a copy command writes is under `<
 
 ## Copies
 
-[START.md][start] "Copies in the agentflows" is the procedure; REVIEW's names and steps:
+[START.md][start] "The run's own branch" and "Copies in the agentflows" are the procedure; REVIEW's
+names and steps:
 
-- **Records copy** `build-<release id>-review`: Worker-0 makes it at cycle entry or keeps a resumed
-  run's; it holds the plan and every `rev-*.md` and lands at "Final gate and closeout".
+- **Records copy** `build-<release id>-review`: Worker-0 makes it at cycle entry, on the run's
+  branch `run/build-<release id>-review`, or keeps a resumed run's; it holds the plan, every
+  `rev-*.md` and every merged item.
 - **Fix copy** `fix-<slug>`, `<slug>` naming the target in at most 10 characters (`walker`):
   Worker-0 names it at dispatch; Worker-2 makes it on its first pass and keeps it across re-passes
   and an interrupted pass. It takes every "before" figure there before its first edit, then makes
@@ -529,8 +529,8 @@ is collecting. A `--json` or other output path a copy command writes is under `<
 - **Verify copy** `verify-<slug>-<axis><n>` (`perf`, `mech`, `cmt`; `<n>` the verify pass): each
   verifier makes its own from the pin for its Proof lines, attacks and hunk reverts, and ends by
   saving it.
-- **Landing** when all three axes are `verified`, by Worker-0; a refused `commit` or a stale patch
-  returns the item to Worker-2.
+- **Merge** into the run's branch when all three axes are `verified`, by Worker-0; a conflict
+  returns the item to Worker-2. The item's `rev-*.md` and the plan are committed after it.
 
 ## Cycle per file item
 
@@ -545,7 +545,7 @@ Worker-0: mechanical checks on the report → Status: ready-for-verification/<n>
     ├─ Worker-1 · Performance ─┐  parallel, fresh agent + verify copy each, from its record
     └─ Worker-1 · Mechanics   ─┘
     then Worker-1 · Comments    last, so it grades the final text
-Worker-0: all three axes verified → land + commit, ledger, tick, cleanup, advance
+Worker-0: all three axes verified → merge into the run's branch, ledger, tick, cleanup, advance
 ```
 
 ### Worker-0 dispatches
@@ -715,12 +715,12 @@ goes to the plan's `## Decisions` w/ a named owner.
 
 Any axis `revision-needed` → the artifact `Status: revision-needed`, a fresh Worker-2 from the
 artifact and its handoffs, then fresh verifiers on the axes that failed and on any axis a verifier
-named a gap on (Comments too whenever the re-pass touches prose; a prose-only re-pass owes
-Comments alone, its `--code-digest` identity the evidence the other axes stand); two failed
-re-passes → `blocked` for the maintainer. All three `verified` → landing ("Copies"), ledger rows
-(Worker-2's proposal, checked against the item diff, w/ the commit), `Result:` and
-`Verification:` lines on the plan item, tick, `workspace.py release review/<item>`, advance
-(`autonomous`) or report and wait (`pause-after-each-item`). Worker-0 never regrades a verifier.
+named a gap on (Comments too whenever the re-pass touches prose; a prose-only re-pass owes Comments
+alone, its `--code-digest` identity the evidence the other axes stand); two failed re-passes →
+`blocked` for the maintainer. All three `verified` → merge ("Copies"), ledger rows (Worker-2's
+proposal, checked against the item diff), `Result:` and `Verification:` lines on the plan item,
+tick, `workspace.py release review/<item>`, advance (`autonomous`) or report and wait
+(`pause-after-each-item`). Worker-0 never regrades a verifier.
 
 Plan item result lines:
 
@@ -733,9 +733,9 @@ Blocked: <condition and the decision the maintainer must make>.
 
 ## Artifacts
 
-Four per file item, in the records copy's `docs/review/` until its closeout landing ("Copies"),
-protected by the [AGENTS.md][agents] `docs/review/` rule from bulk deletion. Names take the source
-path relative to the package, `/` → `__`, `.py` dropped: `optimizer/walker.py` →
+Four per file item, in the records copy's `docs/review/`, on the run's branch ("Copies"), protected
+by the [AGENTS.md][agents] `docs/review/` rule from bulk deletion. Names take the source path
+relative to the package, `/` → `__`, `.py` dropped: `optimizer/walker.py` →
 `rev-optimizer__walker.md` + `rev-optimizer__walker.performance.md`, `.mechanics.md`,
 `.comments.md`. Folder pass `rev-<folder>.md`; project pass `rev-project.md`.
 
@@ -825,18 +825,18 @@ package behavior and its tests, examples and docs. Re-inventory first. `rev-proj
 
 ## Final gate and closeout
 
-Every item but the gate verified or `blocked`, every `Held:` landing retried, inventory
-re-reconciled → Worker-0 runs the gate:
-`uv run python scripts/workspace.py gate review` (its default `--suites lint`), every `## Pending
-execution` command from every artifact as listed, and the bench baseline commands w/ `<phase>` =
-`gate`, delta recorded. `gate` syncs a gate copy carrying its own git index of `HEAD` (the lint
-job's tracked-path check asks git for the committable file list) and runs CI's `lint` job's
-commands in the workflow's order (`workspace.py`'s `LINT_COMMANDS`, held to `django.yml` by a
-test). Every other suite runs in GitHub Actions ([START.md][start] "Machine budget"; the release
-readiness checklist in [KANBAN.md][kanban]). `gate` writes `gate-<run id>.json`
-to the evidence folder, bound to a snapshot commit of the gate copy at gate time, the blob ids of
-`pyproject.toml` and `uv.lock`, each suite's cell and the floor pins, and prints per suite the run
-id, exit, summary and coverage lines; a cell no recorded run carried is `unverified` w/ the reason.
+Every item but the gate verified and merged, or `blocked`; the branch caught up with main; inventory
+re-reconciled → Worker-0 runs the gate on the branch: `uv run python scripts/workspace.py gate
+review` (its default `--suites lint`), every `## Pending execution` command from every artifact as
+listed, and the bench baseline commands w/ `<phase>` = `gate`, delta recorded. `gate` syncs a gate
+copy carrying its own git index of `HEAD` (the lint job's tracked-path check asks git for the
+committable file list) and runs CI's `lint` job's commands in the workflow's order (`workspace.py`'s
+`LINT_COMMANDS`, held to `django.yml` by a test). Every other suite runs in GitHub Actions
+([START.md][start] "Machine budget"; the release readiness checklist in [KANBAN.md][kanban]). `gate`
+writes `gate-<run id>.json` to the evidence folder, bound to a snapshot commit of the gate copy at
+gate time, the blob ids of `pyproject.toml` and `uv.lock`, each suite's cell and the floor pins, and
+prints per suite the run id, exit, summary and coverage lines; a cell no recorded run carried is
+`unverified` w/ the reason.
 
 Record, per suite (the local lint job and each Actions run, named by its run id), failures,
 coverage, skips, xfails, collected/selected counts and the cell. A
@@ -846,18 +846,18 @@ item back to Worker-2 and its verifiers; a failing `gate:` command reopens no it
 reproduced against `git show HEAD:` of its test and target → pre-existing, `## Decisions`, gate
 row `blocked` for the maintainer; environment failure → recorded precisely, `blocked`.
 
-Worker-0 fills `## Outcomes` BEFORE `gc`: an item's scratch is gone once it closes, but its
-plan fields and the evidence folder (run logs, proofs, gate results) stand until `gc`. Per item: findings per axis w/ severity and
-disposition; every number before / after w/ its command; owner moves; consolidations w/ their
-challenge counts; comments regraded; defects fixed w/ their permanent tests; rejections w/
-triggers; deferred Lows. Per run: bench baseline vs gate figures; decisions owed to the maintainer
-(`## Decisions`); cells unverified; blocked items; net source change vs cycle baseline; gate
-record; concurrent work untouched; "Scope of this run" for a scoped run. Then `Status: complete`
-(`partial (<scope>)`; `blocked` w/ the decision the maintainer owes). Then
-`uv run python scripts/workspace.py gc review`: copies, gate copy, evidence, databases, and the
-Postgres container once no flow holds a database. Never remove `REVIEW.md`, the role files, the
-plan, or any `rev-*.md`. The records copy (the plan and this run's `rev-*.md`) then closes as
-[START.md][start] "Copies in the agentflows" gives.
+Worker-0 fills `## Outcomes` BEFORE `gc`: an item's scratch is gone once it closes, but its plan
+fields and the evidence folder (run logs, proofs, gate results) stand until `gc`. Per item: findings
+per axis w/ severity and disposition; every number before / after w/ its command; owner moves;
+consolidations w/ their challenge counts; comments regraded; defects fixed w/ their permanent tests;
+rejections w/ triggers; deferred Lows. Per run: bench baseline vs gate figures; decisions owed to
+the maintainer (`## Decisions`); cells unverified; blocked items; net source change (`git diff
+main...run/build-<release id>-review`); gate record; "Scope of this run" for a scoped run. Then
+`Status: complete` (`partial (<scope>)`; `blocked` w/ the decision the maintainer owes). Then `uv
+run python scripts/workspace.py gc review`: copies, gate copy, evidence, databases, and the Postgres
+container once no flow holds a database. Never remove `REVIEW.md`, the role files, the plan, or any
+`rev-*.md`. Worker-0 then commits the plan and this run's `rev-*.md` and hands the branch to the
+maintainer ([START.md][start] "The run's own branch", Finish).
 
 Under [MUSE.md][muse], a REVIEW Worker-0 running beside a hunt or DRY Worker-0 states the
 production files its open items own in the sibling prompts, and honours theirs: a path another

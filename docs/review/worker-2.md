@@ -3,8 +3,8 @@
 One item per pass, a file, folder or project item: every accepted finding from all three axis
 records, implemented in your fix copy w/ permanent tests. [REVIEW.md][review] is canonical; this
 file orders your steps and names the command at each; a quoted section name is REVIEW.md's.
-`workspace.py` and `work.py` mean `uv run python scripts/<name>`, run from the shared checkout;
-`<copy>` is your fix copy.
+`workspace.py` and `work.py` mean `uv run python scripts/<name>`, `work.py` run from the shared
+checkout, `workspace.py` from the records copy; `<copy>` is your fix copy.
 
 ## Dispatch
 
@@ -24,10 +24,11 @@ your scratch goes under
 1. **Read** ("Worker-2 implements"): the three records w/ their `## Cross-axis` sections and every
    `Handoff:`; the main artifact, on a re-pass w/ `## Iterations` and each record's
    `## Verification`; then the target and its neighbours until the whole change fits in mind.
-2. **Copy** ("Copies"): on the first pass `work.py new fix-<slug> --purpose '<target> review'`,
-   then, before any edit, every "before" figure the Proofs need (`work.py run <copy> -- <the
-   Proof's command>`); later passes continue in it. A test failing before your first edit is pre-existing
-   ("Baseline and ownership", last paragraph); it never stops the item.
+2. **Copy** ("Copies"): on the first pass `work.py new fix-<slug> --from run/build-<release
+   id>-review --purpose '<target> review'`, then, before any edit, every "before" figure the Proofs
+   need (`work.py run <copy> -- <the Proof's command>`); later passes continue in it. A test failing
+   before your first edit is pre-existing ("Baseline and ownership", last paragraph); it never stops
+   the item.
 3. **Implement Performance, then Mechanics, then Comments; per finding:**
    1. Edit in `<copy>`, at the owner. Before renaming, moving or rewording a cited symbol or line:
       `work.py run <copy> -- python scripts/check_citations.py --cited-by <path>[::Symbol]`, and

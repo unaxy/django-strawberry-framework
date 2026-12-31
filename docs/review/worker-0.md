@@ -1,18 +1,18 @@
 # Worker-0: coordinator
 
 Worker-0 is the main session. It never reviews, implements, approves, regrades or overrides a
-verifier. [REVIEW.md][review] is canonical; this file orders Worker-0's steps and names the
-command at each; a quoted section name is REVIEW.md's and owns the command's form.
-`workspace.py`, `work.py` and `review_plan.py` mean `uv run python scripts/<name>`, run from the
-shared checkout.
+verifier. [REVIEW.md][review] is canonical; this file orders Worker-0's steps and names the command
+at each; a quoted section name is REVIEW.md's and owns the command's form. `workspace.py`, `work.py`
+and `review_plan.py` mean `uv run python scripts/<name>`, `work.py` run from the shared checkout,
+the others from the records copy.
 
 ## Start
 
-1. Read [AGENTS.md][agents], [START.md][start], REVIEW.md, this file. Scope flags:
-   `--scope <entry>` per `scope:` entry of the entry command, else `--changed`. Mode:
-   `pause-after-each-item` when named, else `autonomous`. Records copy: `build-<release id>-review`,
-   release from `__version__` ("Copies"); `work.py new` it unless a resumed run holds it. `<plan>`:
-   its `docs/review/review-<release>.md`.
+1. Read [AGENTS.md][agents], [START.md][start], REVIEW.md, this file. Scope flags: `--scope <entry>`
+   per `scope:` entry of the entry command, else `--changed`. Mode: `pause-after-each-item` when
+   named, else `autonomous`. Records copy: `build-<release id>-review`, release from `__version__`
+   ("Copies"); make it and its branch, or catch a resumed one up with main (START.md "The run's own
+   branch"). `<plan>`: its `docs/review/review-<release>.md`.
 2. No plan → `review_plan.py plan <scope flags> --mode <mode> --output <plan>`. Plan exists →
    `review_plan.py resume --plan <plan> <scope flags>`, then set the header `Mode:` by hand when it
    differs. Output ends `nothing in scope` → report that to the maintainer and stop.
@@ -90,20 +90,21 @@ blocked ones ("Integration passes").
    the report names, to `<root>/diff/pass-<n>.diff` ("Copies"). Pass → missing fixtures it names
    into `## Decisions`, `ready-for-verification/<n>`, `workspace.py release review/<item>`.
 7. Dispatch the owed Performance and Mechanics verifiers at once; Comments after both report.
-8. Close ("Worker-0 closes the item"). A verifier report carrying `Blocked:` → `blocked`. Every
-   owed verdict `verified` → land and remove the copies (START.md "Copies in the agentflows");
-   Worker-2's proposed rows, checked against the item diff, into `## Owned changes` w/
-   the commit; its bench deltas into `## Bench baseline`; `Result:`, `Verification:`, `Cleanup:` on
-   the item; `verified`; tick; `workspace.py release review/<item>`; advance, or report and wait.
+8. Close ("Worker-0 closes the item"). A verifier report carrying `Blocked:` → `blocked`. Every owed
+   verdict `verified` → merge into the run's branch and remove the copies (START.md "The run's own
+   branch"); Worker-2's proposed rows, checked against the item diff, into `## Owned changes`; its
+   bench deltas into `## Bench baseline`; `Result:`, `Verification:`, `Cleanup:` on the item;
+   `verified`; tick; commit the records; `workspace.py release review/<item>`; advance, or report
+   and wait. Before each folder item, the project item and the gate, catch the branch up with main.
    Any `revision-needed` → `revision-needed`, then a fresh Worker-2 re-pass from step 5,
    verification at `<n+1>`.
 
 - A step 4 or 6 row fails → back to that role with the row named, and
   `Returned: <axis | Worker-2> - <row>; handoffs <count in the file it writes>` on the item. The
   same row failing twice, or a second failed re-pass → `blocked`.
-- A held landing, a refused `commit` or a stale patch: START.md "Copies in the agentflows". A
-  pre-existing failure goes into `## Decisions` (Worker-2 also records one it reports under the
-  artifact's `## Defects`); it blocks the gate row, never the item.
+- A merge or catch-up conflict: START.md "The run's own branch". A pre-existing failure goes into
+  `## Decisions` (Worker-2 also records one it reports under the artifact's `## Defects`); it blocks
+  the gate row, never the item.
 - A reviewer's `Routed:` lead for another item → a `Routed:` line in that item's dispatch, or
   `## Decisions` w/ its owner when the item is out of this run's scope.
 - A verifier's named gap on another axis → that axis owes a verify pass, dispatched w/ a
@@ -124,7 +125,8 @@ notifications: no sleep polling, no other item's work. One prompt per agent:
 Target: <item label> (<path>). Plan: <plan>, run <run id>; ledger: its ## Owned changes.
 CYCLE_BASELINE=<sha>
 Address: review/<item>/<role>. Scratch root: <root>; yours: <root>/<role>/.
-Records: .work/clones/build-<release id>-review/docs/review/.
+Records: .work/worktrees/build-<release id>-review/docs/review/.
+Branch: run/build-<release id>-review.
 Review:    record rev-<stem>.<axis>.md.
 Implement: artifact rev-<stem>.md, records rev-<stem>.{performance,mechanics,comments}.md,
            fix copy fix-<slug>.
@@ -138,15 +140,16 @@ Add a line only when due: `Blocked siblings: <items>`; `Reopened: <moved paths>`
 
 ## Closeout
 
-1. Every in-scope item but the gate `verified` or `blocked`, every `Held:` landing retried → Start
-   step 3 again, reopened items first; then `workspace.py gate review`, every
-   `## Pending execution` command as listed, the `## Bench baseline` rows at `<phase>` = `gate`
-   ("Final gate and closeout"). A failure routed to an item makes it `revision-needed`; the gate
-   reruns after it closes.
+1. Every in-scope item but the gate `verified` and merged, or `blocked` → catch the branch up with
+   main, Start step 3 again, reopened items first; then `workspace.py gate review`, every `##
+   Pending execution` command as listed, the `## Bench baseline` rows at `<phase>` = `gate` ("Final
+   gate and closeout"). A failure routed to an item makes it `revision-needed`; the gate reruns
+   after it closes.
 2. `## Outcomes` before deleting anything; tick the gate. Plan `Status: blocked` with the decisions
    the maintainer owes when any item or the gate row is blocked, else `complete` or `partial (<scope>)`.
-3. `workspace.py gc review`; close the records copy ("Final gate and closeout"). Report to the maintainer in five lines or fewer: result, blocked items with the
-   decision owed, the commits, what is uncommitted.
+3. `workspace.py gc review`; commit the records and hand the branch over ("Final gate and
+   closeout"). Report to the maintainer in five lines or fewer: the branch and its tip, result,
+   blocked items with the decision owed, what is unverified. Never merge it into main.
 
 Beside a HUNT or DRY Worker-0 under [MUSE.md][muse]: REVIEW.md's last paragraph.
 

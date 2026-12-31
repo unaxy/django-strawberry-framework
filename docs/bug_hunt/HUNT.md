@@ -89,18 +89,19 @@ only; this doc is canonical.
   [SECURITY.md][security] maintainer path before its reproducer lands in any tracked file: record
   the item `blocked` w/ the defect named abstractly, evidence held in scratch, the maintainer
   decides disclosure. A card plus a failing test is not a parked vulnerability.
-- Worker-0 commits each verified fix and, at "Closeout", the records copy ("Copies"); Worker-1 and
-  Worker-2 never commit, even if asked.
+- The run works on its own branch and never lands on main; the maintainer decides what happens to
+  the finished branch ([START.md][start] "The run's own branch"). Worker-0 alone commits, there:
+  each verified fix and the progress file. Worker-1 and Worker-2 never commit, even if asked.
 
 ## Progress file
 
 One generated `docs/bug_hunt/bug_hunt-<release>.md` per hunt (`0.0.14` → `bug_hunt-0_0_14.md`) =
 plan, progress record, handoff, durable outcome, kept in the records copy ("Copies"). In-progress
 file exists → resume it (validate its run id, baseline commit and `## Cycle baseline` against the
-tree first; a `Status:` line alone is never trusted). Else, from the shared checkout:
+tree first; a `Status:` line alone is never trusted). Else, from the records copy:
 
 ```shell
-uv run python scripts/bug_hunt.py --output <records copy>/docs/bug_hunt/bug_hunt-<release>.md
+uv run python scripts/bug_hunt.py --output docs/bug_hunt/bug_hunt-<release>.md
 ```
 
 [scripts/bug_hunt.py][generator]: resolves `HEAD` as the hunt baseline; refreshes only
@@ -144,16 +145,15 @@ Blocked: <condition and the decision the maintainer must make>.
 
 ## Baseline and ownership
 
-Cycle baseline = the generator's `## Cycle baseline` + `CYCLE_BASELINE=$(git stash create)` (empty
-→ `HEAD`) that Worker-0 records at start. Dirty there = concurrent work: never edited, reverted,
-tidied, attributed to an item. The block is the entry snapshot, never rewritten or extended;
-recorded digests, not the block, decide staleness. When `HEAD` moves or `git status --short`
-names a path the block lacks, Worker-0 appends one `Drift: <date> HEAD <old>..<new>; dirty +
-<paths>` line directly under the header's `Baseline commit:` line, continuation lines indented
-two spaces. A drifted path is concurrent work like the rest.
+Cycle baseline = the generator's `## Cycle baseline` + `CYCLE_BASELINE=$(git stash create)` (empty →
+`HEAD`) that Worker-0 records at start, both taken in the records copy. The block is the entry
+snapshot, never rewritten or extended; recorded digests, not the block, decide staleness. Each
+catch-up with main ([START.md][start] "The run's own branch") appends one `Drift: <date> main
+<old>..<new>` line directly under the header's `Baseline commit:` line, continuation lines indented
+two spaces. What other sessions do on main reaches the run only through a catch-up.
 
-Each verified fix is committed before the next lands ("Copies"); its paths go to the
-`## Owned changes` ledger (path, item, symbols, landing commit).
+Each verified fix is merged into the branch before the next item starts ("Copies"); its paths go to
+the `## Owned changes` ledger (path, item, symbols, save pin and commit).
 
 ## Workspace
 
@@ -171,16 +171,16 @@ uv run python scripts/workspace.py path hunt/<item>/<role>
 `<role>` is `hunt` (Worker-1) or `verify-<n>` (Worker-2 on pass `<n>`); the copy shows the tree as
 it stands, without the item's fix. `<cmd>` is what follows `uv run`; `path` prints the copy for
 reading or editing. Every run prints a provenance header (run id, copy, imported package `__file__`
-and digest, cell and database `NAME`s, copy fresh or modified, shared tree moved since the sync)
-and refuses to run (exit 125) when the package, the interpreter or a database resolves outside the
-copy. The copy holds its own sqlite files, virtualenv, caches, subprocesses; no network, no
-credentials. `--cell pg` gives the copy a database of its own on the compose container; it still
+and digest, cell and database `NAME`s, copy fresh or modified, the records copy's tree moved since
+the sync) and refuses to run (exit 125) when the package, the interpreter or a database resolves
+outside the copy. The copy holds its own sqlite files, virtualenv, caches, subprocesses; no network,
+no credentials. `--cell pg` gives the copy a database of its own on the compose container; it still
 needs the maintainer's word ("Ground rules"). `scripts/prove_failability.py` runs only through
-`prove` here, or in a fix copy as [START.md][start] "Proofs and floor runs" gives it; never the
-live script on a live target.
+`prove` here, or in a fix copy as [START.md][start] "Proofs and floor runs" gives it; never the live
+script on a live target.
 
-The copy leaves out `docs/shadow/`: read shadow inputs (`docs/shadow/current/`) from the shared
-tree, read-only; they are orientation, never a target.
+The copy leaves out `docs/shadow/`: read shadow inputs (`docs/shadow/current/`) from the records
+copy, read-only; they are orientation, never a target.
 
 Item scratch (records, probes, manifests, item diff) lives under the records copy's evidence stem,
 `hNN/` per item ([START.md][start] "Copies in the agentflows"). A probe script runs by its
@@ -188,10 +188,12 @@ absolute path. Workers never clean up; Worker-0 manages the copies ("Worker-0: c
 
 ## Copies
 
-[START.md][start] "Copies in the agentflows" is the procedure; HUNT's names and steps:
+[START.md][start] "The run's own branch" and "Copies in the agentflows" are the procedure; HUNT's
+names and steps:
 
-- **Records copy** `build-<release id>-hunt`: Worker-0 makes it at cycle entry (`work.py new
-  --worktree`) or keeps a resumed run's; it holds the progress file and lands at "Closeout".
+- **Records copy** `build-<release id>-hunt`: Worker-0 makes it at cycle entry, on the run's branch
+  `run/build-<release id>-hunt`, or keeps a resumed run's; it holds the progress file and every
+  merged fix, and `workspace.py` runs from it.
 - **Fix copy** `fix-hNN-<slug>`, `hNN` the item number in inventory order, short enough that
   `fix-hNN-<slug>-verify` passes `work.py check-name`. Worker-0 names it at dispatch; Worker-1
   makes it, edits, runs focused tests, ruff and proofs there through [work.py][work] `run`, then
@@ -199,7 +201,8 @@ absolute path. Workers never clean up; Worker-0 manages the copies ("Worker-0: c
   same copy and saves again.
 - **Verify copy** `fix-hNN-<slug>-verify` (pass 1) or `fix-hNN-<slug>-r<n>` (pass `<n>`), made by
   Worker-2 from the pin; it replays, attacks and reverts the production hunk there.
-- **Landing** on `verified`, by Worker-0; ledger rows cite the landing commit.
+- **Merge** into the run's branch on `verified`, by Worker-0; the progress file is committed with
+  it.
 
 ## Evidence record
 
@@ -338,19 +341,22 @@ challenges. Worker-2 never edits the production fix or its tests.
 ## Worker-0: coordinate
 
 - Start: read [AGENTS.md][agents], [START.md][start], this file, `README.md`, `GOAL.md`,
-  [docs/README.md][docs-readme], `docs/TREE.md`, [docs/GLOSSARY.md][glossary]; generate or resume;
-  record `CYCLE_BASELINE`; append nothing to `## Cycle baseline` afterwards; drift goes on
-  `Drift:` lines under `Baseline commit:` ("Baseline and ownership").
+  [docs/README.md][docs-readme], `docs/TREE.md`, [docs/GLOSSARY.md][glossary]; make the records copy
+  and its branch, or catch a resumed one up with main; generate or resume; record `CYCLE_BASELINE`;
+  append nothing to `## Cycle baseline` afterwards; drift goes on `Drift:` lines under `Baseline
+  commit:` ("Baseline and ownership").
 - Dispatch the next unchecked item: its copy name ("Copies"), fresh Worker-1 at
   `hunt/<item>/hunt`. File items in
   inventory order; a scenario item as soon as its entry-point files are done or when a file item
   names it; integration + gate last.
 - On a report: run the evidence table; `invalid`/`inconclusive` → back to Worker-1 w/ the row named
   (twice → `inconclusive` recorded, next item). Passing checks → item diff, fresh Worker-2 w/
-  expectation-first sequencing. `verified` → land + commit ("Copies"), ledger rows,
+  expectation-first sequencing. `verified` → merge into the branch ("Copies"), ledger rows,
   `Result:`/`Verification:`/`Cleanup:` lines, tick, advance. `revision-needed` → `release
   hunt/<item> --role verify-<n>`, same item back to Worker-1 w/ its fix copy intact; after two
   failed re-passes → `blocked` for the maintainer.
+- Catch the branch up with main before the first scenario item, the integration item and the gate,
+  and as soon as main changes a file an open or fixed item covers.
 - Append a `## Scenarios` item whenever a report names a cross-file contract w/o one; new
   `## Package questions` leads come only from the maintainer.
 - Mark `stale` any verified item whose recorded digests no longer match; re-dispatch Worker-2 on it
@@ -390,26 +396,26 @@ divergent public flavors, gaps between implementation, tests, examples, docs. Re
 closing note; verified items whose digests moved go `stale`.
 
 Final gate (Worker-0): `uv run python scripts/workspace.py gate hunt --suites lint`: CI's lint job
-in a gate copy carrying its own git index, after every `Held:` landing is retried. Every other
-suite runs in GitHub Actions ([START.md][start] "Machine budget"; the release readiness checklist
-in [KANBAN.md][kanban]); the gate passes when lint and those runs pass. Record failures, coverage,
-skips, xfails, collected/selected counts and cell per suite, and the Actions runs that carried
-them. The gate's result file binds it to a snapshot commit of the gate copy at gate time + blob ids
-of `pyproject.toml`, `uv.lock` + the floor pins. Product failure → the owning item back to
-Worker-1; environment/concurrent failure → recorded precisely, `blocked`. A cell no recorded run
-carried is `unverified`; the report lists it.
+in a gate copy carrying its own git index, on the branch once every fix is merged and it is caught
+up with main. Every other suite runs in GitHub Actions ([START.md][start] "Machine budget"; the
+release readiness checklist in [KANBAN.md][kanban]); the gate passes when lint and those runs pass.
+Record failures, coverage, skips, xfails, collected/selected counts and cell per suite, and the
+Actions runs that carried them. The gate's result file binds it to a snapshot commit of the gate
+copy at gate time + blob ids of `pyproject.toml`, `uv.lock` + the floor pins. Product failure → the
+owning item back to Worker-1; environment/concurrent failure → recorded precisely, `blocked`. A cell
+no recorded run carried is `unverified`; the report lists it.
 
 ## Closeout
 
 Worker-0 fills `## Outcomes` before deleting anything: per fixed item defect, severity + factors,
-owner file, permanent test, evidence record digest; no-bug items w/ their strongest probe;
-scenarios hunted / appended / left open; stale re-verifications; inconclusive items w/ what never
-ran; blocked items w/ the decision owed; cells covered vs unverified; unexamined scope; gate
-record; net source change vs cycle baseline; concurrent work untouched. "Selected campaign
-complete" + the unexamined list, never whole-package clearance. Then `Status: complete`; land and
-remove the records copy ("Copies"), then `uv run python scripts/workspace.py gc hunt` (copies,
-evidence, databases). Never remove `HUNT.md`, `dicta.md`, the progress file, `pbugs.md`, or
-`docs/shadow/`.
+owner file, permanent test, evidence record digest; no-bug items w/ their strongest probe; scenarios
+hunted / appended / left open; stale re-verifications; inconclusive items w/ what never ran; blocked
+items w/ the decision owed; cells covered vs unverified; unexamined scope; gate record; net source
+change (`git diff main...run/build-<release id>-hunt`). "Selected campaign complete" + the
+unexamined list, never whole-package clearance. Then `Status: complete`; hand the branch to the
+maintainer ([START.md][start] "The run's own branch", Finish), then `uv run python
+scripts/workspace.py gc hunt` (copies, evidence, databases). Never remove `HUNT.md`, `dicta.md`, the
+progress file, `pbugs.md`, or `docs/shadow/`.
 
 The progress file's own closing audit is not evidence. Worker-0 derives the leftovers list, the
 item grades and the owned-changes attribution from `git log -- <path>`, the ledger's commits and

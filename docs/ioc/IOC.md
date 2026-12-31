@@ -12,12 +12,12 @@ ours notices. [AGENTS.md][agents] states the law ("Lean on dependencies before w
 "Upstream behaviour is asked, never re-derived"); this flow finds and removes the places that
 break it.
 
-Entry: `Execute docs/ioc/IOC.md (You are Worker-0)`, optionally followed by
-`scope: <folders, modules or dependencies>` and the mode word `pause-after-each-item`. Worker-0
-reads [AGENTS.md][agents] + [START.md][start] + [GOAL.md][goal], generates or resumes the plan,
-then runs every stage, landing and the closeout until the plan says `Status: complete`; a
-candidate that needs the maintainer is recorded `RULING` and passed, never a halt. Nothing here
-self-starts. [AGENTS.md][agents] governs safety, tests, formatting, commits.
+Entry: `Execute docs/ioc/IOC.md (You are Worker-0)`, optionally followed by `scope: <folders,
+modules or dependencies>` and the mode word `pause-after-each-item`. Worker-0 reads
+[AGENTS.md][agents] + [START.md][start] + [GOAL.md][goal], generates or resumes the plan, then runs
+every stage, merge and the closeout until the plan says `Status: complete`; a candidate that needs
+the maintainer is recorded `RULING` and passed, never a halt. Nothing here self-starts.
+[AGENTS.md][agents] governs safety, tests, formatting, commits.
 
 Population: package source under `django_strawberry_framework/`. Tests, examples, specs and docs
 are read wherever the trace leads and edited only as the media of a package change.
@@ -337,8 +337,9 @@ Fresh context per dispatch. The finder never disproves, the disprover never buil
 never checks. This doc is canonical for all of them.
 
 - **Worker-0, coordinator.** Owns the plan, the areas, the briefs, dispatch, grading disputes by
-  rule, every gate, landing, commit and the drop list. Reads each report against the code before
-  acting on it. Never finds, disproves, builds or approves.
+  rule, every gate, the run's branch, every merge into it and catch-up with main, and the drop list.
+  Reads each report against the code before acting on it. Never finds, disproves, builds or
+  approves.
 - **Worker-1, reader.** One per area or dependency. Read-only. Reads every assigned file whole and
   every upstream body it cites; writes finding records.
 - **Worker-2, disprover and checker.** Read-only on production code. Stage 2 breaks records; stage
@@ -365,7 +366,7 @@ has to guess around produces findings that die at the build. Every one states:
 - the record's fields, the grades, the floor of lines, and that an empty list is a good result;
 - `NEVER edit tracked files or run pytest in the shared checkout`; its own scratch folder; delete
   only files it created; start no agents;
-- never a gate, basedpyright, a landing or a commit: those are Worker-0's;
+- never a gate, basedpyright, a merge or a commit: those are Worker-0's;
 - for a builder: its copy name, its file list, "a file outside the list needs a change: stop and
   say so", and "build it or drop it and say why" for each record;
 - a "settle, do not assume" list: each open doubt from the disproof as a question to answer by
@@ -380,13 +381,13 @@ package `__version__`), written by Worker-0 in its records copy. Exists → resu
 `## Run <release> <date>-<n>`, never replace; nobody erases prior lines. Sections:
 
 - `Status: in-progress | complete | partial (<scope>)`, `Mode:`, `Run:`, `Scope:`;
-- `## Baseline`: the starting `HEAD`, package lines from `scripts/check_package_line_count.py`,
-  and every dirty path (concurrent work: never edited, reverted or tidied);
+- `## Baseline`: the main commit the branch starts at, package lines from
+  `scripts/check_package_line_count.py`, and one `Drift:` line per catch-up with main;
 - `## Areas`: every package `.py` from `git ls-files`, each in exactly one area, with its reader's
   status and `Not read` list; a file held by another session is marked `HELD`;
-- `## Findings`: one row per record: grade, claimed net, verdict, corrected net, landed net, commit;
+- `## Findings`: one row per record: grade, claimed net, verdict, corrected net, merged net, commit;
 - `## Rulings`: the question, the net, the difference, the maintainer's answer;
-- `## Defects`, `## Dropped`, `## Landings` (path, record, commit), `## Outcomes`.
+- `## Defects`, `## Dropped`, `## Merged` (path, record, save pin and commit), `## Outcomes`.
 
 Before the first dispatch: main's CI is read ([START.md][start] "Session rules you will forget"),
 and the open sessions, `work.py list` and any running DRY, REVIEW or HUNT plan are checked for the
@@ -394,15 +395,18 @@ files and questions they already hold. A ruling another flow is asking about is 
 
 ### Copies and scratch
 
-[START.md][start] "Copies in the agentflows" is the procedure. This flow's names:
+[START.md][start] "The run's own branch" and "Copies in the agentflows" are the procedure. The run
+works on its own branch and never lands on main; the maintainer decides what happens to the finished
+branch. This flow's names:
 
-- **Records copy** `build-<release id>-ioc`: the plan and the records. `<root>` =
-  `<shared root>/.work/evidence/build-<release id>-ioc/`, with one folder per worker for briefs,
-  probes and reports. Briefs live there, never in a temporary folder a restart empties.
-- **Probes** run in the records copy, whose package is the unedited baseline:
-  `uv run python scripts/work.py run build-<release id>-ioc -- python <root>/<role>/probe.py`. They
-  write no tracked file and never touch `examples/fakeshop/db.sqlite3`. This flow has no
-  `workspace.py` pool.
+- **Records copy** `build-<release id>-ioc`, on the branch `run/build-<release id>-ioc`: the plan,
+  the records and every merged group. `<root>` = `<shared root>/.work/evidence/build-<release
+  id>-ioc/`, with one folder per worker for briefs, probes and reports. Briefs live there, never in
+  a temporary folder a restart empties.
+- **Probes** run in the records copy, whose package is main's as of the last catch-up plus the
+  merged groups, never edited there: `uv run python scripts/work.py run build-<release id>-ioc --
+  python <root>/<role>/probe.py`. They write no tracked file and never touch
+  `examples/fakeshop/db.sqlite3`. This flow has no `workspace.py` pool.
 - **Build copy** `fix-ioc-<slug>`, one per builder; **check copy** `fix-ioc-<slug>-verify`, then
   `-r2`, made from the builder's save pin. `work.py check-name` accepts a slug of at most 9
   characters here once `-verify` is added.
@@ -434,13 +438,14 @@ changed code, never a folder because it is near.
    revision is checked again. Two failed re-passes → dropped, or `RULING` when it repairs a defect.
    Mandatory for a defect, a change to which rows or requests are served, a cache key, a permission
    or a transaction. For the rest Worker-0 reads the whole diff against the record instead.
-6. **Land.** Worker-0, one group at a time: `work.py gate`, its stamp equal to the save,
-   `work.py land`, `work.py commit`. Each command's own exit code is read before the next runs; a
-   chain that hid a failed gate reached `commit`, which refused it. Main moved → a fresh copy at
-   the new `HEAD`, the save applied, gated again, and the combination tested. The commit message
-   says what the dependency now does and every client-visible difference; no flow vocabulary.
-7. **Record.** The measured net, the commit and the drops go to the plan at once. Copies are
-   removed as [START.md][start] gives.
+6. **Merge.** Worker-0, one group at a time, into the run's branch: `work.py gate`, its stamp equal
+   to the save, then the merge as [START.md][start] gives it. Each command's own exit code is read
+   before the next runs; a chain once hid a failed gate. The branch moved since the group's copy
+   started → the combination is tested. The branch catches up with main before each stage 4 and
+   before closeout. The commit message says what the dependency now does and every client-visible
+   difference; no flow vocabulary.
+7. **Record.** The measured net, the commit and the drops go to the plan at once, and the plan is
+   committed to the branch. Copies are removed as [START.md][start] gives.
 
 `pause-after-each-item` reports and waits after stage 7 of each group.
 
@@ -450,7 +455,7 @@ The easy lines go first, and the yield turns from dependency calls to folds: thr
 package landed 956, 447 and 389 lines, and in the third only about 100 of 354 claimed lines were a
 dependency taking something over.
 
-- A run is complete when every area in scope has been read and every surviving record is landed,
+- A run is complete when every area in scope has been read and every surviving record is merged,
   dropped, or waiting under `## Rulings`.
 - A further pass over the same code is started only when the last one's surviving dependency lines
   exceeded its folds. Otherwise the folds go to DRY and the run ends.
@@ -463,13 +468,13 @@ dependency taking something over.
 ### Closeout
 
 Worker-0 reconciles `## Areas` with the current inventory, reruns
-`scripts/check_package_line_count.py`, and fills `## Outcomes`: net lines per commit from
-`git show --numstat`, dependency lines and folds apart; claimed, corrected and landed totals;
-defects fixed, each with its test; rulings owed; what no local run covered (floor versions,
-PostgreSQL, the full suite). Every drop worth keeping past the release is added to "Already
-dropped" in the same change. Then `Status:`, and the records copy is gated, landed, committed and
-removed; the records themselves are not committed. The report to the maintainer is the result, what
-is unverified and what waits on them.
+`scripts/check_package_line_count.py`, and fills `## Outcomes`: net lines per commit from `git show
+--numstat`, dependency lines and folds apart; claimed, corrected and merged totals; defects fixed,
+each with its test; rulings owed; what no local run covered (floor versions, PostgreSQL, the full
+suite). Every drop worth keeping past the release is added to "Already dropped" in the same change.
+Then `Status:`, the plan committed, and the branch handed to the maintainer ([START.md][start] "The
+run's own branch", Finish); the records themselves are not committed. The report is the branch, the
+result, what is unverified and what waits on the maintainer.
 
 ## Already dropped
 

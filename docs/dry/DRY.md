@@ -13,14 +13,15 @@ Population: package source under `django_strawberry_framework/`; tests + docs ar
 Consumer business rules (app-side model constraints, validators, policies) = different population,
 out of scope.
 
-Two roles. **Construction discipline**: "Design principles" bind every builder plan /
-implementation / review ([BUILD.md][build]). **Consolidation flow**: the cycle below hunts rules
-that grew a second owner. Entry: `Execute docs/dry/DRY.md (You are Worker-0)`. Worker-0 reads
-[AGENTS.md][agents] + [START.md][start], generates or resumes the plan, then runs every item,
-revision and the final gate autonomously until the plan says `Status: complete` or a genuine
-maintainer decision blocks it; `pause-after-each-item` only when the command names that mode.
-Reading the principles never starts a cycle; nothing here self-starts. [AGENTS.md][agents]
-governs safety, tests, formatting, commits.
+Two roles. **Construction discipline**: "Design principles" bind every builder plan / implementation
+/ review ([BUILD.md][build]). **Consolidation flow**: the cycle below hunts rules that grew a second
+owner. Entry: `Execute docs/dry/DRY.md (You are Worker-0)`. Worker-0 reads [AGENTS.md][agents] +
+[START.md][start], generates or resumes the plan, then runs every item, revision and the final gate
+autonomously until the plan says `Status: complete` or a genuine maintainer decision blocks it;
+`pause-after-each-item` only when the command names that mode. The run works on its own branch and
+never lands on main; the maintainer decides what happens to the finished branch ([START.md][start]
+"The run's own branch"). Reading the principles never starts a cycle; nothing here self-starts.
+[AGENTS.md][agents] governs safety, tests, formatting, commits.
 
 ## Vocabulary
 
@@ -283,12 +284,13 @@ independently legible. Every behavioral proof a finding relies on must be shown 
 for the divergence it guards (`scripts/prove_failability.py`).
 
 That runner mutates and restores the checkout it lives in, so copying a target into scratch
-redirects nothing ([HUNT.md][hunt] "A scratch directory is not a sandbox"). [START.md][start]
-"Copies in the agentflows" is the copy procedure; DRY's names and steps:
+redirects nothing ([HUNT.md][hunt] "A scratch directory is not a sandbox"). [START.md][start] "The
+run's own branch" and "Copies in the agentflows" are the procedure; DRY's names and steps:
 
-- **Records copy** `build-<release id>-dry` (Worker-0, "Plan"); item scratch root `<root>` =
-  `<shared root>/.work/evidence/<records copy stem>/<item key>/` (the artifact name w/o `dry-` and
-  `.md`), worker memory in `worker-memory/` beside it.
+- **Records copy** `build-<release id>-dry` (Worker-0, "Plan"), on the run's branch
+  `run/build-<release id>-dry`; item scratch root `<root>` = `<shared root>/.work/evidence/<records
+  copy stem>/<item key>/` (the artifact name w/o `dry-` and `.md`), worker memory in
+  `worker-memory/` beside it.
 - **Fix copy** `fix-<slug>` (slug naming the family or target, short enough that
   `fix-<slug>-verify` passes `work.py check-name`), named by Worker-0 at dispatch: Worker-1 takes
   every "before" figure there before its first edit, then edits, runs focused tests, ruff and
@@ -339,12 +341,12 @@ admission ticket.
 
 ### Plan
 
-One plan per release, in Worker-0's records copy (`work.py new` at cycle entry, landed at
-closeout), written by the planner run from the shared checkout (inventories current source;
-release from `__version__`; refuses to overwrite):
+One plan per release, in Worker-0's records copy, committed to the run's branch, written by the
+planner run from the records copy (inventories the branch's source; release from `__version__`;
+refuses to overwrite):
 
 ```shell
-uv run python docs/dry/export_dry_review.py plan --output <records copy>/docs/dry/dry-<release>.md
+uv run python docs/dry/export_dry_review.py plan --output docs/dry/dry-<release>.md
 ```
 
 `docs/dry/dry-<release>.md` (`0.0.15` → `dry-0_0_15.md`): `Status:`, `Mode:`, `Run:` (run id
@@ -373,19 +375,16 @@ ticks are history; every item is re-verified under the new run.
 
 ### Baseline and ownership
 
-Cycle entry: Worker-0 appends `CYCLE_BASELINE=$(git stash create)` (empty → `HEAD`) + untracked
-files under the package to the plan's `## Cycle baseline`, once. Stash object = tracked changes
-only; listings = the rest. Everything dirty there = concurrent work: never edited, reverted,
-tidied; final net change = diff vs this object + the untracked listing. The block is the entry
-snapshot and is never rewritten or extended; freshness fingerprints, not the block, decide
-staleness. When `HEAD` moves or `git status --short` names a path the block lacks, Worker-0
-appends one `Drift: <date> HEAD <old>..<new>; dirty + <paths>` line under the current run
-heading (the header `Run:` line on the first run, `## Run <release> <date>-<n>` afterwards),
-continuation lines indented two spaces. A drifted path is concurrent work like the rest.
+Cycle entry: Worker-0 appends `CYCLE_BASELINE=$(git stash create)`, run in the records copy (empty →
+`HEAD`), to the plan's `## Cycle baseline`, once. The block is the entry snapshot and is never
+rewritten or extended; freshness fingerprints, not the block, decide staleness. Final net change =
+`git diff main...run/build-<release id>-dry`. Each catch-up with main ([START.md][start] "The run's
+own branch") appends one `Drift: <date> main <old>..<new>` line under the current run heading (the
+header `Run:` line on the first run, `## Run <release> <date>-<n>` afterwards), continuation lines
+indented two spaces. What other sessions do on main reaches the run only through a catch-up.
 
-Each verified item's landing is committed before the next lands; its paths go to the plan's
-`## Owned changes`: path, item, symbols changed, landing commit; a `Held:` line goes on the plan
-item.
+Each verified item is merged into the branch before the next one starts; its paths go to the plan's
+`## Owned changes`: path, item, symbols changed, save pin and commit.
 
 A test failing in the fix copy before its first edit is pre-existing: record it under `## Defects`
 w/ owner + the failing command, route to the maintainer through Worker-0. It blocks the gate row,
@@ -409,21 +408,22 @@ sources in `.venv`, any package folder. Nobody needs permission to open a file o
 an investigation that stopped at the target's own module has not been done. Only the edit is
 scoped: the owner, its tests, the ledger rows the item lands.
 
-1. **Worker-0** dispatches in plan order: file items; a family item as soon as an artifact names
-   it, before the folder item holding its members; folder items; project; gate. Per item: assign
-   the copy name ("Tests"), spawn a fresh Worker-1 w/ the item, artifact path, run id, baseline,
-   ledger, copy name, its address `dry/<item>/consolidate`, `<root>`, required reading. Artifact
-   `Status:` drives the next step: `ready-for-verification/<n>` → Worker-2 (fresh on pass 1);
-   `designed` → Worker-1 w/ edit rights, or the maintainer; `revision-needed` → Worker-1 again, and
-   its resubmission returns to the SAME Worker-2 whose trace is already on disk (fresh only when
-   that context is gone; two failed re-passes → `blocked`, the maintainer decides; a standing
-   Worker-1 / Worker-2 disagreement → `blocked` at once w/ both positions recorded, never a third
-   pass to break it); `verified` → lands the fix copy and removes the item's copies (START.md
-   "Copies in the agentflows"), ledger rows w/ the commit, tick, advance (`autonomous`) or report +
-   wait for the maintainer's go (`pause-after-each-item`). Adds `## Families` items, index rows,
-   ledger rows; runs `workspace.py release dry/<item>` after `verified` only, `release dry/<item>
-   --role verify-<n>` when a pass returns `revision-needed`; `<root>` stays until the records copy
-   goes. Never reviews, implements, approves, overrides Worker-2.
+1. **Worker-0** dispatches in plan order: file items; a family item as soon as an artifact names it,
+   before the folder item holding its members; folder items; project; gate. Per item: assign the
+   copy name ("Tests"), spawn a fresh Worker-1 w/ the item, artifact path, run id, baseline, ledger,
+   copy name, its address `dry/<item>/consolidate`, `<root>`, required reading. Artifact `Status:`
+   drives the next step: `ready-for-verification/<n>` → Worker-2 (fresh on pass 1); `designed` →
+   Worker-1 w/ edit rights, or the maintainer; `revision-needed` → Worker-1 again, and its
+   resubmission returns to the SAME Worker-2 whose trace is already on disk (fresh only when that
+   context is gone; two failed re-passes → `blocked`, the maintainer decides; a standing Worker-1 /
+   Worker-2 disagreement → `blocked` at once w/ both positions recorded, never a third pass to break
+   it); `verified` → merges the fix copy into the run's branch and removes the item's copies
+   (START.md "The run's own branch"), ledger rows, plan committed, tick, advance (`autonomous`) or
+   report + wait for the maintainer's go (`pause-after-each-item`). Makes the branch, and catches it
+   up with main before each folder item, the project item and the gate. Adds `## Families` items,
+   index rows, ledger rows; runs `workspace.py release dry/<item>` after `verified` only, `release
+   dry/<item> --role verify-<n>` when a pass returns `revision-needed`; `<root>` stays until the
+   records copy goes. Never reviews, implements, approves, overrides Worker-2.
 2. **Worker-1** traces the family/target system-wide, tries to disprove each candidate, writes the
    artifact; confirmed consolidation → implements at the owner w/ permanent tests in the same
    change, in its fix copy ("Tests"). `Status: ready-for-verification/<n>` (n = submission pass)
@@ -448,8 +448,8 @@ scoped: the owner, its tests, the ledger rows the item lands.
 
 Cross-file changes expected when a family reveals a package-owned rule. Unrelated cleanup out of
 scope. Test runs only as "Tests" authorizes; worker prose never converts dispatch into more.
-Worker-0 alone commits (each landing, then the records copy at "Final gate and closeout");
-Worker-1 and Worker-2 never commit, even if asked.
+Worker-0 alone commits, on the run's branch (each merged item, the plan); Worker-1 and Worker-2
+never commit, even if asked.
 
 ### Artifact
 
@@ -505,32 +505,31 @@ is uncapped.
 
 ### Final gate and closeout
 
-Every item but the gate verified, every `Held:` landing retried + inventory re-reconciled →
-Worker-0 dispatches the gate Worker-1 (`workspace.py gate dry --suites lint`: CI's lint job in a
-gate copy carrying its own git index; every other suite runs in GitHub Actions, [START.md][start]
-"Machine budget"). Gate = lint + every
-`## Pending execution` command from every artifact, run as listed (a green unmutated suite
-discharges no failability proof). Record failures, skips, xfails, collected/selected counts and the
-Actions runs that carried the rest. The gate's result file binds it: a snapshot commit of the
-gate copy at gate time + blob ids of `pyproject.toml` and `uv.lock` + each suite's cell + the floor
-pins. Change to package source, tests, fixtures, pytest/coverage config, dependencies or mode
-invalidates it; prose doesn't. Worker-2 completes the gate row by confirming the bound inputs still
-match the tree and each pending command ran. Failure in a path an item touched, or of a `proof:`
-command → that item back to Worker-1; a failing `gate:` command reopens no item; failure reproduced
-against `git show HEAD:` of its test + target → pre-existing, `## Defects`, gate row `blocked` on
-it for the maintainer; environment failure → recorded precisely, `blocked`.
+Every item but the gate verified and merged, the branch caught up with main, the inventory
+re-reconciled → Worker-0 dispatches the gate Worker-1, on the branch (`workspace.py gate dry
+--suites lint`: CI's lint job in a gate copy carrying its own git index; every other suite runs in
+GitHub Actions, [START.md][start] "Machine budget"). Gate = lint + every `## Pending execution`
+command from every artifact, run as listed (a green unmutated suite discharges no failability
+proof). Record failures, skips, xfails, collected/selected counts and the Actions runs that carried
+the rest. The gate's result file binds it: a snapshot commit of the gate copy at gate time + blob
+ids of `pyproject.toml` and `uv.lock` + each suite's cell + the floor pins. Change to package
+source, tests, fixtures, pytest/coverage config, dependencies or mode invalidates it; prose doesn't.
+Worker-2 completes the gate row by confirming the bound inputs still match the tree and each pending
+command ran. Failure in a path an item touched, or of a `proof:` command → that item back to
+Worker-1; a failing `gate:` command reopens no item; failure reproduced against `git show HEAD:` of
+its test + target → pre-existing, `## Defects`, gate row `blocked` on it for the maintainer;
+environment failure → recorded precisely, `blocked`.
 
 Worker-0 fills `## Outcomes` BEFORE deleting anything. Artifacts are never committed; Outcomes is
 the only record a later run can invalidate a verdict from. Per finding: rule, owner before/after,
-each challenge w/ count, freshness fingerprints, proof commands + status, negative control,
-verifier judgment. Per run: machinery deleted; rejections w/ triggers; families left open; defects
-homed (each on a NAMED owning card); coupling introduced; net source change vs cycle baseline; gate
-record; cells unverified; blocked items w/ the decision owed; concurrent work untouched. Then
-`Status: complete` (`partial (<scope>)` for a scoped run; `blocked` w/ the decision the maintainer
-owes); remove this run's artifacts from the records copy by explicit path, land and remove the
-records copy, the plan alone (START.md "Copies in the agentflows"; a `blocked` plan's copy is
-saved and kept), then `uv run python scripts/workspace.py gc dry`. Never remove `DRY.md`, the role
-files, the planner, or the plan.
+each challenge w/ count, freshness fingerprints, proof commands + status, negative control, verifier
+judgment. Per run: machinery deleted; rejections w/ triggers; families left open; defects homed
+(each on a NAMED owning card); coupling introduced; net source change vs cycle baseline; gate
+record; cells unverified; blocked items w/ the decision owed. Then `Status: complete` (`partial
+(<scope>)` for a scoped run; `blocked` w/ the decision the maintainer owes); remove this run's
+artifacts from the records copy by explicit path, commit the plan alone, hand the branch to the
+maintainer (START.md "The run's own branch", Finish), then `uv run python scripts/workspace.py gc
+dry`. Never remove `DRY.md`, the role files, the planner, or the plan.
 
 <!-- LINK DEFINITIONS -->
 

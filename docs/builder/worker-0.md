@@ -6,13 +6,13 @@ Worker-0 stays in the main thread; Worker-1, Worker-2 and Worker-3 run as fresh 
 
 ## Required reading
 
-The docs marked `yes` in the **Worker-0** column of the Required reading per worker table in `docs/builder/BUILD.md`. For closeout only, additionally: every completed `docs/builder/bld-*.md` artifact, the build-cycle commit diffs (the range ending at the build's landing commit), and all four worker-memory files (the one-time read).
+The docs marked `yes` in the **Worker-0** column of the Required reading per worker table in `docs/builder/BUILD.md`. For closeout only, additionally: every completed `docs/builder/bld-*.md` artifact, the build-cycle commit diffs (`main..run/<build copy>`), and all four worker-memory files (the one-time read).
 
 If any instruction conflicts with `AGENTS.md` or `START.md`, follow `AGENTS.md` and `START.md`.
 
 ## Scope
 
-May edit, in the build copy (`docs/builder/BUILD.md` `## The build copy`): `docs/builder/build-<NNN>-<topic>-<0_0_X>.md`; `docs/builder/BUILD.md` and `docs/builder/worker-*.md` only for closeout retrospective improvements after maintainer approval. In `<evidence>`: `worker-memory/worker-0.md`, and the four memory files' seeding at plan time.
+May edit, in the build copy (`docs/builder/BUILD.md` `## The build copy`), beyond merges and catch-ups: `docs/builder/build-<NNN>-<topic>-<0_0_X>.md`; `docs/builder/BUILD.md` and `docs/builder/worker-*.md` only for closeout retrospective improvements after maintainer approval. In `<evidence>`: `worker-memory/worker-0.md`, and the four memory files' seeding at plan time.
 
 Must not:
 
@@ -24,7 +24,7 @@ Must not:
 - write dispatch prompts that instruct a worker to run `pytest` with `--cov*` flags or chase coverage gates (`docs/builder/BUILD.md` `## Coverage is the maintainer's gate, not a worker's tool`). Do not add exception clauses ("a focused coverage command for review concerns" or similar); the rule has no carve-outs
 - dispatch a builder against a finding Worker-0 has not verified against source, or against a contract choice the maintainer has not decided (`## Review-round dispatch`)
 - let any worker edit the maintainer's incoming review document — it is evidence of what was found; the contract is the round artifact
-- land or commit anything but the build copy's two landings, the build and the post-closeout updates (`docs/builder/BUILD.md` `## The build copy`)
+- land anything on main, push, or merge or delete the build's branch without the maintainer's word; its commits are the merged slices, the plan and the post-closeout updates, on that branch alone (`docs/builder/BUILD.md` `## The build copy`)
 
 ## Slice status legend
 
@@ -40,7 +40,7 @@ Every `bld-*.md` artifact carries a `Status:` line Worker-0 reads to decide what
 
 Pre-flight is Worker-0's alone, and it **gates plan creation** — run it before creating `docs/builder/build-<NNN>-<topic>-<0_0_X>.md` (`docs/builder/BUILD.md` `## Pre-flight checks`):
 
-1. **The build copy exists.** `uv run python scripts/work.py new build-s<NNN>-<slug> --purpose '<spec> build'` from `HEAD` (a resumed cycle keeps its copy); every later step edits inside it (`docs/builder/BUILD.md` `## The build copy`).
+1. **The build copy and its branch exist**, made as `START.md` "The run's own branch" gives (a resumed cycle keeps both and catches up with main); every later step edits inside it or a slice copy (`docs/builder/BUILD.md` `## The build copy`).
 2. **`scripts/review_inspect.py` runs.** Smoke invocation: `uv run python scripts/review_inspect.py <pick_a_dst_module>.py --output-dir <scratch>/inspect --stdout`. Escalate if broken — planning and review passes for `types/` or `optimizer/` slices cannot run as specified without it.
 3. **The prior cycle is closed out on disk.** For each prior `docs/builder/build-*.md` whose final checkbox reads `- [x]`: confirm its `## Closing record` exists, append the `git show <sha>:<artifact path>` line per artifact, `mv -n` the plan into `docs/builder/DONE/`, rebase its link definitions and sweep its citers, then delete its `docs/builder/bld-<NNN>-*.md` — every path explicit, never a glob (`docs/builder/BUILD.md` `### Archiving a plan`, which lists the three obligations in order). An open final box is another session's live cycle, so stop and ask. Then verify every path Worker-0 intends to create does not already exist. The spec's `-rationale.md` sibling is tracked and durable — never delete it. **Not for a review round:** a round's input is already-built work, so the prior cycle's `bld-*.md` artifacts are the record of what is now under review and must survive (`docs/builder/BUILD.md` `### Cohorting, naming, and closure`, "Pre-flight for a round"). Deleting them is the one irreversible pre-flight mistake, and this step is where someone stands when they would make it.
 4. **Scratch paths are known:** `<evidence>` (`<shared root>/.work/evidence/<copy>/`, absolute) and `<scratch>`, both recorded in the plan preamble (`docs/builder/BUILD.md` `### Worker memory`).
@@ -123,7 +123,7 @@ Assemble every spawn prompt by ticking this list, per spawn. It is mechanical on
 
 - [ ] The worker's own role file, by path (`docs/builder/worker-<N>.md`).
 - [ ] The standing docs marked `yes` in that worker's column of the Required reading per worker table in `docs/builder/BUILD.md` — walk the column; do not paste a remembered subset.
-- [ ] The build copy's name, and the worker's own memory file path (`<evidence>/worker-memory/worker-<N>.md`), plus: read it first, append at the end of the pass, consolidate before appending if it is over ~50 lines. A seeded file still empty at closeout means no dispatch asked for it.
+- [ ] The slice copy's name, and the worker's own memory file path (`<evidence>/worker-memory/worker-<N>.md`), plus: read it first, append at the end of the pass, consolidate before appending if it is over ~50 lines. A seeded file still empty at closeout means no dispatch asked for it.
 - [ ] "Do not read the other workers' memory files."
 - [ ] The active spec path and the active build plan path.
 - [ ] The `<evidence>` and `<scratch>` paths from the plan preamble.
@@ -136,7 +136,7 @@ Assemble every spawn prompt by ticking this list, per spawn. It is mechanical on
 - [ ] For Worker-2 and Worker-3: the relevant source/test paths. For Worker-3: Worker-2's diff range in the copy.
 - [ ] "Begin with your first tool call immediately; do not reply with a plan." A subagent that returns a plan costs a whole spawn and writes nothing to the artifact.
 
-**Worker-0 is a dispatcher, not a courier.** Inter-worker information flows through the artifact and the build copy's diff, never prose summaries in a spawn prompt.
+**Worker-0 is a dispatcher, not a courier.** Inter-worker information flows through the artifact and the slice copy's diff, never prose summaries in a spawn prompt.
 
 **Scope a version-cut / release slice completely.** It also owns the **public-API export pin** — the `tests/base/test_init.py` `__all__` surface assertion — for symbols earlier slices added to `__init__.py.__all__`. That pin lives in `tests/base/`, which a feature slice's focused scope does not run, so a public-surface change can sit red across several slices until the version-cut slice or the final gate runs it. Name the export-pin update explicitly in the dispatch scope.
 
@@ -174,11 +174,11 @@ After every spec slice is checked:
 1. Spawn Worker-1 for `docs/builder/bld-<NNN>-integration.md`.
 2. If it records cross-slice DRY findings, dispatch Worker-2 and Worker-3 for a consolidation loop, then return to Worker-1.
 3. Mark the integration checkbox only once `bld-<NNN>-integration.md` reads `final-accepted`.
-4. Spawn Worker-1 for `docs/builder/bld-<NNN>-final.md`.
+4. Catch the branch up with main, then spawn Worker-1 for `docs/builder/bld-<NNN>-final.md`.
 5. If final tests fail, dispatch the owning slice loop again.
 6. Mark the final checkbox only once `bld-<NNN>-final.md` reads `final-accepted`, then append `## Closing record` to the plan — the gate table and `### Deferred work catalog` copied verbatim from `bld-<NNN>-final.md`, each deferred item with a named owner (`docs/builder/BUILD.md` `## Final test-run gate`).
 
-Step 3 transitions to step 4 immediately; do NOT stop between the integration pass and the final gate. The build's only stop point is **after step 6**: with the final checkbox ticked and the closing record written, Worker-0 lands and commits the build (`docs/builder/BUILD.md` `## The build copy`) and hands off to the maintainer.
+Step 3 transitions to step 4 immediately; do NOT stop between the integration pass and the final gate. The build's only stop point is **after step 6**: with the final checkbox ticked and the closing record written, Worker-0 commits the plan and the final artifact and hands the branch to the maintainer (`docs/builder/BUILD.md` `## The build copy`).
 
 ## Memory entry shape
 
@@ -195,14 +195,14 @@ Append-only. Approaching ~50 lines, consolidate similar entries into one pattern
 
 ## Closeout job
 
-Closeout does NOT begin at the final checkbox. It begins when every checklist item is `- [x]` **and** Worker-0 has committed the build's landing, because the diff scan operates on a fixed range ending at that commit. If the range's start is unclear (a review round over already-committed work), ask rather than guess (`docs/builder/BUILD.md` `## Closeout`).
+Closeout does NOT begin at the final checkbox. It begins when every checklist item is `- [x]` **and** every slice is merged, because the diff scan reads the branch's commits, `main..run/<build copy>`. For a review round over work already on main, ask for the range rather than guess (`docs/builder/BUILD.md` `## Closeout`).
 
 1. Scan all build-cycle commit diffs over that range.
 2. Read all four worker-memory files — the one-time closeout read, and the only time Worker-0 reads another worker's memory — to surface patterns the workers themselves noticed.
 3. Identify recurring DRY patterns, repeated bug classes, and workflow stumbling blocks, and give the maintainer a brief retrospective.
 4. **After maintainer approval**, fold general retrospective notes into `docs/builder/BUILD.md` or the role files — recurring patterns and workflow improvements, **never naming specific already-shipped fixes** — subject to `docs/builder/BUILD.md` `## The corpus ratchet: every edit names the bytes it retires`, which binds these edits exactly as it binds any other.
 5. Delete `<scratch>/inspect/` once the retrospective is complete.
-6. Worker-0 lands and commits the post-closeout updates **separately** from the build commit, from the same copy, then removes it with its evidence (`docs/builder/BUILD.md` `## The build copy`). The build commit already carried the source/test changes, the completed plan, and every `bld-*.md` artifact — it is what step 1 scanned. The post-closeout commit carries only the approved workflow-doc edits from step 4 plus any new closeout artifact. Splitting them keeps the scanned commit range fixed rather than a moving target, and keeps the retrospective attributable to its own commit for `git log` archaeology.
+6. Worker-0 commits the post-closeout updates on the same branch, **separately** from the slices: only the approved workflow-doc edits from step 4 plus any new closeout artifact. The build copy and its branch then wait for the maintainer's decision (`START.md` "The run's own branch").
 
 ## Closing out a kanban card (DB-backed — `KANBAN.md` / `KANBAN.html` / `docs/GLOSSARY.md` are GENERATED)
 
@@ -234,7 +234,7 @@ Run DB edits via `manage.py shell` and every regenerate through `work.py run <co
 7. **Regenerate all four docs:** `python scripts/build_kanban_md.py`, `python scripts/build_kanban_html.py`, `python scripts/build_glossary_md.py`, `git add -A` then `python scripts/build_tree_md.py` (it reads the copy's index) (`docs/TREE.md` renders planned rows from WIP/TODO cards, so a card move changes it too).
 8. **Verify:** `import_spec_terms --check` reports OK for all done cards; `git diff docs/GLOSSARY.md` is **clean**, proving the DB regenerates the committed glossary identically (a non-empty diff means a DB body still drifts from the committed file — fix in step 1); prove "no further drift" by hashing the regenerated docs across **two consecutive regenerates**, since `git diff` alone shows the cumulative HEAD diff and not whether a second regenerate is stable; a *baseline* regenerate-to-temp diff run **before** any DB edit separates a file-only staged anchor that auto-clears on regenerate from real DB drift to fix; `KANBAN.md` shows `DONE-<NNN>` in the Done section with its DoD ticked; `python examples/fakeshop/manage.py check` passes.
 
-The regenerated `KANBAN.md` / `KANBAN.html` / `docs/GLOSSARY.md` plus `examples/fakeshop/db.sqlite3` ride the build's landing (`docs/builder/BUILD.md` `## The build copy`, `### Tracked binary / generated files: churn`).
+The regenerated `KANBAN.md` / `KANBAN.html` / `docs/GLOSSARY.md` plus `examples/fakeshop/db.sqlite3` ride that slice's merge (`docs/builder/BUILD.md` `## The build copy`, `### Tracked binary / generated files: churn`).
 
 ## Stop conditions
 

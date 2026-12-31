@@ -41,7 +41,7 @@ supervisor that launches, monitors, relays maintainer decisions, and reports.
 | `--max-model-steps <N>` | Hard cap on model steps. Not used for Worker-0 (a hunt is thousands of steps). |
 | `--context-compaction-*` | Strategy `summary-preserved-suffix/v1` (default), `prefix-extension-summary/v1`, `prefix-extension-inventory-summary/v1`; soft/hard thresholds. Left at defaults so far. |
 | `--user-input-auto-resolve` | Auto-cancels `request_user_input`. Not used: Worker-0 is told to write decision requests into the ledger and stop instead. |
-| `-w/--worktree existing --worktree-existing <path>` | Muse's own worktree binding. NOT used: the maintainer's t3 worktree is passed as `--workspace` and Muse is told never to create branches. |
+| `-w/--worktree existing --worktree-existing <path>` | Muse's own worktree binding. NOT used: the maintainer's t3 worktree is passed as `--workspace` and Muse is told never to create a branch but the run's own ([START.md][start] "The run's own branch"). |
 | `--parallel-tool-calls` | Meta API parallel tool calls. Default was fine. |
 | `--approval-mode`, `--approval-judge`, `--permission-profile` | Irrelevant under `--yolo`. |
 
@@ -151,8 +151,9 @@ Maximum $100/mo 3B tokens per week): different product, different quota.
 ## 2. Launch recipe
 
 Preconditions: the maintainer said "restart"/"launch" AND named the flow(s), the model mode
-(`contributor`) and the effort (`max`). Never launch on inference. AGENTS.md's no-branches
-rule: no branch work, so the target is always the existing worktree.
+(`contributor`) and the effort (`max`). Never launch on inference. The target is always the existing
+worktree, and the only branch Worker-0 makes is the run's own ([START.md][start] "The run's own
+branch").
 
 ```bash
 WT=<the worktree the maintainer names, on the machine the run goes to>
@@ -339,8 +340,8 @@ Context you must absorb before your first action:
    `rm --evidence`", keep expectation files, stop dispatching when a copy is refused for disk and
    write a decision request.
 8. Concurrent work that is NOT yours and NOT to be reverted: the other flow's files and open
-   copies; "a `land` refused for a path another session holds dirty is a `Held:` line, do not
-   edit around it, do not wait, move on", "coordinate through the ledger only".
+   copies; "what they change reaches you only when Worker-0 catches the branch up with main",
+   "coordinate through the ledger only".
 9. Test hygiene: banned provenance words in tests (plan, audit, sweep, restored, hardening,
    previously, worker, grader, feedback); docstring-only production edits remove no duplication.
 10. Open maintainer decisions carried unchanged: list them; "do not resolve them yourself; the
@@ -381,8 +382,8 @@ Things that hurt:
 maintainer-edited. W1 probes at `hunt/<item>/hunt` and fixes in `fix-hNN-<slug>`; W2 verifies
 expectation-first at `hunt/<item>/verify-<n>` and in `fix-hNN-<slug>-verify`. Statuses
 verified/stale/pending/hunting; a `Stale` note reopens an item for a narrow re-pass with a scope
-sentence. Worker-0 runs the mechanical checks, never overrides a W2 rejection, and lands each
-verified fix (START.md "Copies in the agentflows").
+sentence. Worker-0 runs the mechanical checks, never overrides a W2 rejection, and merges each
+verified fix into the run's branch (START.md "The run's own branch").
 
 **DRY** ([DRY.md][dry]): plan `dry-<release>.md` in the records copy `build-<release id>-dry`, with
 `## Cycle baseline` (frozen), `## Run …` sections (one per Worker-0 lifetime), ledger rows
@@ -403,10 +404,11 @@ edit) to the hunt and DRY prompts and vice versa.
   `~/projects/django-strawberry-framework` on that machine is theirs to never touch. Claude's own
   edits for the maintainer happen in whichever tree the maintainer names (guard deletions on
   2026-09-22 were in the worktree, uncommitted).
-- Each flow's fixes live in its own `work.py` copies and land one at a time; a `land` refused for a
-  path another flow holds dirty is a `Held:` line on the item.
-- Only the maintainer pushes (AGENTS.md commit rule). A Worker-0 commits only its own finished work and never branches
-  (AGENTS.md no-branches rule).
+- Each flow's fixes live in its own `work.py` copies and merge one at a time into that run's own
+  branch; two flows meet only when the maintainer merges a branch into main and the other catches
+  up.
+- Only the maintainer pushes (AGENTS.md commit rule). A Worker-0 commits only its own finished work,
+  on the run's own branch, and makes no other (AGENTS.md branch rule).
 - The 08:45-style "freshness reconciliation" (HEAD moved under a running agent) is Worker-0's
   own job per its flow; the supervisor only tells it the new HEAD in the next prompt.
 

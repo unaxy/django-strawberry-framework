@@ -17,8 +17,8 @@ needs. Worker-1's diagnosis and report only after step 1 below is written.
    record before reading the diagnosis, and judge the reproducer by the same `HUNT.md`
    feasibility gate Worker-1 filed under; a failing shape or input is `revision-needed`.
 2. Replay the reproducer through `workspace.py run` at your address (pre-fix) and in your verify
-   copy made `--from` the save pin (`HUNT.md` "Copies"); prove the pre-fix behavior was wrong,
-   also by reverting the production hunk inside the verify copy only.
+   copy, made from the save pin (`START.md` "The run's own branch", Parts); prove the pre-fix
+   behavior was wrong, also by reverting the production hunk inside the verify copy only.
 3. Attack the fix with other inputs, orderings, repeated calls, state boundaries, failure paths,
    the opposite extreme of everything tried, and every other applicable cell; list unavailable
    cells as `unverified`.

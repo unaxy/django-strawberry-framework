@@ -19,14 +19,14 @@ form too.
   Inspection is unfenced ("Roles", last paragraph).
 - Your only writes: your axis record; scratch under `<root>/<role>/` (role = your address's last
   segment); edits inside your own copies (`workspace.py path <address>`, your verify copy).
-- Whatever imports the package, opens a database or measures runs as
-  `workspace.py run <address> [--cell sharded|pg] -- <cmd>` ("Workspace", "Database cells"), or on
-  verify, when it needs the change or a "before" figure, as `work.py run <verify copy> -- <cmd>`
-  (cells and citation: START.md "Copies in the agentflows"); a probe script runs by its absolute
-  path under `<root>/<role>/`, a scratch pytest module is copied under the matching `tests/`
-  subfolder of your copy, an output path (`--json`) is under `<root>/<role>/`. `workspace.py audit
-  <your record>` checks the run ids. Static scripts, `rg` and `git hash-object` on pre-change code
-  run in the shared tree.
+- Whatever imports the package, opens a database or measures runs as `workspace.py run <address>
+  [--cell sharded|pg] -- <cmd>` ("Workspace", "Database cells"), or on verify, when it needs the
+  change or a "before" figure, as `work.py run <verify copy> -- <cmd>` (cells and citation: START.md
+  "Copies in the agentflows"); a probe script runs by its absolute path under `<root>/<role>/`, a
+  scratch pytest module is copied under the matching `tests/` subfolder of your copy, an output path
+  (`--json`) is under `<root>/<role>/`. `workspace.py audit <your record>` checks the run ids.
+  Static scripts, `rg` and `git hash-object` on pre-change code run in the records copy, which holds
+  the run's branch.
 - Extra dispatch lines: `Re-dispatch: interrupted` → keep what the cut-off pass wrote, finish
   it; `Re-dispatch: returned: <row>` → repair that row of "Worker-0 checks the records" and
   re-close; `Reopened` → your record holds an earlier run's passes: append, never
@@ -65,10 +65,11 @@ form too.
 
 ## Verify pass ("Worker-1 verifies"), address `review/<item>/verify-<axis>-<n>`
 
-1. First, `work.py new verify-<slug>-<axis><n> --from <save pin>` ("Copies"). Before reading
-   `## Implementation (Worker-2)`, run verbatim, in that copy, every Proof line in your record, in
-   the other records' `## Cross-axis (for <your axis>)`, and on a re-pass the ones earlier passes verified; record
-   each result under `## Verification (<Axis>)`, heading suffixed ` pass <n>` when n > 1.
+1. First, make `verify-<slug>-<axis><n>` from the save pin (START.md "The run's own branch", Parts).
+   Before reading `## Implementation (Worker-2)`, run verbatim, in that copy, every Proof line in
+   your record, in the other records' `## Cross-axis (for <your axis>)`, and on a re-pass the ones
+   earlier passes verified; record each result under `## Verification (<Axis>)`, heading suffixed `
+   pass <n>` when n > 1.
 2. Then reproduce every number Worker-2 claims for your axis from its recorded command.
    Performance "before": re-take it in your verify copy w/ the change reversed (step 3), then
    `count_queries.py --compare <that json>` for query deltas.
