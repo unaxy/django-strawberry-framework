@@ -35331,7 +35331,7 @@ def test_many_to_many_text_leaf_preserves_rows_without_distinct_over_http(
 ) -> None:
     """Two matching memberships return one book, with no root join or DISTINCT.
 
-    A ``Meta.fields`` traversal uses the audited generated-leaf adapter. The
+    A ``Meta.fields`` traversal uses the generated-leaf ``EXISTS`` adapter. The
     same leaf on ``BookFilter`` walks its declared ``genres`` hop; both public
     spellings preserve root rows. The fixture flag adds only the first root.
     """

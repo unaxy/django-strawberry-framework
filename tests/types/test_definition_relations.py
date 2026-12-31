@@ -3,8 +3,8 @@
 Three surfaces, all reached through a directly constructed or
 registry-resolved ``DjangoTypeDefinition``:
 
-- ``related_target_for``: the lookup used by the GlobalID filter's path
-  walk and the nested optimizer's relation-target resolution. The tests
+- ``related_target_for``: the lookup ``published_relation_target`` answers a
+  relation's registered target with. The tests
   cover ordinary relation directions, missing and unregistered targets,
   primary selection, memoization after finalization, and metadata errors.
 - ``graphql_type_name``: the default declaration name and rejection of

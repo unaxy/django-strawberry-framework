@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from functools import cached_property, partial, reduce
+from functools import cached_property, lru_cache, partial, reduce
 from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
@@ -58,20 +58,11 @@ from django.utils.functional import Promise
 from django.utils.version import get_version_tuple
 from django_filters import (
     BaseInFilter,
-    BaseRangeFilter,
-    BooleanFilter,
     CharFilter,
     ChoiceFilter,
-    DateFilter,
-    DateTimeFilter,
-    DurationFilter,
     Filter,
-    ModelChoiceFilter,
     ModelMultipleChoiceFilter,
     MultipleChoiceFilter,
-    NumberFilter,
-    TimeFilter,
-    UUIDFilter,
     filterset,
 )
 from django_filters.conf import settings as _filter_settings
@@ -203,7 +194,6 @@ from django_strawberry_framework.utils.relations import (
     lookup_registry,
     m2m_through_join_path,
     m2m_through_link_fields,
-    non_pk_forward_link,
     path_traverses_to_many,
     relation_kind,
     require_relation_path,
@@ -214,7 +204,6 @@ from django_strawberry_framework.utils.typing import call_forwarded, object_resu
 from django_strawberry_framework.utils.widgets import widget_keys
 
 from .base import (
-    _GLOBALID_RELATION_PK_ATTR,
     _KEY_LEAF_ATTR,
     _PREPARATION_REFUSALS,
     _RELATION_IDENTITY_FILTER_CLASSES,
@@ -229,7 +218,6 @@ from .base import (
     IntegerInFilter,
     IntegerRangeFilter,
     ListFilter,
-    MembershipInFilter,
     ProjectedChildFilter,
     RangeField,
     RangeFilter,
@@ -245,6 +233,7 @@ from .base import (
     _cleaned_value_column,
     _ColumnCleanedFilter,
     _compares_target_annotation,
+    _compares_target_key,
     _declared_field_name,
     _ElementField,
     _filterset_lookup_operand,
@@ -641,7 +630,7 @@ def _entry_by_mro(
 #
 # WIDENING THIS RANGE IS AN AUDIT, NOT A VERSION BUMP: the new release must pass
 # the existing SQL-shape and semantic-parity suite (the generated default table,
-# every registered family's call graph, dynamic ``in`` / ``range`` construction,
+# every shipped ``filter``'s call graph, dynamic ``in`` / ``range`` construction,
 # and the effective relation-target reads) BEFORE the upper bound moves.
 #
 # Audited today: the 25.x and 26.x families. The package test suite runs against
@@ -691,40 +680,6 @@ def _link_null_test(filter_instance: Filter, model: type[models.Model]) -> Filte
     return link_test
 
 
-# ======================================================================
-# Executable audited-family registry -- the SINGLE source of truth for the
-# supported generated django-filter families.
-#
-# A framework-generated many-side leaf is routable through the correlated
-# ``EXISTS`` adapter ONLY if its filter class belongs to a family this package has
-# AUDITED: whose ``.filter`` call graph, form-field construction and relation reads
-# were reviewed against the correlated rewrite and are covered by the SQL-shape and
-# semantic-parity suite. Enumerating those families here -- rather than describing
-# "the supported generated families" in prose across the plan / glossary /
-# dataclass / applicator -- makes the eligibility boundary EXECUTABLE and
-# fail-CLOSED: a novel family introduced by a future ``django-filter`` release, or
-# by any path that places an unaudited filter class behind a framework origin,
-# is no member, is marked ineligible by ``_leaf_eligibility``, is
-# therefore never routable, and falls back to django-filter's original outer
-# invocation until it is audited and added here.
-#
-# Family recognition is EXACT-CLASS: membership comes from a known generation decision, never
-# rediscovered from arbitrary ancestry. An unregistered subclass of an audited
-# base is a CONSUMER-owned class whose behavior this package has not reviewed, so
-# it is no member -- it stays fully supported and simply runs on the outer
-# queryset. The only two recognized shapes are (a) exact audited / package-owned
-# classes (registry keys) and (b) django-filter's dynamic
-# ``in`` / ``range`` CSV classes over an exact-audited scalar family, validated
-# structurally in ``_is_audited_family``.
-#
-# Membership is the whole answer. There is deliberately no per-family runtime
-# read table and no request-time re-verification of a leaf's behavior: routing is
-# decided ONCE at build time (see ``ExpansionSnapshot.routed``), and process-wide
-# mutation of django-filter's own classes is out of contract (see
-# ``FilterSet._apply_flat_leaves``).
-# ======================================================================
-
-
 def _decodes_before_binding(filter_instance: Filter | None) -> bool:
     """Whether ``filter_instance`` reads its value as a GlobalID before any query binds it.
 
@@ -765,119 +720,6 @@ def _projected_terminal(filter_instance: Filter) -> Filter:
     return filter_instance
 
 
-# Exact-class supported-family registry. Membership is by EXACT type
-# (``_is_audited_family`` never walks the MRO), so member ORDER is cosmetic. ``Filter``
-# itself is DELIBERATELY absent (an exact bare ``Filter`` is not a supported family), and
-# so are ``BaseInFilter`` / ``BaseRangeFilter``: django-filter's dynamic ``in`` / ``range``
-# CSV classes are recognised structurally by ``_is_dynamic_csv_class`` (reached
-# through ``_is_audited_family``), which references those two bases directly. An
-# arbitrary subclass of any key below is NOT audited (it may
-# override ``.filter`` or add state this package never reviewed) and therefore is no
-# member.
-_FILTER_FAMILY_REGISTRY: frozenset[type[object]] = frozenset(
-    (
-        # Package Relay-GlobalID relation families.
-        GlobalIDMultipleChoiceFilter,
-        GlobalIDFilter,
-        # Package raw-primary-key relation families (the non-Relay target siblings).
-        RelationPkMultipleFilter,
-        RelationPkFilter,
-        # Package typed sequence / integer families. Their effective ``.filter``
-        # (including a consumer ``method=`` install that swaps in a custom
-        # ``FilterMethod``) is signed by the core descriptor pair; a set ``method``
-        # also makes the leaf ineligible outright. These are STATIC package classes
-        # (they carry their own ``.filter`` etc.), so they are matched by exact key
-        # here -- they are not of the dynamic-CSV bases shape and MUST be caught
-        # before it.
-        IntegerInFilter,
-        IntegerRangeFilter,
-        ListFilter,
-        ArrayFilter,
-        RangeFilter,
-        # Model-choice families and their choice bases, each an exact member (a
-        # ``ModelChoiceFilter`` reads a ``to_field`` a bare ``ChoiceFilter`` does not, so
-        # they are distinct entries -- exact match keeps them separate).
-        ModelMultipleChoiceFilter,
-        ModelChoiceFilter,
-        MultipleChoiceFilter,
-        ChoiceFilter,
-        # The package's generated choice-column classes: ``ChoiceFilter`` / ``CharFilter``
-        # plus the enum-member-is-a-value predicate, each audited as its base is.
-        EnumChoiceFilter,
-        EnumLookupFilter,
-        # The text-pattern leaf on a non-text column: ``CharFilter`` under its own name.
-        TextPatternFilter,
-        # Plain-lookup scalar Filter families, each enumerated by class (they share
-        # only ``Filter`` as a base, which must never be a key). A scalar key here is
-        # also the audited scalar base the dynamic-CSV validator accepts as the SECOND
-        # base of a genuine ``ConcreteInFilter`` / ``ConcreteRangeFilter``.
-        CharFilter,
-        NumberFilter,
-        BooleanFilter,
-        DateFilter,
-        DateTimeFilter,
-        TimeFilter,
-        DurationFilter,
-        UUIDFilter,
-    ),
-)
-
-
-def _is_dynamic_csv_class(klass: type[object]) -> bool:
-    """Return whether ``klass`` is a genuine dynamic ``in``/``range`` CSV class.
-
-    django-filter builds ``class ConcreteInFilter(BaseInFilter, <scalar>): pass`` (and the
-    ``BaseRangeFilter`` variant) per consumer ``in`` / ``range`` lookup on a scalar field
-    -- a NEW class object each call, so it can never be a ``_FILTER_FAMILY_REGISTRY`` key,
-    yet it is genuine framework machinery and must still route. Rather than trust every
-    descendant of ``BaseInFilter`` / ``BaseRangeFilter`` (an open ancestry allowlist), this
-    checks the EXACT bases: ``klass.__bases__`` is exactly a 2-tuple whose FIRST element IS
-    ``BaseInFilter`` or ``BaseRangeFilter`` and whose SECOND (the ``<scalar>``) is itself an
-    EXACT key in ``_FILTER_FAMILY_REGISTRY`` -- an audited scalar family, never an unaudited
-    one. A class only routes once the ownership oracle independently marks it
-    framework-origin, which a consumer-declared class never is.
-
-    The generated ``in`` class is a ``(MembershipInFilter, <django-filter's class>)``
-    wrapper (``filters/base.py::membership_in_filter_class``); it is unwrapped one level
-    first, so it resolves exactly as the class django-filter built does.
-    """
-    match klass.__bases__:
-        case (wrapper_base, wrapped) if wrapper_base is MembershipInFilter:
-            klass = wrapped
-        case _:
-            pass
-    match klass.__bases__:
-        case (csv_base, scalar_base):
-            return (
-                csv_base is BaseInFilter or csv_base is BaseRangeFilter
-            ) and scalar_base in _FILTER_FAMILY_REGISTRY
-        case _:
-            return False
-
-
-def _is_audited_family(filter_instance: object) -> bool:
-    """Return whether ``filter_instance``'s class is an audited supported filter family.
-
-    Resolution is fail-closed and never rediscovered from arbitrary ancestry:
-
-    1. EXACT membership first -- ``type(filter_instance) in _FILTER_FAMILY_REGISTRY``. No MRO
-       walk, so an unregistered subclass of an audited base is NOT accepted through its
-       ancestor: a consumer subclass may override ``.filter`` or add state this package
-       has never reviewed against the correlated rewrite.
-    2. Otherwise, structurally-validated dynamic-CSV recognition -- django-filter's
-       ``ConcreteInFilter`` / ``ConcreteRangeFilter`` over an exact-audited scalar family
-       is admitted (see ``_is_dynamic_csv_class``).
-    3. Otherwise ``False``.
-
-    ``False`` is the fail-closed signal ``_leaf_eligibility`` consumes: the leaf is
-    ineligible, so it is never routable and runs django-filter's original
-    outer invocation. Upgrading django-filter therefore cannot add a routable default
-    class merely through inheritance.
-    """
-    klass = type(filter_instance)
-    return klass in _FILTER_FAMILY_REGISTRY or _is_dynamic_csv_class(klass)
-
-
 @dataclass(frozen=True)
 class ExpansionSnapshot:
     """One immutable snapshot owning BOTH the published filter table and its metadata.
@@ -899,8 +741,8 @@ class ExpansionSnapshot:
       takes the branch path whatever this says; ``FilterSet._flat_leaf_walk``): the
       FROZEN build-time routing verdict, the only thing the applicator consults. A
       name is routed iff ALL of: the leaf is eligible (``_leaf_eligibility``: a
-      direct framework-generated leaf on a many-side path, no consumer ``method``,
-      an audited family); the OWNING class is generation-capable
+      direct framework-generated leaf on a many-side path running a shipped
+      ``filter``); the OWNING class is generation-capable
       (``FilterSet._is_generation_capable`` -- it overrode none of
       ``filter_for_field`` / ``filter_for_lookup`` / ``FILTER_DEFAULTS`` /
       ``__init__``); and the installed ``django-filter`` release is inside the
@@ -1049,14 +891,11 @@ def _leaf_eligibility(model: type[models.Model], filter_instance: Filter) -> boo
     path, so a ``PathResolutionError`` there is a genuine
     framework/configuration defect and PROPAGATES (never caught).
 
-    ``True`` requires a many-side path (``utils/relations.py::classify_path``), no
-    consumer ``method``, AND an audited supported family (``_is_audited_family``).
-    An unaudited / ambiguous family is ineligible -- so a consumer subclass, or a
-    future ``django-filter`` release that places a novel class behind a framework
-    origin, fails CLOSED to the outer invocation until it is registered in
-    ``_FILTER_FAMILY_REGISTRY``. No consumer-origin ``distinct`` check is needed: a
-    consumer-origin ``distinct`` exists only on a ``declared`` /
-    ``override_generated`` leaf, which is already ``None`` here.
+    ``True`` requires a many-side path (``utils/relations.py::classify_path``) and a
+    ``filter`` django-filter or this package ships (``_runs_shipped_filter``); one a
+    consumer wrote (``method=`` included) runs on the outer queryset. No consumer-origin
+    ``distinct`` check is needed: a consumer-origin ``distinct`` exists only on a
+    ``declared`` / ``override_generated`` leaf, which is already ``None`` here.
 
     This function computes only the leaf-INTRINSIC half. The owning class's
     generation capability and the audited-release check are applied by
@@ -1066,11 +905,8 @@ def _leaf_eligibility(model: type[models.Model], filter_instance: Filter) -> boo
         return None
     if _expansion_record(filter_instance) is not None:
         return None
-    return (
-        classify_path(model, _declared_field_name(filter_instance)).first_many_index is not None
-        and getattr(filter_instance, "method", None) is None
-        and _is_audited_family(filter_instance)
-    )
+    path = classify_path(model, _declared_field_name(filter_instance))
+    return path.first_many_index is not None and _runs_shipped_filter(filter_instance)
 
 
 if TYPE_CHECKING:
@@ -3180,6 +3016,12 @@ class FilterSet(
     # ``_filter_table()`` object it was built from and is rebuilt when that
     # object changes, so an inherited or pre-clear table is never read.
     _lookup_table: ClassVar[FilterLookupTable | None] = None
+    # The set the walks were kept for (never a base's) and its ``_settled_walk`` memo. On the
+    # class, so a dropped set is freed with it.
+    _settled_walks: ClassVar[
+        tuple[type[FilterSet], Callable[[str], tuple[tuple[RelationHop, ...], tuple[str, ...]]]]
+        | None
+    ] = None
     # Reentry guard around `get_filters`'s build: a call reading this class
     # again mid-build (a captured-branch check, a second thread) gets the surface built
     # again, unpublished (`expanded_once`'s `on_reentry`).
@@ -3193,8 +3035,8 @@ class FilterSet(
         cache="_expanded_filters",
         guard="_is_expanding_filters",
         # The snapshot rides the same clear as the filter
-        # cache so filters + metadata reset together.
-        extra=("_expanded_snapshot",),
+        # cache so filters + metadata reset together, and so do the walks.
+        extra=("_expanded_snapshot", "_settled_walks"),
     )
 
     # The single source ``ActiveInputPermissionMixin`` reads instead of
@@ -4845,35 +4687,14 @@ class FilterSet(
             # compiles the null semantics inside the pk-correlated inner root,
             # row-preservingly).
             return default
-        # ``filter_for_lookup`` chose the GlobalID / relation-key identity class for this
-        # (field, lookup) pair (the own primary key under a Relay owner, or a relation key),
-        # and ``super().filter_for_field`` built ``default`` from it with ``distinct``
-        # already settled above.
-        setattr(default, _GENERATION_PROVENANCE_ATTR, "package_replacement")
-        if not getattr(field, "is_relation", False):
-            return default
-        # A relation whose link onto the target reads NON-pk columns (a ``to_field``
-        # FK/O2O, a ``ForeignObject`` off the pk, a many-to-many whose through foreign
-        # key onto the target has a ``to_field``) stores and joins on those columns,
-        # but a raw-pk leaf, and a Relay GlobalID of a target whose id is its primary
-        # key, both carry the target's PK. Set the BOOLEAN pk-qualification flag so the
-        # filter DERIVES the ``<relation>__pk`` path from its LIVE ``field_name`` at
-        # filter time (``base.py::_GLOBALID_RELATION_PK_ATTR``); a GlobalID whose
-        # target's id is another column compiles on that column instead
-        # (``base.py::_globalid_predicate_path``). The link onto the target is the
-        # relation itself for a forward single relation and the through model's foreign
-        # key onto the target for a many-to-many, either side
-        # (``utils/relations.py::m2m_through_link_fields``; a ``to_field`` on the foreign
-        # key onto the source never enters); ``utils/relations.py::non_pk_forward_link``
-        # answers whether it is keyed off the target's primary key, and ``None`` for
-        # every other relation kind. A boolean (not a frozen absolute path) survives
-        # ``_expand_related_filter``'s deepcopy + ``field_name`` rebase, so an expanded
-        # leaf compiles against the rebased relation path instead of a stale absolute
-        # ``"<relation>__pk"``. The common FK-to-pk / M2M-to-pk / reverse case is not
-        # marked and compares the relation itself.
-        link_field = m2m_through_link_fields(field)[1] if relation_kind(field) == "many" else field
-        if non_pk_forward_link(link_field) is not None:
-            setattr(default, _GLOBALID_RELATION_PK_ATTR, True)
+        # The identity class ``filter_for_lookup`` chose is the own primary key's under a Relay
+        # owner, or a relation key's, whose value is the target's primary key
+        # (``base.py::_compares_target_key``).
+        if field.is_relation:
+            if relation_kind(field) == "many":
+                # Refuses a through key that is no ``ForeignKey``.
+                _ = m2m_through_link_fields(field)
+            setattr(default, _GENERATION_PROVENANCE_ATTR, "package_replacement")
         return default
 
     @classmethod
@@ -5950,8 +5771,8 @@ class FilterSet(
         field_name: str,
         related_filter: RelatedFilter,
         parent_db: str | None,
-    ) -> tuple[type[DjangoType], type[FilterSet], models.QuerySet[models.Model]]:
-        """Resolve an active branch's target type, child filterset and unscoped base rows.
+    ) -> tuple[type[DjangoType], models.QuerySet[models.Model]]:
+        """Resolve an active branch's target type and unscoped base rows.
 
         The one resolution of the ``DjangoType`` whose ``get_queryset`` scopes a
         declared ``RelatedFilter`` branch (``field_name`` on ``cls``), read by the
@@ -5980,7 +5801,7 @@ class FilterSet(
         target_type, child_filterset = resolved
         # A branch's child filterset declares ``Meta.model``.
         child_model = require(child_filterset._meta.model, is_model_class)
-        return target_type, child_filterset, related_queryset(child_model, using=parent_db)
+        return target_type, related_queryset(child_model, using=parent_db)
 
     @classmethod
     def _branch_target(
@@ -6540,6 +6361,20 @@ class FilterSet(
             filter_instance.distinct = original_distinct
 
     @classmethod
+    def _settled_walk(cls, path: str) -> tuple[tuple[RelationHop, ...], tuple[str, ...]]:
+        """Return the visibility walk of ``path`` from this set, kept once the registry is final.
+
+        The declarations and the type each hop's rows answer for are settled then, and every
+        leaf of every request asks. Kept by path, never by filter: a request's copy may be
+        re-pointed, at a path read from its data too, hence the bound.
+        """
+        kept = cls._settled_walks
+        if kept is None or kept[0] is not cls:
+            walk = partial(walk_declared_relation_path, cls, undeclared=True)
+            kept = cls._settled_walks = (cls, lru_cache(maxsize=512)(walk))
+        return kept[1](path)
+
+    @classmethod
     def _flat_leaf_walk(
         cls,
         filter_instance: Filter,
@@ -6578,11 +6413,11 @@ class FilterSet(
             or _own_filter(filter_instance) is not None
         ):
             return None
-        hops, remainder = walk_declared_relation_path(
-            cls,
-            _filterset_walked_lookup(cls, filter_instance)[0],
-            undeclared=True,
-            aliases=aliases,
+        path = _filterset_walked_lookup(cls, filter_instance)[0]
+        hops, remainder = (
+            cls._settled_walk(path)
+            if registry.is_finalized() and not aliases
+            else walk_declared_relation_path(cls, path, undeclared=True, aliases=aliases)
         )
         if not any(
             isinstance(hop, DeclaredHop)
@@ -7197,7 +7032,7 @@ class FilterSet(
         key = _declared_hop_key(related_filter, parent_db)
         rows = visibility.get(key)
         if rows is None:
-            target_type, _child, child_base = cls._branch_visibility_seed(
+            target_type, child_base = cls._branch_visibility_seed(
                 declared_attr,
                 related_filter,
                 parent_db,
@@ -7223,7 +7058,7 @@ class FilterSet(
         key = _declared_hop_key(related_filter, parent_db)
         rows = into.get(key)
         if rows is None:
-            target_type, _child, child_base = cls._branch_visibility_seed(
+            target_type, child_base = cls._branch_visibility_seed(
                 declared_attr,
                 related_filter,
                 parent_db,
@@ -7477,7 +7312,6 @@ class FilterSet(
             # visible target rows only: the key compares it there, as its trailing-pk twin
             # does, whichever direction the relation runs.
             terminal = bind(filter_instance, last, target_pk.name)
-            setattr(terminal, _GLOBALID_RELATION_PK_ATTR, False)
             setattr(terminal, _KEY_LEAF_ATTR, _KeyLeaf(filter_instance, aliases))
             return _LeafChain(hops, terminal)
         owner_model = _hop_source_model(hops, len(hops) - 1)
@@ -7499,17 +7333,16 @@ class FilterSet(
             return replace(chain, null_view=_head_null_view(filter_instance, hops))
         # The relation's last link names the target column Django's relation lookup
         # compares: the target's primary key, or a single non-key ``to_field``. A
-        # GlobalID / raw-key leaf marked for a non-pk ``to_field`` carries the pk.
+        # generated leaf carries the primary key whatever the link stores.
         relation_field = cast(
             "models.ForeignObject[object, object] | _ManyToManyFieldAny | models.ForeignObjectRel",
             get_model_field(owner_model, relation),
         )
         target = _relation_key_target(relation_field)
         key_name, key_attname = target_pk.name, "pk"
-        if target and not getattr(filter_instance, _GLOBALID_RELATION_PK_ATTR, False):
+        if target and not _compares_target_key(filter_instance, relation_field):
             key_name, key_attname = target.name, target.attname
         terminal = bind(filter_instance, last, key_name)
-        setattr(terminal, _GLOBALID_RELATION_PK_ATTR, False)
         # The key names a row of the relation's target as the leaf as declared reads it,
         # whichever type the face of the target rows answers for (a re-entry's scoping type).
         setattr(terminal, _KEY_LEAF_ATTR, _KeyLeaf(filter_instance, aliases))
@@ -8522,8 +8355,8 @@ class FilterSet(
         when the snapshot's ``routed`` holds it: the
         BUILD-TIME verdict computed in ``FilterSet._publish_filters`` and published in
         the immutable ``ExpansionSnapshot``. That single bit already requires the
-        leaf to be an audited generated family on a to-many path with no consumer
-        ``method``, the owning class to have overridden none of the package
+        leaf to be generated on a to-many path and to run a shipped ``filter``, the
+        owning class to have overridden none of the package
         generation seams, and the installed ``django-filter`` release to be
         inside the audited optimizer range; see
         ``ExpansionSnapshot.routed``.

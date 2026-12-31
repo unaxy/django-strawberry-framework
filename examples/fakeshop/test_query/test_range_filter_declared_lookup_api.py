@@ -27,6 +27,7 @@ applies), so the request answers at once instead of running ``int()`` of the dec
 
 import datetime
 import uuid
+from collections.abc import Callable
 from decimal import Decimal
 from typing import NamedTuple
 from unittest.mock import patch
@@ -36,11 +37,12 @@ import strawberry
 from apps.library import models as library
 from apps.scalars import models as scalars
 from django.db import connection
-from django.db.models import Model, QuerySet
+from django.db.models import Count, FilteredRelation, Model, QuerySet
 from django.http import QueryDict
 from django.utils import timezone
 from graphql_client import JSONObject, SchemaMount, json_list, json_str
 from strawberry import relay
+from typing_extensions import override
 
 from django_strawberry_framework import (
     DjangoConnection,
@@ -51,6 +53,7 @@ from django_strawberry_framework import (
     strawberry_config,
 )
 from django_strawberry_framework.filters import FilterSet, RangeFilter
+from django_strawberry_framework.filters.base import IntegerRangeFilter
 from django_strawberry_framework.utils._narrowing import is_concrete_field, require
 
 pytestmark = pytest.mark.usefixtures("private_registry")
@@ -586,6 +589,193 @@ def test_a_raw_range_over_a_relation_itself_applies_its_bounds_as_gte_and_lte(
 
     assert _raw(relation, raw) == {"data": {"rawRows": sorted(labels)}}
     assert _raw(column, raw) == {"data": {"rawRows": sorted(labels)}}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("filter_class", "bounds", "dropped"),
+    [
+        pytest.param(filter_class, bounds, dropped, id=f"{filter_class.__name__}-{case}")
+        for case, bounds, dropped in (
+            ("both", (40, 60), {"inside"}),
+            ("lone-end", (None, 20), {"straddles"}),
+            ("every-child", (5, 100), {"inside", "straddles"}),
+            ("start-below-the-column", (-(2**70), 20), {"straddles"}),
+            ("end-above-the-column", (40, 2**70), {"inside", "straddles"}),
+            ("above-the-column", (2**70, 2**71), set[str]()),
+            ("below-the-column", (-(2**71), -(2**70)), set[str]()),
+            ("wider-than-the-column", (-(2**70), 2**70), {"inside", "straddles"}),
+        )
+        for filter_class in (RangeFilter, IntegerRangeFilter)
+        # The list input of ``IntegerRangeFilter`` takes two values, never a ``null`` one.
+        if filter_class is RangeFilter or None not in bounds
+    ],
+)
+def test_an_excluded_range_across_a_to_many_relation_drops_the_rows_the_range_keeps(
+    filter_class: type[RangeFilter | IntegerRangeFilter],
+    bounds: tuple[int | None, int],
+    dropped: set[str],
+) -> None:
+    """A parent goes only when one child lies between the bounds, never two on either side of them."""
+    _seed_specimens()
+    parents = dict(
+        zip(("inside", "straddles"), scalars.ScalarSpecimen.objects.order_by("pk"), strict=False),
+    )
+    for name, parent in parents.items():
+        parent.label = name
+        parent.save()
+    children = scalars.ScalarSpecimen.objects.order_by("pk")[2:]
+    for child, parent, held in zip(
+        children,
+        ("inside", "straddles", "straddles"),
+        (50, 10, 90),
+        strict=True,
+    ):
+        child.parent, child.signed_big = parents[parent], held
+        child.save()
+
+    class SpanFilter(FilterSet):
+        span = filter_class(field_name="children__signed_big", lookup_expr="range", exclude=True)
+
+        class Meta:
+            model = scalars.ScalarSpecimen
+            fields: tuple[str, ...] = ()
+
+    class SpecimenNode(DjangoType):
+        class Meta:
+            model = scalars.ScalarSpecimen
+            fields = ("id", "label")
+            interfaces = (relay.Node,)
+            filterset_class = SpanFilter
+
+    @strawberry.type
+    class Query:
+        rows: DjangoConnection[SpecimenNode] = DjangoConnectionField(SpecimenNode)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, config=strawberry_config())
+    pair = {"start": bounds[0], "end": bounds[1]}
+    where: JSONObject = {"span": {"range": pair if filter_class is RangeFilter else [*bounds]}}
+    kept = {
+        "inside",
+        "straddles",
+        "c",
+        "d",
+        "e",
+    } - dropped
+    assert _labels(schema, "label", where) == {"rows": sorted(kept)}
+
+
+def _periodical_names(
+    rows: Callable[[QuerySet[library.Periodical]], QuerySet[library.Periodical]],
+    path: str,
+    bounds: tuple[int | str, int | str],
+) -> JSONObject:
+    """Exclude ``bounds`` over a type's own rows: ``inside`` has issues 1, 50 and 90, ``around`` 1 and 90."""
+    for name, numbers in (("inside", (1, 50, 90)), ("around", (1, 90))):
+        periodical = library.Periodical.objects.create(name=name)
+        for number in numbers:
+            _ = library.Issue.objects.create(periodical=periodical, number=number)
+
+    class SpanFilter(FilterSet):
+        span = RangeFilter(field_name=path, lookup_expr="range", exclude=True)
+
+        class Meta:
+            model = library.Periodical
+            fields: tuple[str, ...] = ()
+
+    class PeriodicalNode(DjangoType):
+        class Meta:
+            model = library.Periodical
+            fields = ("id", "name")
+            interfaces = (relay.Node,)
+            filterset_class = SpanFilter
+
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[library.Periodical],
+            info: strawberry.Info[object, object],
+        ) -> QuerySet[library.Periodical]:
+            del info
+            return rows(queryset)
+
+    @strawberry.type
+    class Query:
+        rows: DjangoConnection[PeriodicalNode] = DjangoConnectionField(PeriodicalNode)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, config=strawberry_config())
+    where: JSONObject = {"span": {"range": {"start": bounds[0], "end": bounds[1]}}}
+    return _labels(schema, "name", where)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("held", "bounds", "kept"),
+    [(3, (40, 100), []), (3, (40, 60), []), (2, (40, 60), ["around"])],
+    ids=["two-inside", "one-inside", "none-inside"],
+)
+def test_an_excluded_range_drops_its_rows_from_a_queryset_filtered_by_a_count(
+    held: int,
+    bounds: tuple[int, int],
+    kept: list[str],
+) -> None:
+    """The range's own join never multiplies the issues a ``get_queryset`` counts."""
+    answered = _periodical_names(
+        lambda rows: rows.annotate(held=Count("issues")).filter(held=held),
+        "issues__number",
+        bounds,
+    )
+    assert answered == {"rows": kept}
+
+
+@pytest.mark.django_db
+def test_an_excluded_range_through_an_alias_drops_the_rows_the_range_keeps() -> None:
+    """A ``FilteredRelation`` alias of the relation answers as the relation does."""
+    answered = _periodical_names(
+        lambda rows: rows.alias(copy=FilteredRelation("issues")),
+        "copy__number",
+        ("40", "60"),
+    )
+    assert answered == {"rows": ["around"]}
+
+
+@pytest.mark.django_db
+def test_an_excluded_range_past_a_to_one_relation_drops_the_rows_the_range_keeps() -> None:
+    """The to-many relation is the path's second: an issue answers by its periodical's issues."""
+    for name, numbers in (("inside", (1, 50, 90)), ("around", (1, 90))):
+        periodical = library.Periodical.objects.create(name=name)
+        for number in numbers:
+            _ = library.Issue.objects.create(periodical=periodical, number=number, title=name)
+
+    class SpanFilter(FilterSet):
+        span = RangeFilter(
+            field_name="periodical__issues__number",
+            lookup_expr="range",
+            exclude=True,
+        )
+
+        class Meta:
+            model = library.Issue
+            fields: tuple[str, ...] = ()
+
+    class IssueNode(DjangoType):
+        class Meta:
+            model = library.Issue
+            fields = ("id", "title")
+            interfaces = (relay.Node,)
+            filterset_class = SpanFilter
+
+    @strawberry.type
+    class Query:
+        rows: DjangoConnection[IssueNode] = DjangoConnectionField(IssueNode)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, config=strawberry_config())
+    where: JSONObject = {"span": {"range": {"start": 40, "end": 60}}}
+    assert _labels(schema, "title", where) == {"rows": ["around", "around"]}
 
 
 #: The form accepts this decimal, but the integer field must never have to convert it.

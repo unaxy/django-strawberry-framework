@@ -32,10 +32,13 @@ from apps.scalars import models as scalar_models
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
-from django.db import DEFAULT_DB_ALIAS
+from django.db import DEFAULT_DB_ALIAS, connections
 from django.db import connection as db_connection
 from django.db import models as db_models
+from django.db.backends.base.operations import BaseDatabaseOperations
 from django.db.models import Model, QuerySet
+from django.db.models.lookups import GreaterThanOrEqual
+from django.db.models.sql import Query
 from django.forms import (
     CharField,
     DecimalField,
@@ -47,7 +50,7 @@ from django.forms import (
 )
 from django.http import HttpRequest, JsonResponse, QueryDict
 from django.test import RequestFactory
-from django.test.utils import CaptureQueriesContext, isolate_apps
+from django.test.utils import CaptureQueriesContext, isolate_apps, register_lookup
 from django.utils.functional import SimpleLazyObject
 from django.utils.translation import gettext_lazy
 from django_filters import BaseInFilter, CharFilter
@@ -83,7 +86,6 @@ from django_strawberry_framework.filters import (
 )
 from django_strawberry_framework.filters import base as base_mod
 from django_strawberry_framework.filters.base import (
-    _GLOBALID_RELATION_PK_ATTR,
     IntegerInFilter,
     IntegerRangeFilter,
     MembershipInFilter,
@@ -95,6 +97,7 @@ from django_strawberry_framework.filters.base import (
     _declared_field_name,
     _decode_and_validate_global_id,
     _ElementField,
+    _excluded_bounds,
     _field_needs_a_queryset,
     _filter_schema,
     _filterset_lookup_operand,
@@ -102,9 +105,9 @@ from django_strawberry_framework.filters.base import (
     _globalid_target,
     _held_column_value,
     _integer_compared_column,
-    _marked_pk_field_name,
     _relation_identity_members,
     _resolve_globalid_target,
+    _target_key_path,
     membership_in_filter_class,
     relation_identity_column,
 )
@@ -1391,18 +1394,186 @@ def test_integer_range_filter_decomposes_range_into_gte_lte() -> None:
     assert qs.captured == {"signed_big__gte": 1, "signed_big__lte": 100}
 
 
-def test_integer_range_filter_excludes_via_negated_conjunction() -> None:
-    """The integer primitive sends both bound keywords through exclude together.
+def test_integer_range_filter_excludes_via_one_negated_lookup() -> None:
+    """The integer primitive sends both bounds through ``exclude`` as one keyword.
 
-    The recording queryset captures kwargs; the actual complemented rowsets live in
+    The actual complemented rowsets live in
     ``test_scalars_api.py::test_filter_specimens_by_bigint_range_out_of_range_bound_no_overflow``.
     """
-    qs = _RecordingQs()
-
     f = IntegerRangeFilter(field_name="signed_big", lookup_expr="range", exclude=True)
-    f.filter(qs, [1, 100])
-    assert qs.captured == {"signed_big__gte": 1, "signed_big__lte": 100}
-    assert qs.exclude_calls == 1
+    sql = str(f.filter(scalar_models.ScalarSpecimen.objects.order_by(), [1, 100]).query)
+    assert (
+        sql.partition(" WHERE ")[2]
+        == 'NOT ("scalars_scalarspecimen"."signed_big" BETWEEN 1 AND 100)'
+    )
+
+
+_PAST_64_BITS = 2**70
+
+
+@pytest.mark.parametrize(
+    (
+        "model",
+        "path",
+        "bounds",
+        "lookups",
+    ),
+    [
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "signed_big",
+            (1, 100),
+            {"signed_big__range": (1, 100)},
+            id="held",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "signed_big",
+            (1.5, 9.5),
+            {"signed_big__range": (2, 9)},
+            id="floats-as-each-bound-prepares-them",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "signed_big",
+            (-_PAST_64_BITS, 5),
+            {"signed_big__lte": 5},
+            id="start-below",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "signed_big",
+            (5, _PAST_64_BITS),
+            {"signed_big__gte": 5},
+            id="end-above",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "signed_big",
+            (_PAST_64_BITS, _PAST_64_BITS + 1),
+            {"signed_big__gte": _PAST_64_BITS},
+            id="both-above",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "signed_big",
+            (-_PAST_64_BITS - 1, -_PAST_64_BITS),
+            {"signed_big__lte": -_PAST_64_BITS},
+            id="both-below",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "signed_big",
+            (-_PAST_64_BITS, _PAST_64_BITS),
+            {"signed_big__lte": _PAST_64_BITS},
+            id="wider-than-the-column",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "signed_big",
+            (_PAST_64_BITS, -_PAST_64_BITS),
+            {"signed_big__lte": -_PAST_64_BITS},
+            id="inverted-past-both-ends",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "unsigned_big",
+            (-1, 5),
+            {"unsigned_big__lte": 5},
+            id="start-below-an-unsigned-column",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "occurred_at__year",
+            (2020, 2030),
+            {"occurred_at__year__range": (2020, 2030)},
+            id="transform",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "children",
+            (1, 2),
+            {"children__id__range": (1, 2)},
+            id="relation",
+        ),
+        pytest.param(
+            scalar_models.ScalarSpecimen,
+            "parent",
+            (1.5, 9.5),
+            {"parent__id__range": (1, 9)},
+            id="floats-as-a-relation-prepares-them",
+        ),
+        pytest.param(
+            models.PatronProfile,
+            "pk",
+            (1, 2),
+            {"pk__id__range": (1, 2)},
+            id="relation-valued-key",
+        ),
+        pytest.param(
+            models.Patron,
+            "profile",
+            (1, 2),
+            {"profile__patron__id__range": (1, 2)},
+            id="relation-to-a-relation-valued-key",
+        ),
+    ],
+)
+def test_an_excluded_range_hands_django_the_one_lookup_that_decides(
+    model: type[Model],
+    path: str,
+    bounds: tuple[object, object],
+    lookups: dict[str, object],
+) -> None:
+    """``range`` where the column holds both bounds, else the bound the other leaves to decide."""
+    assert _excluded_bounds(model._default_manager.all(), path, *bounds) == lookups
+
+
+@pytest.mark.parametrize(
+    ("model", "path"),
+    [
+        pytest.param(scalar_models.ScalarSpecimen, "payload__size", id="json-key"),
+        pytest.param(LnkPairChild, "parent", id="two-column-relation"),
+        pytest.param(scalar_models.ScalarSpecimen, "no_such_column", id="unresolved"),
+    ],
+)
+def test_an_excluded_range_no_one_lookup_reads_keeps_its_pair(
+    model: type[Model],
+    path: str,
+) -> None:
+    """Each of these compares a ``range`` otherwise than its ``gte`` and ``lte``, or not at all."""
+    assert _excluded_bounds(model._default_manager.all(), path, 1, 2) is None
+
+
+def test_an_excluded_range_reads_the_range_of_the_database_it_queries() -> None:
+    """32 bits on an alias stating Django's default ranges, whatever the default database holds."""
+
+    class DefaultRangeOperations(type(db_connection.ops)):
+        @override
+        def integer_field_range(self, internal_type: str) -> tuple[int, int]:
+            return BaseDatabaseOperations.integer_field_range(self, internal_type)
+
+    alias = "excluded_range_stand_in"
+    wrapper = connections.create_connection(DEFAULT_DB_ALIAS)
+    wrapper.ops = DefaultRangeOperations(wrapper)
+    connections[alias] = wrapper
+    try:
+        rows = models.Issue.objects.using(alias)
+        assert _excluded_bounds(rows, "number", 1, 2**40) == {"number__gte": 1}
+    finally:
+        del connections[alias]
+
+
+@pytest.mark.parametrize("name", ["gte", "lte", "range"])
+def test_an_excluded_range_over_a_projects_own_comparison_keeps_its_pair(name: str) -> None:
+    """What a project's lookup keeps is its own, so no lookup of Django's stands in for a pair."""
+
+    class Compared(GreaterThanOrEqual):
+        """A project's own comparison."""
+
+    rows = scalar_models.ScalarSpecimen.objects.all()
+    with register_lookup(db_models.BigIntegerField, Compared, lookup_name=name):
+        assert _excluded_bounds(rows, "signed_big", 1, 2) is None
 
 
 def test_integer_range_filter_passes_through_empty_value() -> None:
@@ -1730,12 +1901,12 @@ class _SourceCodedLink(db_models.Model):
         pytest.param(_CodedTarget, "source_coded_owners", id="reverse"),
     ],
 )
-def test_relay_through_to_field_generation_keeps_its_list_class_and_pk_marker(
+def test_relay_through_to_field_generation_keeps_its_list_class_and_target_key(
     source: type[Model],
     relation: str,
     lookup: str,
 ) -> None:
-    """Generated Relay lists carry a frozen pk marker, which no response can reveal.
+    """Generated Relay lists compare the target's key; the class holding it no response can reveal.
 
     ``examples/fakeshop/test_query/test_relation_identity_columns_api.py`` owns the wire results.
     """
@@ -1775,7 +1946,7 @@ def test_relay_through_to_field_generation_keeps_its_list_class_and_pk_marker(
     finalize_django_types()
     leaf = source_set.base_filters[relation if lookup == "exact" else f"{relation}__in"]
     assert isinstance(leaf, GlobalIDMultipleChoiceFilter)
-    assert getattr(leaf, _GLOBALID_RELATION_PK_ATTR) is True
+    assert _target_key_path(leaf, Query(source)) == f"{relation}__pk"
 
 
 class _CompositeKeyed(db_models.Model):
@@ -2000,6 +2171,80 @@ def test_declared_pk_leaf_over_a_composite_primary_key_is_refused_at_build() -> 
         "CompositePrimaryKey over 'left', 'right', which no one value names; filter each "
         "column it composes by name."
     )
+
+
+@isolate_apps("apps.library")
+@pytest.mark.parametrize("generated", [True, False], ids=["generated", "declared"])
+def test_a_relation_key_into_a_composite_key_model_is_refused_naming_that_key(
+    *,
+    generated: bool,
+) -> None:
+    """One foreign key links the rows: what no one value names is their primary key."""
+
+    class _Rack(db_models.Model):
+        class Meta:
+            app_label = "library"
+
+    class _Mark(db_models.Model):
+        pk = db_models.CompositePrimaryKey("left", "right")
+        left: db_models.IntegerField[float | int | str, int] = db_models.IntegerField()
+        right: db_models.IntegerField[float | int | str, int] = db_models.IntegerField()
+        rack: db_models.ForeignKey[_Rack, _Rack] = db_models.ForeignKey(
+            _Rack,
+            on_delete=db_models.CASCADE,
+            related_name="marks",
+        )
+
+        class Meta:
+            app_label = "library"
+
+    class _RackFilter(FilterSet):
+        if not generated:
+            marks = RelationPkMultipleFilter(field_name="marks")
+
+        class Meta:
+            model = _Rack
+            fields = {"marks": ["exact"]} if generated else ()
+
+    leaf = _RackFilter.get_filters()["marks"]
+    with pytest.raises(ConfigurationError) as excinfo:
+        _ = convert_filter_to_input_annotation(
+            leaf,
+            _filterset_model_field(_RackFilter, leaf),
+            None,
+            _RackFilter,
+        )
+
+    assert str(excinfo.value) == (
+        f"_RackFilter: RelationPkMultipleFilter on 'marks' reads {_Mark.__name__}.pk, a "
+        "CompositePrimaryKey over 'left', 'right', which no one value names; filter each column "
+        "it composes by name."
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("lookup", ["exact", "in"])
+def test_a_generated_to_field_key_applied_with_no_set_compares_the_target_key(lookup: str) -> None:
+    """A set's class-level filter, bound to no instance of it, still takes Genre's primary key."""
+
+    class ProfileFilter(FilterSet):
+        class Meta:
+            model = models.PatronProfile
+            fields = {"favorite_genre": [lookup]}
+
+    asked = models.Genre.objects.create(name="asked")
+    named_like_it = models.Genre.objects.create(name=str(saved_pk(asked)))
+    likes_asked, _likes_the_other = (
+        models.PatronProfile.objects.create(
+            patron=models.Patron.objects.create(name=genre.name, email=f"{genre.name}@x"),
+            favorite_genre=genre,
+        )
+        for genre in (asked, named_like_it)
+    )
+    (leaf,) = ProfileFilter.get_filters().values()
+    value = saved_pk(asked) if lookup == "exact" else [saved_pk(asked)]
+    kept = leaf.filter(models.PatronProfile.objects.all(), value)
+    assert set(kept) == {likes_asked}
 
 
 @pytest.mark.parametrize(
@@ -2488,31 +2733,29 @@ def test_filterset_model_field_walks_related_path() -> None:
 
 
 def test_global_id_filter_fk_to_pk_predicate_is_byte_identical() -> None:
-    """An unmarked primitive forwards its stored text key to the bare relation, no pk segment.
+    """A primitive no generation stamped forwards its stored text key to the bare relation, no pk segment.
 
-    Exact kwargs and marker absence stay private. Real target-key comparisons live in
+    The exact kwargs stay private. Real target-key comparisons live in
     ``test_library_api.py::test_global_id_filter_over_a_non_pk_to_field_compares_the_target_key_over_http``.
     """
     qs = _RecordingQs()
 
     encoded = relay.to_base64("ShelfType", "7")
     f = GlobalIDFilter(field_name="shelf", lookup_expr="exact")
-    assert getattr(f, _GLOBALID_RELATION_PK_ATTR, False) is not True
     f.filter(qs, encoded)
     assert qs.captured == {"shelf": "7"}
 
 
 def test_global_id_multiple_choice_filter_in_predicate_is_byte_identical() -> None:
-    """An unmarked primitive forwards its decoded text list under the unchanged in keyword.
+    """A primitive no generation stamped forwards its decoded text list under the in keyword.
 
-    Exact kwargs and marker absence stay private. Actual GlobalID memberships live in
+    The exact kwargs stay private. Actual GlobalID memberships live in
     ``test_library_api.py::test_library_genres_filter_by_relay_own_pk_global_id_in_list``.
     """
     qs = _RecordingQs()
 
     encoded = [relay.to_base64("GenreType", "1"), relay.to_base64("GenreType", "2")]
     f = GlobalIDMultipleChoiceFilter(field_name="genres", lookup_expr="in")
-    assert getattr(f, _GLOBALID_RELATION_PK_ATTR, False) is not True
     # ``MultipleChoiceFilter`` defaults ``distinct=True``; the stub must accept it.
     f.filter(qs, encoded)
     assert qs.captured == {"genres__in": ["1", "2"]}
@@ -2857,7 +3100,7 @@ def test_globalid_target_own_pk_branch() -> None:
 
 
 def test_globalid_target_relation_branch() -> None:
-    """A relation head resolves through `related_target_for` to the target definition."""
+    """A relation head resolves to the type registered for its target."""
     target_def = _definition(models.Genre, "GenreType")
     owner = _owner()
     f = _global_id_filter_with_owner("genres__id", owner)
@@ -3680,10 +3923,10 @@ def test_raw_key_input_is_typed_from_the_column_the_predicate_compares(
     filter_class: type[RelationPkFilter | RelationPkMultipleFilter],
     annotation: object,
 ) -> None:
-    """A declared unmarked raw-key leaf publishes the scalar of the column it compares.
+    """A declared raw-key leaf publishes the scalar of the column it compares.
 
     ``LnkSlugObjectChild.parent`` compares ``LnkParent.slug`` and a many-to-many through a
-    ``to_field`` compares that ``code`` / ``slug``, and an unmarked ``ForeignKey`` with a
+    ``to_field`` compares that ``code`` / ``slug``, and a declared one over a ``ForeignKey`` with a
     text ``to_field`` (``InterlibraryLoan.lender`` -> ``Branch.isil``) compares that
     column, so their inputs are strings, never the integer primary key the value is not
     compared with; an ordinary key keeps the target's primary-key scalar.
@@ -3785,7 +4028,7 @@ def test_unresolved_link_column_compares_the_value_the_link_holds(
     wrap: bool,
     encoded: bool,
 ) -> None:
-    """An unmarked relation compared on a link column coerces its value through that column.
+    """A declared relation compared on a link column coerces its value through that column.
 
     A ``ForeignObject`` off the pk, and a many-to-many whose through foreign key onto the
     target has a ``to_field``, compare the link's column (Django's own
@@ -4023,6 +4266,18 @@ def test_resolve_globalid_target_walks_multihop_relation_paths() -> None:
     assert _resolve_globalid_target(owner, owner.model, 123, stable=True) is None  # pyright: ignore[reportArgumentType]
 
 
+def test_a_global_id_path_crossing_a_model_no_type_exposes_waits_for_the_final_registry() -> None:
+    """A type may still be registered for ``Shelf`` before then, so the path names nothing yet."""
+    owner = _owner("type")
+    branch = _definition(models.Branch, "BranchType", "type")
+
+    def named(*, stable: bool) -> tuple[DjangoTypeDefinition, str] | None:
+        return _resolve_globalid_target(owner, owner.model, "shelf__branch", stable=stable)
+
+    assert named(stable=False) is None
+    assert named(stable=True) == (branch, "shelf__branch")
+
+
 @pytest.mark.parametrize(
     ("owner_model", "field_name", "expected_model"),
     [
@@ -4133,20 +4388,6 @@ def test_integer_range_filter_malformed_values_pass_through(value: object) -> No
     f = IntegerRangeFilter(field_name="id")
 
     assert f.filter(qs, value) is qs
-
-
-def test_filters_base_edge_cases() -> None:
-    """Edge cases for the relation-pk marker helpers."""
-    # _marked_pk_field_name: unmarked or missing field_name
-    f = GlobalIDFilter()
-    assert _marked_pk_field_name(f) is None
-
-    setattr(f, _GLOBALID_RELATION_PK_ATTR, True)
-    f.field_name = None
-    assert _marked_pk_field_name(f) is None
-
-    f.field_name = "target"
-    assert _marked_pk_field_name(f) == "target__pk"
 
 
 def test_related_filter_get_queryset_mistyped_target_is_typed() -> None:
@@ -4508,7 +4749,7 @@ def test_relation_identity_column_is_none_without_a_resolved_relation() -> None:
     assert relation_identity_column(SimpleNamespace(is_relation=True, related_model=None)) is None
 
 
-def test_raw_non_pk_to_field_leaves_are_primary_key_marked_relation_filters() -> None:
+def test_raw_non_pk_to_field_leaves_are_relation_filters_on_the_target_key() -> None:
     """Only private metadata or callback observations remain here.
 
     Live sibling: ``examples/fakeshop/test_query/test_raw_relation_key_forms_api.py``.
@@ -4523,8 +4764,9 @@ def test_raw_non_pk_to_field_leaves_are_primary_key_marked_relation_filters() ->
     in_leaf = ProfileFilter.base_filters["favorite_genre__in"]
     assert isinstance(exact_leaf, RelationPkFilter)
     assert isinstance(in_leaf, RelationPkMultipleFilter)
-    assert getattr(exact_leaf, _GLOBALID_RELATION_PK_ATTR) is True
-    assert getattr(in_leaf, _GLOBALID_RELATION_PK_ATTR) is True
+    profiles = Query(models.PatronProfile)
+    assert _target_key_path(exact_leaf, profiles) == "favorite_genre__pk"
+    assert _target_key_path(in_leaf, profiles) == "favorite_genre__pk"
 
 
 @pytest.mark.django_db

@@ -37,7 +37,8 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from functools import cache
 from itertools import takewhile
-from typing import TYPE_CHECKING, NamedTuple, NoReturn, TypeVar, final
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, NamedTuple, NoReturn, TypeGuard, TypeVar, final
 
 from django.core.exceptions import FieldError, ValidationError
 from django.db import connections, models
@@ -102,7 +103,6 @@ from django_strawberry_framework.types.definition import DjangoTypeDefinition, _
 from django_strawberry_framework.types.relay import (
     MODEL_LABEL_STRATEGIES,
     TYPE_NAME_STRATEGIES,
-    _coerce_pk_or_none,
     _node_id_slot,
     implements_relay_node,
     model_for_label_slot,
@@ -129,6 +129,7 @@ from django_strawberry_framework.utils.errors import (
     FILTER_INVALID_ERROR_CODE,
     GLOBALID_INVALID_ERROR_CODE,
     GLOBALID_UNVALIDATABLE_ERROR_CODE,
+    binds_integer,
     coded_error_extensions,
     held_past_integer_range,
 )
@@ -314,6 +315,77 @@ def _apply_lookups(
     return filter_instance.get_method(qs)(**lookups)
 
 
+def _apply_bounds(
+    filter_instance: Filter,
+    qs: models.QuerySet[_M],
+    path: str,
+    start: object,
+    end: object,
+) -> models.QuerySet[_M]:
+    """Keep the rows whose ``path`` lies between two bounds, or drop them under ``exclude``.
+
+    Kept rows compare each bound by itself (``gte`` + ``lte``), since Django's range-aware
+    integer lookups read a bound past the column where ``BETWEEN`` would overflow the backend.
+    ``exclude`` gives each lookup across a to-many relation a subquery of its own, so two
+    related rows, one meeting each bound, would drop a row no related row lies between the
+    bounds of: dropped rows are named by ONE lookup (``_excluded_bounds``), or by the pair where
+    that answers ``None``.
+    """
+    lookups = _excluded_bounds(qs, path, start, end) if filter_instance.exclude else None
+    pair = {f"{path}{LOOKUP_SEP}gte": start, f"{path}{LOOKUP_SEP}lte": end}
+    return _apply_lookups(filter_instance, qs, lookups or pair)
+
+
+def _excluded_bounds(
+    qs: models.QuerySet[_M],
+    path: str,
+    start: object,
+    end: object,
+) -> dict[str, object] | None:
+    """Return the one lookup on ``path`` that ``gte`` ``start`` and ``lte`` ``end`` come to.
+
+    ``range`` where the column holds both bounds (``utils/errors.py::binds_integer``), each as
+    its own lookup prepares it. A bound below the column leaves ``lte`` to decide, since a start
+    there holds of every value and an end of none; one above it leaves ``gte``. A relation is
+    asked on the key column it compares.
+
+    ``None`` where no one lookup reads the bounds as the pair does: a JSON key, whose ``range``
+    Django compares as raw JSON; a comparison that is not Django's own, or no ``range`` at all;
+    a relation compared on several columns.
+    """
+    at_least, at_most, between = (
+        _query_lookup_operand(qs.query, path, part) or _LookupOperand(None, null_test=False)
+        for part in ("gte", "lte", "range")
+    )
+    field = at_least.field
+    if (
+        field is None
+        or isinstance(field, models.JSONField)
+        or not (_django_prepares(at_least.lookup) and _django_prepares(at_most.lookup))
+    ):
+        return None
+    # A lookup prepares its value through its left-hand side's ``output_field`` alone, and a
+    # reverse relation is no ``Field`` a ``Value`` could hold there.
+    compared = SimpleNamespace(output_field=field)
+    low = read_attr(at_least.lookup(compared, start), "rhs")
+    high = read_attr(at_most.lookup(compared, end), "rhs")
+    if field.is_relation:
+        # Django registers no ``range`` on a relation.
+        key_path = _related_column_path(field, path, through=True)
+        return None if key_path is None else _excluded_bounds(qs, key_path, low, high)
+    if not _django_prepares(between.lookup):
+        return None
+    past = [
+        bound
+        for bound in (low, high)
+        if isinstance(bound, int) and not binds_integer(connections[qs.db], field, bound)
+    ]
+    if not past:
+        return {f"{path}{LOOKUP_SEP}range": (low, high)}
+    # Zero is in every integer column's range, so a negative bound past it lies below.
+    return {f"{path}{LOOKUP_SEP}lte": high} if min(past) < 0 else {f"{path}{LOOKUP_SEP}gte": low}
+
+
 def _apply_lookup_predicate(
     filter_instance: Filter,
     qs: models.QuerySet[_M],
@@ -334,9 +406,9 @@ def _apply_lookup_predicate(
     ``field_name__lookup_expr`` spells. ``field_name`` overrides that path for the lookup
     key (the lookup is always the walk's). A GlobalID or raw-key
     filter passes the path its value compares (``_globalid_predicate_path``,
-    computed from the walked path at filter time): the target column a
-    consumer ``relay.NodeID[...]`` names, or the pk-qualified relation path, so the
-    predicate never compares the raw column a ``to_field`` link stores.
+    ``_target_key_path``, computed from the path it walks at filter time):
+    the target's id column, so the predicate never compares the raw column a
+    ``to_field`` link stores.
     ``exact`` is the bare path, as ``MultipleChoiceFilter.get_filter_predicate`` spells it:
     Django reads ``shelf__exact`` as a related column named ``exact`` where the target has
     one (``Query.names_to_path`` tries a name as a field first), never the bare ``shelf``.
@@ -380,31 +452,6 @@ def _match_none_queryset(filter_instance: Filter, qs: models.QuerySet[_M]) -> mo
     """
     return qs.exclude(pk__in=[]) if filter_instance.exclude else qs.none()
 
-
-# Private instance-attribute slot a generated GlobalID RELATION filter carries a
-# BOOLEAN flag under, set ``True`` when, and only when, its relation's link onto
-# the target model reads NON-pk columns (a ``to_field`` FK/O2O, a ``ForeignObject``
-# off the pk, a many-to-many whose through foreign key onto the target has a
-# ``to_field``). The raw-pk siblings (``RelationPkFilter`` /
-# ``RelationPkMultipleFilter``) carry the same flag, because their value is the
-# target's primary key too. ``filters/sets.py::FilterSet.filter_for_field`` stamps the
-# flag when ``utils/relations.py::non_pk_forward_link`` answers a link for the relation's
-# link onto the target; marked filters read it through
-# ``_marked_pk_field_name`` and DERIVE the pk-qualified path
-# ``f"{self.field_name}__pk"`` at filter time from the LIVE ``field_name``. Storing
-# a boolean flag (never a frozen absolute path) is what makes the marker immune to
-# re-prefixing: ``_expand_related_filter`` deepcopies a child leaf and rebases its
-# ``field_name`` to ``"<relation>__<child_field>"``, and a boolean survives that
-# rebase while a saved absolute string (e.g. ``"target__pk"``) would go stale and
-# compile against the wrong relation (a ``FieldError`` on the parent model). Absent
-# / falsy (the common FK-to-pk / M2M-to-pk / reverse / own-PK case) the predicate compares
-# the relation itself (``{field_name: node_id}`` for ``exact``) - a raw key,
-# and a Relay GlobalID of a target whose id is its primary key, carry the target
-# PK, which Django already resolves to the local FK column for an FK-to-pk, so only
-# the genuine non-pk-``to_field`` case needs the ``__pk`` qualification. A GlobalID
-# whose target's id is another column (a consumer ``relay.NodeID[...]``) compiles
-# on that column and never reads the flag (``_globalid_predicate_path``).
-_GLOBALID_RELATION_PK_ATTR = "_dst_globalid_relation_pk"
 
 # A copy of a relation-key filter whose ``field_name`` names a ``FilteredRelation`` alias
 # the package joins its relation through (``filters/sets.py::FilterSet._relation_view``)
@@ -470,24 +517,35 @@ class _KeyLeaf:
     aliases: Mapping[str, str] = dataclass_field(default_factory=lambda: _NO_ALIASES)
 
 
-def _marked_pk_field_name(filter_instance: Filter) -> str | None:
-    """Derive the pk-qualified relation path for a marked GlobalID filter, else ``None``.
+def _compares_target_key(filter_instance: Filter, field: ModelField) -> bool:
+    """Whether a generated relation key, asked of ``field``, compares the key past the link.
 
-    The single home for the ``_GLOBALID_RELATION_PK_ATTR`` read: a marked
-    filter (a relation whose link onto its target reads non-pk columns) compiles against
-    ``f"{self.field_name}__pk"`` DERIVED from the LIVE ``field_name`` at filter time
-    (immune to ``_expand_related_filter`` rebasing, per ``_GLOBALID_RELATION_PK_ATTR``);
-    every other target compares the relation itself (``None``). Sharing the derivation
-    keeps marked filters from drifting apart: a per-method copy would let the
-    empty-``node_id`` guard reach only one of them.
-    A GlobalID filter reads it through ``_globalid_predicate_path``, which puts a
-    target whose id is not its primary key first.
+    Such a filter's value is the target's primary key, which a link reading other columns (a
+    ``to_field`` key, a ``ForeignObject`` off the key, a many-to-many whose through key onto
+    the target has a ``to_field``) does not store. A declared raw key compares the link's own
+    column, and a copy re-bound to the target's key (``_KeyLeaf``) names that key already.
     """
-    if getattr(filter_instance, _GLOBALID_RELATION_PK_ATTR, False):
-        field_name = getattr(filter_instance, "field_name", None)
-        if field_name:
-            return f"{field_name}__pk"
-    return None
+    if (
+        filter_generation_provenance(filter_instance) != "package_replacement"
+        or _KEY_LEAF_ATTR in instance_state(filter_instance)
+        or not isinstance(field, _JOINED_RELATIONS)
+    ):
+        return False
+    target = require(field.related_model, is_model_class)
+    return field.path_infos[-1].target_fields != (target._meta.pk,)
+
+
+def _target_key_path(filter_instance: Filter, query: Query) -> str | None:
+    """Return ``<relation>__pk`` where ``_compares_target_key``, ``None`` for the filter's own path.
+
+    Read off the path the filter walks over ``query``, the rows it filters, when it is applied:
+    a ``RelatedFilter`` expansion rebases that path and a set's ``__init__`` can move it.
+    """
+    path = _bound_field_name(filter_instance)
+    field = _query_path_field(query, path)
+    if field is None or not _compares_target_key(filter_instance, field):
+        return None
+    return f"{path}__pk"
 
 
 def _declared_field_name(filter_instance: Filter) -> str:
@@ -546,45 +604,37 @@ def _bound_resolved_field(
     ``BaseFilterSet.__init__`` stamps as ``filter_.parent``, so an expanded leaf whose
     ``field_name`` was rebased under a ``RelatedFilter`` prefix resolves the terminal
     field (``_filterset_resolved_field``). A path the model names no field for and the
-    queryset that filterset was handed resolves (``_model_unresolved_query``: a queryset
+    queryset that filterset was handed resolves (``_handed_query``: a queryset
     annotation or alias, a ``FilteredRelation`` alias and the columns past it) answers the
     field it names there (``_query_path_field``), on the filter's own path; ``query``, when
     given, is the query of the queryset the filter is applied to, read in its place.
     """
     parent: BaseFilterSet | None = getattr(filter_instance, "parent", None)
     resolved = _filterset_resolved_field(parent, filter_instance)
-    query = _model_unresolved_query(
-        filter_instance,
-        _filterset_lookup_operand(parent, filter_instance),
-        query,
-    )
-    if query is None or (resolved is not None and resolved.field is not None):
+    if resolved is not None and resolved.field is not None:
+        return resolved
+    query = _handed_query(filter_instance, query)
+    if query is None:
         return resolved
     field_name = _bound_field_name(filter_instance)
     field = _query_path_field(query, field_name)
     return resolved if field is None else _ResolvedField(field, field_name)
 
 
-def _model_unresolved_query(
-    filter_instance: Filter,
-    operand: _LookupOperand,
-    query: Query | None = None,
-) -> Query | None:
+def _handed_query(filter_instance: Filter, query: Query | None = None) -> Query | None:
     """Return the query of the queryset a per-request filter's ``FilterSet`` was handed.
 
-    ``operand`` is the model's answer (``_filterset_lookup_operand``), which reads every
-    path a fresh ``Query`` of the model resolves; only a path it answers no
-    field for (a queryset annotation or alias, a ``FilteredRelation`` alias and the columns
-    past it) is read over the queryset the filter's ``FilterSet`` was handed, or over
-    ``query`` when given: the query of the queryset a bound filter is applied to, which
-    holds what a consumer ``filter_queryset`` added. ``None`` for every other filter, a
-    ``method=`` filter included (its own method receives the value, so it keeps the
-    model's answer), for a filter bound to no ``FilterSet`` instance (a class-level
+    Asked only for a path the model answers nothing for (a queryset annotation or alias, a
+    ``FilteredRelation`` alias and the columns past it); a fresh ``Query`` of the model
+    resolves every other. ``query``, when given, is read in its place: the query of the
+    queryset a bound filter is applied to, which holds what a consumer ``filter_queryset``
+    added. ``None`` for a ``method=`` filter (its own method receives the value, so it keeps
+    the model's answer), for a filter bound to no ``FilterSet`` instance (a class-level
     declaration, a standalone filter) and for one whose ``queryset`` is no ``QuerySet``.
     django-filter's ``BaseFilterSet.__init__`` stores the queryset (the model's default
     one when handed none) before it stamps each per-request filter's ``parent``.
     """
-    if read_attr(filter_instance, "method", None) is not None or operand.field is not None:
+    if read_attr(filter_instance, "method", None) is not None:
         return None
     parent = read_attr(filter_instance, "parent", None)
     queryset = read_attr(parent, "queryset", None) if isinstance(parent, BaseFilterSet) else None
@@ -686,14 +736,14 @@ def _bound_lookup_operand(filter_instance: Filter, query: Query | None = None) -
     ``_filterset_lookup_operand`` over the filterset django-filter stamps as
     ``filter_.parent``, read on its model; a path the model names no field for (a queryset
     annotation or alias, a ``FilteredRelation`` alias) is read over the queryset that
-    filterset was handed (``_model_unresolved_query``, ``_query_lookup_operand``), the
+    filterset was handed (``_handed_query``, ``_query_lookup_operand``), the
     queryset the filter's predicate is built on, or over ``query`` when one is given: the rows a
     consumer ``filter_queryset`` passes on (``filters/sets.py::FilterSet._clean_late_comparisons``).
     A ``method=`` filter keeps the model's answer: its own method receives the value.
     """
     parent: BaseFilterSet | None = getattr(filter_instance, "parent", None)
     operand = _filterset_lookup_operand(parent, filter_instance)
-    query = _model_unresolved_query(filter_instance, operand, query)
+    query = _handed_query(filter_instance, query) if operand.field is None else None
     if query is None:
         return operand
     resolved = _query_lookup_operand(query, *_filterset_walked_lookup(parent, filter_instance))
@@ -1044,7 +1094,7 @@ def _bound_lookup_lhs_path(filter_instance: Filter, field_name: str) -> str | No
     annotation: the names Django walks as a path, then each transform its query applies
     ahead of the lookup, a bare trailing transform (``lookup_expr="date"``, an implicit
     ``exact``) included. For a path only the queryset its ``FilterSet`` was handed resolves
-    (``_model_unresolved_query``: an annotation, a ``FilteredRelation`` alias), the answer
+    (``_handed_query``: an annotation, a ``FilteredRelation`` alias), the answer
     over that queryset's query. ``None`` where neither resolves it, or for a ``lookup_expr``
     no walk from where the path ends accepts (``bogus``, which a set publishes only on a
     filter whose ``filter`` is consumer code, ``refuse_unresolvable_lookup``, or a ``range``
@@ -1055,13 +1105,9 @@ def _bound_lookup_lhs_path(filter_instance: Filter, field_name: str) -> str | No
     lookup_expr = _bound_lookup_expr(filter_instance)
     model = _set_model(parent)
     path = None if model is None else _query_lookup_lhs_path(Query(model), field_name, lookup_expr)
-    query = _model_unresolved_query(
-        filter_instance,
-        _filterset_lookup_operand(parent, filter_instance),
-    )
-    if path is not None or query is None:
-        return path
-    return _query_lookup_lhs_path(query, field_name, lookup_expr)
+    if path is None and (query := _handed_query(filter_instance)) is not None:
+        return _query_lookup_lhs_path(query, field_name, lookup_expr)
+    return path
 
 
 def _column_form_field(
@@ -2008,7 +2054,8 @@ class RangeFilter(_ColumnCleanedFilter):
         a relation. ``refuse_unresolvable_lookup`` asks the lookups ``_range_comparison``
         decides, so a field missing one is refused when the set publishes. Every shape goes
         through
-        `_apply_lookups` (``distinct`` and ``exclude`` honoured). A lone bound, the ``range``
+        `_apply_lookups` (``distinct`` and ``exclude`` honoured; an excluded pair as the one
+        lookup it comes to, where one does, ``_apply_bounds``). A lone bound, the ``range``
         and the ``gte`` + ``lte`` pair name the column the path resolves to
         (``_ResolvedField.path``), so over a relation-valued primary key they apply the stored
         column's lookups, never the relation's, which bind a bound past the column raw or,
@@ -2040,10 +2087,12 @@ class RangeFilter(_ColumnCleanedFilter):
         if start is None:
             return _apply_lookups(self, qs, {f"{bound_path}__lte": end})
         if paired:
-            return _apply_lookups(
+            return _apply_bounds(
                 self,
                 qs,
-                {f"{bound_path}__gte": start, f"{bound_path}__lte": end},
+                bound_path,
+                start,
+                end,
             )
         return _apply_lookups(self, qs, {f"{bound_path}__range": (start, end)})
 
@@ -2085,7 +2134,9 @@ def _range_comparison(
     return bound_path, bound_path == path and isinstance(field, models.IntegerField)
 
 
-def _django_prepares(lookup: type[models.lookups.Lookup] | None) -> bool:
+def _django_prepares(
+    lookup: type[models.lookups.Lookup] | None,
+) -> TypeGuard[type[models.lookups.Lookup]]:
     """Whether ``lookup`` is one of Django's own and prepares its value through its field.
 
     Django's ``Lookup.prepare_rhs`` (``IExact``, the text patterns, ``Regex`` and
@@ -2280,10 +2331,9 @@ def membership_in_filter_class(in_filter_class: type[BaseInFilter]) -> type[Memb
 
     ``class ConcreteInFilter(MembershipInFilter, in_filter_class): pass`` over whatever
     ``BaseInFilter`` subclass ``BaseFilterSet.filter_for_lookup`` returned, keeping its
-    name: the two-base shape the dynamic-CSV validator
-    (``filters/sets.py::_is_dynamic_csv_class``) unwraps, and a NEW class per call,
-    as upstream builds, so a class one filter set's instantiation has deep-copied (which
-    stamps ``copyreg``'s ``__slotnames__`` on it) is never another filter set's.
+    name. A NEW class per call, as upstream builds, so a class one filter set's
+    instantiation has deep-copied (which stamps ``copyreg``'s ``__slotnames__`` on it) is
+    never another filter set's.
     """
 
     class ConcreteInFilter(MembershipInFilter, in_filter_class):
@@ -2368,11 +2418,14 @@ class IntegerRangeFilter(BaseRangeFilter, NumberFilter):
     The two-bound range is therefore decomposed into a `gte` (lower) + `lte` (upper) pair
     applied in ONE predicate, so each bound flows through Django's range-aware integer
     lookup instead of a raw ``BETWEEN`` bind. This preserves inclusive-range semantics
-    (`col >= start AND col <= end`) and its exact complement under `exclude`
-    (`NOT (col >= start AND col <= end)`), while an out-of-range bound simply widens
+    (`col >= start AND col <= end`), while an out-of-range bound simply widens
     (a below-min lower / above-max upper imposes no constraint) or empties the match
     (an above-max lower / below-min upper can identify no row) - the same outcome a raw
-    ``BETWEEN`` would express if the backend could bind the value. A decimal bound past the
+    ``BETWEEN`` would express if the backend could bind the value. `exclude` drops the
+    rows the pair keeps, by the one lookup the pair comes to (``_apply_bounds``). Over a column
+    whose project registers its own ``gte``, ``lte`` or ``range`` no one lookup does: the pair
+    stays, and across a to-many relation each bound is read on a related row of its own, so two
+    rows on either side of the range drop the parent too. A decimal bound past the
     range reaches here already held by the filter set to the integer one past the same end
     (``filters/sets.py::_held_integer_value``), which the lookups read as the decimal
     without converting it.
@@ -2384,7 +2437,7 @@ class IntegerRangeFilter(BaseRangeFilter, NumberFilter):
 
     @override
     def filter(self, qs: models.QuerySet[_M], value: object) -> models.QuerySet[_M]:
-        """Apply the range as a decomposed ``gte`` + ``lte`` pair (never a raw ``BETWEEN``).
+        """Apply the range as a decomposed ``gte`` + ``lte`` pair, ``exclude`` by ``_apply_bounds``.
 
         Return the queryset unchanged when the input is neither a list nor a tuple,
         or when the copied bounds contain other than two elements. Copying an accepted
@@ -2397,8 +2450,9 @@ class IntegerRangeFilter(BaseRangeFilter, NumberFilter):
             return qs
         # ``BaseRangeField`` validates length == 2 before we run, and the generated
         # ``list[BigInt!]`` input carries non-null elements, so both bounds are present.
-        lower, upper = (f"{self.field_name}__{part}" for part in _range_bounds(self.lookup_expr))
-        return _apply_lookups(self, qs, {lower: bounds[0], upper: bounds[1]})
+        transforms = self.lookup_expr.split(LOOKUP_SEP)[:-1]
+        path = LOOKUP_SEP.join((f"{self.field_name}", *transforms))
+        return _apply_bounds(self, qs, path, *bounds)
 
 
 def _range_bounds(lookup_expr: str) -> tuple[str, str]:
@@ -2414,9 +2468,10 @@ class _GlobalIDTarget:
     ``definition`` is the type the id must name. ``row_path`` is the ORM path
     from the filter's model to that type's rows: the filter's ``field_name``
     minus a trailing scalar primary-key segment (``""`` for the owner's own id).
-    ``slot`` is the type's id slot when its GlobalID carries an attribute other
-    than the primary key (a consumer ``relay.NodeID[...]`` annotation), ``None``
-    when it carries the primary key. ``foreign_rows`` is whether the rows the filter
+    ``id_attr`` and ``id_field`` are what its GlobalID carries: ``"pk"`` and the primary
+    key, or the attribute a consumer ``relay.NodeID[...]`` annotation names and the model
+    field behind it, ``None`` when no field holds it (an attribute the type's
+    ``get_queryset`` annotates). ``foreign_rows`` is whether the rows the filter
     runs over answer for a type other than ``definition`` (an undeclared hop's face
     re-entering the table of the type the walking set is bound to, or a copy carrying its
     leaf as declared, a ``_KeyLeaf`` under ``_KEY_LEAF_ATTR``, over a face or set whose
@@ -2429,21 +2484,10 @@ class _GlobalIDTarget:
 
     definition: DjangoTypeDefinition
     row_path: str
-    slot: _OffPkIdSlot | None
+    id_attr: str
+    id_field: ModelField | None
     foreign_rows: bool
     owners: tuple[DjangoTypeDefinition, ...]
-
-
-class _OffPkIdSlot(NamedTuple):
-    """A Relay type's id slot that is not its primary key (``types/relay.py::_node_id_slot``).
-
-    ``field`` is the model field behind ``id_attr``, ``None`` when no model field
-    holds it (an attribute the type's ``get_queryset`` annotates).
-    """
-
-    node_type: type[_RelayDjangoType]
-    id_attr: str
-    field: ModelField | None
 
 
 def _globalid_target(
@@ -2458,7 +2502,7 @@ def _globalid_target(
     own binding (``utils/permissions.py::set_bound_definition``, which the finalizer's
     phase 2.5 wires, spec-027-filters-0_0_8.md #"Bind the owner."), or, for an
     undeclared hop's face, the type registered for the face's model (``registry.get``),
-    as the unwalked relation's leaf resolves it (``related_target_for``), whichever type the face's
+    as the unwalked relation's leaf resolves it, whichever type the face's
     rows answer for (a leaf ending on a re-entry's primary key names the relation's
     target type, never the type the walking set is bound to; ``foreign_rows`` records
     that the two differ), and resolves the LIVE ``field_name`` (a leaf
@@ -2495,15 +2539,11 @@ def _globalid_target(
        Relay node - its key gets a GlobalID).
     2. **Relation branch.** Otherwise - including a PK that is a relation
        (``OneToOneField(primary_key=True)``, an MTI ``<parent>_ptr``) - the
-       field name resolves through
-       ``owner_definition.related_target_for(<base_field>)`` - where
-       ``<base_field>`` is the parent-relation prefix in expanded child
-       filter names like ``"genres__id"`` (Django ``__`` source paths); the
-       relevant definition is the target ``DjangoType``
-       (spec-027-filters-0_0_8.md #"read through `owner_definition.related_target_for`").
+       relevant definition is the target ``DjangoType`` of the last relation the path
+       crosses (``genres`` in an expanded child filter's ``"genres__id"``).
 
     Returns the ``_GlobalIDTarget`` (definition, row path from the walk, and the
-    off-pk id slot when its GlobalID is not its primary key), resolved once per ``filter()``
+    column its id is), resolved once per ``filter()``
     call and threaded through every element of a list. Returns ``None`` when
     nothing resolves a definition (no ``parent`` or no model, an unbound set
     before the registry is stable), for an unbound set's own key (never a leaf
@@ -2539,7 +2579,7 @@ def _globalid_target(
     foreign_rows = False
     if is_dict(face) and "_owner_definition" in face:
         # A face's ids name the type registered for its model, as the unwalked relation's
-        # leaf names them (``related_target_for``), whichever type answers for its rows.
+        # leaf names them, whichever type answers for its rows.
         owner = registry.get_definition(registry.get(require(_set_model(parent), is_model_class)))
         foreign_rows = owner is not _rows_definition(parent)
     else:
@@ -2579,15 +2619,14 @@ def _globalid_target(
     definition, row_path = resolved
     if relation_only and not row_path:
         return None
-    # The id slot of a Relay type whose GlobalID is not its primary key, the one predicate
-    # FK-id elision reads (``types/definition.py::_resolves_id_off_pk``); every other type's
-    # filter keeps comparing the key.
+    # The primary key, unless the type's GlobalID is another column, by the one predicate
+    # FK-id elision reads (``types/definition.py::_resolves_id_off_pk``).
     origin = definition.origin
-    slot = (
-        _OffPkIdSlot(origin, *_node_id_slot(origin))
-        if implements_relay_node(origin)
-        and _resolves_id_off_pk(origin, definition.model._meta.pk.name)
-        else None
+    target_pk = definition.model._meta.pk
+    id_attr, id_field = (
+        _node_id_slot(origin)
+        if implements_relay_node(origin) and _resolves_id_off_pk(origin, target_pk.name)
+        else ("pk", target_pk)
     )
     # A set's own key names a row of whichever owner the executing schema publishes.
     set_cls = type(parent)
@@ -2597,7 +2636,14 @@ def _globalid_target(
         for _origin, other in registry.iter_definitions()
         if shares_set and other.filterset_class is set_cls and other is not definition
     )
-    return _GlobalIDTarget(definition, row_path, slot, foreign_rows, (definition, *others))
+    return _GlobalIDTarget(
+        definition,
+        row_path,
+        id_attr,
+        id_field,
+        foreign_rows,
+        (definition, *others),
+    )
 
 
 def _rows_definition(parent: object) -> DjangoTypeDefinition | None:
@@ -2622,12 +2668,12 @@ def _compares_target_annotation(
 ) -> bool:
     """Whether a GlobalID ``filter_instance``'s target carries its id in an annotation.
 
-    A ``relay.NodeID`` over an attribute no model column holds (``_OffPkIdSlot.field``
+    A ``relay.NodeID`` over an attribute no model column holds (``_GlobalIDTarget.id_field``
     is ``None``) exists only on the rows the target type's ``get_queryset`` returns.
     ``aliases`` are those of the rows the leaf runs over (``_globalid_target``).
     """
     target = _globalid_target(filter_instance, stable=True, aliases=aliases)
-    return target is not None and target.slot is not None and target.slot.field is None
+    return target is not None and target.id_field is None
 
 
 def _resolve_globalid_target(
@@ -2640,88 +2686,45 @@ def _resolve_globalid_target(
 ) -> tuple[DjangoTypeDefinition, str] | None:
     """Resolve ``field_name`` from ``owner`` to ``(target definition, row path)``.
 
-    The walk behind ``_globalid_target``: the row path is the prefix of ``field_name``
-    that reaches the target's rows, every segment before a terminal scalar primary key
-    (``""`` for the owner's own id), or the whole path when it ends on a relation. It
-    comes from the walk, never from trimming ``field_name``: a relation may be named
-    like the target's primary key. A ``"pk"`` segment names the current model's primary
-    key: a scalar primary key is the current definition's own Relay id and ends the
-    path, and one that is itself a relation (``OneToOneField(primary_key=True)``, an MTI
-    ``<parent>_ptr``) is walked like any other relation, as
-    ``filters/sets.py::FilterSet._is_own_pk_under_relay_owner`` keeps a relation primary
-    key out of the own-PK branch. A hop into a model no ``DjangoType`` exposes continues
-    on that model, so the target is the terminal relation's ``registry.get`` exactly as
-    generation types the leaf (a ``shelf__branch`` key with no ``Shelf`` type validates
-    against ``Branch``'s); a primary key ending on such a model resolves nothing. The
-    walk starts on ``start_model``: the owner's own model, or the model of rows no
-    definition answers for when there is no ``owner``. Continuing past a hop no
-    definition resolves waits for a stable registry: ``stable`` (the finalizer's
-    build-time audit, which runs once every type is collected and its strategy stamped,
-    before ``registry.is_finalized()`` flips) or a finalized registry; before either the
-    walk ends at that hop, so a filter set applied before finalization reads such a leaf
-    node-id-only. A first segment naming a ``FilteredRelation`` alias of ``aliases`` walks
-    as the model relations the alias joins (``utils/permissions.py::alias_relation_path``,
-    an alias over another alias read as that alias's relations), as Django reads it at the
-    start of a path (``Query.names_to_path``); the row path keeps the alias, the spelling
-    the queryset holding it resolves (``vshelf`` for ``vshelf``, ``vshelf`` for
+    The path is read by the package's classifier (``utils/relations.py::classify_path``).
+    One ending on a relation, though it be named like its target's key, names the type
+    registered for the model it reaches (``registry.get``, as generation types the leaf), and
+    is its own row path. One ending on a scalar column holding the reached rows' key
+    (``holds_row_primary_key``: ``pk``, or the ``id`` a multi-table child inherits) names that
+    model's type, the row path being what precedes the key (``""`` for ``owner``'s own id). A
+    primary key that is itself a relation is a relation. Any other path resolves nothing, and
+    neither does a model no type exposes.
+
+    The path starts on ``start_model``: the owner's own model, or the model of rows no
+    definition answers for when there is no ``owner``. Starting on or crossing a model no
+    type exposes waits for a stable registry: ``stable`` (the finalizer's build-time audit,
+    which runs once every type is collected and its strategy stamped, before
+    ``registry.is_finalized()`` flips) or a finalized one, so a filter set applied before
+    then reads such a leaf node-id-only. A first segment naming a ``FilteredRelation`` alias
+    of ``aliases`` is read as the model relations the alias joins
+    (``utils/permissions.py::alias_relation_path``), as Django reads it there; the row path
+    keeps the alias, the spelling the queryset holding it resolves (``vshelf`` for
     ``vshelf__id``).
     """
     if not isinstance(field_name, str) or not field_name:
         return None
-
-    current_def: DjangoTypeDefinition | None = owner
-    current_model = start_model
-    segments = field_name.split("__")
-    # A path starting at a ``FilteredRelation`` alias walks as the relations the alias
-    # joins, as Django reads it there (``Query.names_to_path``); its row path keeps the
-    # alias, the spelling the queryset holding it resolves.
-    alias = segments[0] if segments[0] in aliases else None
-    joined = 0
-    if alias is not None:
-        relations = alias_relation_path(alias, aliases).split(LOOKUP_SEP)
-        joined = len(relations)
-        segments = [*relations, *segments[1:]]
-
-    for i, raw_segment in enumerate(segments):
-        segment = current_model._meta.pk.name if raw_segment == "pk" else raw_segment
-        field = get_model_field(current_model, segment)
-
-        # Only a scalar column holding the row's key is the definition's own Relay id (its
-        # model's own key, or the ancestor's key a multi-table child inherits); a relation
-        # primary key (``OneToOneField(primary_key=True)``, an MTI ``<parent>_ptr``)
-        # is a relation like any other and resolves to the definition it points at.
-        if (
-            is_concrete_field(field)
-            and not field.is_relation
-            and holds_row_primary_key(field, current_model)
-        ):
-            if i == len(segments) - 1 and current_def is not None:
-                row_path = segments[:i] if alias is None else [alias, *segments[joined:i]]
-                return current_def, "__".join(row_path)
-            return None
-
-        target = None if current_def is None else current_def.related_target_for(segment)
-        if target is not None:
-            current_def, _model_field = target
-            current_model = current_def.model
-            continue
-        # A hop whose model no ``DjangoType`` exposes still leads on: generation types a
-        # relation leaf from its own relation's model (``registry.get``), whatever the
-        # hops before it expose, so the walk continues on the relation's model once the
-        # registry is stable: ``stable`` from the finalizer's audit, which runs after every
-        # type is collected, else ``registry.is_finalized()``, the signal
-        # ``DjangoTypeDefinition.related_target_for`` caches on.
-        if not (stable or registry.is_finalized()):
-            return None
-        related_model = read_attr(field, "related_model", None)
-        if not relation_bool(field, "is_relation") or not is_model_class(related_model):
-            return None
-        current_model = related_model
-        current_def = registry.get_definition(registry.get(related_model))
-
-    if current_def is None:
+    head, sep, rest = field_name.partition(LOOKUP_SEP)
+    relations = alias_relation_path(head, aliases) if head in aliases else head
+    try:
+        path = _classify_path_cached(start_model, f"{relations}{sep}{rest}")
+    except PathResolutionError:
         return None
-    return current_def, field_name
+    crossed = [registry.get_definition(registry.get(hop.target_model)) for hop in path.hops]
+    if None in (owner, *crossed) and not (stable or registry.is_finalized()):
+        return None
+    definition = crossed[-1] if crossed else owner
+    if definition is None:
+        return None
+    if path.terminal.is_relation:
+        return definition, field_name
+    if holds_row_primary_key(path.terminal, definition.model):
+        return definition, field_name.rpartition(LOOKUP_SEP)[0]
+    return None
 
 
 def _accepted_globalid_type_names(
@@ -2963,17 +2966,12 @@ def _decode_and_validate_global_id(
                 message,
                 extensions=coded_error_extensions(GLOBALID_UNVALIDATABLE_ERROR_CODE),
             )
-    if (
-        target is not None
-        and target.slot is not None
-        and target.slot.field is None
-        and (target.row_path or target.foreign_rows)
-    ):
+    if target is not None and target.id_field is None and (target.row_path or target.foreign_rows):
         # A ``relay.NodeID`` over an attribute no model column holds (an annotation the
         # type's ``get_queryset`` adds) is comparable only on that type's own rows.
         raise GraphQLError(
             f"GlobalID filter target {target.definition.graphql_type_name} carries its id in "
-            f"{target.slot.id_attr!r}, which no model column holds, so a filter across a "
+            f"{target.id_attr!r}, which no model column holds, so a filter across a "
             f"relation cannot compare it{suffix}.",
             extensions=coded_error_extensions(GLOBALID_UNVALIDATABLE_ERROR_CODE),
         )
@@ -2998,40 +2996,29 @@ def _decode_and_validate_global_id(
             f"valid resource identifier{suffix}.",
             extensions=coded_error_extensions(GLOBALID_INVALID_ERROR_CODE),
         )
-    target_model = getattr(definition, "model", None) if definition is not None else None
-    if target is not None and target.slot is not None:
-        # A consumer ``relay.NodeID[...]`` slot: the node id is that column's value.
-        slot = target.slot
-        coerced_slot_value = _coerce_pk_or_none(slot.node_type, decoded.node_id, alias=alias)
-        if coerced_slot_value is None:
-            raise GraphQLError(
-                f"Invalid GlobalID: {value!r} carries a node id that is not a valid "
-                f"{introspection.kind(target_model)} id value{suffix}.",
-                extensions=coded_error_extensions(GLOBALID_INVALID_ERROR_CODE),
-            )
-        return coerced_slot_value
-    target_pk = getattr(introspection.mro_attr(target_model, "_meta", None), "pk", None)
-    if isinstance(target_pk, models.Field):
-        coerced_node_id = coerce_field_value_or_none(target_pk, decoded.node_id, alias=alias)
-        if coerced_node_id is None:
-            raise GraphQLError(
-                f"Invalid GlobalID: {value!r} carries a node id that is not a valid "
-                f"{introspection.kind(target_model)} primary-key value{suffix}.",
-                extensions=coded_error_extensions(GLOBALID_INVALID_ERROR_CODE),
-            )
-        return coerced_node_id
     if target is None:
         field = _bound_model_field(filter_instance, query)
-        if field is not None:
-            return _unresolved_target_node_id(
-                value,
-                decoded.node_id,
-                filter_instance,
-                field,
-                index=index,
-                alias=alias,
-            )
-    return decoded.node_id
+        if field is None:
+            return decoded.node_id
+        return _unresolved_target_node_id(
+            value,
+            decoded.node_id,
+            filter_instance,
+            field,
+            index=index,
+            alias=alias,
+        )
+    if target.id_field is None:
+        return decoded.node_id
+    coerced = coerce_field_value_or_none(target.id_field, decoded.node_id, alias=alias)
+    if coerced is None:
+        column = "primary-key" if target.id_attr == "pk" else "id"
+        raise GraphQLError(
+            f"Invalid GlobalID: {value!r} carries a node id that is not a valid "
+            f"{introspection.kind(target.definition.model)} {column} value{suffix}.",
+            extensions=coded_error_extensions(GLOBALID_INVALID_ERROR_CODE),
+        )
+    return coerced
 
 
 def _unresolved_target_node_id(
@@ -3103,26 +3090,26 @@ def _globalid_predicate_path(
     that column on the target rows, ``<row path>__<id_attr>`` (the bare ``id_attr`` for the
     owner's own id), the predicate the node field filters ``{id_attr: node_id}`` by: a link
     stored on another column (a ``to_field``) is joined through, never compared. No known
-    target keeps ``_marked_pk_field_name``.
+    target keeps ``_target_key_path``.
     """
     if target is None:
-        return _marked_pk_field_name(filter_instance)
+        return _target_key_path(filter_instance, query)
     compared = lookup_target_fields(query, _bound_field_name(filter_instance))
-    if target.slot is None:
-        id_attr = "pk"
-        held = len(compared) == 1 and holds_row_primary_key(
-            require(compared[0], is_concrete_field),
-            target.definition.model,
+    if len(compared) == 1 and (
+        compared[0] is target.id_field
+        or (
+            target.id_attr == "pk"
+            and holds_row_primary_key(
+                require(compared[0], is_concrete_field),
+                target.definition.model,
+            )
         )
-    else:
-        id_attr = target.slot.id_attr
-        held = compared == (target.slot.field,)
-    if held:
+    ):
         return None
     view = _relation_view_of(filter_instance)
     # A relation-view copy's target is its relation's, whose rows it reads through the alias.
     row_path = target.row_path if view is None else view.alias
-    return f"{row_path}__{id_attr}" if row_path else id_attr
+    return f"{row_path}__{target.id_attr}" if row_path else target.id_attr
 
 
 class GlobalIDFilter(Filter):
@@ -3136,7 +3123,7 @@ class GlobalIDFilter(Filter):
     is used. Its cleaning passes the input through without CharField's text coercion.
 
     Validates the decoded `type_name` against the strategy-aware accepted set (resolved
-    through the parent filterset's bound owner's `related_target_for(field_name)`, or the
+    as the type registered for the relation the path reaches, or as the
     owner itself when the filter targets the
     own PK; a `field_name` starting at a `FilteredRelation` alias of the queryset it
     filters resolves as the relation the alias joins) per spec-031 Decision 13; a
@@ -3161,12 +3148,9 @@ class GlobalIDFilter(Filter):
         The target resolves once (``_globalid_target``) and the predicate path comes
         from ``_globalid_predicate_path``, DERIVED from the LIVE ``field_name`` at
         filter time so it stays correct after ``_expand_related_filter`` rebases the
-        leaf. A target whose id is a consumer ``relay.NodeID[...]`` column compiles
-        on that column of the target rows (``<row path>__<id_attr>``). A forward
-        relation bound on a non-pk ``to_field`` (flagged at generation via the
-        boolean ``_GLOBALID_RELATION_PK_ATTR``) into a target whose id is its
-        primary key compiles on ``f"{self.field_name}__pk"``, so the decoded key
-        never compares the raw FK-stored ``to_field`` column. Every other case
+        leaf. A path that does not itself compare a known target's id column compiles on
+        that column of the target rows (``<row path>__<id_attr>``), so the decoded id
+        never compares the raw ``to_field`` column a link stores. Every other case
         compares the filter's own walked path; each applies one predicate
         (``_apply_lookup_predicate``, which spells ``exact`` as the bare path).
         """
@@ -3569,11 +3553,11 @@ def _compared_columns(filter_instance: Filter, field: ModelField) -> tuple[Concr
     own key and the target key column a to-many key leaf walking a visibility hop names
     on the hop's target rows (``filters/sets.py::FilterSet._leaf_chain``), a
     relation-valued primary key such as a one-to-one onto a non-pk ``to_field``
-    included; an unmarked forward key into an unresolved target raises the
+    included; a declared forward key into an unresolved target raises the
     ``ValueError`` Django's own query raises for it.
 
-    A forward relation carrying the ``_GLOBALID_RELATION_PK_ATTR`` marker compiles
-    against ``<relation>__pk`` and meets the target's primary-key fields. Every other
+    A generated key over a link reading other columns than the target's primary key compiles
+    against ``<relation>__pk`` (``_compares_target_key``) and meets that key's fields. Every other
     relation compared as a relation (a ``ForeignObject``, a reverse relation, a
     many-to-many) meets the target fields of the last join Django builds for it
     (``path_infos[-1].target_fields``, Django's own answer): the target's primary
@@ -3586,9 +3570,9 @@ def _compared_columns(filter_instance: Filter, field: ModelField) -> tuple[Concr
     (``refuse_identityless_relation``), and any other leaf running shipped code there
     (``filters/inputs.py::refuse_joinless_relation``).
     """
-    marked = bool(getattr(filter_instance, _GLOBALID_RELATION_PK_ATTR, False))
+    past_link = _compares_target_key(filter_instance, field)
     if isinstance(field, models.ForeignKey) or not field.is_relation:
-        if field.is_relation and marked:
+        if past_link:
             column = relation_identity_column(field)
             return () if column is None else (column,)
         column = stored_value_link(field)[0]
@@ -3596,7 +3580,7 @@ def _compared_columns(filter_instance: Filter, field: ModelField) -> tuple[Concr
     related = getattr(field, "related_model", None)
     if not is_model_class(related) or not isinstance(field, _JOINED_RELATIONS):
         return ()
-    targets = related._meta.pk_fields if marked else field.path_infos[-1].target_fields
+    targets = related._meta.pk_fields if past_link else field.path_infos[-1].target_fields
     return tuple(stored_value_link(target)[0] for target in targets)
 
 
@@ -3690,7 +3674,7 @@ class RelationPkFilter(Filter):
     it for ``exact`` on a single-valued relation (forward FK, one-to-one) when the target
     type is not a Relay node or no ``DjangoType`` exposes the target model. The input is
     typed from the column its predicate compares (``_compared_columns``): the target's
-    primary key for a generated leaf, the link's column for a declared unmarked one. The
+    primary key for a generated leaf, the link's column for a declared one. The
     form field is django-filter's plain ``Field``, never a ``ModelChoiceField``, so a key
     for a missing row and one ``get_queryset`` hides are indistinguishable: both reach the
     predicate and match by value.
@@ -3702,16 +3686,20 @@ class RelationPkFilter(Filter):
 
         ``None`` is omission. A key the column cannot hold identifies no row and matches
         nothing (every row under ``exclude``), never django-filter's empty-value skip. A
-        forward relation bound on a non-pk ``to_field`` carries the
-        ``_GLOBALID_RELATION_PK_ATTR`` marker and compiles against ``<relation>__pk``,
-        so the value is always the target's primary key.
+        generated key over a non-pk ``to_field`` compiles against ``<relation>__pk``
+        (``_target_key_path``), so its value is always the target's primary key.
         """
         if value is None:
             return qs
         kept = _relation_identity_members(self, [value], qs.db)
         if not kept:
             return _match_none_queryset(self, qs)
-        return _apply_lookup_predicate(self, qs, kept[0], field_name=_marked_pk_field_name(self))
+        return _apply_lookup_predicate(
+            self,
+            qs,
+            kept[0],
+            field_name=_target_key_path(self, qs.query),
+        )
 
 
 class RelationPkMultipleFilter(Filter):
@@ -3732,8 +3720,8 @@ class RelationPkMultipleFilter(Filter):
 
         ``exact`` on a multi-valued relation and ``in`` on any relation both mean "related
         to at least one of these rows", which a single ``__in`` over one join expresses
-        for both (and for its ``exclude`` complement). The non-pk ``to_field`` marker
-        qualifies the path with ``__pk`` exactly as on ``RelationPkFilter``. Everything the
+        for both (and for its ``exclude`` complement). A generated key over a non-pk
+        ``to_field`` compares ``<relation>__pk`` as ``RelationPkFilter`` does. Everything the
         filter's path applies ahead of its lookup stays (``_lookup_lhs_path``): a relation
         the ``lookup_expr`` continues across, and every transform
         (``<column>__<transform>__in`` for a transform whose output is a relation, a bare
@@ -3748,7 +3736,10 @@ class RelationPkMultipleFilter(Filter):
         path = _lookup_lhs_path(
             qs.query,
             LOOKUP_SEP.join(
-                (_marked_pk_field_name(self) or _bound_field_name(self), _bound_lookup_expr(self)),
+                (
+                    _target_key_path(self, qs.query) or _bound_field_name(self),
+                    _bound_lookup_expr(self),
+                ),
             ),
         )
         return _apply_lookups(self, qs, {f"{path}{LOOKUP_SEP}in": kept})
@@ -4218,14 +4209,12 @@ def _filterset_walked_lookup(
     if model is None:
         return field_name, lookup_expr
     walked = _model_walked_lookup(model, field_name, lookup_expr)
-    if walked == (field_name, lookup_expr):
-        operand = _model_lookup_operand(model, field_name, lookup_expr)
-        query = _model_unresolved_query(filter_instance, operand)
-        if query is not None:
-            walked = _query_walked_lookup(query, field_name, lookup_expr)
+    if walked is None and (query := _handed_query(filter_instance)) is not None:
+        walked = _query_walked_lookup(query, field_name, lookup_expr)
     row_valued = (*_RELATION_IDENTITY_FILTER_CLASSES, QuerySetRequestMixin)
     if (
-        isinstance(filter_instance, (ProjectedChildFilter, _RelationNullTest))
+        walked is None
+        or isinstance(filter_instance, (ProjectedChildFilter, _RelationNullTest))
         or _generated_null_test(filter_instance)
         or _own_filter(filter_instance) is not None
         or (walked[1] == lookup_expr and isinstance(filter_instance, row_valued))
@@ -4239,7 +4228,7 @@ def _model_walked_lookup(
     model: type[models.Model],
     field_name: str,
     lookup_expr: str,
-) -> tuple[str, str]:
+) -> tuple[str, str] | None:
     """Return ``field_name`` and ``lookup_expr``, every name Django walks as a path in the first.
 
     The argument ``field_name__lookup_expr`` is split as ``Query.build_filter`` splits it
@@ -4248,19 +4237,23 @@ def _model_walked_lookup(
     past the ``field_name`` (``field_name="shelf", lookup_expr="branch__in"``,
     ``lookup_expr="pk__in"``), the answer is that path and the leftover
     (``("shelf__branch", "in")``; an empty leftover is Django's ``exact``); any other pair
-    is answered as given, a path Django refuses on a fresh query (a queryset annotation or
-    ``FilteredRelation`` alias) included. Kept per key, each fixed when the FilterSet is
+    is answered as given. ``None`` for a path Django refuses on a fresh query (a queryset
+    annotation or ``FilteredRelation`` alias). Kept per key, each fixed when the FilterSet is
     defined.
     """
     return _query_walked_lookup(Query(model), field_name, lookup_expr)
 
 
-def _query_walked_lookup(query: Query, field_name: str, lookup_expr: str) -> tuple[str, str]:
+def _query_walked_lookup(
+    query: Query,
+    field_name: str,
+    lookup_expr: str,
+) -> tuple[str, str] | None:
     """Walk a bound lookup on its actual query, retaining Django's implicit ``exact``."""
     try:
         head, _start, leftover = split_lookup(query, LOOKUP_SEP.join((field_name, lookup_expr)))
     except FieldError:
-        return field_name, lookup_expr
+        return None
     if len(head) <= len(field_name.split(LOOKUP_SEP)):
         return field_name, lookup_expr
     return LOOKUP_SEP.join(head), LOOKUP_SEP.join(leftover) or "exact"
