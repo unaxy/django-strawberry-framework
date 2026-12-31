@@ -397,7 +397,7 @@ def _peak_connections(peaks: list[int]) -> Generator[None]:
         with _maintenance() as cursor:
             while not done.wait(0.1):
                 cursor.execute(_COUNT_CONNECTIONS)
-                most = max(most, len(cursor.fetchall()))
+                most = max(most, sum(1 for _ in cursor))
         peaks.append(most)
 
     watcher = threading.Thread(target=watch)

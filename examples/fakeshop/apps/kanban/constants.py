@@ -453,6 +453,7 @@ TRACKED_FILE_PATHS: tuple[str, ...] = (
     "tests/test_keyset_connection.py",
     "tests/test_lateral_pg_parity.py",
     "tests/test_list_field.py",
+    "tests/test_live_batch.py",
     "tests/test_load_balancing.py",
     "tests/test_locks.py",
     "tests/test_model_field_annotations.py",

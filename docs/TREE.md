@@ -552,6 +552,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── test_keyset_connection.py     # Package-side keyset connection tests for cursor state, window fallbacks and planner helpers.
 ├── test_lateral_pg_parity.py     # PostgreSQL tests for internal JSON adapters, connection cleanup and EXPLAIN index usability.
 ├── test_list_field.py            # Package-side DjangoListField tests for construction-time validation, helper mechanics and internals.
+├── test_live_batch.py            # Script tests for ``scripts/live_batch.py``, which sends live tests to one real server.
 ├── test_load_balancing.py        # Script tests for ``docs/fleet/scripts/load_balancing.py``, the fleet machine picker.
 ├── test_locks.py                 # Script tests for ``scripts/_locks.py``: the shared lock rule and a checkout's one-at-a-time tool locks.
 ├── test_model_field_annotations.py  # Model field annotations agree with the fields they annotate.
@@ -983,6 +984,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── test_keyset_connection.py     # Package-side keyset connection tests for cursor state, window fallbacks and planner helpers.
 ├── test_lateral_pg_parity.py     # PostgreSQL tests for internal JSON adapters, connection cleanup and EXPLAIN index usability.
 ├── test_list_field.py            # Package-side DjangoListField tests for construction-time validation, helper mechanics and internals.
+├── test_live_batch.py            # Script tests for ``scripts/live_batch.py``, which sends live tests to one real server.
 ├── test_load_balancing.py        # Script tests for ``docs/fleet/scripts/load_balancing.py``, the fleet machine picker.
 ├── test_locks.py                 # Script tests for ``scripts/_locks.py``: the shared lock rule and a checkout's one-at-a-time tool locks.
 ├── test_model_field_annotations.py  # Model field annotations agree with the fields they annotate.
