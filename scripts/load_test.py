@@ -23,6 +23,12 @@ Losing a request with ``MUST_HOLD`` clients or fewer fails it too. A lost reques
 server refused, dropped or left waiting ``PATIENCE_SECONDS``. What it wrote is unknown, so the
 checks allow either outcome.
 
+Answers that take too long with ``MUST_HOLD`` clients fail it too. How long is too long depends on
+the machine: just before and just after that step, as many clients ask the same server for similar
+work done by Django alone (``_yardstick.py``), and ``LIMITS`` are multiples of what the slowest
+quarter of those answers took on average. A faster machine so gets lower limits, though none
+under ``LEAST_LIMIT_SECONDS``, and however slow the machine, none passes its own ``most``.
+
 The clients, the server and PostgreSQL share one machine, so the numbers compare one run with
 another on the same kind of machine; they are not what a deployment reaches. The run needs
 PostgreSQL (``FAKESHOP_PG_DSN``) and a runner to itself, so it is refused off GitHub Actions::
@@ -61,7 +67,7 @@ from django.test.utils import setup_databases, teardown_databases
 from django.utils.crypto import get_random_string
 from typing_extensions import TypeIs, final
 
-from scripts._fakeshop_server import REPO_ROOT
+from scripts._fakeshop_server import REPO_ROOT, YARDSTICK_PATH
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
@@ -79,9 +85,13 @@ STEPS = (
     3200,
 )
 STEP_SECONDS = 15.0
-#: The most clients that must lose no request.
+#: The most clients that must lose no request, and the number whose answers ``LIMITS`` judge.
 MUST_HOLD = 200
 SLOW_SECONDS = 5.0
+#: An answer faster than this is never too slow, however fast the machine.
+LEAST_LIMIT_SECONDS = 1.0
+#: The seconds of each of the two yardstick measurements.
+YARDSTICK_SECONDS = 5.0
 #: Seconds a client waits for an answer before it counts the request as lost.
 PATIENCE_SECONDS = 20.0
 #: The threads of each worker process; each holds one database connection.
@@ -179,6 +189,22 @@ class Browser:
     def ask(self, query: str, variables: Mapping[str, object] | None = None) -> object:
         """Send one GraphQL request; return its ``data``."""
         body = json.dumps({"query": query, "variables": variables or {}})
+        document = self._send("POST", "/graphql/", body)
+        if _is_mapping(document) and document.get("errors"):
+            raise WrongAnswerError(f"GraphQL errors: {document['errors']!r:.300}")
+        return pick(document, "data")
+
+    def measure(self, turn: int) -> None:
+        """Send one request that this package has no part in."""
+        _ = self._send("GET", f"{YARDSTICK_PATH}?{turn}")
+
+    def _send(
+        self,
+        method: str,
+        path: str,
+        body: str | None = None,
+    ) -> object:
+        """Send one request; return the JSON that answers it."""
         headers = {
             "Host": "testserver",
             "Content-Type": "application/json",
@@ -186,7 +212,7 @@ class Browser:
             "X-CSRFToken": _CSRF_TOKEN,
         }
         try:
-            self._connection.request("POST", "/graphql/", body, headers)
+            self._connection.request(method, path, body, headers)
             answer = self._connection.getresponse()
             content = answer.read()
         except (OSError, HTTPException) as error:
@@ -199,12 +225,9 @@ class Browser:
         if answer.status != 200:
             raise WrongAnswerError(f"status {answer.status}: {content[:300]!r}")
         try:
-            document = _loads(content)
+            return _loads(content)
         except ValueError as error:
             raise WrongAnswerError(f"not JSON: {content[:300]!r}") from error
-        if _is_mapping(document) and document.get("errors"):
-            raise WrongAnswerError(f"GraphQL errors: {document['errors']!r:.300}")
-        return pick(document, "data")
 
     def log_in(self, password: str) -> None:
         """Start this user's session."""
@@ -464,6 +487,11 @@ _ACTIONS: dict[str, Callable[[Browser, Ledger], None]] = {
 }
 
 
+def act_on(ledger: Ledger) -> Callable[[Browser, int], None]:
+    """Return what a client of the load does in each of its turns."""
+    return lambda browser, turn: _ACTIONS[ROUND[turn % len(ROUND)]](browser, ledger)
+
+
 @dataclass
 class Step:
     """What one number of clients saw."""
@@ -509,8 +537,12 @@ HEADER = (
 )
 
 
-def run_step(browsers: Sequence[Browser], ledger: Ledger, seconds: float) -> Step:
-    """Keep every browser busy for ``seconds``; return what they saw."""
+def run_step(
+    browsers: Sequence[Browser],
+    act: Callable[[Browser, int], None],
+    seconds: float,
+) -> Step:
+    """Have every browser ``act``, turn after turn, for ``seconds``; return what they saw."""
     step = Step(len(browsers))
     gate = threading.Barrier(len(browsers) + 1)
     lock = threading.Lock()
@@ -521,7 +553,7 @@ def run_step(browsers: Sequence[Browser], ledger: Ledger, seconds: float) -> Ste
         turn = number
         while (sent := time.perf_counter()) < ends[0]:
             try:
-                _ACTIONS[ROUND[turn % len(ROUND)]](browser, ledger)
+                act(browser, turn)
             except LostRequestError as lost:
                 with lock:
                     step.lost[str(lost)] += 1
@@ -591,7 +623,7 @@ def _server(dsn: str, workers: int) -> Generator[tuple[int, int]]:
         "gunicorn",
         *(f"--{name}={value}" for name, value in options.items()),
         "--no-control-socket",
-        "scripts._fakeshop_server:application(keep_connections=True)",
+        "scripts._fakeshop_server:measured_application()",
     ]
     with (
         (REPO_ROOT / SERVER_LOG).open("w", encoding="utf-8") as log,
@@ -633,7 +665,41 @@ def _items() -> dict[int, Row]:
     }
 
 
-def _report(steps: Iterable[Step], workers: int, problems: Sequence[str]) -> str:
+@dataclass(frozen=True)
+class Limit:
+    """The most seconds that a share of the answers may take with ``MUST_HOLD`` clients."""
+
+    name: str
+    share: float
+    #: How many times what the slowest quarter of the yardstick's answers took on average.
+    ratio: float
+    #: The seconds no machine may pass.
+    most: float
+
+    def allowed(self, yardsticks: Iterable[Step]) -> float:
+        """Return the seconds allowed on the machine that ``yardsticks`` measured."""
+        seconds = sorted(seconds for step in yardsticks for seconds in step.seconds)
+        slowest = seconds[len(seconds) * 3 // 4 :]
+        wanted = self.ratio * sum(slowest) / len(slowest) if slowest else math.inf
+        return min(max(wanted, LEAST_LIMIT_SECONDS), self.most)
+
+
+#: Set by some 90 runs on 4 and on 12 CPUs, a third of them beside other busy processes: 95% of the
+#: answers were within 0.8 to 2.0 times the yardstick, and within 1.7 to 3.5 times it once every
+#: GraphQL request cost twice its CPU time. The slowest answer took 1.1 to 3.2 times the yardstick,
+#: as how long it waits for a row is mostly chance. A server that is a little slower passes.
+LIMITS = (
+    Limit("95% of the answers", 0.95, ratio=2.25, most=SLOW_SECONDS),
+    Limit("the slowest answer", 1, ratio=3.5, most=10.0),
+)
+
+
+def _report(
+    steps: Iterable[Step],
+    yardsticks: Sequence[Step],
+    workers: int,
+    problems: Sequence[str],
+) -> str:
     """Return the run as Markdown."""
     steps = list(steps)
     first = next((step for step in steps if step.struggled or step.wrong), None)
@@ -651,6 +717,13 @@ def _report(steps: Iterable[Step], workers: int, problems: Sequence[str]) -> str
         *(step.row() for step in steps),
         "",
         f"Held up with {max(held, default=0)} clients at once; {ending}",
+    ]
+    lines += [
+        f"With {MUST_HOLD} clients {limit.name} took up to {step.within(limit.share):.2f} s; this "
+        f"machine allows {limit.allowed(yardsticks):.2f} s."
+        for step in steps
+        for limit in LIMITS
+        if step.clients == MUST_HOLD
     ]
     lines += [f"Lost with {step.clients}: {dict(step.lost)}" for step in steps if step.lost]
     shown = [f"- {problem}" for problem in problems[:20]]
@@ -679,9 +752,26 @@ def climb(send: Callable[[int], Step], measure: Callable[[], dict[int, int]]) ->
     return steps
 
 
-def find_problems(steps: Sequence[Step], ledger: Ledger, rows: Mapping[int, Row]) -> list[str]:
+def find_problems(
+    steps: Sequence[Step],
+    yardsticks: Sequence[Step],
+    ledger: Ledger,
+    rows: Mapping[int, Row],
+) -> list[str]:
     """Return everything that fails the run."""
     found = [f"with {step.clients} clients: {wrong}" for step in steps for wrong in step.wrong]
+    found += [
+        f"the yardstick failed: {fault}"
+        for step in yardsticks
+        for fault in (*step.wrong, *step.lost)
+    ]
+    found += [
+        f"{limit.name} took up to {step.within(limit.share):.2f} s with {step.clients} clients, "
+        f"over the {limit.allowed(yardsticks):.2f} s this machine allows"
+        for step in steps
+        for limit in LIMITS
+        if step.clients == MUST_HOLD and step.within(limit.share) > limit.allowed(yardsticks)
+    ]
     found += [
         f"{sum(step.lost.values())} requests were lost with {step.clients} clients, which must hold"
         for step in steps
@@ -692,8 +782,8 @@ def find_problems(steps: Sequence[Step], ledger: Ledger, rows: Mapping[int, Row]
     return found + ledger.faults(rows)
 
 
-def _run(port: int, master: int, password: str) -> tuple[list[Step], list[str]]:
-    """Send every step; return them and what went wrong."""
+def _run(port: int, master: int, password: str) -> tuple[list[Step], list[Step], list[str]]:
+    """Send every step; return them, the yardstick's two and what went wrong."""
     sessions: list[tuple[str, str]] = []
     for number in range(1, USERS + 1):
         browser = Browser(port, f"staff_{number}", patience=_BOOT_SECONDS)
@@ -704,12 +794,19 @@ def _run(port: int, master: int, password: str) -> tuple[list[Step], list[str]]:
     ledger = Ledger(pick(first.ask(_READ), "allItems"), _items())
     first.close()
 
+    yardsticks: list[Step] = []
+
     def send(clients: int) -> Step:
         browsers = [Browser(port, *sessions[number % USERS]) for number in range(clients)]
-        return run_step(browsers, ledger, STEP_SECONDS)
+        if clients != MUST_HOLD:
+            return run_step(browsers, act_on(ledger), STEP_SECONDS)
+        yardsticks.append(run_step(browsers, Browser.measure, YARDSTICK_SECONDS))
+        step = run_step(browsers, act_on(ledger), STEP_SECONDS)
+        yardsticks.append(run_step(browsers, Browser.measure, YARDSTICK_SECONDS))
+        return step
 
     steps = climb(send, lambda: worker_memory(master))
-    return steps, find_problems(steps, ledger, _items())
+    return steps, yardsticks, find_problems(steps, yardsticks, ledger, _items())
 
 
 def refusal(environ: Mapping[str, str]) -> str:
@@ -720,7 +817,7 @@ def refusal(environ: Mapping[str, str]) -> str:
 
 
 def main() -> int:
-    """Run the load test; return 1 if anything but the speed is wrong."""
+    """Run the load test; return 1 if anything failed it."""
     if reason := refusal(os.environ):
         print(reason, file=sys.stderr)
         return 2
@@ -738,10 +835,10 @@ def main() -> int:
         workers = os.cpu_count() or 1
         print(HEADER, flush=True)
         with _server(dsn, workers) as (port, master):
-            steps, problems = _run(port, master, password)
+            steps, yardsticks, problems = _run(port, master, password)
     finally:
         teardown_databases(databases, verbosity=0)
-    report = _report(steps, workers, problems)
+    report = _report(steps, yardsticks, workers, problems)
     print(f"\n{report}")
     page = os.environ.get("GITHUB_STEP_SUMMARY")
     if page:

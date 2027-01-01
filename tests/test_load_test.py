@@ -9,6 +9,7 @@ is the runner, which no GraphQL request reaches, so no row can move to
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -20,9 +21,14 @@ from typing import TYPE_CHECKING
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
 import pytest
+from apps.products.models import Entry, Item
+from apps.products.services import create_users, seed_data
+from django.contrib.auth.models import User
 from typing_extensions import final, override
 
 from scripts import load_test
+from scripts._fakeshop_server import YARDSTICK_PATH, beside_yardstick
+from scripts._yardstick import SHELVES
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Mapping
@@ -30,6 +36,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from _typeshed.wsgi import StartResponse, WSGIEnvironment
+    from pytest_django import DjangoAssertNumQueries
 
 
 def _shelf() -> dict[str, list[dict[str, dict[str, object]]]]:
@@ -447,7 +454,8 @@ def test_a_step_counts_answers_losses_and_wrong_answers(
     }
     monkeypatch.setattr(load_test, "_ACTIONS", actions)
 
-    step = load_test.run_step([load_test.Browser(1, "u") for _ in range(3)], ledger, 0.2)
+    act = load_test.act_on(ledger)
+    step = load_test.run_step([load_test.Browser(1, "u") for _ in range(3)], act, 0.2)
 
     assert (step.clients, set(step.wrong), set(step.lost)) == (3, {"status 500"}, {"TimeoutError"})
     assert step.seconds
@@ -465,7 +473,8 @@ def test_a_client_that_breaks_makes_its_step_wrong(
 
     monkeypatch.setattr(load_test, "_ACTIONS", dict.fromkeys(load_test.ROUND, broken))
 
-    step = load_test.run_step([load_test.Browser(1, "u")] * 2, ledger, 0.2)
+    act = load_test.act_on(ledger)
+    step = load_test.run_step([load_test.Browser(1, "u")] * 2, act, 0.2)
 
     assert step.wrong == ["ValueError('oops')"] * 2
 
@@ -548,26 +557,93 @@ def test_a_worker_that_died_makes_its_step_wrong() -> None:
     ("step", "problems"),
     [
         pytest.param(_step(load_test.MUST_HOLD), 0, id="fine"),
-        pytest.param(_step(load_test.MUST_HOLD, _SLOW), 0, id="slow"),
+        pytest.param(_step(load_test.MUST_HOLD, _SLOW), 2, id="slow"),
+        pytest.param(_step(load_test.MUST_HOLD // 2, _SLOW), 0, id="slow-below"),
+        pytest.param(_step(load_test.MUST_HOLD * 2, _SLOW), 0, id="slow-above"),
         pytest.param(_step(load_test.MUST_HOLD, lost=3), 1, id="lost"),
         pytest.param(_step(load_test.MUST_HOLD + 1, lost=3), 0, id="lost-above"),
         pytest.param(_step(load_test.MUST_HOLD + 1, wrong=2), 2, id="wrong"),
     ],
 )
 def test_what_fails_a_run(ledger: load_test.Ledger, step: load_test.Step, problems: int) -> None:
-    """Any wrong answer does, and a loss up to ``MUST_HOLD``; so do the rows."""
+    """Any wrong answer does, a loss up to ``MUST_HOLD``, slowness at it, and the rows."""
     race = ledger.join(ledger.deleted, "x")
     race.won = 1
 
-    assert len(load_test.find_problems([step], ledger, _rows())) == problems
-    assert len(load_test.find_problems([step], ledger, {})) == problems + len(_rows())
+    assert len(load_test.find_problems([step], [_step(200)], ledger, _rows())) == problems
+    assert len(load_test.find_problems([step], [_step(200)], ledger, {})) == problems + len(
+        _rows(),
+    )
 
 
 def test_a_run_that_deleted_nothing_fails(ledger: load_test.Ledger) -> None:
     """A deletion needs a whole creation race before it, so none means next to no work."""
-    (problem,) = load_test.find_problems([_step(load_test.MUST_HOLD)], ledger, _rows())
+    step = _step(load_test.MUST_HOLD)
+    (problem,) = load_test.find_problems([step], [step], ledger, _rows())
 
     assert problem.startswith("nothing was deleted")
+
+
+@pytest.mark.parametrize(
+    ("yardstick", "allowed"),
+    [
+        pytest.param(1.2, [2.7, 4.2], id="as-the-machine"),
+        pytest.param(0.1, [load_test.LEAST_LIMIT_SECONDS] * 2, id="fast-machine"),
+        pytest.param(9.0, [load_test.SLOW_SECONDS, 10.0], id="slow-machine"),
+    ],
+)
+def test_the_limits_follow_the_machine_between_two_ends(
+    yardstick: float,
+    allowed: list[float],
+) -> None:
+    """They are multiples of the yardstick, and no machine moves them past either end."""
+    yardsticks = [_step(200, yardstick)] * 2
+
+    assert [limit.allowed(yardsticks) for limit in load_test.LIMITS] == pytest.approx(allowed)
+
+
+def test_the_limits_use_the_slowest_quarter_of_both_measurements() -> None:
+    """Half the yardstick comes after the step, and its fast answers say little about waiting."""
+    before = load_test.Step(200, seconds=[0.1] * 90 + [1.0] * 10)
+    after = load_test.Step(200, seconds=[0.1] * 60 + [1.5] * 40)
+    limit = load_test.LIMITS[1]
+
+    assert limit.allowed([before, after]) == pytest.approx(3.5 * (10 * 1.0 + 40 * 1.5) / 50)
+    assert limit.allowed([]) == limit.most
+
+
+@pytest.mark.parametrize(
+    ("slow", "seconds", "problem"),
+    [
+        pytest.param(1, 3.6, "the slowest answer took up to 3.60 s with 200", id="one-stuck"),
+        pytest.param(3, 2.3, "95% of the answers took up to 2.30 s with 200", id="many-slow"),
+    ],
+)
+def test_each_limit_fails_the_run_alone(
+    ledger: load_test.Ledger,
+    slow: int,
+    seconds: float,
+    problem: str,
+) -> None:
+    """One catches an answer that got stuck, the other a server that became slow."""
+    ledger.join(ledger.deleted, "x").won = 1
+    step = _step(load_test.MUST_HOLD)
+    step.seconds[:slow] = [seconds] * slow
+
+    (found,) = load_test.find_problems([step], [_step(200, 1.0)], ledger, _rows())
+
+    assert found.startswith(problem)
+    assert load_test.find_problems([step], [_step(200, 1.1)], ledger, _rows()) == []
+
+
+def test_a_yardstick_that_fails_fails_the_run(ledger: load_test.Ledger) -> None:
+    """A limit from a broken measurement would mean nothing."""
+    ledger.join(ledger.deleted, "x").won = 1
+    step = _step(load_test.MUST_HOLD)
+
+    problems = load_test.find_problems([step], [_step(200, lost=1, wrong=1)], ledger, _rows())
+
+    assert problems == ["the yardstick failed: bad", "the yardstick failed: TimeoutError"]
 
 
 @pytest.mark.parametrize(
@@ -581,10 +657,17 @@ def test_a_run_that_deleted_nothing_fails(ledger: load_test.Ledger) -> None:
 )
 def test_the_report_says_where_it_struggled(later: list[load_test.Step], ending: str) -> None:
     """The table has a row a step, and the sentence under it names the first bad one."""
-    lines = load_test._report([_step(25), *later], 4, []).split("\n")
+    lines = load_test._report([_step(25), *later], [], 4, []).split("\n")
 
     assert ending in lines
     assert lines[4].startswith("| 25 | 3 | 0.10 | 0.10 | 0.10 | 0 | 0 |")
+
+
+def test_the_report_gives_the_limits() -> None:
+    """How long the answers took and what was allowed stand under the table, pass or fail."""
+    report = load_test._report([_step(load_test.MUST_HOLD)], [_step(200, 0.5)], 4, [])
+
+    assert "the slowest answer took up to 0.10 s; this machine allows 1.75 s." in report
 
 
 def test_a_run_holds_the_answers_against_the_rows_left(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -592,6 +675,7 @@ def test_a_run_holds_the_answers_against_the_rows_left(monkeypatch: pytest.Monke
     after = _rows()
     del after[8]
     tables = iter([_rows(), after])
+    sent: list[tuple[int, bool]] = []
 
     def log_in(browser: load_test.Browser, _password: str) -> None:
         browser.session = f"s-{browser.user}"
@@ -599,18 +683,31 @@ def test_a_run_holds_the_answers_against_the_rows_left(monkeypatch: pytest.Monke
     def ask(_browser: load_test.Browser, _query: str) -> object:
         return _read()
 
-    def climb(*_arguments: object) -> list[load_test.Step]:
-        return [_step(load_test.MUST_HOLD, wrong=1)]
+    def climb(send: Callable[[int], load_test.Step], _measure: object) -> list[load_test.Step]:
+        return [send(load_test.MUST_HOLD // 2), send(load_test.MUST_HOLD)]
+
+    def run_step(browsers: list[load_test.Browser], act: object, _s: float) -> load_test.Step:
+        measures = act is load_test.Browser.measure
+        sent.append((len(browsers), measures))
+        return _step(len(browsers), lost=int(measures), wrong=int(not measures))
 
     monkeypatch.setattr(load_test.Browser, "log_in", log_in)
     monkeypatch.setattr(load_test.Browser, "ask", ask)
     monkeypatch.setattr(load_test, "climb", climb)
+    monkeypatch.setattr(load_test, "run_step", run_step)
     monkeypatch.setattr(load_test, "_items", lambda: next(tables))
 
-    steps, problems = load_test._run(1, 2, "p")
+    steps, yardsticks, problems = load_test._run(1, 2, "p")
 
-    assert [step.clients for step in steps] == [load_test.MUST_HOLD]
-    assert problems[0] == f"with {load_test.MUST_HOLD} clients: bad"
+    assert sent == [
+        (100, False),
+        (200, True),
+        (200, False),
+        (200, True),
+    ]
+    assert ([step.clients for step in steps], len(yardsticks)) == ([100, 200], 2)
+    assert problems[:2] == ["with 100 clients: bad", "with 200 clients: bad"]
+    assert problems[2:4] == ["the yardstick failed: TimeoutError"] * 2
     assert problems[-1] == "item 8 was ('n7', 9, 'old'), and is None"
 
 
@@ -629,8 +726,8 @@ def test_a_problem_fails_the_job(
         asked.append(workers)
         return nullcontext((1, 2))
 
-    def run(*_arguments: object) -> tuple[list[load_test.Step], list[str]]:
-        return [_step(25)], problems
+    def run(*_arguments: object) -> tuple[list[load_test.Step], list[load_test.Step], list[str]]:
+        return [_step(25)], [], problems
 
     def nothing(*_arguments: object, **_options: object) -> str:
         return ""
@@ -668,3 +765,50 @@ def test_the_run_is_refused_off_github_actions(environ: dict[str, str], reason: 
 
     assert found.endswith(reason)
     assert bool(found) == bool(reason)
+
+
+@pytest.mark.django_db
+def test_the_yardstick_is_answered_without_fakeshop(
+    django_assert_num_queries: DjangoAssertNumQueries,
+) -> None:
+    """It reads the items, writes on every fourth turn, and passes nothing of this package."""
+    _ = seed_data(1)
+    _ = create_users(1)
+    told: list[str] = []
+
+    def fakeshop(_environ: WSGIEnvironment, _start_response: StartResponse) -> list[bytes]:
+        return [b"fakeshop"]
+
+    def start_response(status: str, *_rest: object) -> Callable[[bytes], object]:
+        told.append(status)
+        return bytes
+
+    def ask(path: str, turn: int) -> bytes:
+        environ: WSGIEnvironment = {"PATH_INFO": path, "QUERY_STRING": f"{turn}"}
+        return b"".join(server(environ, start_response))
+
+    server = beside_yardstick(fakeshop)
+    shelf = [
+        [
+            item.pk,
+            item.name,
+            item.description,
+            item.category.name,
+            [
+                [entry.value, entry.property.name]
+                for entry in Entry.objects.filter(item=item).order_by("pk")[:3]
+            ],
+        ]
+        for item in Item.objects.select_related("category").order_by("pk")[:10]
+    ]
+
+    assert ask("/graphql/", 1) == b"fakeshop"
+    with django_assert_num_queries(2 * SHELVES):
+        assert json.loads(ask(YARDSTICK_PATH, 2)) == [shelf] * SHELVES
+    assert not User.objects.filter(last_name="2").exists()
+    with django_assert_num_queries(2 * SHELVES + 5) as writing:
+        assert json.loads(ask(YARDSTICK_PATH, 4)) == [shelf] * SHELVES
+    assert writing.captured_queries[-1]["sql"].startswith("RELEASE SAVEPOINT")
+    assert told == ["200 OK"] * 2
+    second = User.objects.order_by("pk")[1]
+    assert list(User.objects.filter(last_name="4")) == [second]
