@@ -357,7 +357,13 @@ def _server(dsn: str) -> Generator[int]:
     with (
         (REPO_ROOT / SERVER_LOG).open("w", encoding="utf-8") as log,
         subprocess.Popen(
-            [sys.executable, "-W", "error", str(Path(__file__).resolve()), "serve"],
+            [
+                sys.executable,
+                "-W",
+                "error",
+                str(Path(__file__).resolve()),
+                "serve",
+            ],
             env=environ,
             stdout=subprocess.PIPE,
             stderr=log,

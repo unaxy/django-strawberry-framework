@@ -12,10 +12,11 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import TYPE_CHECKING
 from wsgiref.simple_server import WSGIRequestHandler, make_server
@@ -139,7 +140,12 @@ def _echo(environ: WSGIEnvironment, start_response: StartResponse) -> Iterable[b
     body = _call(_call(environ, "get", "wsgi.input"), "read", length)
     assert isinstance(body, bytes)
     answer = [f"{environ[key]}" for key in ("REQUEST_METHOD", "PATH_INFO", "QUERY_STRING")]
-    sent = ("HTTP_X_LIVE_DATABASE", "CONTENT_TYPE", "HTTP_HOST", "HTTP_X_EXTRA")
+    sent = (
+        "HTTP_X_LIVE_DATABASE",
+        "CONTENT_TYPE",
+        "HTTP_HOST",
+        "HTTP_X_EXTRA",
+    )
     answer += [body.decode(), *(f"{environ[key]}" for key in sent)]
     twice = [("Set-Cookie", "a=1; Path=/"), ("Set-Cookie", "b=2; Path=/")]
     twice += [("Vary", "Cookie"), ("Vary", "Origin")]
@@ -215,8 +221,7 @@ def test_a_first_request_waits_for_the_wave_and_the_next_one_does_not(echo_port:
 
     with ThreadPoolExecutor(1) as pool:
         running = pool.submit(test)
-        with pytest.raises(TimeoutError):
-            running.result(timeout=0.5)
+        assert not wait([running], timeout=0.5).done
         assert (tally.peak, tally.seconds) == (0, [])
         gate.arrive()
         running.result(timeout=10)
@@ -362,7 +367,13 @@ def _run_tree(root: Path, *names: str) -> subprocess.CompletedProcess[str]:
         "DJANGO_SETTINGS_MODULE": "config.test_settings",
         "GITHUB_ACTIONS": "true",
     }
-    plugins = ("-p", "scripts.live_batch", "-p", "no:cacheprovider", "--live-batch")
+    plugins = (
+        "-p",
+        "scripts.live_batch",
+        "-p",
+        "no:cacheprovider",
+        "--live-batch",
+    )
     return subprocess.run(
         [
             sys.executable,
@@ -381,17 +392,29 @@ def _run_tree(root: Path, *names: str) -> subprocess.CompletedProcess[str]:
 
 def test_a_batch_reports_each_listed_test_by_what_the_server_answered(tmp_path: Path) -> None:
     """Three waves: one test passes, four fail each for a reason of its own, and the run fails."""
-    names = ("right", "wrong", "server_error", "skipped", "silent")
+    names = (
+        "right",
+        "wrong",
+        "server_error",
+        "skipped",
+        "silent",
+    )
 
     result = _run_tree(tmp_path, *(f"test_{name}" for name in names))
 
     assert result.returncode == pytest.ExitCode.TESTS_FAILED, result.stdout + result.stderr
-    assert "PASSED test_tree.py::test_right" in result.stdout
-    assert "FAILED test_tree.py::test_wrong - " in result.stdout
-    assert "::test_server_error - Failed: the server answered 500" in result.stdout
-    assert "::test_skipped - Failed: it skipped (not today)" in result.stdout
-    assert "::test_silent - Failed: it sent no request" in result.stdout
-    assert "4 failed, 1 passed, 3 deselected" in result.stdout
+    found: list[tuple[str, str, str]] = re.findall(
+        r"^(PASSED|FAILED) \S+::test_(\w+)(?: - (?:Failed: )?([\w ]+))?",
+        result.stdout,
+        re.MULTILINE,
+    )
+    assert sorted(found) == [
+        ("FAILED", "server_error", "the server answered 500"),
+        ("FAILED", "silent", "it sent no request"),
+        ("FAILED", "skipped", "it skipped "),
+        ("FAILED", "wrong", "assert b"),
+        ("PASSED", "right", ""),
+    ]
 
 
 def test_a_list_naming_a_test_the_batch_cannot_run_stops_it(tmp_path: Path) -> None:
@@ -405,6 +428,8 @@ def test_a_list_naming_a_test_the_batch_cannot_run_stops_it(tmp_path: Path) -> N
     )
 
     assert result.returncode == pytest.ExitCode.USAGE_ERROR, result.stdout + result.stderr
-    assert "test_tree.py::test_gone was not collected" in result.stderr
-    assert "test_tree.py::test_marked is marked urls" in result.stderr
-    assert "test_tree.py::TestGroup::test_method is not a plain function" in result.stderr
+    assert re.findall(r"::(\w+) (was not collected|is .+)", result.stderr) == [
+        ("test_gone", "was not collected"),
+        ("test_marked", "is marked urls"),
+        ("test_method", "is not a plain function"),
+    ]
