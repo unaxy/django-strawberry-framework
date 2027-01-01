@@ -7366,6 +7366,7 @@ def _refused(form_key: str, message: str, code: str) -> JSONObject:
 _SURROGATE_MESSAGE = "Text contains invalid Unicode (unpaired surrogate code points)."
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("bag", "value", "expected"),
@@ -7409,6 +7410,7 @@ def test_filter_text_refusal_reads_what_a_filter_would_bind(
     assert json_object(error, "extensions") == expected
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_filter_text_refusal_skips_a_disabled_field_that_binds_its_initial() -> None:
     """A disabled field cleans to its ``initial``, so unstorable text sent to it is never bound.
@@ -7426,6 +7428,7 @@ def test_filter_text_refusal_skips_a_disabled_field_that_binds_its_initial() -> 
     assert payload == {"data": {"printings": [{"runSize": 100}]}}
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_filter_text_refusal_reads_a_lazy_value_as_its_text() -> None:
     """A ``SimpleLazyObject`` a resolver hands the filter filters as the text it stands for."""
@@ -7440,6 +7443,7 @@ def test_filter_text_refusal_reads_a_lazy_value_as_its_text() -> None:
     assert payload == {"data": {"printings": [{"runSize": 100}]}}
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_filter_text_refusal_refuses_a_lazy_value_wrapping_a_lone_surrogate() -> None:
     """A lone surrogate inside a resolver's ``SimpleLazyObject`` is refused like one sent on the wire."""
@@ -7704,6 +7708,7 @@ def _colliding_leaf_holder_schema() -> strawberry.Schema:
     return strawberry.Schema(query=Query, config=strawberry_config())
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_relation_key_leaf_named_like_a_root_relation_resolves_its_own_target() -> None:
     """A dotted relation key's target is its own relation's, whatever the leaf is named.
@@ -8371,6 +8376,7 @@ def _post_own_pk_hop_key(lookup: str) -> JSONObject:
     return response_json(response)
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("comparison", ["exact", "gt"])
 def test_dotted_key_ending_on_the_own_pk_filters_the_hop_row_as_a_plain_column(
@@ -8390,6 +8396,7 @@ def test_dotted_key_ending_on_the_own_pk_filters_the_hop_row_as_a_plain_column(
     assert payload == {"data": {"books": [{"title": "Archived"}]}}, payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_dotted_key_ending_on_the_own_pk_refuses_the_sets_own_global_id() -> None:
     """A ``library.book`` GlobalID sent to ``archiveGenresBooksId`` is refused at coercion.
@@ -23923,6 +23930,7 @@ def _seed_subtitled_books() -> None:
         models.Loan.objects.create(book=book, patron=patron, note=f"loan {index}")
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("method", "hook_columns"),
@@ -23973,6 +23981,7 @@ def test_library_child_hook_projection_unions_with_the_selection(
     ] == [], book_sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_child_hook_prefetch_meets_the_planned_prefetch() -> None:
     """A child hook's ``prefetch_related`` on a lookup the planner also prefetches.
@@ -24017,6 +24026,7 @@ def _books_only_title() -> strawberry.Schema:
     return _hooked_holder_schema(books=lambda queryset: queryset.only("title"))
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("operation", ["query", "mutation"])
 @pytest.mark.parametrize(
@@ -24095,6 +24105,7 @@ _TYPENAME_ONLY_BOOKS = (
 )
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("operation", ["query", "mutation"])
 @pytest.mark.parametrize("document", _TYPENAME_ONLY_BOOKS, ids=["list", "connection"])
@@ -24129,6 +24140,7 @@ def test_library_child_reading_no_column_keeps_the_attach_connector(
     assert ('"library_book"."subtitle"' in sql[-1]) is whole_row, sql[-1]
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("operation", "full_row"),
@@ -24164,6 +24176,7 @@ def test_library_unprojected_queryset_projects_only_under_a_query(
     ] == [full_row, full_row], sql[0]
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("operation", ["query", "mutation"])
 def test_library_root_projection_keeps_the_planned_join_under_raise(operation: str) -> None:
@@ -24191,6 +24204,7 @@ def test_library_root_projection_keeps_the_planned_join_under_raise(operation: s
     assert 'JOIN "library_patron"' in sql[0], sql[0]
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("operation", ["query", "mutation"])
 def test_library_consumer_prefetch_deferring_a_key_falls_back_loudly(
@@ -24246,6 +24260,7 @@ def _post_hooked_holder_payload(
     return response_json(response), selects
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_consumer_prefetch_leaves_the_relation_under_it_strictness_visible() -> None:
     """A consumer's own ``Prefetch`` wins and drops the plan beneath it from the planned set.
@@ -24296,6 +24311,7 @@ def test_library_consumer_prefetch_leaves_the_relation_under_it_strictness_visib
     }, planned_sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("strictness", ["warn", "raise"])
 def test_library_typename_only_selection_is_clean_under_armed_strictness(
@@ -24325,6 +24341,7 @@ def test_library_typename_only_selection_is_clean_under_armed_strictness(
     assert [record.message for record in caplog.records] == []
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_nested_planned_relations_are_silent_under_raise() -> None:
     """Every level of a planned nested selection is accounted for under ``strictness="raise"``.
@@ -24456,6 +24473,7 @@ _DEFERRED_BOOK_SPELLINGS = [
 ]
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     (
@@ -25034,6 +25052,7 @@ _OWNED_JOIN_DOCUMENTS = {
 }
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     (
@@ -25178,6 +25197,7 @@ def test_library_consumer_prefetch_owns_a_forward_relation_the_optimizer_would_j
     assert [text for text in absent if text in json.dumps(payload)] == [], payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_consumer_prefetch_owns_an_fk_id_the_optimizer_would_elide() -> None:
     """``patron { id }`` under a consumer ``Prefetch`` reads the consumer's rows, not the source key.
@@ -25211,6 +25231,7 @@ def test_library_consumer_prefetch_owns_an_fk_id_the_optimizer_would_elide() -> 
     assert table_reads(reference_sql, *reads) == reads, reference_sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("mode", "reference_card_reads"),
@@ -25251,6 +25272,7 @@ def test_library_consumer_prefetch_reroots_the_joins_beneath_its_path(
     assert not any("JOIN" in statement for statement in sql), sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_consumer_prefetch_keeps_an_elision_beneath_its_path_loud(
     caplog: pytest.LogCaptureFixture,
@@ -25285,6 +25307,7 @@ def test_library_consumer_prefetch_keeps_an_elision_beneath_its_path_loud(
     assert len(warnings) == 2, [record.message for record in caplog.records]
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("lookup", "patron_reads"),
@@ -25473,6 +25496,7 @@ _SEALED_RELATION_READS = {
 }
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("parents", [1, 3, 10])
 @pytest.mark.parametrize("shape", sorted(_SEALED_RELATION_DOCUMENTS))
@@ -25513,6 +25537,7 @@ def test_library_consumer_prefetch_onto_a_hooked_target_is_sealed_through_its_ho
     assert "hidden" not in json.dumps(payload), payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("text_choice", [False, True], ids=["string", "text-choice"])
 def test_library_carried_prefetch_lookup_serves_its_target_on_the_parent_alias(
@@ -25578,6 +25603,7 @@ async def _post_owned_async(
     return _comparable(response_json(result.response)), statements
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("parents", [1, 3, 10])
 @pytest.mark.parametrize("shape", sorted(_SEALED_RELATION_DOCUMENTS))
@@ -25612,6 +25638,7 @@ async def test_library_consumer_prefetch_onto_a_hooked_target_is_sealed_on_async
     assert table_reads(sql, *reads) == reads, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_sealed_consumer_prefetch_leaves_the_planned_nested_work_strictness_visible(
     caplog: pytest.LogCaptureFixture,
@@ -25718,6 +25745,7 @@ _PATRON_ROUTE_CASES = [
 ]
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     (
@@ -25791,6 +25819,7 @@ async def _post_patron_route_async(
     return payload, projected, reference
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 async def test_library_widened_target_hook_projection_answers_on_async(
     record_compiled_sql: RecordCompiledSql,
@@ -25810,6 +25839,7 @@ async def test_library_widened_target_hook_projection_answers_on_async(
     assert payload == reference, (payload, reference)
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("route", [route for route in _PATRON_ROUTES if route != "generated"])
 async def test_library_unwidened_target_hook_projection_fails_a_deferred_read_on_async(
@@ -25864,6 +25894,7 @@ def _patron_loans_schema(
     )
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("route", "columns", "loan_reads"),
@@ -25964,6 +25995,7 @@ def _lender_schema(
     return DjangoSchema(query=Query, config=strawberry_config(), extensions=[lambda: extension])
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("route", "columns", "branch_reads"),
@@ -26018,6 +26050,7 @@ def _books_prefetching_beneath_loans(*, optimizer: bool = True) -> strawberry.Sc
     )
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("parents", [1, 3, 10])
 def test_library_consumer_prefetch_beneath_a_hooked_path_reads_it_through_the_hook(
@@ -26046,6 +26079,7 @@ def test_library_consumer_prefetch_beneath_a_hooked_path_reads_it_through_the_ho
     assert table_reads(sql, *reads) == reads, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("parents", [1, 10])
 def test_library_consumer_to_attr_prefetch_onto_a_hooked_target_stays_beside_the_plan(
@@ -26150,6 +26184,7 @@ def _hinted_loans_schema(resolver: str, *, optimizer: bool) -> strawberry.Schema
     return DjangoSchema(query=Query, config=strawberry_config(), extensions=[lambda: extension])
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("resolver", "last_notes"),
@@ -26330,6 +26365,7 @@ def _seed_below_hint(shape: str, parents: int) -> dict[str, int]:
     }
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("parents", [2, 5])
 @pytest.mark.parametrize("shape", sorted(_BELOW_HINT_SHAPES))
@@ -26357,6 +26393,7 @@ def test_library_hint_below_a_hooked_relation_reads_that_relation_through_its_ho
     assert table_reads(sql, *reads) == reads, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("shape", sorted(_BELOW_HINT_SHAPES))
 async def test_library_hint_below_a_hooked_relation_reads_it_through_its_hook_on_async(
@@ -26382,6 +26419,7 @@ async def test_library_hint_below_a_hooked_relation_reads_it_through_its_hook_on
     assert table_reads(sql, *reads) == reads, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_hint_below_a_hooked_foreign_key_serves_the_hinted_rows_of_a_visible_book() -> (
     None
@@ -26467,6 +26505,7 @@ def _hinted_hops_schema(hooked: tuple[str, ...], *, optimizer: bool) -> strawber
     )
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     "hooked",
@@ -26495,6 +26534,7 @@ def test_library_first_and_last_hops_of_a_hinted_lookup_answer_their_own_hooks(
     assert payload.get("errors") is None, payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_middle_hop_of_a_hinted_lookup_refuses_the_patron_its_type_hides() -> None:
     """The third book's loan names a hidden patron, which its non-null field cannot answer."""
@@ -26538,6 +26578,7 @@ _CARRIED_BESIDE_BELOW_HINT: dict[str, Callable[[], str | Prefetch[str]]] = {
 }
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("carried", sorted(_CARRIED_BESIDE_BELOW_HINT))
 def test_library_carried_prefetch_beside_a_hint_below_a_hooked_relation_is_scoped(
@@ -26641,6 +26682,7 @@ _back_to_parent_rows = pytest.mark.parametrize(
 )
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @_back_to_parent_rows
 def test_library_hinted_lookup_back_to_its_parent_leaves_the_parents_relations_to_their_hooks(
@@ -26668,6 +26710,7 @@ def test_library_hinted_lookup_back_to_its_parent_leaves_the_parents_relations_t
     assert _table_reads(sql, "library_loan") == 1, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 @_back_to_parent_rows
 async def test_library_hinted_lookup_back_to_its_parent_keeps_the_hooks_on_async(
@@ -26695,6 +26738,7 @@ async def test_library_hinted_lookup_back_to_its_parent_keeps_the_hooks_on_async
     _assert_same_answer(payload, reference, *unordered)
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     "lookup",
@@ -26733,6 +26777,7 @@ def test_library_hint_below_a_relation_whose_hook_prefetches_the_same_hop_is_one
     assert table_reads(sql, *reads) == reads, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_carried_prefetch_loading_the_hinted_hop_itself_takes_that_hop() -> None:
     """A carried ``genres`` queryset that prefetches the genres' books leaves out the hinted books.
@@ -26763,6 +26808,7 @@ def test_library_carried_prefetch_loading_the_hinted_hop_itself_takes_that_hop()
     assert payload.get("errors") is None, payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("joined", [False, True], ids=["plain", "hook-joins-the-hop"])
 def test_library_hinted_queryset_below_a_hooked_relation_keeps_its_own_lookups(
@@ -26822,6 +26868,7 @@ _NESTED_BACK_HINT_DOCUMENT = "{ allBooks { id loans { note book { title } } } }"
 _NESTED_BACK_HINT_READS = {"library_book": 2, "library_loan": 1, "library_shelf": 1}
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_nested_types_hint_back_to_its_parent_reads_whole_parents() -> None:
     """A loan's hinted book is a row of its own, not the narrowed book the loan hangs from."""
@@ -26833,6 +26880,7 @@ def test_library_nested_types_hint_back_to_its_parent_reads_whole_parents() -> N
     assert table_reads(sql, *_NESTED_BACK_HINT_READS) == _NESTED_BACK_HINT_READS, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 async def test_library_nested_types_hint_back_to_its_parent_answers_on_async(
     record_compiled_sql: RecordCompiledSql,
@@ -26850,6 +26898,7 @@ async def test_library_nested_types_hint_back_to_its_parent_answers_on_async(
     assert table_reads(sql, *_NESTED_BACK_HINT_READS) == _NESTED_BACK_HINT_READS, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_nested_types_hint_beside_the_hooks_to_attr_reads_each_hop_once() -> None:
     """A loan hook's own ``to_attr`` patrons and the hinted patrons are one batch each."""
@@ -26912,6 +26961,7 @@ def _one_to_one_back_hint_answer(bobs_card: JSONObject | None) -> JSONObject:
     }
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @_one_to_one_back_hint_rows
 def test_library_hint_on_a_one_to_one_child_continues_from_the_parent_rows(
@@ -26931,6 +26981,7 @@ def test_library_hint_on_a_one_to_one_child_continues_from_the_parent_rows(
     assert table_reads(sql, *_ONE_TO_ONE_BACK_HINT_READS) == _ONE_TO_ONE_BACK_HINT_READS, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 @_one_to_one_back_hint_rows
 async def test_library_hint_on_a_one_to_one_child_continues_from_the_parent_rows_on_async(
@@ -26952,6 +27003,7 @@ async def test_library_hint_on_a_one_to_one_child_continues_from_the_parent_rows
     assert table_reads(sql, *_ONE_TO_ONE_BACK_HINT_READS) == _ONE_TO_ONE_BACK_HINT_READS, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_string_on_the_hinted_path_of_a_one_to_one_child_keeps_its_planned_work() -> None:
     """A root string on the path a patron's hint loads leaves the patron's own loans planned."""
@@ -26979,6 +27031,7 @@ def test_library_string_on_the_hinted_path_of_a_one_to_one_child_keeps_its_plann
     assert _table_reads(sql, "library_loan") == 1, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_string_on_a_nested_types_hinted_path_keeps_the_relations_planned_work() -> None:
     """A root string on the path a book's hint loads leaves the books' own shelf planned."""
@@ -27012,6 +27065,7 @@ def test_library_string_on_a_nested_types_hinted_path_keeps_the_relations_planne
     assert _table_reads(sql, "library_shelf") == 0, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_string_on_the_path_of_a_hint_without_a_queryset_keeps_the_hint() -> None:
     """A root string beside a plain ``Prefetch("loans__patron")`` hint leaves one patron batch."""
@@ -27210,6 +27264,7 @@ def _filled_first_unordered(route: str, *, hooked: bool) -> tuple[str, ...]:
     return () if in_key_order or route == "nested-wildcard-join" else ("loans",)
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("route", sorted(_FILLED_FIRST))
 def test_library_relation_a_consumer_lookup_fills_first_is_read_through_its_hook(
@@ -27230,6 +27285,7 @@ def test_library_relation_a_consumer_lookup_fills_first_is_read_through_its_hook
     assert table_reads(sql, *case.reads) == case.reads, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("route", sorted(_FILLED_FIRST))
 async def test_library_relation_a_consumer_lookup_fills_first_is_read_through_its_hook_on_async(
@@ -27254,6 +27310,7 @@ async def test_library_relation_a_consumer_lookup_fills_first_is_read_through_it
     assert _HIDDEN_ROW[case.target] not in json.dumps(payload), payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("route", sorted(_FILLED_FIRST))
 def test_library_relation_a_consumer_lookup_names_is_not_read_again_without_a_hook(
@@ -27274,6 +27331,7 @@ def test_library_relation_a_consumer_lookup_names_is_not_read_again_without_a_ho
     assert table_reads(sql, *case.unhooked_reads) == case.unhooked_reads, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("route", ["nested-prefetch", "nested-string"])
 def test_library_hinted_relation_a_consumer_lookup_fills_first_is_read_through_its_hook(
@@ -27295,6 +27353,7 @@ def test_library_hinted_relation_a_consumer_lookup_fills_first_is_read_through_i
     assert _HIDDEN_ROW["loans"] not in json.dumps(payload), payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_relation_a_later_hook_fills_beneath_a_consumers_rows_is_read_through_its_hook() -> (
     None
@@ -27333,6 +27392,7 @@ def test_library_relation_a_later_hook_fills_beneath_a_consumers_rows_is_read_th
     ], payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_child_hooks_lookup_back_after_the_planned_batch_leaves_it_trusted() -> None:
     """Loans selected ahead of the card are loaded, hooked, before the card hook looks back."""
@@ -27355,6 +27415,7 @@ def test_library_child_hooks_lookup_back_after_the_planned_batch_leaves_it_trust
     assert _table_reads(sql, "library_loan") == 2, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_lookup_through_a_to_attr_leaves_the_relations_it_never_fills_trusted() -> None:
     """A lookup past ``to_attr`` loans fills their books alone, so the cards keep one batch."""
@@ -27383,6 +27444,7 @@ def test_library_lookup_through_a_to_attr_leaves_the_relations_it_never_fills_tr
     assert _table_reads(sql, "library_membershipcard") == 1, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_loan_hooks_own_patrons_leave_the_root_patrons_batch_trusted() -> None:
     """``patron__card`` on the loan hook fills cards of the patrons it loads, not of the root's."""
@@ -27451,6 +27513,7 @@ def _seed_beneath_a_fill(shape: str) -> None:
         _ = models.Loan.objects.filter(note="hidden").delete()
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     (
@@ -27534,6 +27597,7 @@ def test_library_books_beneath_loans_a_lookup_loads_meet_the_book_hook(
     assert caplog.messages.count("Potential N+1 on book") == named, caplog.messages
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_hook_with_its_own_prefetch_runs_once_over_the_rows_it_scoped() -> None:
     """The loan hook's ``Prefetch`` onto ``book`` is not laid twice over one loan queryset.
@@ -27565,6 +27629,7 @@ def test_library_hook_with_its_own_prefetch_runs_once_over_the_rows_it_scoped() 
     assert _table_reads(sql, "library_loan") == 1, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_lookup_a_models_own_manager_adds_meets_the_targets_hook(
     monkeypatch: pytest.MonkeyPatch,
@@ -27771,6 +27836,7 @@ def _nested_load_answers(route: str, *, hooked: bool) -> tuple[JSONObject, JSONO
     return payload, reference, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("route", sorted(_NESTED_LOADS))
 def test_library_relation_a_consumer_prefetch_queryset_loads_keeps_its_rows(route: str) -> None:
@@ -27786,6 +27852,7 @@ def test_library_relation_a_consumer_prefetch_queryset_loads_keeps_its_rows(rout
     assert table_reads(sql, *case.reads) == case.reads, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("route", sorted(_NESTED_LOADS))
 def test_library_relation_a_consumer_prefetch_queryset_loads_meets_the_targets_hook(
@@ -27803,6 +27870,7 @@ def test_library_relation_a_consumer_prefetch_queryset_loads_meets_the_targets_h
     assert table_reads(sql, *case.reads) == case.reads, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("hooked", [False, True], ids=["plain", "hooked"])
 @pytest.mark.parametrize("route", ["back-to-the-parent", "prefetch", "string"])
@@ -27830,6 +27898,7 @@ async def test_library_relation_a_consumer_prefetch_queryset_loads_keeps_its_row
     assert payload.get("errors") is None, payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_relation_a_hook_prefetch_queryset_loads_keeps_its_rows() -> None:
     """The loan hook's book lookup loads the genres the plan prefetches on the loans child."""
@@ -27856,6 +27925,7 @@ def test_library_relation_a_hook_prefetch_queryset_loads_keeps_its_rows() -> Non
 _BENEATH_NESTED_ROWS = _NESTED_LOADS["prefetch"]._replace(document=_BOOK_LOANS_DOCUMENT)
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("hooked", [False, True], ids=["plain", "hooked"])
 def test_library_selection_beneath_rows_a_consumer_prefetch_queryset_loads_is_read_lazily(
@@ -27879,6 +27949,7 @@ def test_library_selection_beneath_rows_a_consumer_prefetch_queryset_loads_is_re
     assert payload.get("errors") is None, payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("hooked", [False, True], ids=["plain", "hooked"])
 def test_library_selection_beneath_rows_a_consumer_prefetch_queryset_loads_is_refused_when_strict(
@@ -27955,6 +28026,7 @@ _SKIPPED_LOADS = {
 }
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("route", sorted(_SKIPPED_LOADS))
 def test_library_nested_lookup_django_skips_leaves_the_planned_batch(route: str) -> None:
@@ -27973,6 +28045,7 @@ def test_library_nested_lookup_django_skips_leaves_the_planned_batch(route: str)
     assert table_reads(sql, *case.reads) == case.reads, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("nested", ["prefetch", "string-beneath"])
 def test_library_nested_lookup_django_skips_on_a_joined_hooked_key_leaves_the_plan(
@@ -28017,6 +28090,7 @@ def test_library_nested_lookup_django_skips_on_a_joined_hooked_key_leaves_the_pl
     assert table_reads(sql, *reads) == reads, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_nested_lookup_django_skips_on_a_key_the_plan_joins_leaves_the_batch() -> None:
     """The profile's planned genre JOIN is on the row the patron's profile leads back to."""
@@ -28099,6 +28173,7 @@ def test_library_nested_lookup_django_skips_on_a_key_the_plan_joins_leaves_the_b
     assert table_reads(sql, *reads) == reads, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_reverse_many_to_many_without_a_related_name_keeps_a_nested_lookups_rows() -> None:
     """Django fetches ``venuesponsor_set`` again under the badge's one-to-one; the rows answer."""
@@ -28168,6 +28243,7 @@ def _seed_books_each_on_one_nested_loan() -> None:
     _ = models.Loan.objects.filter(note="n1").update(book=book)
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_hint_on_a_path_the_relations_hook_loads_keeps_the_hinted_rows() -> None:
     """The loan hook's nested ``Prefetch`` loads the cards; the hint's queryset supplies them."""
@@ -28196,6 +28272,7 @@ def test_library_hint_on_a_path_the_relations_hook_loads_keeps_the_hinted_rows()
     }
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_hint_on_a_path_a_consumer_prefetch_queryset_loads_keeps_the_consumers_rows() -> (
     None
@@ -28261,6 +28338,7 @@ def _own_iterable_loans_schema(hidden: str, *, optimizer: bool) -> strawberry.Sc
     )
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_foreign_key_onto_a_hooked_target_with_its_own_row_iterable_keeps_one_read() -> (
     None
@@ -28285,6 +28363,7 @@ def test_library_foreign_key_onto_a_hooked_target_with_its_own_row_iterable_keep
     assert _table_reads(sql, "library_book") == 1, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_foreign_key_onto_a_target_with_its_own_row_iterable_refuses_a_hidden_row() -> (
     None
@@ -28306,6 +28385,7 @@ def test_library_foreign_key_onto_a_target_with_its_own_row_iterable_refuses_a_h
     assert _table_reads(sql, "library_book") == 1, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_consumer_fill_of_a_target_with_its_own_row_iterable_meets_its_hook() -> None:
     """Books a consumer's nested JOIN loads are read again, one for each loan answered."""
@@ -28420,6 +28500,7 @@ def _profile_schema(
     )
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     (
@@ -28692,6 +28773,7 @@ def _seed_returning() -> None:
         _ = models.PatronProfile.objects.create(patron=patron, postal_code=f"z-{patron.name}")
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @_returning_rows
 def test_library_row_reached_over_its_own_one_to_one_is_read_with_the_row(
@@ -28713,6 +28795,7 @@ def test_library_row_reached_over_its_own_one_to_one_is_read_with_the_row(
     assert table_reads(sql, *case.reads) == case.reads, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_way_back_to_a_hooked_patron_reads_the_row_on_a_cached_plan() -> None:
     """The patron hook runs for each request, and its mark, not the plan, serves the way back."""
@@ -28772,6 +28855,7 @@ def test_library_way_back_to_a_hooked_patron_reads_the_row_on_a_cached_plan() ->
     assert len(statements[1]) == 1, statements
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     "case",
@@ -28806,6 +28890,7 @@ async def test_library_row_reached_over_its_own_one_to_one_is_read_with_the_row_
     assert table_reads(sql, *case.reads) == case.reads, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_way_back_leaves_out_the_card_its_hook_hides() -> None:
     """Loans whose patron's card is hidden read ``None`` there on every pass over the patron."""
@@ -28825,6 +28910,7 @@ def test_library_way_back_leaves_out_the_card_its_hook_hides() -> None:
     assert _table_reads(sql, "library_membershipcard") == 1, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_relation_a_hint_skips_is_not_loaded_for_a_selection_beyond_it() -> None:
     """``SKIP`` leaves the card out of the plan, the lookups of the way back over it included."""
@@ -28849,6 +28935,7 @@ def test_library_relation_a_hint_skips_is_not_loaded_for_a_selection_beyond_it()
     assert json_str(strict, "errors", 0, "path", 2) == "card", strict
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_relation_beyond_a_skipped_patron_with_a_hook_is_reported_per_row() -> None:
     """``SKIP`` has each card's patron read again through its hook, so its card is too."""
@@ -28874,6 +28961,7 @@ def test_library_relation_beyond_a_skipped_patron_with_a_hook_is_reported_per_ro
     assert json_list(payload, "errors", 0, "path") == path, payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_relation_a_hint_skips_behind_a_way_back_is_reported_per_row() -> None:
     """The hint keeps the loans off the listed patrons, so each patron loads its own."""
@@ -28899,6 +28987,7 @@ def test_library_relation_a_hint_skips_behind_a_way_back_is_reported_per_row() -
     assert json_list(payload, "errors", 0, "path") == path, payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_relation_a_hint_skips_lists_below_a_way_back_is_reported_per_row() -> None:
     """The skipped book, three lists below the desk its shelf leads back to, keeps them off the row."""
@@ -29001,6 +29090,7 @@ def test_library_relation_a_hint_skips_lists_below_a_way_back_is_reported_per_ro
     assert json_list(payload, "errors", 0, "path") == path, payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_way_back_to_a_hand_written_root_without_a_hook_loads_its_lists_once() -> None:
     """No ``get_queryset`` picks the listed patrons, so one plan serves both paths to them."""
@@ -29066,6 +29156,7 @@ def test_library_way_back_to_a_hand_written_root_without_a_hook_loads_its_lists_
     assert _table_reads(sql, "library_book") == 0, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_way_back_to_a_row_of_a_hand_written_root_is_served_by_that_row() -> None:
     """The patrons a resolver lists itself answer ``card { patron }``, each without a read."""
@@ -29125,6 +29216,7 @@ def test_library_way_back_to_a_row_of_a_hand_written_root_is_served_by_that_row(
     }, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("hinted", "document"),
@@ -29172,6 +29264,7 @@ def test_library_rows_a_hint_leaves_out_are_kept_behind_a_way_back(
     assert _HIDDEN_ROW[hinted] in json.dumps(payload), payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_hook_behind_which_a_one_to_one_is_taken_back_runs_once() -> None:
     """The cards the hook returns while the paths are collected are the ones prefetched."""
@@ -29235,6 +29328,7 @@ def _resolving_patron_schema(*, optimizer: bool = True) -> strawberry.Schema:
 _PICKED_LOANS = "{ allPatrons { name card { patron { loans { note } } } } }"
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_columns_a_resolver_reads_on_the_way_back_come_with_the_row() -> None:
     """What the consumer's resolver reads is unknown, so the patron is loaded whole."""
@@ -29251,6 +29345,7 @@ def test_library_columns_a_resolver_reads_on_the_way_back_come_with_the_row() ->
     assert _table_reads(sql, "library_patron") == 1, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("hint", "card_reads"),
@@ -29362,6 +29457,7 @@ def _node_patron_schema(node_id: str) -> strawberry.Schema:
     )
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("node_id", "columns"),
@@ -29487,6 +29583,7 @@ def _two_patron_types_schema(
     )
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_way_back_published_as_a_hooked_type_loads_nothing_on_the_row() -> None:
     """A second type with a hook reads its own patrons, whose loans no listed patron holds."""
@@ -29515,6 +29612,7 @@ _TWO_TYPES_DOCUMENT = (
 )
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_row_read_as_two_types_loads_the_relations_of_each() -> None:
     """The loans a card's patron selects under a second type are loaded for that patron."""
@@ -29574,6 +29672,7 @@ def _inheritance_schema(*, optimizer: bool = True) -> strawberry.Schema:
     )
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("desks", [3, 9])
 def test_library_link_between_a_child_and_its_parent_is_no_way_back_to_the_child(
@@ -29597,6 +29696,7 @@ def test_library_link_between_a_child_and_its_parent_is_no_way_back_to_the_child
     assert len(sql) == 3, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_venue_no_hook_scoped_stays_hidden_over_the_link_of_its_desk() -> None:
     """A venue its root lists unscoped is read through its hook where its desk leads to it."""
@@ -29664,6 +29764,7 @@ def test_library_venue_no_hook_scoped_stays_hidden_over_the_link_of_its_desk() -
     assert '"venuePtr": {"name": "hidden"}' not in json.dumps(payload), payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_column_read_over_the_link_of_a_desk_comes_with_its_scoped_venue() -> None:
     """A venue listed through its hook is read with the column its desk leads back to."""
@@ -29723,6 +29824,7 @@ _LENT_CARDS: dict[str, tuple[dict[str, OptimizerHint], str]] = {
 }
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(("hints", "selected"), _LENT_CARDS.values(), ids=_LENT_CARDS)
 def test_library_way_back_over_a_resolver_of_the_consumers_own_plans_nothing_on_the_row(
@@ -29928,6 +30030,7 @@ _unscoped_root_shapes = pytest.mark.parametrize(
 )
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @_unscoped_root_shapes
 def test_library_patron_no_hook_scoped_stays_hidden_beyond_a_way_back(
@@ -29947,6 +30050,7 @@ def test_library_patron_no_hook_scoped_stays_hidden_beyond_a_way_back(
     assert '"name": "hidden"' not in json.dumps(payload), payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 @_unscoped_root_shapes
 async def test_library_patron_no_hook_scoped_stays_hidden_beyond_a_way_back_on_async(
@@ -29968,6 +30072,7 @@ async def test_library_patron_no_hook_scoped_stays_hidden_beyond_a_way_back_on_a
     assert '"name": "hidden"' not in json.dumps(payload), payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_patron_no_hook_scoped_stays_hidden_beyond_a_key_that_is_a_relation() -> None:
     """A profile's key is its patron: loading its postal code later has the patron read again."""
@@ -29982,6 +30087,7 @@ def test_library_patron_no_hook_scoped_stays_hidden_beyond_a_key_that_is_a_relat
     assert '"name": "hidden"' not in json.dumps(payload), payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("hinted", "document"),
@@ -30029,6 +30135,7 @@ def test_library_rows_a_hint_leaves_out_are_kept_beyond_a_key_that_is_a_relation
     assert _HIDDEN_ROW["loans"] in json.dumps(payload), payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 def test_library_patron_no_hook_scoped_stays_hidden_beyond_a_composite_key_holding_it() -> None:
     """A key of two columns, one of them the patron's, has the patron read again as any does."""
@@ -30099,6 +30206,7 @@ def test_library_patron_no_hook_scoped_stays_hidden_beyond_a_composite_key_holdi
 _COLUMNS_OF_TWO_TYPES = "{ allPatrons { id card { patron { name } } } }"
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 async def test_library_column_a_second_type_selects_on_the_way_back_comes_with_the_row(
     record_compiled_sql: RecordCompiledSql,
@@ -30126,6 +30234,7 @@ _LOOKUPS_OVER_A_CARD: dict[str, tuple[Prefetch[str, QuerySet[Model], str], ...]]
 }
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("lookups", _LOOKUPS_OVER_A_CARD.values(), ids=_LOOKUPS_OVER_A_CARD)
 def test_library_relation_a_consumer_lookup_leaves_per_row_is_reported_on_the_way_back(
@@ -30154,6 +30263,7 @@ def test_library_relation_a_consumer_lookup_leaves_per_row_is_reported_on_the_wa
     assert json_list(payload, "errors", 0, "path") == path, payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_patron_whose_hook_looks_back_over_its_card_is_reported_per_row() -> None:
     """The hook prefetches a patron of its own for each card, whose loans load per row."""
@@ -30180,6 +30290,7 @@ def test_library_patron_whose_hook_looks_back_over_its_card_is_reported_per_row(
     assert json_list(payload, "errors", 0, "path") == path, payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_loans_a_card_hook_looks_up_stay_off_a_patron_its_profile_reads_again() -> None:
     """Loading the postal code drops the patron whose loans the card's hook narrows."""
@@ -30204,6 +30315,7 @@ def test_library_loans_a_card_hook_looks_up_stay_off_a_patron_its_profile_reads_
     assert _HIDDEN_ROW["loans"] in json.dumps(payload), payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_loans_a_card_hook_looks_up_over_the_patron_are_reported_per_row() -> None:
     """The hook's loans take the place of the patron's own, whose books then load per row."""
@@ -30229,6 +30341,7 @@ def test_library_loans_a_card_hook_looks_up_over_the_patron_are_reported_per_row
     assert json_list(payload, "errors", 0, "path")[:5] == path, payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_lookups_a_card_hook_brings_are_run_where_the_hook_puts_them() -> None:
     """The hook prefetches each card's patron by its last lookup, which Django refuses after a plan's own."""
@@ -30252,6 +30365,7 @@ def test_library_lookups_a_card_hook_brings_are_run_where_the_hook_puts_them() -
     ] == ["c0", "hidden", "c2"]
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_way_back_leaves_whole_the_rows_a_consumer_lookup_leaves_whole() -> None:
     """The consumer's cards take the place of the planned JOIN, all the patrons' plan holds.
@@ -30297,6 +30411,7 @@ def _lookup_back_schema(*, optimizer: bool = True) -> strawberry.Schema:
     )
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_column_behind_a_consumer_lookup_is_read_with_the_row() -> None:
     """A lookup leading back supplies the loans; the patron's name comes with the patron."""
@@ -30377,6 +30492,7 @@ def _consumer_loans_schema(
     )
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("twice", [False, True], ids=["once", "twice"])
 @_each_consumers_loans
@@ -30403,6 +30519,7 @@ def test_library_column_a_consumers_loans_lead_back_to_is_read_with_the_patron(
     assert _table_reads(sql, "library_loan") == reads[twice], sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 @_each_consumers_loans
 async def test_library_column_a_consumers_loans_lead_back_to_is_read_with_the_patron_on_async(
@@ -30427,6 +30544,7 @@ async def test_library_column_a_consumers_loans_lead_back_to_is_read_with_the_pa
     assert _table_reads(sql, "library_loan") == reads[0], sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_patron_a_consumers_loans_lead_back_to_whole_is_read_whole() -> None:
     """``contact`` names no column, so the listed patron carries every one for its loans."""
@@ -30445,6 +30563,7 @@ def test_library_patron_a_consumers_loans_lead_back_to_whole_is_read_whole() -> 
     assert _table_reads(sql, "library_patron") == 1, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_patron_joined_whole_stays_whole_beside_a_consumers_loans() -> None:
     """The join brings ``contact`` its column, and naming one for the way back would drop it."""
@@ -30466,6 +30585,7 @@ def test_library_patron_joined_whole_stays_whole_beside_a_consumers_loans() -> N
     assert _table_reads(sql, "library_patron") == 0, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_patrons_read_whole_stay_whole_beside_a_consumers_loans() -> None:
     """No projection is planned for the patrons, so the way back adds none."""
@@ -30480,6 +30600,7 @@ def test_library_patrons_read_whole_stay_whole_beside_a_consumers_loans() -> Non
     assert _table_reads(sql, "library_patron") == 1, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_column_a_skipped_patron_lacks_is_reported(
     caplog: pytest.LogCaptureFixture,
@@ -30506,6 +30627,7 @@ def test_library_column_a_skipped_patron_lacks_is_reported(
     )
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_skipped_patron_whose_columns_the_row_holds_is_read_in_silence() -> None:
     """The listed patron has the name a loan reads of it, so the read loads nothing."""
@@ -30523,6 +30645,7 @@ def test_library_skipped_patron_whose_columns_the_row_holds_is_read_in_silence()
     assert _table_reads(sql, "library_patron") == 1, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @_REQUIRES_FETCH_MODES
 @pytest.mark.django_db
 @pytest.mark.parametrize(
@@ -30569,6 +30692,7 @@ def test_library_what_django_loads_for_all_rows_at_once_is_read_in_silence(
     assert len(sql) == 3, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_relation_django_answers_from_the_row_is_read_in_silence() -> None:
     """A read that runs no statement is no load, though no plan names the relation.
@@ -30641,6 +30765,7 @@ def test_library_relation_django_answers_from_the_row_is_read_in_silence() -> No
     assert len(captured.captured_queries) == 3, captured_sql(captured)
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_card_a_root_lists_unscoped_stays_hidden_where_its_lookup_leads_back() -> None:
     """The lookup of the root loads the card behind the way back, which its hook then leaves out."""
@@ -30753,6 +30878,7 @@ def _second_patron_type_schema(*, hidden: str, optimizer: bool) -> strawberry.Sc
 _SECOND_PATRON_TYPE_DOCUMENT = "{ allPatrons { name card { barcode patron { name } } } }"
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_root_row_reached_as_another_type_answers_when_that_types_hook_keeps_it() -> None:
     """A card's patron is the root row, listed as one patron type and published as another."""
@@ -30773,6 +30899,7 @@ def test_library_root_row_reached_as_another_type_answers_when_that_types_hook_k
     }
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_root_row_reached_as_another_type_is_refused_by_that_types_hook() -> None:
     """Bob is listed as the second type; his card's patron, the primary type, leaves him out."""
@@ -31083,6 +31210,7 @@ def _assert_each_type_serves_its_own_rows(
     assert _desk_rows(payload, "profile", "desk", accessor) == ["shared", "second", *listed]
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @_two_type_rows
 def test_library_relation_loaded_as_one_type_is_read_as_another_from_the_rows_no_hook_narrowed(
@@ -31112,6 +31240,7 @@ def test_library_relation_loaded_as_one_type_is_read_as_another_from_the_rows_no
     assert table_reads(sql, table) == {table: 3}, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 @_two_type_rows
 async def test_library_relation_loaded_as_one_type_is_read_as_another_on_async(
@@ -31135,6 +31264,7 @@ async def test_library_relation_loaded_as_one_type_is_read_as_another_on_async(
     assert table_reads(sql, table) == {table: 3}, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("relation", list(_DESK_RELATIONS))
 def test_library_relation_loaded_through_a_hook_is_read_whole_as_a_type_without_one(
@@ -31155,6 +31285,7 @@ def test_library_relation_loaded_through_a_hook_is_read_whole_as_a_type_without_
     assert table_reads(sql, table) == {table: 3}, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_two_types_hooks_may_each_prefetch_the_same_relation() -> None:
     """Django refuses a second queryset for one lookup, so the hooks never run over one another."""
@@ -31168,6 +31299,7 @@ def test_library_two_types_hooks_may_each_prefetch_the_same_relation() -> None:
     _assert_each_type_serves_its_own_rows(payload, "many-to-many", consumed=False)
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_second_types_read_leaves_the_first_types_rows_to_its_other_fields() -> None:
     """Aliases after the second type's reads still answer from the first type's one batch."""
@@ -31188,6 +31320,7 @@ def test_library_second_types_read_leaves_the_first_types_rows_to_its_other_fiel
     assert table_reads(sql, "library_genre") == {"library_genre": 5}, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("consumed", [False, True], ids=["base", "consumer"])
 def test_library_connection_read_for_each_parent_starts_from_the_rows_no_hook_narrowed(
@@ -31226,6 +31359,7 @@ def test_library_connection_read_for_each_parent_starts_from_the_rows_no_hook_na
     assert table_reads(sql, "library_genre") == {"library_genre": 3}, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_list_and_ordered_connection_of_one_type_run_its_hook_once_each() -> None:
     """The connection's own read runs a hook that adds a ``Prefetch`` over rows it never met."""
@@ -31354,6 +31488,7 @@ def _reread_loans_schema(
     )
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_combined_hint_serves_the_list() -> None:
     """The hint's ``union()``, which Django filters for no patron, serves each patron's list."""
@@ -31375,6 +31510,7 @@ def test_library_combined_hint_serves_the_list() -> None:
     assert table_reads(sql, "library_loan") == {"library_loan": 1}, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_deleted_patron_serves_the_loans_its_resolver_prefetched() -> None:
     """Rows without a hook are served from memory; Django filters nothing by an unsaved patron."""
@@ -31411,6 +31547,7 @@ _REREAD_LOANS_ANSWER = {
 _REREAD_LOANS_READS = {"library_loan": 3, "library_book": 0}
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_loans_read_again_as_their_own_type_keep_the_books_planned_below_them() -> None:
     """An unplanned second read of the same loan type runs its hook over the planned loans."""
@@ -31422,6 +31559,7 @@ def test_library_loans_read_again_as_their_own_type_keep_the_books_planned_below
     assert table_reads(sql, *_REREAD_LOANS_READS) == _REREAD_LOANS_READS, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 async def test_library_loans_read_again_as_their_own_type_keep_their_books_on_async(
     record_compiled_sql: RecordCompiledSql,
@@ -31533,6 +31671,7 @@ _RENAME_PATRON = (
 )
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     "document",
@@ -31575,6 +31714,7 @@ def test_library_consumers_nested_loans_meet_the_loan_hook_on_every_surface(docu
     assert _HIDDEN_ROW["loans"] not in json.dumps(payload), payload
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_nested_types_hint_below_its_relation_replaces_the_hooks_join() -> None:
     """The cards hinted on the loan type load as hinted when the loan hook JOINs them too."""
@@ -31598,6 +31738,7 @@ def test_library_nested_types_hint_below_its_relation_replaces_the_hooks_join() 
     }, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_hint_below_a_hooked_relation_replaces_a_carried_join() -> None:
     """A loan queryset's own ``select_related("book")`` does not serve the book its type hides."""
@@ -31624,6 +31765,7 @@ def test_library_hint_below_a_hooked_relation_replaces_a_carried_join() -> None:
     assert table_reads(sql, *reads) == reads, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_hint_below_a_hooked_relation_serves_every_alias_from_one_batch() -> None:
     """Two aliases of the hinted relation, one reading the hinted hop, share its one batch."""
@@ -31646,6 +31788,7 @@ def test_library_hint_below_a_hooked_relation_serves_every_alias_from_one_batch(
     assert table_reads(sql, *reads) == reads, sql
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_hint_below_a_hooked_relation_runs_the_hook_for_each_request() -> None:
     """One schema's hinted relation follows a hook whose answer changes between requests."""
@@ -31674,6 +31817,7 @@ def test_library_hint_below_a_hooked_relation_runs_the_hook_for_each_request() -
     assert served == [["n0"], ["hidden"], ["n0"]]
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_hinted_queryset_below_a_hooked_relation_keeps_its_own_rows() -> None:
     """The hinted queryset, a union here, decides the last hop and never the hooked relation."""
@@ -31782,6 +31926,7 @@ def _assigned_loans_schema(carried: tuple[str | Prefetch[str], ...]) -> strawber
     return DjangoSchema(query=Query, config=strawberry_config(), extensions=[lambda: extension])
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("carried", "notes"),
@@ -31917,6 +32062,7 @@ def _hinted_proxy_branch_schema(*, optimizer: bool) -> strawberry.Schema:
     return DjangoSchema(query=Query, config=strawberry_config(), extensions=[lambda: extension])
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_hinted_proxy_seed_on_a_hooked_proxy_target_resolves() -> None:
     """``OptimizerHint.prefetch`` over the proxy target serves what the unoptimized schema serves.
@@ -32071,6 +32217,7 @@ def _holder_prefetching_content_objects(deferred: tuple[str, ...]) -> strawberry
     )
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("projection", ["introduced", "defer-name", "defer-attname"])
 @pytest.mark.parametrize(
@@ -32141,6 +32288,7 @@ def test_library_consumer_prefetch_keeps_its_link_columns(
     assert [column for column in link_columns if column not in sql[0]] == [], sql[0]
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_library_consumer_prefetch_keeps_unrelated_deferrals() -> None:
     """A consumer deferral the prefetch links do not need stays deferred."""
@@ -33067,6 +33215,7 @@ query ($filter: HolderPicksShelfFilterInputType) {
 """
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("leaf", "sdl"),
@@ -33132,6 +33281,7 @@ def test_multiple_choice_filter_publishes_a_list_of_its_column_values_over_http(
     assert fields == {"exact": sdl}, fields
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("filter_input", "codes"),
@@ -33209,6 +33359,7 @@ def test_multiple_choice_filter_keeps_the_rows_matching_its_list_over_http(
     assert sorted(json_int(row, "id") for row in rows) == sorted(pks[code] for code in codes)
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("filter_input", "form_key"),
@@ -33242,6 +33393,7 @@ def test_multiple_choice_filter_refuses_a_value_off_its_choices_over_http(
     _assert_invalid_choice_payload(payload, form_key)
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("filter_input", "codes", "handed"),
@@ -33289,6 +33441,7 @@ def test_an_all_values_multiple_method_filter_hands_its_method_the_cleaned_list_
     assert received == [handed]
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_an_all_values_multiple_method_filter_refuses_an_unheld_value_over_http() -> None:
     """A value no row holds is ``invalid_choice`` from the bound form; the method never runs."""
@@ -33305,6 +33458,7 @@ def test_an_all_values_multiple_method_filter_refuses_an_unheld_value_over_http(
     assert received == []
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_multiple_choice_filter_refuses_a_name_off_the_column_enum_as_a_graphql_error() -> None:
     """A name the column's enum lacks fails GraphQL coercion before any filter runs."""
@@ -35108,6 +35262,7 @@ def _relay_listed_profile_key_schema() -> strawberry.Schema:
     return DjangoSchema(query=Query, config=strawberry_config(), extensions=[lambda: extension])
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_relay_profile_id_under_annotation_reads_the_stored_key_when_the_key_is_listed() -> None:
     """``annotations { body profile { id } }`` answers each profile's GlobalID from ``profile_id``.

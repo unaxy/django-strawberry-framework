@@ -161,6 +161,7 @@ def _fail_first_disarm(execute: Callable[..., object], sql: str, *args: object) 
     return execute(sql, *args)
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.skipif(
     connection.vendor != "sqlite",
     reason="only SQLite's barrier runs a statement to disarm",
@@ -217,6 +218,7 @@ def test_a_failing_barrier_disarm_still_disarms_the_other_auth_alias() -> None:
         cur.execute("PRAGMA query_only = OFF")
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.skipif(
     connection.vendor != "sqlite",
     reason="the second aliases are SQLite in-memory databases",

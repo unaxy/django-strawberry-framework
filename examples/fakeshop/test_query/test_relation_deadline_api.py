@@ -28,7 +28,7 @@ stashes a past instant once the write's resolver has returned, the one write a
 resolver may make to the budget.
 
 The hand schema is built per view call with function-local type imports: the
-acceptance-suite reload discipline rebuilds the app schema modules per module,
+acceptance-suite reload discipline rebuilds the app schema modules between tests,
 so only function-local references observe the current type classes.
 """
 

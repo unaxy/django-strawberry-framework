@@ -601,6 +601,7 @@ def _async_hook_genre_schema() -> DjangoSchema:
     return DjangoSchema(query=query_type, config=strawberry_config())
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 async def test_async_default_connection_awaits_an_async_get_queryset() -> None:
     """A connection with no ``resolver=`` awaits an ``async def get_queryset`` too.
@@ -2964,6 +2965,7 @@ def _grant_view_genre(username: str) -> None:
     user.user_permissions.add(Permission.objects.get(codename="view_genre"))
 
 
+@pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("shape", list(_GATED_QUERIES))
 async def test_async_a_database_reading_sidecar_gate_answers_its_own_verdict(shape: str) -> None:
