@@ -591,7 +591,7 @@ def test_a_run_that_deleted_nothing_fails(ledger: load_test.Ledger) -> None:
     [
         pytest.param(1.2, [2.7, 4.2], id="as-the-machine"),
         pytest.param(0.1, [load_test.LEAST_LIMIT_SECONDS] * 2, id="fast-machine"),
-        pytest.param(9.0, [load_test.SLOW_SECONDS, 10.0], id="slow-machine"),
+        pytest.param(9.0, [load_test.SLOW_SECONDS, 8.0], id="slow-machine"),
     ],
 )
 def test_the_limits_follow_the_machine_between_two_ends(

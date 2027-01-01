@@ -704,7 +704,7 @@ class Limit:
 #: as how long it waits for a row is mostly chance. A server that is a little slower passes.
 LIMITS = (
     Limit("95% of the answers", 0.95, ratio=2.25, most=SLOW_SECONDS),
-    Limit("the slowest answer", 1, ratio=3.5, most=10.0),
+    Limit("the slowest answer", 1, ratio=3.5, most=8.0),
 )
 
 
