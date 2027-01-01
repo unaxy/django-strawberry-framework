@@ -8,10 +8,10 @@ dry-0_0_15 tracker files no entries of its own, so its entries are numbered from
 The test-compliance-review entries have no tracker in the repository; they continue from 106, clear of every other
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112,
 those from the 2026-12-25 spec sweep from 1201, and those from [`docs/bug_hunt/bug_hunt-0_0_15_4.md`][bug-hunt-0_0_15_4]
-from 1236. Tick an entry once it is written
-into `CHANGELOG.md`.
+from 1236. The entries from the 2026-12 elegance run ([`docs/elegance/ELEGANCE.md`][elegance]) continue from 1260. Tick an
+entry once it is written into `CHANGELOG.md`.
 
-Progress: 0 done, 341 to do.
+Progress: 0 done, 344 to do.
 
 ## From dry-0_0_15_3
 
@@ -1735,6 +1735,36 @@ Progress: 0 done, 341 to do.
   `is_type_of`, or an interface's `resolve_type`. Under the optimizer that row held only the key, every other column
   at its default, so a check on such a column decided on the wrong value
 
+## From the 2026-12 elegance run
+
+- [ ] 1260. CHANGELOG entry (breaking): a declared `GlobalIDFilter` / `GlobalIDMultipleChoiceFilter` over a relation that
+  stores another column than its target's id (a `ForeignKey(to_field=...)` or one-to-one, a many-to-many through one)
+  answers the rows of the object the id names. It compared the target's primary key with the stored column, so it
+  answered another object's rows or none, and with `exclude=True` dropped the wrong ones; over a `ForeignObject` of
+  several columns every request failed. An id into a model no type exposes still stands for the stored column. Breaking:
+  where such a filter compares the target's id, a lookup that column does not register (one a project registers on
+  `ForeignKey` alone) raises `ConfigurationError`, at `finalize_django_types()` for a set the schema uses, else when the
+  set is first used; it compared the stored column, or failed each request. In a set the schema uses, so does the flat
+  copy a `RelatedFilter` publishes of such a filter over a to-many relation: the message names the copy, and
+  `flat=False` publishes none. A path starting at a `FilteredRelation` alias is judged by each request alone. The
+  refusal of a lookup the relation itself lacks now names, for an id into a Relay type, `<relation>__<primary key>`, or
+  no column where that key is a one-to-one onto another model. It named the stored column, and over such a relation a
+  filter spelled so built and answered wrong rows. For a raw-key filter (`RelationPkFilter`, `RelationPkMultipleFilter`)
+  and a model choice it names no column
+- [ ] 1261. CHANGELOG entry (breaking): a generated relation key (`Meta.fields = {"genre": ["exact"]}`) whose
+  `field_name` the set's `__init__` changes filters by the path it then names, for a GlobalID and a raw key alike. Moved
+  onto a relation that stores another column than its target's primary key, it compared the two and answered wrong rows;
+  moved off one, onto a column, a `__pk` path or an annotation, it raised `FieldError`. Breaking: over a relation that
+  stores another column, a generated raw key taken from another set's `base_filters` and declared again in a class body
+  compares that stored column, as any declared raw key does, so an unchanged request answers other rows; it compared the
+  target's primary key
+- [ ] 1262. CHANGELOG entry: the package's `RangeFilter` with `exclude=True` over an integer column across a to-many
+  relation, and an excluded integer `range`, drop a parent only when one related row lies inside both bounds. A parent
+  with one related row below the range and another above it was dropped too. An excluded integer `range` over a
+  relation's key with a bound past that key's column answers, where it raised `OverflowError`, and one over a year with a
+  bound outside 1 to 9999 answers, where the bound was refused as a value the database cannot represent. The two bounds
+  are still met by separate rows over a column for which the project registers its own `gte`, `lte` or `range`
+
 <!-- LINK DEFINITIONS -->
 
 <!-- Root -->
@@ -1746,6 +1776,7 @@ Progress: 0 done, 341 to do.
 [bug-hunt-0_0_15_4]: docs/bug_hunt/bug_hunt-0_0_15_4.md
 [dry-0_0_15_3]: docs/dry/dry-0_0_15_3.md
 [dry-0_0_15]: docs/dry/dry-0_0_15.md
+[elegance]: docs/elegance/ELEGANCE.md
 
 <!-- docs/SPECS/ -->
 

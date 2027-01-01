@@ -80,6 +80,7 @@ from apps.library.models import (
     DeskShift,
     Edition,
     Genre,
+    InterlibraryLoan,
     KioskFault,
     LendingDesk,
     Loan,
@@ -103,12 +104,15 @@ from django.core.cache import caches
 from django.core.exceptions import FieldError
 from django.db import OperationalError, connection
 from django.db.models import (
+    CASCADE,
     BigIntegerField,
     CharField,
     F,
     ForeignKey,
+    IntegerField,
     Lookup,
     Model,
+    OneToOneField,
     QuerySet,
     TextChoices,
     TextField,
@@ -166,6 +170,8 @@ from django_strawberry_framework.filters import (
 )
 from django_strawberry_framework.filters.base import (
     IntegerRangeFilter,
+    RelationPkFilter,
+    RelationPkMultipleFilter,
 )
 from django_strawberry_framework.filters.factories import FilterArgumentsFactory
 from django_strawberry_framework.filters.inputs import (
@@ -4970,7 +4976,9 @@ class _UnresolvableCase:
     part: str
     field: str
     related: str = ""
-    """The relation's related column spelled past it, which the refusal names; ``""`` for none."""
+    """The column past the relation its refusal names, one of the filter's own value; ``""`` for none."""
+    identity: bool = False
+    """Whether the filter is a relation's identity, refused for the relation's lookups alone."""
 
 
 def _scalar_specimens() -> QuerySet[ScalarSpecimen]:
@@ -5044,7 +5052,6 @@ _UNRESOLVABLE_LEAVES: dict[str, _UnresolvableCase] = {
         "icontains",
         "icontains",
         "ScalarSpecimen.parent (ForeignKey)",
-        "parent__id",
     ),
     "forward-key-lookup-nothing-resolves": _UnresolvableCase(
         lambda: ModelChoiceFilter(
@@ -5058,7 +5065,6 @@ _UNRESOLVABLE_LEAVES: dict[str, _UnresolvableCase] = {
         "unknown",
         "unknown",
         "ScalarSpecimen.parent (ForeignKey)",
-        "parent__id",
     ),
     "forward-key-range-handed-whole": _UnresolvableCase(
         lambda: _NumberRangeFilter(field_name="branch", lookup_expr="range"),
@@ -5101,7 +5107,6 @@ _UNRESOLVABLE_LEAVES: dict[str, _UnresolvableCase] = {
         "unknown",
         "unknown",
         "ScalarSpecimen.children (ManyToOneRel)",
-        "children__id",
     ),
     "reverse-key-lookup-its-target-key-resolves": _UnresolvableCase(
         lambda: ModelMultipleChoiceFilter(
@@ -5115,7 +5120,6 @@ _UNRESOLVABLE_LEAVES: dict[str, _UnresolvableCase] = {
         "icontains",
         "icontains",
         "ScalarSpecimen.children (ManyToOneRel)",
-        "children__id",
     ),
     "many-to-many-key-lookup-its-target-key-resolves": _UnresolvableCase(
         lambda: ModelMultipleChoiceFilter(
@@ -5129,7 +5133,6 @@ _UNRESOLVABLE_LEAVES: dict[str, _UnresolvableCase] = {
         "icontains",
         "icontains",
         "Book.genres (ManyToManyField)",
-        "genres__id",
     ),
     "many-to-many-key-lookup-no-relation-resolves": _UnresolvableCase(
         lambda: ModelMultipleChoiceFilter(
@@ -5143,7 +5146,6 @@ _UNRESOLVABLE_LEAVES: dict[str, _UnresolvableCase] = {
         "unknown",
         "unknown",
         "Book.genres (ManyToManyField)",
-        "genres__id",
     ),
     "reverse-many-to-many-key-lookup": _UnresolvableCase(
         lambda: ModelMultipleChoiceFilter(
@@ -5157,7 +5159,6 @@ _UNRESOLVABLE_LEAVES: dict[str, _UnresolvableCase] = {
         "icontains",
         "icontains",
         "Genre.books (ManyToManyRel)",
-        "books__id",
     ),
     "generic-relation-key-lookup": _UnresolvableCase(
         lambda: ModelMultipleChoiceFilter(
@@ -5171,7 +5172,6 @@ _UNRESOLVABLE_LEAVES: dict[str, _UnresolvableCase] = {
         "startswith",
         "startswith",
         "Branch.tags (GenericRelation)",
-        "tags__id",
     ),
     "reverse-one-to-one-key-lookup-its-target-key-resolves": _UnresolvableCase(
         lambda: ModelChoiceFilter(
@@ -5185,7 +5185,6 @@ _UNRESOLVABLE_LEAVES: dict[str, _UnresolvableCase] = {
         "iexact",
         "iexact",
         "Patron.card (OneToOneRel)",
-        "card__id",
     ),
     "reverse-text-key-lookup-its-target-key-resolves": _UnresolvableCase(
         lambda: ModelMultipleChoiceFilter(
@@ -5199,7 +5198,112 @@ _UNRESOLVABLE_LEAVES: dict[str, _UnresolvableCase] = {
         "contains",
         "contains",
         "Publisher.editions (ManyToOneRel)",
+    ),
+    "reverse-key-text-lookup": _UnresolvableCase(
+        lambda: CharFilter(field_name="children", lookup_expr="icontains"),
+        ScalarSpecimen,
+        "CharFilter",
+        "children",
+        "icontains",
+        "icontains",
+        "ScalarSpecimen.children (ManyToOneRel)",
+        "children__id",
+    ),
+    "many-to-many-key-text-lookup": _UnresolvableCase(
+        lambda: CharFilter(field_name="genres", lookup_expr="icontains"),
+        Book,
+        "CharFilter",
+        "genres",
+        "icontains",
+        "icontains",
+        "Book.genres (ManyToManyField)",
+        "genres__id",
+    ),
+    "reverse-text-key-text-lookup": _UnresolvableCase(
+        lambda: CharFilter(field_name="editions", lookup_expr="contains"),
+        Publisher,
+        "CharFilter",
+        "editions",
+        "contains",
+        "contains",
+        "Publisher.editions (ManyToOneRel)",
         "editions__isbn_13",
+    ),
+    "to-field-key-text-lookup": _UnresolvableCase(
+        lambda: CharFilter(field_name="lender", lookup_expr="icontains"),
+        InterlibraryLoan,
+        "CharFilter",
+        "lender",
+        "icontains",
+        "icontains",
+        "InterlibraryLoan.lender (ForeignKey)",
+        "lender__isil",
+    ),
+    "lookup-crossing-onto-a-key": _UnresolvableCase(
+        lambda: CharFilter(field_name="children", lookup_expr="parent__icontains"),
+        ScalarSpecimen,
+        "CharFilter",
+        "children",
+        "parent__icontains",
+        "icontains",
+        "ScalarSpecimen.parent (ForeignKey)",
+        "children__parent__id",
+    ),
+    "model-choice-by-a-named-column": _UnresolvableCase(
+        lambda: ModelMultipleChoiceFilter(
+            field_name="genres",
+            lookup_expr="icontains",
+            queryset=Genre.objects.all(),
+            to_field_name="name",
+        ),
+        Book,
+        "ModelMultipleChoiceFilter",
+        "genres",
+        "icontains",
+        "icontains",
+        "Book.genres (ManyToManyField)",
+    ),
+    "global-id-into-a-model-no-type-exposes": _UnresolvableCase(
+        lambda: GlobalIDFilter(field_name="lender", lookup_expr="icontains"),
+        InterlibraryLoan,
+        "GlobalIDFilter",
+        "lender",
+        "icontains",
+        "icontains",
+        "InterlibraryLoan.lender (ForeignKey)",
+        "lender__isil",
+        identity=True,
+    ),
+    "global-ids-into-a-model-no-type-exposes": _UnresolvableCase(
+        lambda: GlobalIDMultipleChoiceFilter(field_name="lender", lookup_expr="icontains"),
+        InterlibraryLoan,
+        "GlobalIDMultipleChoiceFilter",
+        "lender",
+        "icontains",
+        "icontains",
+        "InterlibraryLoan.lender (ForeignKey)",
+        "lender__isil",
+        identity=True,
+    ),
+    "raw-key": _UnresolvableCase(
+        lambda: RelationPkFilter(field_name="children", lookup_expr="icontains"),
+        ScalarSpecimen,
+        "RelationPkFilter",
+        "children",
+        "icontains",
+        "icontains",
+        "ScalarSpecimen.children (ManyToOneRel)",
+        identity=True,
+    ),
+    "raw-keys": _UnresolvableCase(
+        lambda: RelationPkMultipleFilter(field_name="genres", lookup_expr="icontains"),
+        Book,
+        "RelationPkMultipleFilter",
+        "genres",
+        "icontains",
+        "icontains",
+        "Book.genres (ManyToManyField)",
+        identity=True,
     ),
 }
 
@@ -5211,10 +5315,15 @@ def _unresolvable_refusal(case: _UnresolvableCase) -> str:
         if case.related
         else ""
     )
+    reason = (
+        f"and a {case.kind} on a relation takes only the lookups the relation registers"
+        if case.identity
+        else "so every request naming the filter would be refused"
+    )
     return (
         f"FilterSet SpecimenFilter: {case.kind} 'probe' has field_name {case.field_name!r} and "
         f"lookup_expr {case.lookup_expr!r}, but Django resolves no transform or lookup "
-        f"{case.part!r} on {case.field}, so every request naming the filter would be refused. "
+        f"{case.part!r} on {case.field}, {reason}. "
         "Spell the transforms and lookup the field registers (a column's lookups belong in "
         f"lookup_expr, not field_name{related_key}), register a project lookup at startup "
         "(Field.register_lookup in AppConfig.ready), or read the value in `method=`."
@@ -5308,8 +5417,8 @@ def test_a_declared_leaf_django_resolves_on_no_queryset_is_refused(
     publishes: a served set when the schema builds, an unbound one at its first use. The
     refusal names the set, the filter class and name, its ``field_name`` and
     ``lookup_expr``, the part Django refuses and the field it is refused on (a relation's,
-    with the related column spelled past it), chained from the walk's
-    ``LookupValidationError``.
+    with the column past it that holds the filter's own value, where the filter builds on
+    one), chained from the walk's ``LookupValidationError``.
     """
     filterset_cls = _specimen_set([], {"probe": case.declare()}, model=case.model)
     with pytest.raises(ConfigurationError) as exc_info:
@@ -5318,6 +5427,125 @@ def test_a_declared_leaf_django_resolves_on_no_queryset_is_refused(
     cause = exc_info.value.__cause__
     assert isinstance(cause, LookupValidationError)
     assert cause.part == case.part
+
+
+def test_a_primary_key_that_is_a_relation_is_refused_as_that_relation() -> None:
+    """``pk`` is the profile's one-to-one key, whose lookups are a relation's."""
+    leaf = CharFilter(field_name="pk", lookup_expr="icontains")
+    filterset_cls = _specimen_set([], {"probe": leaf}, model=PatronProfile)
+    with pytest.raises(ConfigurationError) as refused:
+        _ = filterset_cls.get_filters()
+    message = str(refused.value)
+    assert "'icontains' on PatronProfile.patron (OneToOneField), so every request" in message
+    assert "field_name 'pk__id')" in message
+
+
+def test_a_primary_key_past_a_relation_is_the_key_of_the_model_the_path_reaches() -> None:
+    """``pk`` after ``profile`` is the profile's key, never the patron's."""
+    leaf = CharFilter(field_name="profile", lookup_expr="pk__icontains")
+    with pytest.raises(ConfigurationError) as refused:
+        _ = _specimen_set([], {"probe": leaf}, model=Patron).get_filters()
+    message = str(refused.value)
+    assert "'icontains' on PatronProfile.patron (OneToOneField), so every request" in message
+    assert "field_name 'profile__pk__id')" in message
+
+
+def test_a_choice_keyed_over_another_model_is_told_no_column() -> None:
+    """The profile chosen is compared by its ``patron_id``, a column a patron does not have."""
+    leaf = ModelMultipleChoiceFilter(
+        field_name="patron",
+        lookup_expr="icontains",
+        queryset=PatronProfile.objects.all(),
+        to_field_name="patron_id",
+    )
+    filterset_cls = _specimen_set([], {"probe": leaf}, model=Loan)
+    with pytest.raises(ConfigurationError) as refused:
+        _ = filterset_cls.get_filters()
+    assert "named past it" not in str(refused.value)
+
+
+def test_a_global_id_filter_on_a_column_is_refused_for_what_its_requests_would_meet() -> None:
+    """No relation's lookups bind it: the column lacks the lookup, so no request could answer."""
+    leaf = GlobalIDFilter(field_name="parent__id", lookup_expr="unknown")
+    filterset_cls = _specimen_set([], {"probe": leaf})
+    with pytest.raises(ConfigurationError) as refused:
+        _ = filterset_cls.get_filters()
+    message = str(refused.value)
+    assert "'unknown' on ScalarSpecimen.id (" in message
+    assert "), so every request naming the filter would be refused. Spell" in message
+
+
+def test_a_global_id_filter_read_between_its_type_and_finalization_is_told_the_types_key() -> None:
+    """The type's ``Meta.interfaces`` say it is a node before finalization makes it one."""
+    _ = _relay_node(Genre, ("id",), None)
+    leaf = GlobalIDFilter(field_name="favorite_genre", lookup_expr="icontains")
+    with pytest.raises(ConfigurationError) as refused:
+        _ = _specimen_set([], {"probe": leaf}, model=PatronProfile).get_filters()
+    assert "field_name 'favorite_genre__id')" in str(refused.value)
+
+
+def test_a_global_id_into_a_type_that_is_a_node_by_its_base_class_is_told_the_types_key() -> None:
+    """``relay.Node`` among the bases makes the type a node as ``Meta.interfaces`` does."""
+
+    class GenreNode(DjangoType, relay.Node):
+        class Meta:
+            model = Genre
+            fields = ("id",)
+
+    assert GenreNode.__django_strawberry_definition__.interfaces == ()
+    leaf = GlobalIDFilter(field_name="favorite_genre", lookup_expr="icontains")
+    with pytest.raises(ConfigurationError) as refused:
+        _ = _specimen_set([], {"probe": leaf}, model=PatronProfile).get_filters()
+    assert "field_name 'favorite_genre__id')" in str(refused.value)
+
+
+def _refused_past_no_column(filterset_cls: type[FilterSet]) -> None:
+    """The set is refused for a lookup ``GlobalIDFilter`` has no column to spell it past."""
+    with pytest.raises(ConfigurationError) as refused:
+        _build_at_root(filterset_cls)
+    message = str(refused.value)
+    assert "and a GlobalIDFilter on a relation takes only the lookups" in message
+    assert "(a column's lookups belong in lookup_expr, not field_name), register" in message
+
+
+def test_a_global_id_into_a_type_that_is_no_node_is_refused_naming_no_column() -> None:
+    """No request decodes an id of such a type, wherever the filter's path ends."""
+    _ = _relay_node(Genre, ("id",), None, relay_node=False)
+    leaf = GlobalIDFilter(field_name="genres", lookup_expr="icontains")
+    _refused_past_no_column(_specimen_set([], {"probe": leaf}, model=Book))
+
+
+@isolate_apps("apps.library")
+def test_a_global_id_into_a_type_keyed_by_a_relation_is_refused_naming_no_column() -> None:
+    """A path ending on such a key names the type the key points at, whose ids are others."""
+
+    class _Chart(Model):
+        serial: IntegerField[float | int | str, int] = IntegerField(unique=True)
+        branch: OneToOneField[Branch, Branch] = OneToOneField(
+            Branch,
+            on_delete=CASCADE,
+            primary_key=True,
+            related_name="+",
+        )
+
+        class Meta:
+            app_label = "library"
+
+    class _Pin(Model):
+        chart: ForeignKey[_Chart, _Chart] = ForeignKey(
+            _Chart,
+            on_delete=CASCADE,
+            to_field="serial",
+            related_name="+",
+        )
+
+        class Meta:
+            app_label = "library"
+
+    for model in (Branch, _Chart):
+        _ = _relay_node(model, (), None)
+    leaf = GlobalIDFilter(field_name="chart", lookup_expr="icontains")
+    _refused_past_no_column(_specimen_set([], {"probe": leaf}, model=_Pin))
 
 
 @pytest.mark.parametrize(
@@ -5722,6 +5950,15 @@ _LISTLESS_LEAVES: dict[str, _ListlessCase] = {
         "RelatedExact",
         "exact",
         "parent__id",
+    ),
+    "relation-the-lookup-crosses-onto": _ListlessCase(
+        lambda: ListFilter(field_name="children", lookup_expr="parent"),
+        "ListFilter",
+        "children",
+        "parent",
+        "RelatedExact",
+        "exact",
+        "children__parent__id",
     ),
     "array-filter-text-startswith": _ListlessCase(
         lambda: ArrayFilter(field_name="label", lookup_expr="startswith"),

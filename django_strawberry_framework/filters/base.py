@@ -94,6 +94,7 @@ from django_strawberry_framework.exceptions import (
 from django_strawberry_framework.optimizer.predicates import carries_field
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.sets_mixins import RelatedSetTargetMixin
+from django_strawberry_framework.types.base import _is_relay_shaped
 from django_strawberry_framework.types.converters import _field_label
 from django_strawberry_framework.types.definition import DjangoTypeDefinition, _resolves_id_off_pk
 
@@ -160,6 +161,7 @@ from django_strawberry_framework.utils.relations import (
     lookup_registry,
     lookup_transform_parts,
     relation_bool,
+    row_key_names,
     stored_value_link,
 )
 from django_strawberry_framework.utils.typing import object_result, strawberry_schema_from_info
@@ -349,9 +351,11 @@ def _excluded_bounds(
     there holds of every value and an end of none; one above it leaves ``gte``. A relation is
     asked on the key column it compares.
 
-    ``None`` where no one lookup reads the bounds as the pair does: a JSON key, whose ``range``
-    Django compares as raw JSON; a comparison that is not Django's own, or no ``range`` at all;
-    a relation compared on several columns.
+    ``None`` where no one lookup reads the bounds as the pair does: a comparison that is not
+    Django's own, or no ``range`` at all; a JSON key, whose ``range`` Django compares as raw JSON
+    (asked for an ``IntegerRangeFilter`` alone: ``RangeFilter`` hands Django ``range`` there). Also
+    for a relation compared on several columns, over which Django then raises ``ValueError`` for
+    the pair, since no single value stands for such a relation.
     """
     at_least, at_most, between = (
         _query_lookup_operand(qs.query, path, part) or _LookupOperand(None, null_test=False)
@@ -3752,9 +3756,9 @@ class _RelationNullTest(Filter):
 # The package primitives a relation key in ``Meta.fields`` is converted to (the GlobalID pair
 # for a Relay-node target, the raw-primary-key pair otherwise); a relation leaf whose generated
 # filter is one is stamped ``package_replacement`` by ``FilterSet.filter_for_field``.
+_GLOBALID_FILTER_CLASSES: tuple[type[Filter], ...] = (GlobalIDFilter, GlobalIDMultipleChoiceFilter)
 _RELATION_IDENTITY_FILTER_CLASSES: tuple[type[Filter], ...] = (
-    GlobalIDFilter,
-    GlobalIDMultipleChoiceFilter,
+    *_GLOBALID_FILTER_CLASSES,
     RelationPkFilter,
     RelationPkMultipleFilter,
 )
@@ -3808,7 +3812,7 @@ def refuse_identityless_relation(
     chooses too, while a GlobalID filter's override still holds the node-id comparison it
     would reach through ``super()``.
     """
-    if not isinstance(filter_instance, (GlobalIDFilter, GlobalIDMultipleChoiceFilter)) and not (
+    if not isinstance(filter_instance, _GLOBALID_FILTER_CLASSES) and not (
         shipped and isinstance(filter_instance, (ModelChoiceFilter, ModelMultipleChoiceFilter))
     ):
         return
@@ -3939,7 +3943,8 @@ def refuse_unresolvable_lookup(
     relation's ``ForeignObjectRel``, a many-to-many's through key onto its target), whose
     lookups every request applies whether or not a hop is walked
     (``filters/sets.py::FilterSet._leaf_chain``: a to-one key folds into them, a to-many
-    key's predicate is built as declared before the target's key answers it), so one those
+    key's predicate is built as declared before the target's key answers it; a GlobalID
+    filter comparing its target's id column is held to them too), so one those
     refuse is refused (``parent`` or ``children`` with ``icontains``; the target's key is
     spelled ``children__id``). A range filter is asked the lookups its ``filter`` applies:
     an ``IntegerRangeFilter`` the ``gte`` and ``lte`` on its path, transforms kept, never its
@@ -4015,7 +4020,13 @@ def refuse_unresolvable_lookup(
     )
     if refused is None:
         return
-    _raise_unresolvable_lookup(filterset_cls, filter_name, filter_instance, refused, path)
+    _raise_unresolvable_lookup(
+        filterset_cls,
+        filter_name,
+        filter_instance,
+        refused,
+        related_key=_related_column_hint(filter_instance, *refused[:2]),
+    )
 
 
 def refuse_unresolvable_id_lookup(
@@ -4049,7 +4060,6 @@ def refuse_unresolvable_id_lookup(
             (declaration.attribute or filter_name).rpartition(".")[2],
             declaration.declared,
             refused,
-            path,
             flat_copy=(f"{filterset_cls.__name__}.{filter_name}", declaration.through[-1])
             if declaration.through
             else None,
@@ -4060,22 +4070,29 @@ def _raise_unresolvable_lookup(
     filterset_cls: type[BaseFilterSet],
     filter_name: str,
     filter_instance: Filter,
-    refused: tuple[ModelField, LookupValidationError],
-    path: str,
+    refused: tuple[ModelField, str, LookupValidationError],
     *,
+    related_key: str = "",
     flat_copy: tuple[str, str] | None = None,
 ) -> NoReturn:
-    """Raise the refusal of a filter whose ``path`` ends on a field ``_unresolvable_lookup`` refused.
+    """Raise the refusal of a filter for what ``_unresolvable_lookup`` ``refused``.
 
+    ``related_key`` is ``_related_column_hint``'s. A relation identity filter's requests need
+    not fail: a GlobalID one can compare its target's id column, which may register the lookup
+    the relation lacks (``_globalid_predicate_path``). Its reason is the relation's lookups.
     ``flat_copy`` is the copy refused where the filter itself answers, and the
     ``RelatedFilter`` publishing it, each as ``<set>.<name>``.
     """
-    field, refusal = refused
+    field, _, refusal = refused
     field_name = _declared_field_name(filter_instance)
     lookup_expr = introspection.text(filter_instance.lookup_expr)
-    related_key = _related_column_hint(field, path)
     if flat_copy is None:
-        outcome = "so every request naming the filter would be refused. Spell"
+        outcome = (
+            f"and a {introspection.kind(filter_instance)} on a relation takes only the lookups "
+            "the relation registers. Spell"
+            if field.is_relation and isinstance(filter_instance, _RELATION_IDENTITY_FILTER_CLASSES)
+            else "so every request naming the filter would be refused. Spell"
+        )
     else:
         copied, branch = flat_copy
         outcome = (
@@ -4164,7 +4181,8 @@ def refuse_listless_lookup(
         return
     field_name = _declared_field_name(filter_instance)
     lookup_expr = introspection.text(filter_instance.lookup_expr)
-    related_key = _related_column_hint(field, field_name)
+    path = _filterset_walked_lookup(filterset_cls, filter_instance)[0]
+    related_key = _related_column_hint(filter_instance, field, path)
     raise ConfigurationError(
         f"FilterSet {filterset_cls.__qualname__}: {introspection.kind(filter_instance)} "
         f"{filter_name!r} has field_name {field_name!r} and lookup_expr {lookup_expr!r}, "
@@ -4278,12 +4296,50 @@ def _related_column_path(field: ModelField, path: str, *, through: bool = False)
     return LOOKUP_SEP.join((path, targets[0].name, *stored_value_link(targets[0])[1]))
 
 
-def _related_column_hint(field: ModelField, path: str) -> str:
-    """Return the refusal's pointer to ``_related_column_path``'s column; ``""`` without one."""
-    column = _related_column_path(field, path)
+def _related_column_hint(filter_instance: Filter, field: ModelField, path: str) -> str:
+    """Return the refusal's pointer to the column past relation ``field``; ``""`` without one.
+
+    ``path`` ends on ``field``. The column named is one the filter compares its own value with
+    once its ``field_name`` spells it: for a GlobalID into a type, that type's key
+    (``_node_key_name``); else the one the relation compares (``_related_column_path``). A
+    raw-key filter and a model choice are told none: a served set builds the first on a
+    relation alone, and the second compares the chosen row or a column of its own queryset's
+    model.
+    """
+    told_none = (RelationPkFilter, RelationPkMultipleFilter, QuerySetRequestMixin)
+    target = field.related_model
+    if not is_model_class(target) or isinstance(filter_instance, told_none):
+        return ""
+    definition = (
+        registry.get_definition(registry.get(target))
+        if isinstance(filter_instance, _GLOBALID_FILTER_CLASSES)
+        else None
+    )
+    if definition is None:
+        column = _related_column_path(field, path)
+    else:
+        key = _node_key_name(definition)
+        column = None if key is None else LOOKUP_SEP.join((path, key))
     if column is None:
         return ""
     return f" (a relation's related column is named past it: field_name {column!r})"
+
+
+def _node_key_name(definition: DjangoTypeDefinition) -> str | None:
+    """Return the column of ``definition``'s model a path names its type's ids by.
+
+    The primary key, or a multi-table child's inherited one: a path ending on it compares the
+    id itself (``_globalid_target``). ``None`` for a key that is a one-to-one onto
+    another model, past which an id names that model's type, and for a type that is no Relay
+    node, which gives out no ids.
+    """
+    if not _is_relay_shaped(definition.origin, definition.interfaces):
+        return None
+    meta = definition.model._meta
+    return next(
+        (name for name in row_key_names(definition.model) if not meta.get_field(name).is_relation),
+        None,
+    )
 
 
 def _unresolvable_lookup(
@@ -4292,8 +4348,11 @@ def _unresolvable_lookup(
     lookup_expr: str,
     *,
     bounds: bool,
-) -> tuple[ModelField, LookupValidationError] | None:
-    """Return the field ``refuse_unresolvable_lookup``'s walk refuses on, and its refusal; ``None``.
+) -> tuple[ModelField, str, LookupValidationError] | None:
+    """Return the field ``refuse_unresolvable_lookup``'s walk refuses on, its path and the refusal.
+
+    ``None`` where the walk refuses nothing. The path is ``field_name``, continued where the
+    ``lookup_expr`` crosses a relation (``shelf`` with ``branch__icontains``).
 
     ``bounds`` is whether the filter applies a relation's final ``range`` as a lone bound.
     Asked once per published leaf (a set publishes its table once), so nothing is kept.
@@ -4311,7 +4370,7 @@ def _unresolvable_lookup(
     rest = LOOKUP_SEP.join(leftover) or "exact"
     if not field.is_relation:
         refusal = _refusal(field, rest)
-        return None if refusal is None else (field, refusal)
+        return None if refusal is None else (field, LOOKUP_SEP.join(head), refusal)
     if len(head) < len(field_name.split(LOOKUP_SEP)):
         return None
     # A range filter applies a relation's ``range`` as its bounds.
@@ -4326,7 +4385,8 @@ def _unresolvable_lookup(
     steps = _names_to_path(query, head[:-1], model._meta)[0] if head[:-1] else []
     owner = steps[-1].to_opts.model if steps else model
     # Named as the path spells it: a many-to-many, not its through table's key.
-    return owner._meta.get_field(head[-1]), refusal
+    named = owner._meta.pk if head[-1] == "pk" else owner._meta.get_field(head[-1])
+    return named, LOOKUP_SEP.join(head), refusal
 
 
 def _refusal(start: ModelField, lookup_expr: str) -> LookupValidationError | None:

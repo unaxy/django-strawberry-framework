@@ -11,7 +11,8 @@ The plain reverse output deliberately preserves every Genre root while the
 Meta-bound set controls visibility only on its re-entered target.
 """
 
-from collections.abc import Mapping, Sequence
+import re
+from collections.abc import Callable, Mapping, Sequence
 from typing import Annotated, NamedTuple
 
 import pytest
@@ -43,6 +44,7 @@ from django_strawberry_framework.filters import (
     GlobalIDMultipleChoiceFilter,
     RelatedFilter,
 )
+from django_strawberry_framework.registry import registry
 from tests._idioms import published_where, root_table_sql, rows_filter_input, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
@@ -573,6 +575,150 @@ def test_a_global_id_lookup_the_target_key_does_not_register_is_refused_at_build
         "GlobalIDFilter 'one' has field_name 'favorite_genre' and lookup_expr 'same_key', but "
         "Django resolves no transform or lookup 'same_key' on Genre.id"
     ) in str(refused.value)
+
+
+def _advised_column(refusal: str) -> str:
+    """The ``field_name`` a refusal says to spell, past the relation the filter names."""
+    named = re.search(r"related column is named past it: field_name '(\w+)'", refusal)
+    assert named is not None, refusal
+    return named[1]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("served", [True, False], ids=["served", "unserved"])
+@pytest.mark.parametrize("leaf", [GlobalIDFilter, GlobalIDMultipleChoiceFilter])
+@pytest.mark.parametrize(
+    ("field_name", "lookup_expr", "column"),
+    [
+        ("favorite_genre", "iexact", "favorite_genre__id"),
+        ("patron", "profile__favorite_genre__iexact", "patron__profile__favorite_genre__id"),
+    ],
+    ids=["named", "crossed-onto"],
+)
+def test_a_global_id_filter_spelled_as_its_refusal_says_answers_the_rows_the_id_names(
+    field_name: str,
+    lookup_expr: str,
+    column: str,
+    leaf: type[GlobalIDFilter | GlobalIDMultipleChoiceFilter],
+    *,
+    served: bool,
+) -> None:
+    """The decoy's profile stores the asked id as its genre's name, so the stored column is wrong advice."""
+    world = _world()
+
+    def profile_set(path: str, lookup: str) -> type[FilterSet]:
+        class ProfileSet(FilterSet):
+            one = leaf(field_name=path, lookup_expr=lookup)
+
+            class Meta:
+                model = models.PatronProfile
+                fields = ()
+
+        return ProfileSet
+
+    refused_set = profile_set(field_name, lookup_expr)
+    if not served:
+        _ = _same_key_schema(None)
+    with pytest.raises(ConfigurationError) as refused:
+        _ = _same_key_schema(refused_set) if served else refused_set.get_filters()
+    refusal = str(refused.value)
+    assert (
+        "Django resolves no transform or lookup 'iexact' on PatronProfile.favorite_genre "
+        f"(ForeignKey), and a {leaf.__name__} on a relation takes only the lookups the relation "
+        "registers. Spell"
+    ) in refusal
+    assert "every request" not in refusal
+    assert _advised_column(refusal) == column
+
+    registry.clear()
+    schema = _same_key_schema(profile_set(_advised_column(refusal), "iexact"))
+    sent = relay.to_base64("library.genre", saved_pk(world.genres["open"]))
+    where = published_where(
+        schema,
+        ("one", "i_exact"),
+        [sent] if leaf is GlobalIDMultipleChoiceFilter else sent,
+    )
+    answered = _post(schema, where, "edges { node { postalCode } }")
+    assert answered == {"data": {"rows": {"edges": [{"node": {"postalCode": "open"}}]}}}
+
+
+def _shelf_labels() -> tuple[django_models.Model, django_models.Model]:
+    """A label joined to its shelf by branch and code, and the shelf, beside another pair."""
+    branch = models.Branch.objects.create(name="north")
+    first, _ = (
+        (
+            models.ShelfLabel.objects.create(branch=branch, shelf_code=code, text=code),
+            models.Shelf.objects.create(code=code, branch=branch),
+        )
+        for code in ("A", "B")
+    )
+    return first
+
+
+def _kiosk_faults() -> tuple[django_models.Model, django_models.Model]:
+    """A fault and its kiosk, whose key is its venue's two parent links up, beside another pair."""
+    kiosks = [models.SelfServeDesk.objects.create(name=n, kiosk_code=n) for n in ("a", "b")]
+    first, _ = (models.KioskFault.objects.create(kiosk=kiosk, note="n") for kiosk in kiosks)
+    return first, kiosks[0]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("relation", "linked"),
+    [("shelf", _shelf_labels), ("kiosk", _kiosk_faults)],
+    ids=["two-column-link", "multi-table-child"],
+)
+def test_a_global_id_filter_over_a_link_naming_no_column_is_told_the_targets_key(
+    relation: str,
+    linked: Callable[[], tuple[django_models.Model, django_models.Model]],
+) -> None:
+    """Neither link compares one plain column, yet the id is compared with the key past it."""
+    row, target = linked()
+
+    def schema(field_name: str) -> DjangoSchema:
+        class RowSet(FilterSet):
+            one = GlobalIDFilter(field_name=field_name, lookup_expr="iexact")
+
+            class Meta:
+                model = type(row)
+                fields = ()
+
+        class TargetNode(DjangoType):
+            class Meta:
+                model = type(target)
+                fields = ("id",)
+                interfaces = (relay.Node,)
+
+        class RowNode(DjangoType):
+            class Meta:
+                model = type(row)
+                fields = ("id",)
+                interfaces = (relay.Node,)
+                filterset_class = RowSet
+
+        @strawberry.type
+        class Query:
+            rows: DjangoConnection[RowNode] = DjangoConnectionField(RowNode)
+
+        finalize_django_types()
+        return DjangoSchema(query=Query, types=(TargetNode,), config=strawberry_config())
+
+    with pytest.raises(ConfigurationError) as refused:
+        _ = schema(relation)
+    assert _advised_column(str(refused.value)) == f"{relation}__id"
+
+    registry.clear()
+    advised = schema(_advised_column(str(refused.value)))
+    sent, expected = (
+        relay.to_base64(instance._meta.label_lower, saved_pk(instance))
+        for instance in (target, row)
+    )
+    answered = _post(
+        advised,
+        published_where(advised, ("one", "i_exact"), sent),
+        "edges { node { id } }",
+    )
+    assert answered == {"data": {"rows": {"edges": [{"node": {"id": expected}}]}}}
 
 
 @pytest.mark.django_db
