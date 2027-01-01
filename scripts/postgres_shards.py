@@ -167,16 +167,16 @@ def _is_json_object(value: object) -> TypeIs[dict[str, object]]:
     return isinstance(value, dict)
 
 
-def load_weights(root: Path) -> dict[str, float]:
-    """Return the measured worker seconds per module from the weights file."""
-    data = _loads((root / WEIGHTS_FILE).read_text(encoding="utf-8"))
+def load_weights(root: Path, name: str = WEIGHTS_FILE) -> dict[str, float]:
+    """Return the measured worker seconds per module from the weights file ``name``."""
+    data = _loads((root / name).read_text(encoding="utf-8"))
     if not _is_json_object(data):
-        message = f"{WEIGHTS_FILE} is not a JSON object"
+        message = f"{name} is not a JSON object"
         raise ShardError(message)
     weights: dict[str, float] = {}
     for key, value in data.items():
         if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
-            message = f"{WEIGHTS_FILE}: {key!r} needs a non-negative number of seconds"
+            message = f"{name}: {key!r} needs a non-negative number of seconds"
             raise ShardError(message)
         weights[key] = float(value)
     return weights
