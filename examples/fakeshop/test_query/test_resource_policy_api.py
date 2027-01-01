@@ -347,8 +347,8 @@ def _hostile_relation_schema(patron_type: type) -> DjangoSchema:
     is declared here rather than borrowed.
 
     The type is an ARGUMENT, and the cache is keyed on it, because these suites
-    reload every app schema module per module: a root captured at import time
-    would hold the generation before that reload and mix two type graphs into
+    reload every app schema module between tests: a root captured at import time
+    would hold the generation before a reload and mix two type graphs into
     one schema.
     """
     # Built with ``type(...)`` and a REAL annotation object: this module runs

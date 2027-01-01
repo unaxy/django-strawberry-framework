@@ -233,8 +233,8 @@ jobs:
         # `scripts/django_shards.py` gives every test to exactly one of them. Setup
         # costs a shard well under a minute, so a push or PR uses nearly all of the
         # 20 jobs GitHub runs at once for this repository (two nodes of nine, and
-        # lint). The full matrix has far more nodes than runners, where more shards
-        # per node would only add setup.
+        # lint). The full matrix is 20 nodes, so its three shards each already queue
+        # for a runner and more would only add setup.
         #
         # `compatibility_only: "1"` marks the exact-Django-5.2.20 nodes. They
         # prove the ADVERTISED API FLOOR still imports and behaves -- a

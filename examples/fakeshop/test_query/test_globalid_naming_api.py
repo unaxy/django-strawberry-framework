@@ -672,7 +672,7 @@ def test_globalid_filter_rejects_the_default_spelling_of_a_renamed_type() -> Non
 
 
 @pytest.fixture
-def collision_schema() -> Iterator[DjangoSchema]:
+def collision_schema(private_registry: None) -> Iterator[DjangoSchema]:
     """``CategoryNode`` publishes as ``ApiCategoryNode``, the very name another real type declares.
 
     Every type uses ``Meta.globalid_strategy = "type"`` under the default setting. The
@@ -681,7 +681,7 @@ def collision_schema() -> Iterator[DjangoSchema]:
     schema and the item type's own default spelling. ``PropertyNode`` is registered
     but reachable from no root, so this schema publishes nothing for it.
     """
-    registry.clear()
+    del private_registry
 
     class CategoryNode(DjangoType):
         class Meta:
@@ -888,14 +888,14 @@ class _PropertyAsCategory(NameConverter):
 
 
 @pytest.fixture
-def filter_authority_schema() -> Iterator[DjangoSchema]:
+def filter_authority_schema(private_registry: None) -> Iterator[DjangoSchema]:
     """An item filter on ``category`` in a schema that publishes ``PropertyNode`` as ``CategoryNode``.
 
     ``CategoryNode`` is registered (the filter's target) but reachable from no root,
     so the only type this schema publishes under the name ``CategoryNode`` is the
     property type.
     """
-    registry.clear()
+    del private_registry
 
     class CategoryNode(DjangoType):
         class Meta:
@@ -987,9 +987,9 @@ def test_relation_filter_refuses_a_slot_this_schema_publishes_for_another_type()
 
 
 @pytest.fixture
-def shadowing_child_schema() -> Iterator[DjangoSchema]:
+def shadowing_child_schema(private_registry: None) -> Iterator[DjangoSchema]:
     """A ``type`` child of a concrete ``model``-strategy Relay parent, under the prefix converter."""
-    registry.clear()
+    del private_registry
 
     class ParentCategoryNode(DjangoType):
         class Meta:

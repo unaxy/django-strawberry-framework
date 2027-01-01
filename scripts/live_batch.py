@@ -12,14 +12,17 @@ handler; here that handler is ``LiveHandler``, which sends it over HTTP.
 
 Every test has a database of its own, a copy of the migrated empty one, and names it in a
 request header. The tests expect exact rows and reuse names, so they cannot share tables. The
-server process, its schema, caches and threads are what they share: a request answered with
-another client's rows, or from state another request left, fails its test. Clients competing
-for the same rows are not covered.
+server process, its schema, caches and threads are what they share: a test fails when it is
+answered from another client's rows, or from state another request left, unless the answer
+reads the same. Every copy counts its keys from a start of its own, so two tests that write the
+same rows still get different ids. Clients competing for the same rows are not covered.
 
 A listed test takes no fixture, sends at least one request, reads the shipped URLs and
 settings, and leaves nothing for the server to see but committed rows: a patch, a signal
 receiver or an open transaction in this process never reaches it, and a receiver also fires for
-the tests beside it. ``refusal`` names what rules a test out by its shape.
+the tests beside it. ``refusal`` names what rules a test out by its shape. A listed test that
+skips, sends nothing or gets an answer of status 500 or above fails. A warning is an error in
+the server too.
 
 The run needs PostgreSQL (``FAKESHOP_PG_DSN``) and a runner to itself, so it is refused off
 GitHub Actions::
@@ -42,7 +45,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.client import HTTPConnection
 from http.cookies import SimpleCookie
-from itertools import repeat
+from itertools import count, repeat
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -75,14 +78,20 @@ DATABASE_HEADER = "X-Live-Database"
 _DATABASE_KEY = f"HTTP_{DATABASE_HEADER.upper().replace('-', '_')}"
 #: Seconds a request, or a test waiting at the gate, may take before it fails.
 PATIENCE_SECONDS = 120.0
+#: The tests that run at the same time.
+WAVE = 200
+#: The keys one test's database may hand out before they meet the next one's.
+KEYS_PER_DATABASE = 100_000
 #: The marks a listed test may carry; any other changes how the test is set up or whether it runs.
 _PLAIN_MARKS = frozenset({"django_db", "parametrize"})
 #: Response headers the server adds for the connection, which no in-process response carries.
 _CONNECTION_HEADERS = frozenset({"connection", "date", "server"})
-
-
 #: One row per connection a client holds.
 _COUNT_CONNECTIONS = "SELECT 1 FROM pg_stat_activity WHERE backend_type = 'client backend'"
+#: Makes every sequence of a database go on from one number.
+_START_KEYS = (
+    "SELECT setval(format('%%I.%%I', schemaname, sequencename)::regclass, %s) FROM pg_sequences"
+)
 
 
 @final
@@ -113,7 +122,6 @@ class Tally:
     """What the clients saw: each request's seconds, and the most in flight at once."""
 
     seconds: list[float] = field(default_factory=list)
-    server_errors: int = 0
     peak: int = 0
     _in_flight: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock)
@@ -131,12 +139,6 @@ class Tally:
             with self._lock:
                 self._in_flight -= 1
                 self.seconds.append(time.perf_counter() - started)
-
-    def answered(self, status: int) -> None:
-        """Count a response the server failed to produce."""
-        if status >= 500:
-            with self._lock:
-                self.server_errors += 1
 
     def within(self, share: float) -> float:
         """Return the seconds that ``share`` of the requests finished within."""
@@ -242,7 +244,8 @@ class LiveHandler:
                 content = answer.read()
         finally:
             connection.close()
-        self._tally.answered(answer.status)
+        if answer.status >= 500:
+            pytest.fail(f"the server answered {answer.status}; see {SERVER_LOG}")
         response = build_response(answer.status, answer.reason, answer.getheaders(), content)
         response.wsgi_request = request
         return response
@@ -282,7 +285,9 @@ def refusal(item: pytest.Item, plain_fixtures: frozenset[str]) -> str:
     marks = {mark.name for mark in item.iter_markers()} - _PLAIN_MARKS
     if marks:
         return f"is marked {', '.join(sorted(marks))}"
-    fixtures = set(item.fixturenames) - plain_fixtures - set(_arguments(item))
+    given = set(_arguments(item))
+    asked = set(inspect.signature(_function(item)).parameters)
+    fixtures = ((set(item.fixturenames) - plain_fixtures) | asked) - given
     return f"takes the fixtures {', '.join(sorted(fixtures))}" if fixtures else ""
 
 
@@ -309,16 +314,9 @@ def _wanted(config: pytest.Config) -> bool:
     return bool(config.getoption("--live-batch"))
 
 
-def _option(config: pytest.Config, name: str) -> str:
-    value: object = config.getoption(name)
-    return str(value)
-
-
 def pytest_addoption(parser: pytest.Parser) -> None:
-    """Add the batch's options."""
-    group = parser.getgroup("live batch")
-    group.addoption("--live-batch", action="store_true", help="run the live batch")
-    group.addoption("--live-clients", type=int, default=200, help="the tests of one wave")
+    """Add ``--live-batch``."""
+    parser.addoption("--live-batch", action="store_true", help="run the live batch")
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -359,7 +357,7 @@ def _server(dsn: str) -> Generator[int]:
     with (
         (REPO_ROOT / SERVER_LOG).open("w", encoding="utf-8") as log,
         subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve()), "serve"],
+            [sys.executable, "-W", "error", str(Path(__file__).resolve()), "serve"],
             env=environ,
             stdout=subprocess.PIPE,
             stderr=log,
@@ -425,13 +423,16 @@ def _leave() -> None:
 
 
 @contextmanager
-def _own_database(name: str, template: str) -> Generator[None]:
-    """Give this thread the database ``name``, a copy of ``template``, for the block."""
+def _own_database(index: int, template: str) -> Generator[str]:
+    """Give this thread a copy of ``template`` for the run's ``index``-th test; yield its name."""
+    name = f"live_{index}"
     with _maintenance() as cursor:
         cursor.execute(f'CREATE DATABASE "{name}" TEMPLATE "{template}"')
     _use_database(name)
     try:
-        yield
+        with connection.cursor() as cursor:
+            cursor.execute(_START_KEYS, [(index + 1) * KEYS_PER_DATABASE])
+        yield name
     finally:
         connections.close_all()
         with _maintenance() as cursor:
@@ -440,16 +441,19 @@ def _own_database(name: str, template: str) -> Generator[None]:
 
 def _run_test(
     item: pytest.Function,
-    database: str,
+    index: int,
     template: str,
     gate: Gate,
 ) -> pytest.CallInfo[None]:
-    """Run one test on this thread; its first request waits for the wave."""
-    _SEAT.gate, _SEAT.database, _SEAT.sent = gate, database, False
+    """Run the run's ``index``-th test on this thread; its first request waits for the wave."""
+    _SEAT.gate, _SEAT.sent = gate, False
 
     def call() -> None:
-        with _own_database(database, template):
-            _ = _function(item)(**_arguments(item))
+        with _own_database(index, template) as _SEAT.database:
+            try:
+                _ = _function(item)(**_arguments(item))
+            except pytest.skip.Exception as skipped:
+                pytest.fail(f"it skipped ({skipped}); take it out of {TESTS_FILE}")
         if not _SEAT.sent:
             pytest.fail(f"it sent no request; take it out of {TESTS_FILE}")
 
@@ -459,12 +463,16 @@ def _run_test(
         _leave()
 
 
-def _run_wave(items: Sequence[pytest.Function], template: str) -> list[pytest.CallInfo[None]]:
-    """Run ``items`` at the same time, each on its own copy of ``template``."""
-    databases = [f"live_{index}" for index in range(len(items))]
-    gate = Gate(len(items))
-    with ThreadPoolExecutor(len(items)) as pool:
-        return list(pool.map(_run_test, items, databases, repeat(template), repeat(gate)))
+def _run_waves(items: Sequence[pytest.Function], template: str) -> None:
+    """Run ``items``, ``WAVE`` at the same time, each on its own copy of ``template``; report each."""
+    for first in range(0, len(items), WAVE):
+        wave = items[first : first + WAVE]
+        gate = Gate(len(wave))
+        with ThreadPoolExecutor(len(wave)) as pool:
+            calls = pool.map(_run_test, wave, count(first), repeat(template), repeat(gate))
+            for item, call in zip(wave, calls, strict=True):
+                report = pytest.TestReport.from_item_and_call(item, call)
+                item.ihook.pytest_runtest_logreport(report=report)
 
 
 def _summary(
@@ -481,7 +489,6 @@ def _summary(
             f"request seconds: half within {tally.within(0.5):.2f}, "
             f"95% within {tally.within(0.95):.2f}, slowest {tally.within(1):.2f}"
         ),
-        f"{tally.server_errors} answers of status 500 or above",
         f"at most {open_connections} database connections open at once",
     ]
 
@@ -491,8 +498,6 @@ _SUMMARY = pytest.StashKey[list[str]]()
 
 def _run_batch(session: pytest.Session, items: Sequence[pytest.Function]) -> None:
     """Start the server, run every wave and report each test."""
-    config = session.config
-    wave = int(_option(config, "--live-clients"))
     setup_test_environment(debug=False)
     _ = setup_databases(verbosity=0, interactive=False)
     database = f"{connection.settings_dict['NAME']}"
@@ -507,17 +512,9 @@ def _run_batch(session: pytest.Session, items: Sequence[pytest.Function]) -> Non
             return LiveHandler(port, tally, enforce_csrf_checks=all(enforce_csrf_checks))
 
         django.test.client.ClientHandler = handler
-        for first in range(0, len(items), wave):
-            group = items[first : first + wave]
-            for item, call in zip(
-                group,
-                _run_wave(group, database),
-                strict=True,
-            ):
-                report = pytest.TestReport.from_item_and_call(item, call)
-                item.ihook.pytest_runtest_logreport(report=report)
+        _run_waves(items, database)
     seconds = time.perf_counter() - started
-    config.stash[_SUMMARY] = _summary(len(items), seconds, tally, peaks[0])
+    session.config.stash[_SUMMARY] = _summary(len(items), seconds, tally, peaks[0])
 
 
 @pytest.hookimpl(tryfirst=True)

@@ -10,14 +10,14 @@ module's docstring for why a partial reload leaves the combined build raising a
 
 ``reload_all_project_schemas`` rebuilds the full project schema by reloading every
 contributing app in a dependency-safe order, so the rebuild is complete and
-order-independent. It takes seconds, so a worker runs it only for a test that reads the
-result. A function-scoped guard empties the served schema's optimizer plan cache for
-every test and fingerprints the complete registration state. If a test changes any app
-registration or contributing module, teardown marks the registry stale, including after
-an assertion failure, and the next test that reads the project schema runs the full
-rebuild under ambient settings first. The registry also counts as stale when a worker
-reaches these suites from another one, and a stale registry is rebuilt when it leaves
-them for another.
+order-independent. It takes seconds, so a worker runs it once to import the project schema
+and then only for a test that reads a stale one. A function-scoped guard empties the served
+schema's optimizer plan cache for every test and fingerprints the complete registration
+state. If a test changes any app registration or contributing module, teardown marks the
+registry stale, including after an assertion failure, and the next test that reads the
+project schema runs the full rebuild under ambient settings first. The registry also counts
+as stale when a worker reaches these suites from another one, and a stale registry is
+rebuilt when it leaves them for another.
 
 Two fixtures take the place of that rebuild. A test that requests ``private_registry``
 starts on an empty registry it fills with its own types. A test that requests
@@ -38,7 +38,7 @@ so an async suite counts statements here instead.
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
 
 import pytest
@@ -57,16 +57,24 @@ from django_strawberry_framework.utils.write_transaction import pipeline_write_p
 _LIVE_SUITES = Path(__file__).parent
 
 #: ``stale``: whether this worker's registrations are anything but the last full rebuild's.
-#: ``leaving``: whether the worker's next test belongs to another suite.
-_PROJECT_SCHEMA: dict[str, bool] = {"stale": True, "leaving": False}
+_PROJECT_SCHEMA: dict[str, bool] = {"stale": True}
 
 
-@pytest.hookimpl(tryfirst=True)
-def pytest_runtest_teardown(nextitem: pytest.Item | None) -> None:
-    """Note whether this worker's next test is outside the acceptance suites."""
-    _PROJECT_SCHEMA["leaving"] = nextitem is not None and not nextitem.path.is_relative_to(
-        _LIVE_SUITES,
-    )
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(nextitem: pytest.Item | None) -> Generator[None, object, object]:
+    """Leave the full project schema to a test outside these suites that runs next.
+
+    That test may change what the registration fingerprint does not see, so the registry
+    counts as stale once the worker comes back. A hook and not a fixture, because a skipped
+    test sets no fixture up, and last, because the rebuild reads the ambient settings.
+    """
+    try:
+        return (yield)
+    finally:
+        if nextitem is not None and not nextitem.path.is_relative_to(_LIVE_SUITES):
+            if _PROJECT_SCHEMA["stale"]:
+                reload_all_project_schemas()
+            _PROJECT_SCHEMA["stale"] = True
 
 
 def _withdraw_project_schema() -> None:
@@ -119,26 +127,9 @@ def reload_all_project_app_schemas() -> Callable[[], None]:
     return reload_all_project_schemas
 
 
-@pytest.fixture(scope="module", autouse=True)
-def _reload_project_schema_for_acceptance_tests(
-    reload_all_project_app_schemas: Callable[[], None],
-) -> Iterator[None]:
-    """Leave the full project schema to a suite that runs after these on this worker.
-
-    That suite may change what the registration fingerprint does not see, so the registry
-    counts as stale once the worker comes back.
-    """
-    yield
-    if _PROJECT_SCHEMA["leaving"]:
-        if _PROJECT_SCHEMA["stale"]:
-            reload_all_project_app_schemas()
-        _PROJECT_SCHEMA["stale"] = True
-
-
 @pytest.fixture(autouse=True)
-def _isolate_project_schema_for_acceptance_test(
+def _reload_project_schema_for_acceptance_tests(
     request: pytest.FixtureRequest,
-    _reload_project_schema_for_acceptance_tests: None,
     reload_all_project_app_schemas: Callable[[], None],
 ) -> Iterator[None]:
     """Start each test on the full project schema with an empty plan cache.
@@ -170,7 +161,7 @@ def _isolate_project_schema_for_acceptance_test(
 
 
 @pytest.fixture
-def private_registry(_isolate_project_schema_for_acceptance_test: None) -> None:
+def private_registry(_reload_project_schema_for_acceptance_tests: None) -> None:
     """Start the test on an empty registry it fills with its own types.
 
     The test never reads the project schema, so the autouse guard does not rebuild one an

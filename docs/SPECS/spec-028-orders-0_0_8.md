@@ -899,7 +899,7 @@ The `ForeignObject` order contracts, over `ShelfLabel.shelf` (carriers `branch` 
 
 A keyset connection pages a `ForeignObject` term by a seek over its carriers in [`examples/fakeshop/test_query/test_keyset_order_terms_api.py::test_foreign_object_keyset_order_seeks_over_all_scalar_carriers`][test-keyset-order-terms-api] (the fakeshop link has a relation carrier and a hiding target type, so a keyset connection refuses its term). The carrier expansion, the `"__all__"` predicate's guard and the pair-correlated links are pinned at the helpers in [`tests/utils/test_relations.py`][test-utils-relations] (`test_carrier_backed_link_answers_only_a_forward_foreign_object`, `test_order_column_paths_expands_only_a_terminal_foreign_object`, `test_non_pk_forward_link_answers_only_links_keyed_by_other_columns`).
 
-Every live suite in `test_query/` picks up the module-scoped autouse fixture `_reload_project_schema_for_acceptance_tests` in [`examples/fakeshop/test_query/conftest.py`][fakeshop-test-conftest]; the order binding re-runs on the post-reload `finalize_django_types()`.
+Every live suite in `test_query/` picks up the autouse fixture `_reload_project_schema_for_acceptance_tests` in [`examples/fakeshop/test_query/conftest.py`][fakeshop-test-conftest]; the order binding re-runs on the post-reload `finalize_django_types()`.
 
 ### `examples/fakeshop/test_query/test_order_target_scope_api.py`
 

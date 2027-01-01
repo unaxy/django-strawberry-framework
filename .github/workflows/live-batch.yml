@@ -74,4 +74,4 @@ jobs:
           -o addopts="--tb=short" examples/fakeshop/test_query
       - name: Show the server's log
         if: failure()
-        run: tail -n 400 live-server.log || true
+        run: cat live-server.log

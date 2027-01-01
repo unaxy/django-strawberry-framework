@@ -84,17 +84,34 @@ def test_the_workflow_runs_every_shard_of_one_count(name: str, lists: int) -> No
     """A shard left out of the matrix would leave its tests unrun."""
     job = workflow_jobs(load_workflow(WORKFLOW_DIR / "django.yml"))[name]
     found = _shard_lists(job)
-    scripts = [step_script(step) for step in job_steps(job)]
 
     assert len(found) == lists
     assert found == [
         [f"{index}-of-{len(shards)}" for index in range(1, len(shards) + 1)] for shards in found
     ]
-    assert sum('-p scripts.django_shards --shard "$SHARD"' in script for script in scripts) == 1
+    runs = [
+        step
+        for step in job_steps(job)
+        if '-p scripts.django_shards --shard "$SHARD"' in step_script(step)
+    ]
+    assert [json_at(step, "env", "SHARD") for step in runs] == ["${{ matrix.shard }}"]
+
+
+def _has_a_wide_scope(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Whether ``node`` is a fixture that outlives one test."""
+    return any(
+        keyword.arg == "scope" and ast.literal_eval(keyword.value) != "function"
+        for decorator in node.decorator_list
+        if isinstance(decorator, ast.Call)
+        for keyword in decorator.keywords
+    )
 
 
 def test_the_separable_modules_share_no_set_up_wider_than_one_test() -> None:
-    """A fixture or ``setUpClass`` that several tests share would run once per worker."""
+    """A fixture or ``setUpClass`` that several tests share would run once per worker.
+
+    ``routed_refetch_model`` may: it declares a model and holds no state.
+    """
     live = sorted((django_shards.REPO_ROOT / LIVE).glob("test_*.py"))
     named = [django_shards.REPO_ROOT / name for name in sorted(django_shards.SEPARABLE_MODULES)]
     shared = {
@@ -107,11 +124,12 @@ def test_the_separable_modules_share_no_set_up_wider_than_one_test() -> None:
         f"{path.name}::{node.name}"
         for path in (*live, *named)
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-        if isinstance(node, ast.FunctionDef) and node.name in shared
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        and (node.name in shared or _has_a_wide_scope(node))
     ]
 
     assert live
-    assert found == []
+    assert found == ["test_node_refetch_api.py::routed_refetch_model"]
 
 
 def _run(root: Path, *arguments: str, on_github: str = "true") -> subprocess.CompletedProcess[str]:
@@ -183,6 +201,39 @@ def test_the_shards_of_a_real_run_hold_every_test_exactly_once(
     assert len(whole) == 21
     assert sorted(nodeid for shard in shards for nodeid in shard) == whole
     assert all(any("test_library_api" in nodeid for nodeid in shard) for shard in shards)
+
+
+def test_a_shard_hands_out_whole_modules_whole_and_live_tests_one_by_one(tmp_path: Path) -> None:
+    """Order and workers of one shard: the package module, then the live tests.
+
+    The package module stays on one worker, whose registry its fixtures own. Of the live module's
+    tests the one that replaces the project schema goes first, and each goes to any worker.
+    """
+    _ = (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    cases = "@pytest.mark.parametrize('n', range(6))\ndef test_case(n): pass\n"
+    package = tmp_path / "tests/test_other.py"
+    live = tmp_path / LIVE / "test_new.py"
+    replacing = (
+        "@pytest.fixture\ndef private_registry(): pass\ndef test_private(private_registry): pass\n"
+    )
+    for path, rest in ((package, ""), (live, replacing)):
+        path.parent.mkdir(parents=True)
+        _ = path.write_text(f"import pytest\n{cases}{rest}", encoding="utf-8")
+
+    shard = ("--shard", "1-of-1")
+    alone = _run(tmp_path, *shard, "-n0").stdout
+    order: list[tuple[str, str]] = re.findall(r"(\w+)\.py::(\w+)\S* PASSED", alone)
+    workers = {
+        path: len({*re.findall(r"\[(gw\d)\]", _run(tmp_path, *shard, "-n2", path).stdout)})
+        for path in ("tests", LIVE)
+    }
+
+    assert order == [
+        *[("test_other", "test_case")] * 6,
+        ("test_new", "test_private"),
+        *[("test_new", "test_case")] * 6,
+    ]
+    assert workers == {"tests": 1, LIVE: 2}
 
 
 def test_refresh_adds_up_the_shards_and_refuses_an_unfinished_log(
