@@ -14,6 +14,8 @@ from django.db import DEFAULT_DB_ALIAS, connections
 from django.urls import resolve
 from django.utils.module_loading import import_string
 
+from scripts._time_split import with_time_split
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
@@ -48,6 +50,11 @@ def application(*, keep_connections: bool = False) -> WSGIHandler:
 def measured_application() -> WSGIApplication:
     """Return fakeshop for a server that reuses its threads, with the yardstick beside it."""
     return beside_yardstick(application(keep_connections=True))
+
+
+def timed_application() -> WSGIApplication:
+    """Return fakeshop for a server that reuses its threads, telling where each answer's time went."""
+    return with_time_split(application(keep_connections=True))
 
 
 def beside_yardstick(fakeshop: WSGIApplication) -> WSGIApplication:

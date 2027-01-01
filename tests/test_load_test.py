@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from collections import Counter
 from contextlib import nullcontext
 from io import BufferedIOBase
@@ -29,6 +30,7 @@ from typing_extensions import final, override
 from scripts import load_test
 from scripts._fakeshop_server import YARDSTICK_PATH, beside_yardstick
 from scripts._yardstick import SHELVES
+from scripts.load_chart import Split
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Mapping
@@ -711,6 +713,45 @@ def test_a_run_holds_the_answers_against_the_rows_left(monkeypatch: pytest.Monke
     assert problems[-1] == "item 8 was ('n7', 9, 'old'), and is None"
 
 
+@pytest.mark.django_db
+def test_the_time_of_every_answer_is_split(
+    monkeypatch: pytest.MonkeyPatch,
+    ledger: load_test.Ledger,
+) -> None:
+    """Each answer's header is read from the client that got it, next to the time it waited."""
+    _ = seed_data(1)
+    shelf = Item.objects.count()
+    _ = Item.objects.create(name="race-0", category=Item.objects.earliest("pk").category)
+
+    def act(browser: load_test.Browser, _ledger: load_test.Ledger) -> None:
+        time.sleep(0.02)
+        if browser.user == "lost":
+            raise load_test.LostRequestError("TimeoutError")
+        browser.split = json.dumps({"seconds": 0.01, "other": 2})
+
+    def watch(work: Callable[[], None]) -> dict[str, float]:
+        work()
+        return {"database": 1.0}
+
+    def start(_port: int, _password: str) -> tuple[list[tuple[str, str]], load_test.Ledger]:
+        return [("lost", "s"), *[("u", "s")] * (load_test.USERS - 1)], ledger
+
+    monkeypatch.setattr(load_test, "_open", start)
+    monkeypatch.setattr(load_test, "_ACTIONS", dict.fromkeys(load_test.ROUND, act))
+    monkeypatch.setattr(load_test, "watch_database", watch)
+    monkeypatch.setattr(load_test, "CHART_SECONDS", 0.1)
+
+    split = load_test.split_time(1, "p", 3)
+
+    assert (split.clients, split.database) == (3, {"database": 1.0})
+    assert set(split.served) == {0.01}
+    assert min(split.waited) >= 0.02
+    assert split.samples["other"] == 2 * len(split.served)
+    assert split.elapsed >= 0.1
+    assert split.missed > 0
+    assert Item.objects.count() == shelf
+
+
 @pytest.mark.parametrize(("problems", "code"), [([], 0), (["bad"], 1)])
 def test_a_problem_fails_the_job(
     monkeypatch: pytest.MonkeyPatch,
@@ -720,11 +761,21 @@ def test_a_problem_fails_the_job(
 ) -> None:
     """The exit code follows the problems, and the job's page gets the report."""
     page = tmp_path / "page.md"
-    asked: list[int] = []
+    asked: list[tuple[int, str]] = []
+    charted: list[int] = []
 
-    def server(_dsn: str, workers: int) -> AbstractContextManager[tuple[int, int]]:
-        asked.append(workers)
+    def server(
+        _dsn: str,
+        workers: int,
+        application: str = "",
+    ) -> AbstractContextManager[tuple[int, int]]:
+        asked.append((workers, application))
         return nullcontext((1, 2))
+
+    def split_time(_port: int, _password: str, clients: int) -> Split:
+        charted.append(clients)
+        assert "| 25 |" in page.read_text(encoding="utf-8"), "a broken chart would cost the report"
+        return Split(clients)
 
     def run(*_arguments: object) -> tuple[list[load_test.Step], list[load_test.Step], list[str]]:
         return [_step(25)], [], problems
@@ -736,6 +787,7 @@ def test_a_problem_fails_the_job(
         monkeypatch.setattr(load_test, name, nothing)
     monkeypatch.setattr(load_test, "_server", server)
     monkeypatch.setattr(load_test, "_run", run)
+    monkeypatch.setattr(load_test, "split_time", split_time)
     monkeypatch.setattr(os, "cpu_count", lambda: 3)
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
@@ -747,8 +799,27 @@ def test_a_problem_fails_the_job(
     finally:
         _ = threading.stack_size(stack)
 
-    assert asked == [3]
+    fine = not problems
+    assert asked == [(3, ""), (3, "timed_application")][: 1 + fine]
+    assert charted == [3, load_test.MUST_HOLD] * fine
     assert ("bad" in page.read_text(encoding="utf-8")) == bool(problems)
+
+
+def test_a_server_that_fails_while_charted_fails_no_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The load test has judged the run by then, and the page says why it has no charts."""
+
+    def server(*_arguments: object) -> AbstractContextManager[tuple[int, int]]:
+        return nullcontext((1, 2))
+
+    def split_time(*_arguments: object) -> Split:
+        raise load_test.LostRequestError("TimeoutError")
+
+    monkeypatch.setattr(load_test, "_server", server)
+    monkeypatch.setattr(load_test, "split_time", split_time)
+
+    told = load_test._charts("dsn", 4, "p")
+
+    assert told == "No charts of where the time goes: LostRequestError('TimeoutError')"
 
 
 @pytest.mark.parametrize(

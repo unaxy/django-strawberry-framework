@@ -34,6 +34,9 @@ another on the same kind of machine; they are not what a deployment reaches. The
 PostgreSQL (``FAKESHOP_PG_DSN``) and a runner to itself, so it is refused off GitHub Actions::
 
     python -m scripts.load_test
+
+A run that nothing failed ends with the charts of ``load_chart.py``: where its requests' time went,
+with one client for each process and with ``MUST_HOLD``.
 """
 
 from __future__ import annotations
@@ -68,6 +71,8 @@ from django.utils.crypto import get_random_string
 from typing_extensions import TypeIs, final
 
 from scripts._fakeshop_server import REPO_ROOT, YARDSTICK_PATH
+from scripts._time_split import HEADER as SPLIT_HEADER
+from scripts.load_chart import Split, charts, watch_database
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
@@ -90,6 +95,8 @@ MUST_HOLD = 200
 SLOW_SECONDS = 5.0
 #: An answer faster than this is never too slow, however fast the machine.
 LEAST_LIMIT_SECONDS = 1.0
+#: The seconds of each measurement that ``load_chart.py`` draws.
+CHART_SECONDS = 8.0
 #: The seconds of each of the two yardstick measurements.
 YARDSTICK_SECONDS = 5.0
 #: Seconds a client waits for an answer before it counts the request as lost.
@@ -184,6 +191,8 @@ class Browser:
         """Be ``user`` at the server on ``port``, waiting ``patience`` seconds for an answer."""
         self.user: str = user
         self.session: str = session
+        #: What a server that times its answers said of the latest one.
+        self.split: str = ""
         self._connection: HTTPConnection = HTTPConnection("127.0.0.1", port, timeout=patience)
 
     def ask(self, query: str, variables: Mapping[str, object] | None = None) -> object:
@@ -218,6 +227,7 @@ class Browser:
         except (OSError, HTTPException) as error:
             self.close()
             raise LostRequestError(type(error).__name__) from error
+        self.split = answer.headers.get(SPLIT_HEADER, "")
         for cookie in answer.headers.get_all("Set-Cookie", []):
             name, _, value = cookie.partition(";")[0].partition("=")
             if name == "sessionid":
@@ -601,7 +611,11 @@ def worker_memory(master: int) -> dict[int, int]:
 
 
 @contextmanager
-def _server(dsn: str, workers: int) -> Generator[tuple[int, int]]:
+def _server(
+    dsn: str,
+    workers: int,
+    application: str = "measured_application",
+) -> Generator[tuple[int, int]]:
     """Serve fakeshop from the database ``dsn`` names; yield the port and gunicorn's process id."""
     listener = socket.create_server(("127.0.0.1", 0), backlog=4096)
     port = urlsplit(f"//{listener.getsockname()[0]}:{listener.getsockname()[1]}").port or 0
@@ -623,7 +637,7 @@ def _server(dsn: str, workers: int) -> Generator[tuple[int, int]]:
         "gunicorn",
         *(f"--{name}={value}" for name, value in options.items()),
         "--no-control-socket",
-        "scripts._fakeshop_server:measured_application()",
+        f"scripts._fakeshop_server:{application}()",
     ]
     with (
         (REPO_ROOT / SERVER_LOG).open("w", encoding="utf-8") as log,
@@ -782,8 +796,8 @@ def find_problems(
     return found + ledger.faults(rows)
 
 
-def _run(port: int, master: int, password: str) -> tuple[list[Step], list[Step], list[str]]:
-    """Send every step; return them, the yardstick's two and what went wrong."""
+def _open(port: int, password: str) -> tuple[list[tuple[str, str]], Ledger]:
+    """Log every user in; return their names and sessions, and a ledger that starts now."""
     sessions: list[tuple[str, str]] = []
     for number in range(1, USERS + 1):
         browser = Browser(port, f"staff_{number}", patience=_BOOT_SECONDS)
@@ -793,7 +807,42 @@ def _run(port: int, master: int, password: str) -> tuple[list[Step], list[Step],
     first = Browser(port, *sessions[0])
     ledger = Ledger(pick(first.ask(_READ), "allItems"), _items())
     first.close()
+    return sessions, ledger
 
+
+def split_time(port: int, password: str, clients: int) -> Split:
+    """Return where the time of the load's requests goes with ``clients`` clients.
+
+    The items that an earlier ledger's clients made go first: while their names are taken, every
+    creation is refused, and then nothing is deleted either.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute("DELETE FROM products_item WHERE name LIKE 'race-%'")
+    sessions, ledger = _open(port, password)
+    browsers = [Browser(port, *sessions[number % USERS]) for number in range(clients)]
+    act = act_on(ledger)
+    split = Split(clients)
+    lock = threading.Lock()
+
+    def timed(browser: Browser, turn: int) -> None:
+        sent = time.perf_counter()
+        act(browser, turn)
+        waited = time.perf_counter() - sent
+        with lock:
+            split.add(waited, browser.split)
+
+    def work() -> None:
+        step = run_step(browsers, timed, CHART_SECONDS)
+        split.elapsed = step.elapsed
+        split.missed = sum(step.lost.values()) + len(step.wrong)
+
+    split.database = watch_database(work)
+    return split
+
+
+def _run(port: int, master: int, password: str) -> tuple[list[Step], list[Step], list[str]]:
+    """Send every step; return them, the yardstick's two and what went wrong."""
+    sessions, ledger = _open(port, password)
     yardsticks: list[Step] = []
 
     def send(clients: int) -> Step:
@@ -816,6 +865,25 @@ def refusal(environ: Mapping[str, str]) -> str:
     return "" if environ.get("FAKESHOP_PG_DSN") else "the load test needs FAKESHOP_PG_DSN"
 
 
+def _publish(text: str) -> None:
+    """Print ``text`` and add it to the job's page."""
+    print(f"\n{text}", flush=True)
+    page = os.environ.get("GITHUB_STEP_SUMMARY")
+    if page:
+        with pathlib.Path(page).open("a", encoding="utf-8") as handle:
+            _ = handle.write(f"{text}\n\n")
+
+
+def _charts(dsn: str, workers: int, password: str) -> str:
+    """Return the charts, or why there are none: the run is judged already."""
+    try:
+        with _server(dsn, workers, "timed_application") as (port, _):
+            splits = [split_time(port, password, clients) for clients in (workers, MUST_HOLD)]
+    except (LostRequestError, WrongAnswerError) as error:
+        return f"No charts of where the time goes: {error!r}"
+    return charts(splits)
+
+
 def main() -> int:
     """Run the load test; return 1 if anything failed it."""
     if reason := refusal(os.environ):
@@ -836,14 +904,11 @@ def main() -> int:
         print(HEADER, flush=True)
         with _server(dsn, workers) as (port, master):
             steps, yardsticks, problems = _run(port, master, password)
+        _publish(_report(steps, yardsticks, workers, problems))
+        if not problems:
+            _publish(_charts(dsn, workers, password))
     finally:
         teardown_databases(databases, verbosity=0)
-    report = _report(steps, yardsticks, workers, problems)
-    print(f"\n{report}")
-    page = os.environ.get("GITHUB_STEP_SUMMARY")
-    if page:
-        with pathlib.Path(page).open("a", encoding="utf-8") as handle:
-            _ = handle.write(f"{report}\n")
     return int(bool(problems))
 
 

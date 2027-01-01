@@ -555,6 +555,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── test_live_batch.py            # Script tests for ``scripts/live_batch.py``, which sends live tests to one real server.
 ├── test_live_suite_schema.py     # Script test for ``examples/fakeshop/test_query/conftest.py``: who finds the project schema.
 ├── test_load_balancing.py        # Script tests for ``docs/fleet/scripts/load_balancing.py``, the fleet machine picker.
+├── test_load_chart.py            # Script tests for ``scripts/load_chart.py`` and ``scripts/_time_split.py``, the load test's charts.
 ├── test_load_test.py             # Script tests for ``scripts/load_test.py``, which loads fakeshop on a production server.
 ├── test_locks.py                 # Script tests for ``scripts/_locks.py``: the shared lock rule and a checkout's one-at-a-time tool locks.
 ├── test_model_field_annotations.py  # Model field annotations agree with the fields they annotate.
@@ -989,6 +990,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── test_live_batch.py            # Script tests for ``scripts/live_batch.py``, which sends live tests to one real server.
 ├── test_live_suite_schema.py     # Script test for ``examples/fakeshop/test_query/conftest.py``: who finds the project schema.
 ├── test_load_balancing.py        # Script tests for ``docs/fleet/scripts/load_balancing.py``, the fleet machine picker.
+├── test_load_chart.py            # Script tests for ``scripts/load_chart.py`` and ``scripts/_time_split.py``, the load test's charts.
 ├── test_load_test.py             # Script tests for ``scripts/load_test.py``, which loads fakeshop on a production server.
 ├── test_locks.py                 # Script tests for ``scripts/_locks.py``: the shared lock rule and a checkout's one-at-a-time tool locks.
 ├── test_model_field_annotations.py  # Model field annotations agree with the fields they annotate.
