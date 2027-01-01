@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING
 from wsgiref.simple_server import WSGIRequestHandler, make_server
@@ -28,7 +29,8 @@ from typing_extensions import override
 from scripts import live_batch
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterable
+    from collections.abc import Callable, Generator, Iterable, Sequence
+    from contextlib import AbstractContextManager
 
     from _typeshed.wsgi import StartResponse, WSGIEnvironment
 
@@ -359,13 +361,19 @@ def _run_tree(root: Path, *names: str) -> subprocess.CompletedProcess[str]:
     for name, text in files.items():
         (root / name).parent.mkdir(exist_ok=True)
         _ = (root / name).write_text(text, encoding="utf-8")
-    dropped = ("PYTEST", "COV", "FAKESHOP")
+    dropped = (
+        "PYTEST",
+        "COV",
+        "FAKESHOP",
+        "FORCE_COLOR",
+    )
     env = {key: value for key, value in os.environ.items() if not key.startswith(dropped)}
     repo = live_batch.REPO_ROOT
     env |= {
         "PYTHONPATH": os.pathsep.join([str(repo), str(repo / "examples/fakeshop")]),
         "DJANGO_SETTINGS_MODULE": "config.test_settings",
         "GITHUB_ACTIONS": "true",
+        "COLUMNS": "200",
     }
     plugins = (
         "-p",
@@ -388,6 +396,64 @@ def _run_tree(root: Path, *names: str) -> subprocess.CompletedProcess[str]:
         text=True,
         check=False,
     )
+
+
+class _Recorder:
+    """A database connection and its cursor in one, which keeps what it is told to execute."""
+
+    def __init__(self) -> None:
+        """Start with nothing executed."""
+        self.executed: list[tuple[object, ...]] = []
+
+    def cursor(self) -> AbstractContextManager[_Recorder]:
+        """Return itself as the cursor."""
+        return nullcontext(self)
+
+    def execute(self, *statement: object) -> None:
+        """Keep the statement and its parameters."""
+        self.executed.append(statement)
+
+    def close_all(self) -> None:
+        """Close nothing."""
+
+
+@pytest.mark.parametrize(("index", "start"), [(0, 100_000), (1, 200_000)])
+def test_two_tests_count_their_keys_from_different_starts(
+    monkeypatch: pytest.MonkeyPatch,
+    index: int,
+    start: int,
+) -> None:
+    """Equal keys would let an answer from another client's database read as the right one."""
+    database = _Recorder()
+    monkeypatch.setattr(live_batch, "connection", database)
+    monkeypatch.setattr(live_batch, "connections", database)
+    monkeypatch.setattr(live_batch, "_maintenance", _Recorder().cursor)
+    monkeypatch.setattr(live_batch, "_use_database", str)
+
+    with live_batch._own_database(index, "empty") as name:
+        assert name == f"live_{index}"
+
+    assert database.executed == [(live_batch._START_KEYS, [start])]
+
+
+def test_a_warning_is_an_error_in_the_server(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The suites' own run fails on a warning, and nobody reads a passing server's log."""
+    commands: list[Sequence[str]] = []
+
+    def start(command: Sequence[str], **_options: object) -> None:
+        commands.append(command)
+        raise InterruptedError
+
+    monkeypatch.setattr(subprocess, "Popen", start)
+    monkeypatch.setattr(live_batch, "REPO_ROOT", tmp_path)
+
+    with pytest.raises(InterruptedError), live_batch._server("postgres://u:p@127.0.0.1/x"):
+        pass
+
+    assert [command[1:3] for command in commands] == [["-W", "error"]]
 
 
 def test_a_batch_reports_each_listed_test_by_what_the_server_answered(tmp_path: Path) -> None:
