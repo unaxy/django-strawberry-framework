@@ -27,6 +27,7 @@ from django.test import Client
 from typing_extensions import override
 
 from scripts import live_batch
+from scripts._fakeshop_server import REPO_ROOT
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Sequence
@@ -38,11 +39,11 @@ if TYPE_CHECKING:
 @pytest.fixture(scope="module")
 def tests_by_module() -> dict[str, set[str]]:
     """The test functions of every module the list names."""
-    modules = {nodeid.partition("::")[0] for nodeid in live_batch.load_tests(live_batch.REPO_ROOT)}
+    modules = {nodeid.partition("::")[0] for nodeid in live_batch.load_tests(REPO_ROOT)}
     return {
         module: {
             node.name
-            for node in ast.parse((live_batch.REPO_ROOT / module).read_text(encoding="utf-8")).body
+            for node in ast.parse((REPO_ROOT / module).read_text(encoding="utf-8")).body
             if isinstance(node, ast.FunctionDef)
         }
         for module in modules
@@ -51,7 +52,7 @@ def tests_by_module() -> dict[str, set[str]]:
 
 def test_the_list_names_tests_that_exist(tests_by_module: dict[str, set[str]]) -> None:
     """A renamed or deleted test leaves the list in the same change, not in a failed batch."""
-    listed = live_batch.load_tests(live_batch.REPO_ROOT)
+    listed = live_batch.load_tests(REPO_ROOT)
     defined = {f"{module}::{name}" for module, names in tests_by_module.items() for name in names}
 
     assert listed
@@ -368,7 +369,7 @@ def _run_tree(root: Path, *names: str) -> subprocess.CompletedProcess[str]:
         "FORCE_COLOR",
     )
     env = {key: value for key, value in os.environ.items() if not key.startswith(dropped)}
-    repo = live_batch.REPO_ROOT
+    repo = REPO_ROOT
     env |= {
         "PYTHONPATH": os.pathsep.join([str(repo), str(repo / "examples/fakeshop")]),
         "DJANGO_SETTINGS_MODULE": "config.test_settings",

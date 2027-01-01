@@ -52,17 +52,16 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import django.test.client
 import pytest
-from django.conf import settings
 from django.core.handlers.wsgi import WSGIRequest
 from django.core.servers.basehttp import ThreadedWSGIServer, WSGIRequestHandler
-from django.core.wsgi import get_wsgi_application
 from django.db import DEFAULT_DB_ALIAS, connection, connections
 from django.http import HttpResponse
 from django.test.utils import setup_databases, setup_test_environment
-from django.urls import resolve
 from django.utils.crypto import get_random_string
 from pytest_django.plugin import blocking_manager_key
 from typing_extensions import TypeIs, final
+
+from scripts._fakeshop_server import REPO_ROOT, application
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Sequence
@@ -70,7 +69,6 @@ if TYPE_CHECKING:
     from _typeshed.wsgi import StartResponse, WSGIEnvironment
     from django.db.backends.utils import CursorWrapper
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
 TESTS_FILE = "scripts/live_batch_tests.json"
 SERVER_LOG = "live-server.log"
 #: The request header that names the database a test has to itself.
@@ -361,9 +359,11 @@ def _server(dsn: str) -> Generator[int]:
                 sys.executable,
                 "-W",
                 "error",
-                str(Path(__file__).resolve()),
+                "-m",
+                "scripts.live_batch",
                 "serve",
             ],
+            cwd=REPO_ROOT,
             env=environ,
             stdout=subprocess.PIPE,
             stderr=log,
@@ -557,20 +557,14 @@ def serve() -> None:
 
     Django's threaded server, in one process: one thread and one database connection per request.
     """
-    sys.path[:0] = [str(REPO_ROOT), str(REPO_ROOT / "examples" / "fakeshop")]
-    _ = os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.test_settings")
-    settings.DEBUG = False
-    settings.ALLOWED_HOSTS = ["testserver"]
-    application = get_wsgi_application()
+    fakeshop = application()
 
     def on_the_clients_database(
         environ: WSGIEnvironment,
         start_response: StartResponse,
     ) -> Iterable[bytes]:
         _use_database(f"{environ.pop(_DATABASE_KEY)}")
-        return application(environ, start_response)
-
-    _ = resolve("/graphql/")  # builds the schema before the first client arrives
+        return fakeshop(environ, start_response)
 
     class Server(ThreadedWSGIServer):
         request_queue_size: int = 4096

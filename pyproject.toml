@@ -178,6 +178,10 @@ dev = [
 pg = [
     "psycopg[binary]>=3.3.4",
 ]
+# Production server of the load test (opt-in): ``load-test.yml`` runs fakeshop on it.
+load = [
+    "gunicorn>=27.0.1",
+]
 # Shuffled test order (opt-in): installed, the plugin shuffles every run, so it is
 # kept out of ``dev``. ``django.yml``'s weekly ``shuffled`` job runs with it. Its
 # current releases need 3.11+.

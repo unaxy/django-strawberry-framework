@@ -1450,6 +1450,7 @@ _UV_SYNCING_WORKFLOWS = (
     "django.yml",
     "kanban-pages.yml",
     "live-batch.yml",
+    "load-test.yml",
     "postgres.yml",
 )
 

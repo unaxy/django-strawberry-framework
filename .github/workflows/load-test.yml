@@ -1,0 +1,73 @@
+name: Load test
+
+# fakeshop on a production server, with more clients every step, all on the same rows, until it
+# struggles. `scripts/load_test.py` says what fails the run and what is only measured; the job's
+# page shows the table. It gates no coverage.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# Read-only for every job: nothing here writes to the repository.
+permissions:
+  contents: read
+
+# A pull request's newer push cancels its run in flight, as in `django.yml`.
+concurrency:
+  group: load-test-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  load-test:
+    name: Clients until it struggles
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # This job never pushes, so the checkout credential has no consumer.
+          persist-credentials: false
+      # `postgres.yml` explains the image's digest. Unlike there, commits reach the disk as they
+      # would in a deployment: no durability switch, no tmpfs.
+      - name: Start throwaway Postgres (digest-pinned)
+        run: |
+          docker run -d --name postgres \
+            -e POSTGRES_USER=fakeshop \
+            -e POSTGRES_PASSWORD=fakeshop \
+            -e POSTGRES_DB=fakeshop \
+            -p 5432:5432 \
+            --shm-size 1g \
+            --health-cmd "pg_isready -U fakeshop" \
+            --health-interval 2s \
+            --health-timeout 3s \
+            --health-retries 15 \
+            postgres@sha256:33f923b05f64ca54ac4401c01126a6b92afe839a0aa0a52bc5aeb5cc958e5f20
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-suffix: load-test
+      - name: Set up Python 3.14
+        run: uv python install 3.14
+      - name: Install dependencies
+        run: uv sync --locked --python 3.14 --group pg --group load
+      - name: Wait for Postgres to be healthy
+        run: |
+          for _ in $(seq 1 30); do
+            health=$(docker inspect -f '{{.State.Health.Status}}' postgres 2>/dev/null || true)
+            echo "  health: ${health:-<none>}"
+            [ "$health" = "healthy" ] && exit 0
+            sleep 2
+          done
+          echo "::error::Postgres did not become healthy in time"
+          docker logs postgres || true
+          exit 1
+      - name: Raise the load
+        env:
+          FAKESHOP_PG_DSN: postgres://fakeshop:fakeshop@127.0.0.1:5432/fakeshop
+        run: uv run --no-sync python -m scripts.load_test
+      - name: Show the server's log
+        if: failure()
+        run: tail -n 400 load-server.log
