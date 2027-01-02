@@ -3758,7 +3758,8 @@ sentence. Three changes cover many items and have no sentence of their own:
   `relay.py::_resolve_real_pks_batched` keys its rows by `identity_key` and orders as `.first()` does, and the single
   decode `_resolve_real_pk` is folded into it. `GlobalID` filters stay the database's comparison, now documented
   (README, GLOSSARY `FilterSet`, spec-027). A SQLite `DecimalField` key past 15 digits, already documented as not
-  reliably addressable, names the update / delete `id` in that sentence too. `docs/builder/TODO.md` item 11 closed.
+  reliably addressable, names the update / delete `id` in that sentence too. Closed item 11 of
+  `git show a52523455:docs/builder/TODO.md`.
   Pinned by `examples/fakeshop/test_query/test_write_id_exact_value_api.py` (166 rows: collation-only and absent
   spellings at 22 write sites, stored spellings, the set decodes that already refused, the filter comparison, an
   instant in another UTC offset); failability M1 to M4 and V1 pinned, an `==` basis equivalent. README, GLOSSARY

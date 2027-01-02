@@ -305,8 +305,8 @@ Worker 0. Round 1's custodian had to re-derive that list because the detail neve
 
 `docs/builder/bld-review-2-w3_review.md` returned **revision-needed** with five Medium findings.
 M1 / M2 / M3 were remediated in source and tests and committed (`10c50722`); M4 and M5 are process
-calibrations escalated to the maintainer; M4 now lives in `docs/builder/TODO.md` and M5 is recorded
-under `## Open maintainer decisions`.
+calibrations escalated to the maintainer; M4 was listed in the builder's to-do file
+(`git show f28ef6303:docs/builder/TODO.md`) and M5 is recorded under `## Open maintainer decisions`.
 
 **A custodian pass ran on 2026-07-28 and closed a real spec/code divergence** that the round-2
 amendment pass had left open. It is recorded here because the *code* was already right and only
