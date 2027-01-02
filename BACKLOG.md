@@ -37,7 +37,7 @@ The envelope core is shipped (`utils/errors.py::FieldError`, spec-036 Decision 7
 
 **Out of scope here**: Form/DRF adapters (`form_and_serializer_error_adapters`) and message localization (`error_message_i18n_hook`).
 
-**Composes with**: nearly everything — `cost_limit_extension`, `depth_limit_extension`, `rate_limit_extension`, `dos_policy_stack_framework`, `tabular_export_of_list_fields`, `matrix_dimensions_and_measures`, `snapshot_token_protocol`, and the shipped mutation flavors. Ship this card early; its registry / `params` shape is load-bearing for all of them.
+**Composes with**: nearly everything — `cost_limit_extension`, `rate_limit_extension`, `dos_policy_stack_framework`, `tabular_export_of_list_fields`, `matrix_dimensions_and_measures`, `snapshot_token_protocol`, and the shipped mutation flavors. Ship this card early; its registry / `params` shape is load-bearing for all of them.
 
 ### `form_and_serializer_error_adapters`
 
@@ -489,73 +489,46 @@ The four drift failure modes this exists to prevent, each observed in the audite
 
 ## DoS & protection
 
-Sequencing rule for this group: the five primitive cards (`cost_limit_extension`, `depth_limit_extension`, `rate_limit_extension`, `circuit_breaker_extension`, `persisted_query_allowlist`) ship **standalone first**, each with its own settled API from real consumer use. The stack framework generalizes them afterward — locking hook signatures and error codes before the primitives have been pressure-tested is the trap DRF avoided by letting `permission_classes` emerge from individual permissions.
+**Already shipped:** what one request may cost. [`spec-047`][spec-047] (`DONE-047-0.0.14`) gives every `DjangoSchema` one immutable `ResourcePolicy` with a default for each bound: document tokens, depth, name length, selections (fragments expanded), aliases, collection cost, page size, list rows, input values, uploads and an optional deadline. [`spec-046`][spec-046] (`DONE-046-0.0.14`) caps the request body and runs the CSRF check. The cards below hold only what those two do not cover, and a new bound on one request's cost belongs on `ResourcePolicy`, not in a second extension with a budget of its own. Three smaller follow-ups to spec-047 are scheduled on `TODO-ALPHA-055-0.0.16`: charging uploads before they are received, the typed rejection for streamed operations, and the one for oversized numeric literals.
+
+Nothing here stops a distributed flood. These run inside Django, after the request has arrived; that defense belongs to the edge.
+
+Sequencing rule for this group: the four primitive cards (`cost_limit_extension`, `rate_limit_extension`, `circuit_breaker_extension`, `persisted_query_allowlist`) ship **standalone first**, each with its own settled API from real consumer use. The stack framework generalizes them afterward — locking hook signatures and error codes before the primitives have been pressure-tested is the trap DRF avoided by letting `permission_classes` emerge from individual permissions.
 
 ### `cost_limit_extension`
 
-**Realistic**: 9/10 — Strawberry has a complexity extension to build on; `FieldMeta` already carries per-field data.
+**Realistic**: 9/10 — the walk that charges the document already exists; `FieldMeta` already carries per-field data.
 
-**Impact**: 8/10 — Out-of-the-box DoS protection for the most-cited GraphQL production risk.
+**Impact**: 4/10 — Lets a consumer price an expensive field. The out-of-the-box protection this card was first scored for (8/10) shipped with spec-047.
 
-**Difficulty**: 3/10 — Cost mapping + budget check + typed-error integration; the reject-unbounded rule simplifies, not complicates.
+**Difficulty**: 3/10 — A weight per field, one more bound, and the same typed rejection.
 
-**Source**: item 17, cost half.
+**Source**: item 17, cost half. Trimmed 2027-01-01 to what spec-047 left open.
 
-**What we'd do**: `DjangoCostLimitExtension` derives per-field costs from `FieldMeta` (shipped at B7), sums across the selection tree, and enforces a budget.
-
-**Spec**:
-
-```python path=null start=null
-_optimizer = DjangoOptimizerExtension()
-
-schema = DjangoSchema(
-    query=Query,
-    config=strawberry_config(),
-    extensions=[
-        lambda: _optimizer,
-        lambda: DjangoCostLimitExtension(max_cost=1000),
-    ],
-)
-```
-
-- Cost defaults: scalar field = `1`, single relation = `5`, many relation = `10 × (limit_argument or default_page_size)`, computed field = consumer-declared.
-- **Unbounded many-relations are rejected, not estimated.** When a many-relation has neither a limit argument nor a default page size, its cost is treated as over-budget by definition. The unbounded case is precisely the dangerous one; a finite fallback guess defeats the extension.
-- **Cost sums per alias occurrence**, not per field name. Fifty aliases of one expensive field cost fifty times the weight — alias duplication is the standard cost-limit bypass.
-- `Meta.optimizer_hints` extends to carry per-field cost overrides.
-- Rejection emits a typed error with the over-budget path and the contributing field weights.
-
-**Composes with**: `typed_error_envelope_and_code_registry`, `depth_limit_extension` (the pair covers shape), `rate_limit_extension` (covers frequency), `matrix_dimensions_and_measures` (matrix cost model plugs into the same budget). Folds into the stack later via `dos_primitive_fold_in` as `CostWeight(...)`.
-
-### `depth_limit_extension`
-
-**Realistic**: 10/10 — AST depth counting after fragment expansion is a solved problem.
-
-**Impact**: 6/10 — Half of the shape defense; cheap insurance every production schema wants.
-
-**Difficulty**: 2/10 — Counter + introspection-allowance decision + typed error.
-
-**Source**: item 17, depth half.
-
-**What we'd do**: `DjangoDepthLimitExtension(max_depth=15)` counts selection depth pre-execution and rejects pathological nesting.
+**What we'd do**: let a field declare what it costs, and bound the sum per request. spec-047 names this as the natural successor to `max_collection_cost` and the policy object as the place it attaches.
 
 **Spec**:
-- Depth counted on the parsed AST after fragment expansion (a fragment chain must not hide depth).
-- Introspection queries are naturally deep: either a documented introspection allowance or pairing with `IntrospectionLockdown` (from `dos_builtin_guard_policies`) — the spec must pick one; silently rejecting introspection in dev is a support-ticket generator.
-- Rejection emits a typed error with the offending path and measured depth.
+- Today every selection counts as one against `max_selections`, and `max_collection_cost` multiplies page bounds. Neither sees that one field is far more expensive than another.
+- The weight is declared on the type (`Meta.cost`, or an extension of `Meta.optimizer_hints`); a computed field is the main case, since nothing else can know its cost. An undeclared field keeps a default weight.
+- The bound is a new `ResourcePolicy` field, charged in the existing document walk before any resolver runs, so it inherits the shipped accounting: per alias occurrence, and with fragments expanded.
+- Rejection is the shipped `RESOURCE_LIMIT_EXCEEDED`, naming the bound.
+- The unbounded many-relation this card once rejected no longer exists: every collection the package resolves has a ceiling, and an unspecified page is charged at it.
 
-**Composes with**: `cost_limit_extension`, `typed_error_envelope_and_code_registry`. Folds into the stack later as `DepthCap(max=)`.
+**Composes with**: `typed_error_envelope_and_code_registry`, `rate_limit_extension` (covers frequency), `matrix_dimensions_and_measures` (matrix cost model plugs into the same budget). Folds into the stack later via `dos_primitive_fold_in` as `CostWeight(...)`.
 
 ### `rate_limit_extension`
 
 **Realistic**: 9/10 — Django cache + interceptor pattern is standard; rate-limit math is well-known.
 
-**Impact**: 7/10 — Field-level limits beat endpoint-level ones; closes a real DoS gap.
+**Impact**: 7/10 — Field-level limits beat endpoint-level ones; spec-047 bounds what one request costs, not how many a client sends.
 
 **Difficulty**: 3/10 — Limit logic + per-scope keys + per-occurrence counting; modest slice.
 
 **Source**: item 24, rate-limit half.
 
 **What we'd do**: `Meta.rate_limit` for types (per-resolver) and mutations, backed by `django.core.cache`.
+
+**Open question, to settle before this is scheduled**: spec-047 puts rate limiting per client or per IP out of scope as "a deployment concern, not a schema one", and `docs/README.md` sends consumers to the edge and to a permission class for login. This card proposes the opposite. Its argument is that the edge sees one URL and cannot tell one field from another.
 
 **Spec**:
 
@@ -608,7 +581,7 @@ class GenerateReport(DjangoMutation):
 
 **Source**: item 10.
 
-**What we'd do**: a persisted-query extension that **allowlists** operations — only deploy-time-registered hashes execute in production.
+**What we'd do** (spec-047 lists this as out of its scope and not carded): a persisted-query extension that **allowlists** operations — only deploy-time-registered hashes execute in production.
 
 **Spec**:
 - This is the **allowlist** posture, explicitly not APQ. Apollo's automatic persisted queries let clients register hashes at runtime — a bandwidth optimization an attacker bypasses by registering arbitrary operations. The production-hardening claim only holds for allowlist mode; the spec must not conflate the two. (APQ-style runtime registration may ship later as a separately named, separately documented mode.)
@@ -644,6 +617,7 @@ class DoSPolicy:
     def short_circuit(self, info) -> bool: ...
 ```
 
+- **The shipped `ResourcePolicy` is not one of these policies.** It stays armed under every stack, and no policy, `AdminBypass` included, widens or skips it: spec-047 lets only the policy given at schema construction do that. `evaluate_cost` charges that budget rather than keeping a second one.
 - Effective stack at request time: `global_dos_classes + meta.dos_classes`, walked in declaration order at each phase.
 - Short-circuit semantics: a per-model `AdminBypass()` skips remaining **per-model** policies; global policies have already run. Full global bypass requires `AdminBypass(global_too=True)` declared in the global stack.
 - **Plan-time hoisting for `check_per_field`**: the hook is evaluated once per field-in-the-plan, **not** once per field instance per row. Without hoisting, a 10k-row list response under a 14-policy stack executes 140k policy checks. This constrains the hook contract: `check_per_field` may depend on the field, its arguments, and request identity — never on row values. The constraint is documented in the base class.
@@ -660,33 +634,38 @@ class DoSPolicy:
 
 ### `dos_builtin_guard_policies`
 
-**Realistic**: 9/10 — Nine mostly 20-30 line classes; `WallClockBudget` cancellation is the one bounded hard piece.
+**Realistic**: 9/10 — Two small classes.
 
-**Impact**: 7/10 — Completes the layered-defense catalog beyond what the primitives cover.
+**Impact**: 3/10 — What is left once spec-046, spec-047 and Strawberry cover size, shape and time.
 
-**Difficulty**: 4/10 — Small classes plus the ordering convention and template generator.
+**Difficulty**: 2/10 — Small classes plus the ordering convention and template generator.
 
-**Source**: item 33, built-in catalog minus the policies realized by the standalone primitives.
+**Source**: item 33, built-in catalog minus the policies realized by the standalone primitives. Trimmed 2027-01-01 from nine classes to two.
 
-**What we'd do**: the nine policy classes that have no standalone-primitive precursor.
+**What we'd do**: the policy classes that have neither a standalone-primitive precursor nor a shipped equivalent.
 
 **Spec**:
 
 | Class | Phase | Purpose |
 | --- | --- | --- |
-| `BodyMaxSize(megabytes)` | pre-parse | Reject oversized request bodies |
-| `BatchOperationCap(max)` | pre-parse | Reject multi-operation arrays above N |
-| `CSRFRequired()` | pre-parse | Require Django CSRF token |
 | `IntrospectionLockdown(allow_for)` | pre-execute | Disable introspection except for the given auth tier |
-| `AliasCap(max)` | pre-execute | Reject queries with more than N aliases |
-| `FragmentExpansionCap(max)` | pre-execute | Reject fragment expansions above N |
-| `PaginationCap(max_first=, max_last=)` | check_per_field | Reject pagination args above max |
-| `WallClockBudget(seconds)` | wrap_execution | Abort if execution exceeds time budget |
 | `AdminBypass(global_too=False)` | short_circuit | Skip remaining policies for staff users |
 
-- `WallClockBudget`: async paths use Strawberry's async cancellation; sync resolvers can't be interrupted mid-call, so the budget is checked at field boundaries. Documented as fail-fast-at-next-field for sync code.
+The other seven exist already, and are not rebuilt here:
+
+| Original class | Exists as |
+| --- | --- |
+| `BodyMaxSize` | `MAX_REQUEST_BODY_BYTES` / `max_request_body_bytes=` (spec-046) |
+| `BatchOperationCap` | Strawberry's own `batching_config`: batches are refused unless it is set, and its `max_operations` caps them |
+| `CSRFRequired` | the package views' own CSRF check (spec-046) |
+| `AliasCap` | `ResourcePolicy.max_aliases` |
+| `FragmentExpansionCap` | `ResourcePolicy.max_selections`, which counts the fragments entered as well |
+| `PaginationCap` | `ResourcePolicy.max_page_size` and `max_list_rows` |
+| `WallClockBudget` | `ResourcePolicy.execution_deadline_seconds`, cooperative and off by default |
+
+- `IntrospectionLockdown` adds the auth tier only. Turning introspection off for everyone is already a documented recipe in `docs/README.md`.
 - `AdminBypass` declared anywhere but the top of its stack only skips policies after it — documented gotcha; `audit_dos_command` warns.
-- Recommended ordering convention (the template generator emits it): bypass → cheap pre-parse → auth gates → pre-execute AST analysis → cost → per-field runtime → execution wrapping. The framework doesn't enforce ordering.
+- Recommended ordering convention (the template generator emits it): bypass → cheap pre-parse → auth gates → pre-execute AST analysis → cost → per-field runtime. The framework doesn't enforce ordering.
 
 **Composes with**: `dos_policy_stack_framework` (prerequisite), `audit_dos_command`.
 
@@ -696,21 +675,20 @@ class DoSPolicy:
 
 **Impact**: 5/10 — Coherence win — one uniform surface — rather than new capability.
 
-**Difficulty**: 2/10 — Five wrappers plus the coexistence/deprecation story.
+**Difficulty**: 2/10 — Four wrappers plus the coexistence/deprecation story.
 
 **Source**: item 33, composition contract.
 
-**What we'd do**: wrap the five shipped standalone primitives as stacked policy classes exposing the same logic through the uniform surface.
+**What we'd do**: once the four standalone primitives have shipped, wrap them as stacked policy classes exposing the same logic through the uniform surface.
 
 **Spec**:
 - `persisted_query_allowlist` → `PersistedQueryGate()` (pre-parse)
 - `cost_limit_extension` → `CostWeight(per_query=, per_field=)` (evaluate_cost)
-- `depth_limit_extension` → `DepthCap(max=)` (pre-execute)
 - `rate_limit_extension` → `RateLimit(anon=, user=, staff=)` (check_per_field)
 - `circuit_breaker_extension` → `CircuitBreaker(global_rate=)` (check_per_field)
 - The primitives own their logic (hash lookup, budget arithmetic, key derivation, state machine); this card owns only the adapter shims and the deprecation/coexistence story for consumers already on the standalone extensions. Standalone extensions keep working; the stack is the recommended surface after fold-in.
 
-**Composes with**: `dos_policy_stack_framework` (prerequisite), all five primitives (prerequisites).
+**Composes with**: `dos_policy_stack_framework` (prerequisite), all four primitives (prerequisites).
 
 ### `audit_dos_command`
 
@@ -1854,6 +1832,8 @@ Item 13 (`Meta.field_overrides` for scalar fields) shipped in `0.0.6` as `DONE-0
 
 Item 3 (`drf_serializer_mutations`) shipped in `0.0.13` as `DONE-039-0.0.13` — `SerializerMutation` and the `rest_framework/` subpackage (spec-039), emitting into the shared `FieldError` envelope; its card is retired here (2026-07-10). The public-adapter remainder lives on as `form_and_serializer_error_adapters`.
 
+Item 17's depth half (`depth_limit_extension`) shipped in `0.0.14` as `DONE-047-0.0.14` — `ResourcePolicy.max_depth` (default `20`; [`spec-047`][spec-047]), which counts nesting in the document text before the parse, so it also protects the parser; a fragment chain is bounded by `max_selections` instead. Its card is retired here (2027-01-01), along with seven of item 33's guard policies, listed on `dos_builtin_guard_policies`.
+
 Item 39 sub-features 3 and 6 (`stable_cursor_field`, `permission_aware_cursor_decoding`) ship as `Meta.cursor_field` (spec-030 `## Keyset cursors`).
 
 ---
@@ -1889,6 +1869,8 @@ If a card turns out to be wrong (the upstream packages ship it, real-world adopt
 
 <!-- docs/SPECS/ -->
 [spec-035]: docs/SPECS/spec-035-optimizer_hardening-0_0_10.md
+[spec-046]: docs/SPECS/spec-046-transport_security-0_0_14.md
+[spec-047]: docs/SPECS/spec-047-resource_policy-0_0_14.md
 
 <!-- docs/builder/ -->
 
