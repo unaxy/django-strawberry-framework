@@ -368,7 +368,7 @@ EXCLUDE_DIRS = frozenset(
 # subtree (``**`` = the whole subtree). These records close with their cycle and
 # carry no link-definition scaffold by design; the standing docs beside them
 # (``REVIEW.md``, ``BUILD.md``, ``ARTIFACT.md``, ``DRY.md``, ``HUNT.md``,
-# ``worker-*.md``, ``dicta.md``) are authored source and stay in scope.
+# ``worker-*.md``) are authored source and stay in scope.
 EXCLUDE_SCRATCH_DIRS = MappingProxyType(
     {
         "review": ("rev-*.md", "review-*.md"),

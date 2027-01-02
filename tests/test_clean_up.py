@@ -2,7 +2,7 @@
 
 Keeps the deletion inventory for ``scripts/clean_up.py``: generated review,
 builder, shadow, worker-memory, and bug-hunt artifacts go; standing docs,
-``dicta.md``, ``HUNT.md``, and the worker-memory directory shells stay. Also
+``HUNT.md``, and the worker-memory directory shells stay. Also
 keeps the ``FILE_GLOBS`` pattern for ``docs/bug_hunt`` in lockstep with the
 name ``scripts/bug_hunt.py`` writes. A live ``/graphql/`` request has no wire
 shape for filesystem deletion of cycle scratch or for a glob agreeing with
@@ -53,7 +53,6 @@ def test_clean_up_targets_current_generated_artifacts(
         "docs/builder/build-027-filters-0_0_8.md",
         "docs/builder/worker-0.md",
         "docs/bug_hunt/HUNT.md",
-        "docs/bug_hunt/dicta.md",
     }
 
     _write(tmp_path, "docs/shadow/current/module.py")
@@ -87,5 +86,4 @@ def test_clean_up_glob_matches_the_bug_hunt_output_name() -> None:
     assert directory == bug_hunt.BUG_HUNT_DIR.as_posix()
     produced = f"bug_hunt-{'0.0.15'.replace('.', '_')}.md"
     assert fnmatch(produced, pattern)
-    assert not fnmatch("dicta.md", pattern)
     assert not fnmatch("HUNT.md", pattern)

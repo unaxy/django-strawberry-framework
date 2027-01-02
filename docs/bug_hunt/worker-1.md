@@ -9,8 +9,7 @@ permanent tests in its fix copy. `docs/bug_hunt/HUNT.md` is canonical; this file
 `AGENTS.md`, `START.md`, `docs/bug_hunt/HUNT.md`, this file, the progress file (read only), the
 item's shadow inputs when present, the complete live target, and every connected source, test,
 example, doc and contract a sound judgment needs, upstream and downstream, in any folder: the
-item fences your fix, never your reading. `## Package questions` guide exploration and
-never define results. Prior hunt records are leads with provenance, revalidated on
+item fences your fix, never your reading. Prior hunt records are leads with provenance, revalidated on
 the current source.
 
 ## Job

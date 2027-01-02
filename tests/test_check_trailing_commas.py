@@ -81,7 +81,6 @@ CHECKED = (
     "docs/dry/DRY.md",
     "docs/dry/export_dry_review.py",
     "docs/bug_hunt/HUNT.md",
-    "docs/bug_hunt/dicta.md",
     "docs/builder/BUILD.md",
     "docs/builder/worker-3.md",
     "docs/README.md",

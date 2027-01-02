@@ -1,6 +1,6 @@
 """Repo-tooling tests for the bug-hunt progress generator and its snapshot helper.
 
-Keeps CLI, progress-file, dicta, git-inventory, and shadow-publish contracts for
+Keeps CLI, progress-file, git-inventory, and shadow-publish contracts for
 ``scripts/bug_hunt.py`` and the snapshot helper it delegates to
 (``scripts/review_historical_package_snapshot_at_commit.py``). A live
 ``/graphql/`` request has no wire shape for generated markdown, git listings, or
@@ -69,10 +69,6 @@ def test_generator_writes_autonomous_progress_and_preserves_existing_run(
         current_dir / "django_strawberry_framework__module.overview.md",
         "# Overview\n",
     )
-    _write(
-        tmp_path / bug_hunt.DICTA_PATH,
-        "## Package questions\n\n- Could state escape its request?\n",
-    )
 
     pkg = bug_hunt.DEFAULT_PACKAGE_DIR
     # The baseline holds ``module.py``, ``orphaned.py``, and
@@ -118,7 +114,6 @@ def test_generator_writes_autonomous_progress_and_preserves_existing_run(
     assert f"Run id: `{release}-{full_sha}`" in report
     assert "## Cycle baseline" in report
     assert "```text\n M docs/GLOSSARY.md\n?? notes.md\n```" in report
-    assert "Could state escape its request?" in report
     assert "Break things, break things, break things" in report
     assert "every extreme, test the opposite extreme" in report
     assert "Record the contract row for every boundary before probing it" in report
@@ -185,20 +180,14 @@ def test_generator_writes_autonomous_progress_and_preserves_existing_run(
     assert outside_output.is_file()
 
 
-def test_empty_dicta_still_renders_the_package_questions_section(
+def test_a_clean_tree_is_stated_in_the_cycle_baseline(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An empty maintainer dicta means "no questions", never a missing section.
-
-    ``dicta.md`` is maintainer-owned and stays in the tree between hunts, so the
-    empty file is the resting state; substituting the fallback only for a missing
-    path dropped the heading entirely from the generated progress file.
-    """
+    """An empty status listing is written out, so a missing section never reads as clean."""
     package_root = tmp_path / bug_hunt.DEFAULT_PACKAGE_DIR
     _write(package_root / "__init__.py", '__version__ = "0.0.13"\n')
     _write(package_root / "module.py", "VALUE = None\n")
-    _write(tmp_path / bug_hunt.DICTA_PATH, "\n   \n")
 
     def fake_run_git(args: Sequence[str]) -> str:
         responses: dict[tuple[str, ...], str] = {
@@ -215,35 +204,8 @@ def test_empty_dicta_still_renders_the_package_questions_section(
     assert bug_hunt.main([]) == 0
     report = (tmp_path / bug_hunt.BUG_HUNT_DIR / "bug_hunt-0_0_13.md").read_text(encoding="utf-8")
 
-    assert "## Package questions" in report
-    assert "No maintainer-authored probing questions were supplied" in report
     assert "## Cycle baseline\n\n" in report
     assert "Clean tree at generation." in report
-
-
-@pytest.mark.parametrize(
-    ("content", "expected"),
-    [
-        (None, "No maintainer-authored probing questions were supplied"),
-        ("\ufeff \n", "No maintainer-authored probing questions were supplied"),
-        ("Probe hostile state.", "Probe hostile state."),
-        ("## Package questions\n\nAlready wrapped.", "Already wrapped."),
-    ],
-)
-def test_dicta_always_renders_one_package_questions_section(
-    tmp_path: Path,
-    content: str | None,
-    expected: str,
-) -> None:
-    dicta = tmp_path / "dicta.md"
-    if content is not None:
-        _write(dicta, content)
-
-    rendered = bug_hunt._read_dicta(dicta)
-
-    assert rendered.count("## Package questions") == 1
-    assert expected in rendered
-    assert rendered.endswith("\n")
 
 
 def test_snapshot_exclusion_rule_is_shared_with_the_snapshot_helper() -> None:

@@ -4,8 +4,7 @@ The script resolves the current branch's HEAD commit hash, refreshes
 the snapshot helper's ``docs/shadow/current/`` folder in-process via
 ``review_historical_package_snapshot_at_commit.main([<head-sha>])``
 (the output location is imported as ``SHADOW_DIR`` so it cannot drift
-from the snapshot helper), reads the passed-in dicta (default
-``docs/bug_hunt/dicta.md``), inventories the live package, and writes a
+from the snapshot helper), inventories the live package, and writes a
 progress header carrying the run id, the cycle baseline (``git status
 --short`` at generation, every listed path being concurrent work), the
 static hunt brief, one checkbox per live non-``__init__.py`` Python file,
@@ -24,8 +23,8 @@ Existing progress is preserved unless ``--force`` is passed for an
 explicit restart.
 
 Usage:
-    uv run python scripts/bug_hunt.py [--dicta PATH] [--output PATH]
-        [--package-dir DIR] [--target-release RELEASE] [--force]
+    uv run python scripts/bug_hunt.py [--output PATH] [--package-dir DIR]
+        [--target-release RELEASE] [--force]
 """
 
 from __future__ import annotations
@@ -33,7 +32,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
-import re
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -55,17 +53,9 @@ SHADOW_DIR = snapshot.SHADOW_DIR
 review_historical_package_snapshot_at_commit_main = snapshot.main
 
 BUG_HUNT_DIR = Path("docs/bug_hunt")
-DICTA_PATH = BUG_HUNT_DIR / "dicta.md"
 PACKAGE_INIT = Path("django_strawberry_framework/__init__.py")
 
 RELEASE_PATTERN = _plan_common.RELEASE_PATTERN
-
-# Fallback dicta used when ``--dicta`` points at a missing or question-less file.
-_FALLBACK_DICTA = (
-    "## Package questions\n\n"
-    "No maintainer-authored probing questions were supplied. Explore the live source freely; "
-    "shadow inputs are orientation only.\n"
-)
 
 # Static boilerplate summarizing the method; ``docs/bug_hunt/HUNT.md`` is canonical.
 _HOW_TO_HUNT_ONE_ITEM = """## How to hunt one item
@@ -371,28 +361,9 @@ def _final_gate_block() -> str:
     )
 
 
-def _read_dicta(dicta_path: Path) -> str:
-    """Return ``dicta_path`` contents (newline-terminated), else the fallback section.
-
-    An empty dicta is the resting state, not a missing one: the file is
-    maintainer-owned and stays in the tree between hunts. Both spellings of "no
-    questions" therefore resolve to the fallback, so the progress file always
-    carries a ``## Package questions`` heading -- an absent section would read as
-    lost rather than as unasked. Whitespace-only counts as empty.
-    """
-    if dicta_path.is_file():
-        text = dicta_path.read_text(encoding="utf-8").removeprefix("\ufeff")
-        if text.strip():
-            if re.search(r"(?m)^## Package questions[ \t]*$", text) is None:
-                text = f"## Package questions\n\n{text.lstrip()}"
-            return text if text.endswith("\n") else text + "\n"
-    return _FALLBACK_DICTA
-
-
 class _Args(argparse.Namespace):
     """The parsed command line, typed field by field after ``_parse_args``'s ``add_argument`` calls."""
 
-    dicta: Path
     output: Path | None
     target_release: str | None
     package_dir: str
@@ -404,15 +375,6 @@ def _parse_args(argv: Sequence[str]) -> _Args:
         description=(
             "Resolve HEAD, refresh docs/shadow/current/ from that commit, "
             "then generate the autonomous release-scoped bug-hunt progress file."
-        ),
-    )
-    _ = parser.add_argument(
-        "--dicta",
-        type=Path,
-        default=DICTA_PATH,
-        help=(
-            "Optional maintainer-authored probing questions added to the progress file. "
-            f"Defaults to {DICTA_PATH.as_posix()!r}."
         ),
     )
     _ = parser.add_argument(
@@ -479,7 +441,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(str(error), file=sys.stderr)
         return 1
     current_dir = (repo_root / SHADOW_DIR).resolve()
-    dicta_path = (repo_root / args.dicta).resolve()
 
     if args.output is None:
         release_slug = release.replace(".", "_")
@@ -521,7 +482,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     sections: list[str] = [
         _progress_header(head_sha, release),
         _cycle_baseline_block(status_output),
-        _read_dicta(dicta_path),
         _HOW_TO_HUNT_ONE_ITEM,
     ]
     for source in source_paths:

@@ -378,8 +378,7 @@ Things that hurt:
 ### 5.1 Per-flow specifics
 
 **HUNT** ([HUNT.md][hunt], roles in `docs/bug_hunt/worker-{0,1,2}.md`): progress file
-`bug_hunt-<release>.md` in the records copy `build-<release id>-hunt`; `dicta.md` is
-maintainer-edited. W1 probes at `hunt/<item>/hunt` and fixes in `fix-hNN-<slug>`; W2 verifies
+`bug_hunt-<release>.md` in the records copy `build-<release id>-hunt`. W1 probes at `hunt/<item>/hunt` and fixes in `fix-hNN-<slug>`; W2 verifies
 expectation-first at `hunt/<item>/verify-<n>` and in `fix-hNN-<slug>-verify`. Statuses
 verified/stale/pending/hunting; a `Stale` note reopens an item for a narrow re-pass with a scope
 sentence. Worker-0 runs the mechanical checks, never overrides a W2 rejection, and merges each

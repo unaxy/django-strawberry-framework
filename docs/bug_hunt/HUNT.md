@@ -107,8 +107,7 @@ uv run python scripts/bug_hunt.py --output docs/bug_hunt/bug_hunt-<release>.md
 [scripts/bug_hunt.py][generator]: resolves `HEAD` as the hunt baseline; refreshes only
 `docs/shadow/current/` via `scripts/review_historical_package_snapshot_at_commit.py`; records the
 run id (`<release>-<HEAD sha>`) and `## Cycle baseline` (`git status --short` at generation: every
-dirty/untracked path = concurrent work); reads [dicta.md][dicta] into `## Package questions` (empty
-→ explicit "no questions" fallback; questions guide exploration, never define results); writes one
+dirty/untracked path = concurrent work); writes one
 item per non-`__init__.py` live file, the standing `## Scenarios`, the package integration item,
 the final gate, an empty `## Owned changes` ledger and `## Outcomes`. Refuses to overwrite without
 `--force`; `--target-release` names the file when the version literal is mid-change.
@@ -357,8 +356,7 @@ challenges. Worker-2 never edits the production fix or its tests.
   failed re-passes → `blocked` for the maintainer.
 - Catch the branch up with main before the first scenario item, the integration item and the gate,
   and as soon as main changes a file an open or fixed item covers.
-- Append a `## Scenarios` item whenever a report names a cross-file contract w/o one; new
-  `## Package questions` leads come only from the maintainer.
+- Append a `## Scenarios` item whenever a report names a cross-file contract w/o one.
 - Mark `stale` any verified item whose recorded digests no longer match; re-dispatch Worker-2 on it
   before the gate.
 - Cleanup after `verified`/`no-bugs` only: `workspace.py release hunt/<item>`; confirm nothing
@@ -414,7 +412,7 @@ items w/ the decision owed; cells covered vs unverified; unexamined scope; gate 
 change (`git diff main...run/build-<release id>-hunt`). "Selected campaign complete" + the
 unexamined list, never whole-package clearance. Then `Status: complete`; hand the branch to the
 maintainer ([START.md][start] "The run's own branch", Finish), then `uv run python
-scripts/workspace.py gc hunt` (copies, evidence, databases). Never remove `HUNT.md`, `dicta.md`, the
+scripts/workspace.py gc hunt` (copies, evidence, databases). Never remove `HUNT.md`, the
 progress file, or `docs/shadow/`.
 
 The progress file's own closing audit is not evidence. Worker-0 derives the leftovers list, the
@@ -442,7 +440,7 @@ two-role method is at `git show 58114254:docs/bug_hunt/HUNT.md`.
 - A containment fix was superseded by an owner fix while its item stayed checked. → `stale`.
 - Two runs of one release collided under one filename; one predecessor's record was deleted. → run
   id in the header; `--force` only for an explicit restart; Outcomes durable.
-- `dicta.md` stayed empty while the lists of suspected bugs were never fed back. → leads w/
+- Lists of suspected bugs were never fed back. → leads w/
   provenance, revalidated on current source, never oracles.
 
 ## Instruments
@@ -467,7 +465,6 @@ time is applied at the owned seam w/ an external watchdog for real timeouts.
 [start]: ../../START.md
 
 <!-- docs/ -->
-[dicta]: dicta.md
 [docs-readme]: ../README.md
 [dry]: ../dry/DRY.md
 [glossary]: ../GLOSSARY.md
