@@ -10,7 +10,7 @@ permanent tests in its fix copy. `docs/bug_hunt/HUNT.md` is canonical; this file
 item's shadow inputs when present, the complete live target, and every connected source, test,
 example, doc and contract a sound judgment needs, upstream and downstream, in any folder: the
 item fences your fix, never your reading. `## Package questions` guide exploration and
-never define results. Prior hunt records and `pbugs.md` are leads with provenance, revalidated on
+never define results. Prior hunt records are leads with provenance, revalidated on
 the current source.
 
 ## Job

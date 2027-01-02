@@ -620,7 +620,8 @@ sentence. Three changes cover many items and have no sentence of their own:
   are resolved before the command starts, so a caller without byte stdout starts nothing. Pinned by seven in-process
   rows in `tests/test_workspace.py` (success, non-zero, interrupted wait, failed thread start, no byte stdout, slow
   reader on both paths).
-- [x] 150. `docs/bug_hunt/pbugs.md` item 20's `Scrutiny:` line now states the placement as
+- [x] 150. Lead 20's `Scrutiny:` line (`git show 09ca61e13:docs/bug_hunt/pbugs.md`; the lead is now in
+  `bug_hunt-0_0_14.md` "Follow-up leads") states the placement as
   `orders/inputs.py::Ordering`'s docstring does: a bare `ASC` / `DESC` leaves it to the database, SQLite and MySQL sort
   `NULL`s first on `ASC` and last on `DESC`, Postgres last on `ASC` and first on `DESC`. Docs only; the behaviour stays
   pinned on both vendors by `_ordered_with_missing`.

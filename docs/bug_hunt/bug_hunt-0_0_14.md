@@ -194,3 +194,65 @@ target is narrow; the investigation and root-cause fix may cross files.
     - docs/shadow/current/django_strawberry_framework__connection.overview.md
     - Prompt:
         - Use django_strawberry_framework/connection.py as the entry point. Read docs/shadow/current/django_strawberry_framework__connection.stripped.py and docs/shadow/current/django_strawberry_framework__connection.overview.md for baseline orientation, then hunt the connected live system and implement every confirmed root-cause fix.
+
+## Follow-up leads
+
+Seventeen places suspected of a remaining bug: 1-9 from an audit of this hunt's 27 verified fixes, 11-20 from running the
+full CI matrix, which reaches what a hunt on one cell cannot. Leads, never findings. All settled 2026-12-28 against that
+day's code, with no live bug found. Numbers 2, 3 and 10 are not used. The full text, with what each lead asked to be
+read and tested: `git show 09ca61e13:docs/bug_hunt/pbugs.md`.
+
+- [x] 1. `utils/write_transaction.py`
+    - Lead: The row locks, the single-alias guard and the `conflict` answer had changed with other fixes and never had a hunt of their own. Suspected: the read-only mode not restored, a write slipping past the statement check, and a missed conflict where the database has no row locks.
+    - Settled: Tests cover the read-only restore, the comment and `EXPLAIN` spellings, the lock re-read, the combined queryset and the `conflict` paths (`tests/mutations/test_write_transaction.py`, `tests/mutations/test_resolvers.py`). A write inside a function a `SELECT` calls is documented as out of scope in the module's security model.
+- [x] 4. Async parity: relation resolvers and the connection pipelines
+    - Lead: Three resolvers had just been fixed for touching the ORM on the event loop. Suspected: the same `SynchronousOnlyOperation` in the sibling resolvers, file fields, the connection sidecars and the re-read after a write.
+    - Settled: Unplanned relations of every cardinality, the connection pipelines and mutation re-reads have async live tests (`test_relations_async_api.py`, `test_connection_fields_api.py`, `test_mutation_atomicity.py`).
+- [x] 5. `utils/permissions.py`
+    - Lead: Every caller of the shared permission walk had needed hardening. Suspected: the walk itself mishandling a minimal Channels scope, an odd actor, a denial mid-path, or a truthy or coroutine return.
+    - Settled: A gate allows only by returning `None` or `True`; a coroutine is refused. Missing scope keys, odd actors, mid-path denials and inactive inputs are tested (`tests/utils/test_permissions.py`, `test_mutation_permissions_api.py`).
+- [x] 6. `utils/sessions.py`
+    - Lead: Both WebSocket revalidation checkpoints rest on it and it had been probed only indirectly. Suspected: the exact edge of the revalidation window, a store that raises mid-stream, and engines outside the signed-cookie class.
+    - Settled: The exact window edge, the zero window, a failing store or auth backend, and a client-side store outside the signed-cookie class are tested (`tests/test_routers.py`, `tests/auth/test_sessions.py`). Both checkpoints share one decision, which fails closed.
+- [x] 7. `utils/write_values.py` and `utils/inputs.py`
+    - Lead: The three write flavors had been fixed around this shared decode layer, never in it. Suspected: omitted, null and supplied values confused, a scalar sent for a list, and input classes leaking between schema builds.
+    - Settled: Omitted, null and supplied values, a null many-to-many over HTTP, and inputs rebuilt after a clear or a failed bind are tested (`tests/utils/test_write_values.py`, `tests/utils/test_inputs.py`, `test_library_api.py`).
+- [x] 8. Window math across `keyset.py`, `utils/connections.py` and `optimizer/single_parent_fetch.py`
+    - Lead: Many separate `UNSET` and generator guards had landed there without being proven together. Suspected: wrong pages or `pageInfo` where the probe row, a keyset seek, `last:` and the single-parent path meet.
+    - Settled: The sweep is `examples/fakeshop/test_query/test_paging_sweep_api.py`: `first` / `last` at every kind of size under every cursor pair, offset and keyset, root and nested, one parent and several, held to a plain slice. A generator source, a bound left `UNSET` beside a null one and an unset cap are tested in `tests/utils/test_connections.py`.
+- [x] 9. `extensions/resource_policy.py` budgets
+    - Lead: Family charging had been narrowed to typed lists. Suspected: a payload costing less as a variable than as a literal, and large arrays inside a custom scalar.
+    - Settled: Literals, variables and variable defaults go through one charging walk and are refused before a scalar parses them (`test_resource_policy_api.py`). A wire value is never a `memoryview` or `bytearray`.
+- [x] 11. Django metadata that differs between 5.2 and 6.1
+    - Lead: Shown by a failure, not inferred: 5.2 reports a forward `ManyToManyField` as concrete and 6.0 does not, so one relation predicate answered two ways. Suspected: other field flags read the same way.
+    - Settled: `is_forward_concrete_relation` is gone: `utils/relations.py::is_stored_column` asks Django's `Options.concrete_fields`, which every supported Django answers alike. Nothing hashes or compares a `FieldMeta`. CI's weekly matrix runs 5.2, 6.0 and 6.1.
+- [x] 12. Branches the single-cell coverage gate cannot see
+    - Lead: The 100% gate is measured on one interpreter, one vendor and one database. Suspected: code written for another environment, row locks above all, covered only by stand-ins.
+    - Settled: By design: `postgres.yml` states why it measures no coverage. It runs the database tests on Postgres weekly, row locks included.
+    - Not built: measuring coverage on any other cell.
+- [x] 13. `optimizer/lateral_fetch.py`
+    - Lead: Its SQL runs only on Postgres while its line coverage comes from SQLite. Suspected: a shape that should downgrade but emits invalid SQL, and alias pinning on Postgres with several databases.
+    - Settled: The Postgres tier runs weekly at the latest and the lowest supported versions. Postgres with sharding is excluded by `AGENTS.md`; that the lateral fetch follows the queryset's alias is tested (`tests/optimizer/test_lateral_fetch.py`).
+    - Not built: a cell that runs Postgres with sharding.
+- [x] 14. The monkeypatch modules against the version matrix
+    - Lead: They patch private upstream names. Suspected: a renamed target turning a patch, and the security behaviour it carries, into a silent no-op on a version pair CI does not build.
+    - Settled: One patch module is left, `_strawberry_patches.py`, and it raises at startup when its target moves; the WebSocket consumer refuses a base without the hooks it overrides. No CI cell pairs the lowest Strawberry with Django 6.
+    - Not built: a cell pairing the lowest Strawberry with Django 6.
+- [x] 15. Annotation synthesis across PEP 649
+    - Lead: Python 3.14 evaluates annotations lazily and the 3.10 floor does not. Suspected: generated classes resolving differently at the two ends, or a stale `__annotate__` after a rebuild.
+    - Settled: Annotations are read through `typing_extensions.get_annotations`, and every push runs the suite on Python 3.10 and 3.14.
+- [x] 16. Model shapes fakeshop did not have
+    - Lead: Composite keys, `to_field=`, `ForeignObject`, `db_column=` and multi-table inheritance were reached only by hand-built doubles. Suspected: branches pinned to an author's belief about Django's metadata.
+    - Settled: Real models now cover each shape, in fakeshop (`to_field=`, `ForeignObject`, multi-table inheritance) or declared by a test (composite keys, `db_column=`, `parent_link=`), live queries included. `has_composite_pk` and `FieldMeta.target_field_attname` are gone.
+- [x] 17. Model and migration drift
+    - Lead: The schema is built from the models and the test database from the migrations, with no check that they agree. Suspected: a published field whose column does not exist.
+    - Settled: `makemigrations --check --dry-run` runs in CI and in pre-commit.
+- [x] 18. Local and CI runs on different settings modules
+    - Lead: `.envrc` pointed local runs at `config.settings` while CI used `config.test_settings`. Suspected: results that differ between the two, and a live suite that only ever runs with `DEBUG` on.
+    - Settled: `work.py run` drops the `.envrc` variable, so a copy's tests read `config.test_settings` as CI does; pytest does not run in the shared checkout. pytest-django sets `DEBUG = False` for every test.
+- [x] 19. Global state isolated by the scheduler
+    - Lead: `--dist loadscope` hides a module that leaks registry, cache or generated-input state. Suspected: tests that pass only in one order, and relation caches stale after a registry clear.
+    - Settled: CI runs the suite in a shuffled order weekly. The relation caches hold Django metadata, which a registry clear does not change, and a rebuild after a failed bind is tested for every write flavor.
+- [x] 20. SQL that means different things per database
+    - Lead: Code meant for any database had been checked on SQLite alone. Suspected: case-insensitive lookups, where nulls sort, `DISTINCT` with `ORDER BY`, and decimal or datetime cursor bounds.
+    - Settled: The lookups are Django's own, `Ordering` documents where each database puts nulls and offers explicit placement, a keyset cursor refuses a nullable column, and the filter, order and keyset tests run on Postgres weekly.

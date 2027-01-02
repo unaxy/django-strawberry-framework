@@ -8,8 +8,8 @@ blocks it. Nothing here self-starts; the maintainer starts a hunt by that comman
 Hunt the current working tree for confirmed defects in `django_strawberry_framework/`. Contracts
 are the unit, files are the inventory: every `.py` is an entry point into the live system,
 cross-file contracts (pagination, authorization, transaction lifecycle) are scenario items, and the
-investigation always crosses files. Fresh hunt: prior build, review, DRY, hunt artifacts and
-`pbugs.md` are leads w/ provenance, never expected results.
+investigation always crosses files. Fresh hunt: prior build, review, DRY and hunt
+artifacts are leads w/ provenance, never expected results.
 
 Three roles, fresh context per item:
 
@@ -415,7 +415,7 @@ change (`git diff main...run/build-<release id>-hunt`). "Selected campaign compl
 unexamined list, never whole-package clearance. Then `Status: complete`; hand the branch to the
 maintainer ([START.md][start] "The run's own branch", Finish), then `uv run python
 scripts/workspace.py gc hunt` (copies, evidence, databases). Never remove `HUNT.md`, `dicta.md`, the
-progress file, `pbugs.md`, or `docs/shadow/`.
+progress file, or `docs/shadow/`.
 
 The progress file's own closing audit is not evidence. Worker-0 derives the leftovers list, the
 item grades and the owned-changes attribution from `git log -- <path>`, the ledger's commits and
@@ -442,7 +442,7 @@ two-role method is at `git show 58114254:docs/bug_hunt/HUNT.md`.
 - A containment fix was superseded by an owner fix while its item stayed checked. → `stale`.
 - Two runs of one release collided under one filename; one predecessor's record was deleted. → run
   id in the header; `--force` only for an explicit restart; Outcomes durable.
-- `dicta.md` stayed empty while `pbugs.md` and root `vulns.md` were never fed back. → leads w/
+- `dicta.md` stayed empty while the lists of suspected bugs were never fed back. → leads w/
   provenance, revalidated on current source, never oracles.
 
 ## Instruments
