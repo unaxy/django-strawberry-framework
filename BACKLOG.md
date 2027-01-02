@@ -617,7 +617,7 @@ class DoSPolicy:
     def short_circuit(self, info) -> bool: ...
 ```
 
-- **The shipped `ResourcePolicy` is not one of these policies.** It stays armed under every stack, and no policy, `AdminBypass` included, widens or skips it: spec-047 lets only the policy given at schema construction do that. `evaluate_cost` charges that budget rather than keeping a second one.
+- **The shipped `ResourcePolicy` is not one of these policies.** It stays armed under every stack, and no policy, `AdminBypass` included, widens or skips it: spec-047 lets only the policy given at schema construction, or a field's own explicit trusted opt-in, widen a bound. `evaluate_cost` charges that budget rather than keeping a second one.
 - Effective stack at request time: `global_dos_classes + meta.dos_classes`, walked in declaration order at each phase.
 - Short-circuit semantics: a per-model `AdminBypass()` skips remaining **per-model** policies; global policies have already run. Full global bypass requires `AdminBypass(global_too=True)` declared in the global stack.
 - **Plan-time hoisting for `check_per_field`**: the hook is evaluated once per field-in-the-plan, **not** once per field instance per row. Without hoisting, a 10k-row list response under a 14-policy stack executes 140k policy checks. This constrains the hook contract: `check_per_field` may depend on the field, its arguments, and request identity — never on row values. The constraint is documented in the base class.
